@@ -5,25 +5,25 @@
  */
 
 const STANDARD_COLORS = [
-  'var(--dsw-ansi-black, #1c1c1e)',
-  'var(--dsw-ansi-red, #ff453a)',
-  'var(--dsw-ansi-green, #30d158)',
-  'var(--dsw-ansi-yellow, #ffd60a)',
-  'var(--dsw-ansi-blue, #0a84ff)',
-  'var(--dsw-ansi-magenta, #bf5af2)',
-  'var(--dsw-ansi-cyan, #64d2ff)',
-  'var(--dsw-ansi-white, #e5e5ea)',
+  'var(--fleet-ansi-black, #24292f)',
+  'var(--fleet-ansi-red, #cf222e)',
+  'var(--fleet-ansi-green, #1a7f37)',
+  'var(--fleet-ansi-yellow, #9a6700)',
+  'var(--fleet-ansi-blue, #0969da)',
+  'var(--fleet-ansi-magenta, #8250df)',
+  'var(--fleet-ansi-cyan, #1b7c83)',
+  'var(--fleet-ansi-white, #57606a)',
 ]
 
 const BRIGHT_COLORS = [
-  'var(--dsw-ansi-bright-black, #636366)',
-  'var(--dsw-ansi-bright-red, #ff6961)',
-  'var(--dsw-ansi-bright-green, #4cd964)',
-  'var(--dsw-ansi-bright-yellow, #ffe620)',
-  'var(--dsw-ansi-bright-blue, #409cff)',
-  'var(--dsw-ansi-bright-magenta, #da8fff)',
-  'var(--dsw-ansi-bright-cyan, #70d7ff)',
-  'var(--dsw-ansi-bright-white, #ffffff)',
+  'var(--fleet-ansi-bright-black, #6e7781)',
+  'var(--fleet-ansi-bright-red, #a40e26)',
+  'var(--fleet-ansi-bright-green, #116329)',
+  'var(--fleet-ansi-bright-yellow, #7d4e00)',
+  'var(--fleet-ansi-bright-blue, #0550ae)',
+  'var(--fleet-ansi-bright-magenta, #6639ba)',
+  'var(--fleet-ansi-bright-cyan, #136066)',
+  'var(--fleet-ansi-bright-white, #1f2328)',
 ]
 
 const CUBE_LEVELS = [0, 95, 135, 175, 215, 255]
@@ -198,12 +198,12 @@ export function spanToReactStyle(style) {
   const out = {}
   let hasAny = false
   if (style.bold) { out.fontWeight = 600; hasAny = true }
-  if (style.dim) { out.opacity = 0.62; hasAny = true }
+  if (style.dim) { out.opacity = 0.72; hasAny = true }
   if (style.italic) { out.fontStyle = 'italic'; hasAny = true }
   if (style.underline) { out.textDecoration = 'underline'; hasAny = true }
   if (style.inverse) {
-    out.color = style.bg ?? 'var(--dsw-alias-bg, #141416)'
-    out.backgroundColor = style.fg ?? 'var(--dsw-alias-text-primary, #f2f2f7)'
+    out.color = style.bg ?? 'var(--fleet-bg, var(--dsw-alias-bg-base, #ffffff))'
+    out.backgroundColor = style.fg ?? 'var(--fleet-text, var(--dsw-alias-label-primary, #1d1d1f))'
     hasAny = true
   } else {
     if (style.fg) { out.color = style.fg; hasAny = true }

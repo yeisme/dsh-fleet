@@ -10,10 +10,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatElapsed } from '../../lib/fleet/attention.js'
 import { parseAnsi, spanToReactStyle, stripAnsi } from './ansi.js'
+import { SmartComposer } from './composer.jsx'
 import { GitDiffView } from './diff-view.jsx'
 import { InteractiveTui } from './interactive-tui.jsx'
 import { RichMarkdown, RichToolCard } from './rich-render.jsx'
 import { dotClassFor, statusLabelFor } from './roster.jsx'
+import { parseScreenDigest } from './screen-digest.js'
 
 const WRITABLE_REASON_TEXT = {
   'not-an-agent': '该面板为普通终端（非 Agent），仅支持只读查看',
@@ -352,6 +354,115 @@ export function formatAgentHandoffMessage(pane, frames) {
     : joined
 }
 
+/* ------------------------------------------------------------------- Live Screen Structured Digest */
+
+function LiveScreenDigest({ blocks, onSwitchToScreen }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div
+        className="dsh-fleet-digest-banner"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          flexWrap: 'wrap',
+          padding: '6px 10px',
+          borderRadius: 8,
+          border: '0.5px solid var(--fleet-border)',
+          background: 'var(--fleet-bg-subtle)',
+          fontSize: 11,
+          color: 'var(--fleet-text-2)',
+        }}
+      >
+        <span>基于实时屏幕结构化解析 · 切到「交互 TUI」可直接操作</span>
+        <button
+          type="button"
+          className="dsh-fleet-btn dsh-fleet-btn--sm"
+          onClick={onSwitchToScreen}
+        >
+          切到交互 TUI
+        </button>
+      </div>
+
+      {blocks.map((block, idx) => {
+        if (block.kind === 'thought') {
+          return (
+            <details key={idx} className="dsh-fleet-digest-thought dsh-fleet-frame-reasoning">
+              <summary>{block.title || '思考过程'}</summary>
+              {block.body && block.body !== block.title && (
+                <div style={{ marginTop: 6 }}>
+                  <RichMarkdown text={block.body} />
+                </div>
+              )}
+            </details>
+          )
+        }
+        if (block.kind === 'tool') {
+          return (
+            <div
+              key={idx}
+              className="dsh-fleet-digest-tool"
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 8,
+                padding: '6px 10px',
+                borderRadius: 8,
+                border: '0.5px solid var(--fleet-border)',
+                background: 'var(--fleet-bg-elev)',
+                fontSize: 12,
+              }}
+            >
+              <span
+                className="dsh-fleet-pill"
+                style={{
+                  fontFamily: 'var(--fleet-mono)',
+                  fontSize: 10,
+                  fontWeight: 590,
+                  color: 'var(--fleet-accent)',
+                  borderColor: 'color-mix(in srgb, var(--fleet-accent) 36%, transparent)',
+                  flexShrink: 0,
+                }}
+              >
+                {block.title || 'Tool'}
+              </span>
+              <span
+                style={{
+                  fontFamily: 'var(--fleet-mono)',
+                  fontSize: 11.5,
+                  color: 'var(--fleet-text)',
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                  minWidth: 0,
+                  flex: '1 1 auto',
+                }}
+              >
+                {block.body}
+              </span>
+            </div>
+          )
+        }
+        if (block.kind === 'prompt') {
+          return (
+            <article key={idx} className="dsh-fleet-digest-card dsh-fleet-frame-text dsh-fleet-frame-text--user">
+              <div className="dsh-fleet-frame-role">
+                <span>❯ {block.title || '输入'}</span>
+              </div>
+              <RichMarkdown text={block.body} />
+            </article>
+          )
+        }
+        return (
+          <article key={idx} className="dsh-fleet-digest-card dsh-fleet-frame-text">
+            <RichMarkdown text={block.body} />
+          </article>
+        )
+      })}
+    </div>
+  )
+}
+
 /* ------------------------------------------------------------------- Stage component */
 
 export function Stage({
@@ -375,7 +486,6 @@ export function Stage({
   compact = false,
   onOpenMain = null,
 }) {
-  const [promptText, setPromptText] = useState('')
   const [answerText, setAnswerText] = useState('')
   const [answerEnter, setAnswerEnter] = useState(true)
   const [sending, setSending] = useState(false)
@@ -388,7 +498,6 @@ export function Stage({
   const [handoffSending, setHandoffSending] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [keysOpen, setKeysOpen] = useState(false)
-  const [screenWrap, setScreenWrap] = useState(false)
   const moreRef = useRef(null)
 
   useEffect(() => {
@@ -474,12 +583,22 @@ export function Stage({
     }
   }
 
-  async function handleSendPrompt(e) {
-    e?.preventDefault()
-    const text = promptText.trim()
-    if (!text || sending) return
-    const res = await dispatchAct({ verb: 'prompt', pane: pane.id, text })
-    if (res?.ok) setPromptText('')
+  async function handleSendPromptText(fullText) {
+    const text = String(fullText ?? '').trim()
+    if (!text || sending) return { ok: false }
+    return dispatchAct({ verb: 'prompt', pane: pane.id, text })
+  }
+
+  function handleRequestDiffReview(summaryText) {
+    const preferred = handoffTargets.find((p) => p.status !== 'blocked') ?? handoffTargets[0]
+    if (!handoffTargetId || !handoffTargets.some((p) => p.id === handoffTargetId)) {
+      setHandoffTargetId(preferred?.id ?? '')
+    }
+    const body = typeof summaryText === 'string' && summaryText.trim()
+      ? summaryText.trim()
+      : `请审查 ${pane.title || pane.id} (${pane.cwd || '—'}) 当前工作区的未提交 Diff，指出潜在问题与改进建议。`
+    setHandoffText(body)
+    setHandoffOpen(true)
   }
 
   async function handleSendAnswer(e) {
@@ -561,6 +680,11 @@ export function Stage({
     const lines = plain.split('\n').filter((l) => l.trim() !== '')
     return lines.slice(-10).join('\n') || pane.summary
   }, [screenData?.text, pane.summary])
+
+  const digestBlocks = useMemo(() => {
+    if (!screenData?.ok || !screenData.text) return []
+    return parseScreenDigest(screenData.text)
+  }, [screenData?.ok, screenData?.text])
 
   return (
     <main
@@ -891,19 +1015,24 @@ export function Stage({
             )}
 
             {framesData && framesData.source !== 'transcript' ? (
-              <div className="dsh-fleet-empty">
-                <strong>{FRAME_REASON_TEXT[framesData.reason] ?? '暂无结构化对话记录'}</strong>
-                <span>source: {framesData.source} · reason: {framesData.reason ?? 'none'}</span>
-                {framesData.source === 'screen' && (
+              screenData?.ok && screenData.text && digestBlocks.length > 0 ? (
+                <LiveScreenDigest
+                  blocks={digestBlocks}
+                  onSwitchToScreen={() => onTabChange('screen')}
+                />
+              ) : (
+                <div className="dsh-fleet-empty">
+                  <strong>{FRAME_REASON_TEXT[framesData.reason] ?? '暂无结构化对话记录'}</strong>
+                  <span>source: {framesData.source} · reason: {framesData.reason ?? 'none'}</span>
                   <button
                     type="button"
                     className="dsh-fleet-btn dsh-fleet-btn--primary"
                     onClick={() => onTabChange('screen')}
                   >
-                    切换到实时屏幕
+                    切换到交互 TUI
                   </button>
-                )}
-              </div>
+                </div>
+              )
             ) : (
               <>
                 {(framesData?.frames ?? []).map((frame) => (
@@ -968,7 +1097,7 @@ export function Stage({
         )}
 
         {activeTab === 'diff' && (
-          <GitDiffView pane={pane} />
+          <GitDiffView pane={pane} onRequestReview={handleRequestDiffReview} />
         )}
 
         {activeTab === 'checks' && (
@@ -1006,60 +1135,26 @@ export function Stage({
         )}
       </div>
 
-      {/* Footer: Writable Prompt Bar OR Read-Only Notice (ZERO fake textarea/input!) + Handoff Bar */}
+      {/* Footer: Slim 32px TUI footer on 'screen' tab; SmartComposer on other tabs when writable; ZERO textarea/input when read-only/offline */}
       <footer className="dsh-fleet-footer">
-        {compact ? (
-          <>
-            {pane.writable && pane.status !== 'blocked' && (
-              <form className="dsh-fleet-prompt-row" onSubmit={handleSendPrompt} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
-                <textarea
-                  className="dsh-fleet-prompt-textarea"
-                  value={promptText}
-                  onChange={(e) => setPromptText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                      e.preventDefault()
-                      void handleSendPrompt()
-                    }
-                  }}
-                  placeholder="向该 Agent 发送指令… (⌘↵ 发送)"
-                  rows={2}
-                  disabled={sending}
-                />
-                <div className="dsh-fleet-prompt-tools">
-                  {pane.agent && (
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <button
-                        type="button"
-                        className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
-                        onClick={handleToggleHandoff}
-                        aria-expanded={handoffOpen}
-                      >
-                        ⇄ 转交
-                      </button>
-                      <button
-                        type="button"
-                        className="dsh-fleet-btn dsh-fleet-btn--sm"
-                        title="开一个新会话，带上这条线程的最近 20 条"
-                        onClick={() => onHandoffContinue?.(pane, framesData?.frames ?? [])}
-                      >
-                        ↗ 接着问
-                      </button>
-                    </div>
-                  )}
-                  <button
-                    type="submit"
-                    className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
-                    disabled={sending || !promptText.trim()}
-                  >
-                    发送
-                  </button>
-                </div>
-              </form>
-            )}
-
-            {pane.writable && pane.status === 'blocked' && pane.agent && (
-              <div className="dsh-fleet-prompt-tools">
+        {activeTab === 'screen' ? (
+          <div
+            className="dsh-fleet-tui-slim-foot"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              minHeight: 32,
+            }}
+          >
+            <span style={{ fontSize: 11, color: 'var(--fleet-text-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {pane.writable
+                ? '交互 TUI 直接接收键盘输入'
+                : `⧉ ${WRITABLE_REASON_TEXT[pane.writableReason] ?? '当前面板只读'}`}
+            </span>
+            {pane.agent && (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                 <button
                   type="button"
                   className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
@@ -1078,6 +1173,54 @@ export function Stage({
                 </button>
               </div>
             )}
+          </div>
+        ) : (
+          <>
+            {pane.writable && pane.status !== 'blocked' && (
+              <SmartComposer
+                pane={pane}
+                panes={panes}
+                framesData={framesData}
+                onSend={handleSendPromptText}
+                onToggleHandoff={pane.agent ? handleToggleHandoff : undefined}
+                onContinue={pane.agent ? () => onHandoffContinue?.(pane, framesData?.frames ?? []) : undefined}
+                sending={sending}
+                compact={compact}
+                handoffOpen={handoffOpen}
+              />
+            )}
+
+            {pane.writable && pane.status === 'blocked' && pane.agent && (
+              <div className="dsh-fleet-prompt-tools">
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
+                    onClick={handleToggleHandoff}
+                    aria-expanded={handoffOpen}
+                  >
+                    ⇄ 转交
+                  </button>
+                  <button
+                    type="button"
+                    className="dsh-fleet-btn dsh-fleet-btn--sm"
+                    title="开一个新会话，带上这条线程的最近 20 条"
+                    onClick={() => onHandoffContinue?.(pane, framesData?.frames ?? [])}
+                  >
+                    ↗ 接着问
+                  </button>
+                </div>
+                {!compact && (
+                  <button
+                    type="button"
+                    className="dsh-fleet-btn dsh-fleet-btn--sm"
+                    onClick={handleCopyContext}
+                  >
+                    {copied ? '已复制 ✓' : '复制上下文'}
+                  </button>
+                )}
+              </div>
+            )}
 
             {!pane.writable && (
               <>
@@ -1092,7 +1235,7 @@ export function Stage({
                       title="开一个新会话，带上这条线程的最近 20 条"
                       onClick={() => onHandoffContinue?.(pane, framesData?.frames ?? [])}
                     >
-                      接着问 → 开新会话
+                      ↗ 接着问
                     </button>
                     <button
                       type="button"
@@ -1100,7 +1243,7 @@ export function Stage({
                       onClick={handleToggleHandoff}
                       aria-expanded={handoffOpen}
                     >
-                      转交给 Agent
+                      ⇄ 转交
                     </button>
                     <button
                       type="button"
@@ -1112,73 +1255,6 @@ export function Stage({
                   </div>
                 )}
               </>
-            )}
-          </>
-        ) : (
-          <>
-            {pane.writable && pane.status !== 'blocked' && (
-              <form className="dsh-fleet-prompt-row" onSubmit={handleSendPrompt}>
-                <textarea
-                  className="dsh-fleet-prompt-textarea"
-                  value={promptText}
-                  onChange={(e) => setPromptText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                      e.preventDefault()
-                      void handleSendPrompt()
-                    }
-                  }}
-                  placeholder="向该 Agent 发送指令… (⌘↵ 发送)"
-                  rows={2}
-                  disabled={sending}
-                />
-                <button
-                  type="submit"
-                  className="dsh-fleet-btn dsh-fleet-btn--primary"
-                  disabled={sending || !promptText.trim()}
-                >
-                  发送
-                </button>
-              </form>
-            )}
-
-            {!pane.writable && (
-              <div className="dsh-fleet-readonly-notice">
-                <span>⧉ {WRITABLE_REASON_TEXT[pane.writableReason] ?? '该面板只读，不提供输入框'}</span>
-              </div>
-            )}
-
-            {pane.agent && (
-              <div className="dsh-fleet-handoff">
-                <span style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>
-                  可一键转交给其他可写 Agent / Bot，或带上最近 20 条消息开新会话
-                </span>
-                <div className="dsh-fleet-handoff-actions">
-                  <button
-                    type="button"
-                    className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
-                    onClick={handleToggleHandoff}
-                    aria-expanded={handoffOpen}
-                  >
-                    转交给 Agent / Bot
-                  </button>
-                  <button
-                    type="button"
-                    className="dsh-fleet-btn dsh-fleet-btn--sm"
-                    title="开一个新会话，带上这条线程的最近 20 条"
-                    onClick={() => onHandoffContinue?.(pane, framesData?.frames ?? [])}
-                  >
-                    接着问 → 开新会话
-                  </button>
-                  <button
-                    type="button"
-                    className="dsh-fleet-btn dsh-fleet-btn--sm"
-                    onClick={handleCopyContext}
-                  >
-                    {copied ? '已复制 ✓' : '复制上下文'}
-                  </button>
-                </div>
-              </div>
             )}
           </>
         )}
