@@ -3694,19 +3694,27 @@ function useFleetStore(store = getSharedFleetStore()) {
 var FLEET_STYLE_ID = "dsh-fleet-control-room-styles";
 var FLEET_CSS = `
 .dsh-fleet-root {
-  --fleet-bg: var(--dsw-alias-bg, #141416);
-  --fleet-bg-elev: var(--dsw-alias-bg-secondary, #1c1c1f);
-  --fleet-bg-subtle: var(--dsw-alias-bg-tertiary, rgba(255, 255, 255, 0.04));
-  --fleet-border: var(--dsw-alias-border, rgba(128, 128, 128, 0.22));
-  --fleet-text: var(--dsw-alias-text-primary, #f2f2f7);
-  --fleet-text-2: var(--dsw-alias-text-secondary, #aeaeb2);
-  --fleet-text-3: var(--dsw-alias-text-tertiary, #8e8e93);
-  --fleet-accent: var(--dsw-alias-accent, #0a84ff);
-  --fleet-c-working: var(--dsw-alias-state-info-primary, #0a84ff);
-  --fleet-c-blocked: var(--dsw-alias-state-warning-primary, #ff9f0a);
+  --fleet-bg: var(--dsw-alias-bg-base, #ffffff);
+  --fleet-bg-elev: var(--dsw-alias-bg-layer-1, #f7f8fa);
+  --fleet-bg-subtle: var(--dsw-alias-bg-layer-2, #f1f3f5);
+  --fleet-bg-hover: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.04));
+  --fleet-card: var(--dsw-alias-card-fill, var(--dsw-alias-bg-layer-1, #ffffff));
+  --fleet-card-hover: var(--dsw-alias-card-fill-hover, var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.04)));
+  --fleet-border: var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
+  --fleet-border-strong: var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.14));
+  --fleet-border-selected: var(--dsw-alias-border-selected, var(--dsw-alias-brand-primary, #0a84ff));
+  --fleet-text: var(--dsw-alias-label-primary, #1d1d1f);
+  --fleet-text-2: var(--dsw-alias-label-secondary, #515154);
+  --fleet-text-3: var(--dsw-alias-label-tertiary, #86868b);
+  --fleet-accent: var(--dsw-alias-brand-primary, #0a84ff);
+  --fleet-btn-primary-bg: var(--dsw-alias-button-primary-fill, var(--dsw-alias-brand-primary, #0a84ff));
+  --fleet-btn-primary-hover: var(--dsw-alias-button-primary-hover, #0070e0);
+  --fleet-btn-primary-fg: var(--dsw-alias-label-primary-inverted, #ffffff);
+  --fleet-c-working: var(--dsw-alias-brand-primary, #0a84ff);
+  --fleet-c-blocked: var(--dsw-alias-state-warn-primary, #ff9f0a);
   --fleet-c-success: var(--dsw-alias-state-success-primary, #30d158);
   --fleet-c-error: var(--dsw-alias-state-error-primary, #ff453a);
-  --fleet-c-idle: var(--dsw-alias-text-tertiary, #8e8e93);
+  --fleet-c-idle: var(--dsw-alias-state-idle-primary, #8e8e93);
   --fleet-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   display: flex;
@@ -3878,8 +3886,8 @@ var FLEET_CSS = `
 }
 
 .dsh-fleet-btn:hover:not(:disabled) {
-  background: var(--fleet-bg-subtle);
-  border-color: color-mix(in srgb, var(--fleet-text) 28%, transparent);
+  background: var(--fleet-bg-hover);
+  border-color: var(--fleet-border-strong);
 }
 
 .dsh-fleet-btn:focus-visible {
@@ -3893,14 +3901,14 @@ var FLEET_CSS = `
 }
 
 .dsh-fleet-btn--primary {
-  background: var(--fleet-accent);
-  border-color: var(--fleet-accent);
-  color: #ffffff;
+  background: var(--fleet-btn-primary-bg);
+  border-color: var(--fleet-btn-primary-bg);
+  color: var(--fleet-btn-primary-fg);
 }
 
 .dsh-fleet-btn--primary:hover:not(:disabled) {
-  filter: brightness(1.08);
-  background: var(--fleet-accent);
+  background: var(--fleet-btn-primary-hover);
+  border-color: var(--fleet-btn-primary-hover);
 }
 
 .dsh-fleet-btn--danger {
@@ -4059,12 +4067,12 @@ var FLEET_CSS = `
 }
 
 .dsh-fleet-row:hover {
-  background: var(--fleet-bg-subtle);
+  background: var(--fleet-bg-hover);
 }
 
 .dsh-fleet-row--selected {
-  background: color-mix(in srgb, var(--fleet-accent) 14%, var(--fleet-bg));
-  border-color: color-mix(in srgb, var(--fleet-accent) 36%, transparent);
+  background: color-mix(in srgb, var(--fleet-accent) 12%, var(--fleet-bg));
+  border-color: var(--fleet-border-selected);
 }
 
 .dsh-fleet-row--blocked:not(.dsh-fleet-row--selected) {
@@ -4177,11 +4185,15 @@ var FLEET_CSS = `
 }
 
 .dsh-fleet-tabs {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 0 14px;
-  border-bottom: 0.5px solid var(--fleet-border);
+  margin: 8px 14px 4px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--fleet-bg-subtle);
+  border: 0.5px solid var(--fleet-border);
+  align-self: flex-start;
   flex-shrink: 0;
 }
 
@@ -4189,29 +4201,28 @@ var FLEET_CSS = `
   position: relative;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 7px 10px;
-  background: none;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: transparent;
   border: none;
   color: var(--fleet-text-2);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+  transition: background 120ms ease-out, color 120ms ease-out, box-shadow 120ms ease-out;
+}
+
+.dsh-fleet-tab:hover:not(.dsh-fleet-tab--active) {
+  color: var(--fleet-text);
+  background: var(--fleet-bg-hover);
 }
 
 .dsh-fleet-tab--active {
   color: var(--fleet-text);
-}
-
-.dsh-fleet-tab--active::after {
-  content: '';
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 0;
-  height: 2px;
-  background: var(--fleet-accent);
-  border-radius: 2px 2px 0 0;
+  background: var(--fleet-card);
+  box-shadow: var(--dsw-elevation-soft, 0 1px 2px rgba(0, 0, 0, 0.08));
 }
 
 /* Blocked Approval Fast-Path */
@@ -4468,17 +4479,23 @@ var FLEET_CSS = `
 .dsh-fleet-screen-pre {
   margin: 0;
   padding: 12px;
-  border-radius: 8px;
-  border: 0.5px solid var(--fleet-border);
-  background: #0d0d0f;
-  color: #e5e5ea;
+  border-radius: 10px;
+  border: 0.5px solid var(--fleet-border-strong);
+  background: var(--fleet-bg-subtle);
+  color: var(--fleet-text);
   font-family: var(--fleet-mono);
   font-size: 12px;
-  line-height: 1.42;
-  overflow: auto;
+  line-height: 1.45;
+  overflow-x: auto;
+  overflow-y: auto;
   flex: 1 1 auto;
   min-height: 180px;
   white-space: pre;
+}
+
+.dsh-fleet-screen-pre--wrap {
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .dsh-fleet-keybar {
@@ -4524,6 +4541,23 @@ var FLEET_CSS = `
 
 .dsh-fleet-prompt-textarea:focus {
   border-color: var(--fleet-accent);
+}
+
+.dsh-fleet-prompt-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.dsh-fleet-prompt-tools-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .dsh-fleet-readonly-notice {
@@ -5021,9 +5055,9 @@ var FLEET_CSS = `
   font-weight: 600;
   line-height: 14px;
   text-align: center;
-  color: #141416;
-  background: var(--dsw-alias-state-warning-primary, #ff9f0a);
-  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg, #141416);
+  color: var(--dsw-alias-label-primary-inverted, #ffffff);
+  background: var(--dsw-alias-state-warn-primary, #ff9f0a);
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, #ffffff);
 }
 
 .dsh-fleet-nav-dot {
@@ -5033,7 +5067,7 @@ var FLEET_CSS = `
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg, #141416);
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-base, #ffffff);
 }
 
 .dsh-fleet-nav-dot--success {
@@ -5041,7 +5075,7 @@ var FLEET_CSS = `
 }
 
 .dsh-fleet-nav-dot--working {
-  background: var(--dsw-alias-state-info-primary, #0a84ff);
+  background: var(--dsw-alias-brand-primary, #0a84ff);
 }
 
 /* Composer Left Chip & Right Alert (conversation.input.left/right) */
@@ -5058,9 +5092,9 @@ var FLEET_CSS = `
   height: 26px;
   padding: 0 9px;
   border-radius: 6px;
-  border: 0.5px solid var(--dsw-alias-border, rgba(128, 128, 128, 0.24));
-  background: var(--dsw-alias-bg-tertiary, rgba(128, 128, 128, 0.08));
-  color: var(--dsw-alias-text-secondary, #aeaeb2);
+  border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
+  background: var(--dsw-alias-bg-layer-2, #f1f3f5);
+  color: var(--dsw-alias-label-secondary, #515154);
   font-size: 12px;
   line-height: 1;
   cursor: pointer;
@@ -5070,20 +5104,21 @@ var FLEET_CSS = `
 
 .dsh-fleet-composer-chip:hover,
 .dsh-fleet-composer-alert:hover {
-  color: var(--dsw-alias-text-primary, #f2f2f7);
-  border-color: var(--dsw-alias-accent, #0a84ff);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.04));
+  color: var(--dsw-alias-label-primary, #1d1d1f);
+  border-color: var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.14));
 }
 
 .dsh-fleet-composer-chip--blocked,
 .dsh-fleet-composer-alert--blocked {
-  border-color: rgba(255, 159, 10, 0.45);
-  background: rgba(255, 159, 10, 0.12);
-  color: var(--dsw-alias-state-warning-primary, #ff9f0a);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #ff9f0a) 45%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #ff9f0a) 12%, transparent);
+  color: var(--dsw-alias-state-warn-primary, #ff9f0a);
 }
 
 .dsh-fleet-composer-alert--success {
-  border-color: rgba(48, 209, 88, 0.4);
-  background: rgba(48, 209, 88, 0.12);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #30d158) 40%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, #30d158) 12%, transparent);
   color: var(--dsw-alias-state-success-primary, #30d158);
 }
 
@@ -5096,12 +5131,12 @@ var FLEET_CSS = `
   display: flex;
   flex-direction: column;
   border-radius: 12px;
-  border: 0.5px solid var(--dsw-alias-border, rgba(128, 128, 128, 0.28));
-  background: var(--dsw-alias-bg-secondary, rgba(28, 28, 31, 0.92));
+  border: 0.5px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.14));
+  background: var(--dsw-alias-card-fill, var(--dsw-alias-bg-layer-1, #ffffff));
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  color: var(--dsw-alias-text-primary, #f2f2f7);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.32);
+  color: var(--dsw-alias-label-primary, #1d1d1f);
+  box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0, 0, 0, 0.16));
   overflow: hidden;
   font-size: 12px;
 }
@@ -5111,12 +5146,12 @@ var FLEET_CSS = `
   align-items: center;
   justify-content: space-between;
   padding: 9px 12px;
-  border-bottom: 0.5px solid var(--dsw-alias-border, rgba(128, 128, 128, 0.22));
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
   font-size: 12px;
 }
 
 .dsh-fleet-popover-meta {
-  color: var(--dsw-alias-text-tertiary, #8e8e93);
+  color: var(--dsw-alias-label-tertiary, #86868b);
   font-size: 11px;
 }
 
@@ -5130,7 +5165,7 @@ var FLEET_CSS = `
 
 .dsh-fleet-popover-empty {
   padding: 14px 10px;
-  color: var(--dsw-alias-text-secondary, #aeaeb2);
+  color: var(--dsw-alias-label-secondary, #515154);
   line-height: 1.5;
 }
 
@@ -5143,7 +5178,7 @@ var FLEET_CSS = `
 }
 
 .dsh-fleet-popover-row:hover {
-  background: var(--dsw-alias-bg-tertiary, rgba(255, 255, 255, 0.06));
+  background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.04));
 }
 
 .dsh-fleet-popover-item {
@@ -5181,13 +5216,13 @@ var FLEET_CSS = `
   font-size: 10px;
   padding: 1px 5px;
   border-radius: 4px;
-  background: rgba(128, 128, 128, 0.16);
-  color: var(--dsw-alias-text-secondary, #aeaeb2);
+  background: var(--dsw-alias-bg-layer-2, #f1f3f5);
+  color: var(--dsw-alias-label-secondary, #515154);
 }
 
 .dsh-fleet-popover-item-sub {
   font-size: 11px;
-  color: var(--dsw-alias-text-tertiary, #8e8e93);
+  color: var(--dsw-alias-label-tertiary, #86868b);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5197,7 +5232,7 @@ var FLEET_CSS = `
   display: flex;
   justify-content: flex-end;
   padding: 8px 10px;
-  border-top: 0.5px solid var(--dsw-alias-border, rgba(128, 128, 128, 0.22));
+  border-top: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
 }
 
 /* Right Sidebar Compact Pane & Tab Title & Guide Card */
@@ -5255,8 +5290,10 @@ var FLEET_CSS = `
   gap: 8px;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 0.5px solid var(--dsw-alias-border, rgba(128, 128, 128, 0.24));
-  background: var(--dsw-alias-bg-secondary, rgba(128, 128, 128, 0.06));
+  border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
+  background: var(--dsw-alias-card-fill, var(--dsw-alias-bg-layer-1, #ffffff));
+  color: var(--dsw-alias-label-primary, #1d1d1f);
+  box-shadow: var(--dsw-elevation-soft, 0 1px 3px rgba(0, 0, 0, 0.06));
 }
 
 .dsh-fleet-guide-main {
@@ -5282,7 +5319,7 @@ var FLEET_CSS = `
 
 .dsh-fleet-guide-desc {
   font-size: 12px;
-  color: var(--dsw-alias-text-secondary, #aeaeb2);
+  color: var(--dsw-alias-label-secondary, #515154);
 }
 
 .dsh-fleet-guide-actions {
@@ -5290,6 +5327,115 @@ var FLEET_CSS = `
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+/* Compact overflow ("More") dropdown menu */
+.dsh-fleet-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.dsh-fleet-more-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 60;
+  min-width: 176px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 0.5px solid var(--fleet-border-strong);
+  background: var(--fleet-card);
+  color: var(--fleet-text);
+  box-shadow: var(--dsw-elevation-prominent, 0 10px 28px rgba(0, 0, 0, 0.16));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dsh-fleet-more-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fleet-text);
+  font-size: 12px;
+  font-weight: 480;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease-out;
+}
+
+.dsh-fleet-more-item:hover:not(:disabled) {
+  background: var(--fleet-bg-hover);
+}
+
+.dsh-fleet-more-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dsh-fleet-more-item--danger {
+  color: var(--fleet-c-error);
+}
+
+.dsh-fleet-more-sep {
+  height: 0.5px;
+  margin: 3px 4px;
+  background: var(--fleet-border);
+}
+
+/* Compact Stage Layout (360px-520px right sidebar pane) */
+.dsh-fleet-stage--compact .dsh-fleet-stage-header {
+  padding: 6px 10px;
+  gap: 6px;
+}
+
+.dsh-fleet-stage--compact .dsh-fleet-stage-title {
+  font-size: 13px;
+  gap: 5px;
+}
+
+.dsh-fleet-stage--compact .dsh-fleet-tabs {
+  margin: 6px 10px 2px;
+}
+
+.dsh-fleet-stage--compact .dsh-fleet-tab {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+.dsh-fleet-stage--compact .dsh-fleet-stage-scroll {
+  padding: 8px 10px;
+  gap: 8px;
+}
+
+.dsh-fleet-stage--compact .dsh-fleet-approval {
+  padding: 8px 10px;
+  gap: 6px;
+}
+
+.dsh-fleet-stage--compact .dsh-fleet-footer {
+  padding: 6px 10px;
+  gap: 6px;
+}
+
+.dsh-fleet-stage--compact .dsh-fleet-screen-pre {
+  padding: 8px 10px;
+  font-size: 11px;
+  min-height: 140px;
+}
+
+.dsh-fleet-stage--compact .dsh-fleet-work-row {
+  grid-template-columns: 52px minmax(0, 1fr) 44px;
+  gap: 6px;
+  padding: 4px 8px;
 }
 
 /* Compact 24px bottom keyboard hint strip */
@@ -5314,7 +5460,7 @@ var FLEET_CSS = `
   .dsh-fleet-dot--working {
     animation: none;
   }
-  .dsh-fleet-btn, .dsh-fleet-row, .dsh-fleet-source-pill, .dsh-fleet-composer-chip, .dsh-fleet-composer-alert {
+  .dsh-fleet-btn, .dsh-fleet-row, .dsh-fleet-tab, .dsh-fleet-more-item, .dsh-fleet-source-pill, .dsh-fleet-composer-chip, .dsh-fleet-composer-alert {
     transition: none;
   }
 }
@@ -7060,10 +7206,10 @@ function FrameItem({ frame, now }) {
   }
   return null;
 }
-function AnsiScreen({ text }) {
+function AnsiScreen({ text, wrap = false }) {
   const lines = import_react6.useMemo(() => parseAnsi(text), [text]);
   return /* @__PURE__ */ jsx_runtime5.jsx("pre", {
-    className: "dsh-fleet-screen-pre",
+    className: `dsh-fleet-screen-pre ${wrap ? "dsh-fleet-screen-pre--wrap" : ""}`,
     children: lines.map((spans, li) => /* @__PURE__ */ jsx_runtime5.jsx("div", {
       children: spans.length === 0 ? " " : spans.map((span, si) => /* @__PURE__ */ jsx_runtime5.jsx("span", {
         style: spanToReactStyle(span.style),
@@ -7131,7 +7277,9 @@ function Stage({
   onHandoff,
   onHandoffContinue,
   inspectorOpen,
-  onToggleInspector
+  onToggleInspector,
+  compact = false,
+  onOpenMain = null
 }) {
   const [promptText, setPromptText] = import_react6.useState("");
   const [answerText, setAnswerText] = import_react6.useState("");
@@ -7144,6 +7292,10 @@ function Stage({
   const [handoffTargetId, setHandoffTargetId] = import_react6.useState("");
   const [handoffText, setHandoffText] = import_react6.useState("");
   const [handoffSending, setHandoffSending] = import_react6.useState(false);
+  const [moreOpen, setMoreOpen] = import_react6.useState(false);
+  const [keysOpen, setKeysOpen] = import_react6.useState(false);
+  const [screenWrap, setScreenWrap] = import_react6.useState(false);
+  const moreRef = import_react6.useRef(null);
   import_react6.useEffect(() => {
     setActionNotice(null);
     setPendingConfirm(null);
@@ -7151,7 +7303,31 @@ function Stage({
     setHandoffOpen(false);
     setHandoffTargetId("");
     setHandoffText("");
+    setMoreOpen(false);
+    setKeysOpen(false);
   }, [pane?.id]);
+  import_react6.useEffect(() => {
+    if (!moreOpen)
+      return;
+    const doc = globalThis.document;
+    if (!doc)
+      return;
+    const onPointerDown = (e) => {
+      if (moreRef.current && !moreRef.current.contains(e.target)) {
+        setMoreOpen(false);
+      }
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Escape")
+        setMoreOpen(false);
+    };
+    doc.addEventListener("pointerdown", onPointerDown);
+    doc.addEventListener("keydown", onKeyDown);
+    return () => {
+      doc.removeEventListener("pointerdown", onPointerDown);
+      doc.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreOpen]);
   const handoffTargets = import_react6.useMemo(() => (panes ?? []).filter((p) => p.id !== pane?.id && p.agent !== null && p.writable), [panes, pane?.id]);
   import_react6.useEffect(() => {
     if (!handoffOpen)
@@ -7163,7 +7339,7 @@ function Stage({
   }, [handoffOpen, handoffTargets, handoffTargetId]);
   if (!pane) {
     return /* @__PURE__ */ jsx_runtime5.jsx("main", {
-      className: "dsh-fleet-stage",
+      className: `dsh-fleet-stage ${compact ? "dsh-fleet-stage--compact" : ""}`,
       children: /* @__PURE__ */ jsx_runtime5.jsxs("div", {
         className: "dsh-fleet-empty",
         children: [
@@ -7291,48 +7467,72 @@ function Stage({
 `) || pane.summary;
   }, [screenData?.text, pane.summary]);
   return /* @__PURE__ */ jsx_runtime5.jsxs("main", {
-    className: "dsh-fleet-stage",
+    className: `dsh-fleet-stage ${compact ? "dsh-fleet-stage--compact" : ""}`,
     "data-pane-readonly": !pane.writable ? "" : undefined,
     children: [
       /* @__PURE__ */ jsx_runtime5.jsxs("header", {
         className: "dsh-fleet-stage-header",
         children: [
-          /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime5.jsx("div", {
             className: "dsh-fleet-stage-title-wrap",
-            children: [
-              /* @__PURE__ */ jsx_runtime5.jsxs("div", {
-                className: "dsh-fleet-stage-title",
-                children: [
-                  /* @__PURE__ */ jsx_runtime5.jsx("span", {
-                    className: dotClassFor(pane, now),
-                    title: label
-                  }),
-                  /* @__PURE__ */ jsx_runtime5.jsx("span", {
-                    className: "dsh-fleet-stage-title-text",
-                    title: pane.title,
-                    children: pane.title || pane.id
-                  }),
-                  /* @__PURE__ */ jsx_runtime5.jsx("span", {
-                    className: "dsh-fleet-pill",
-                    children: label
-                  }),
-                  /* @__PURE__ */ jsx_runtime5.jsx("span", {
-                    className: "dsh-fleet-row-time dsh-fleet-num",
-                    children: formatElapsed(now - pane.stateSince)
-                  })
-                ]
-              }),
-              /* @__PURE__ */ jsx_runtime5.jsxs("div", {
-                className: "dsh-fleet-stage-sub",
-                children: [
-                  pane.workspaceLabel,
-                  " / ",
-                  pane.tabLabel,
-                  " · ",
-                  pane.cwd
-                ]
-              })
-            ]
+            children: compact ? /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+              className: "dsh-fleet-stage-title",
+              children: [
+                /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                  className: dotClassFor(pane, now),
+                  title: label
+                }),
+                /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                  className: "dsh-fleet-stage-title-text",
+                  title: pane.title || pane.id,
+                  children: pane.agent?.name || pane.agent?.display || pane.title || pane.id
+                }),
+                /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+                  className: "dsh-fleet-row-time dsh-fleet-num",
+                  children: [
+                    "· ",
+                    label,
+                    " · ",
+                    formatElapsed(now - pane.stateSince)
+                  ]
+                })
+              ]
+            }) : /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+              children: [
+                /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                  className: "dsh-fleet-stage-title",
+                  children: [
+                    /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                      className: dotClassFor(pane, now),
+                      title: label
+                    }),
+                    /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                      className: "dsh-fleet-stage-title-text",
+                      title: pane.title,
+                      children: pane.title || pane.id
+                    }),
+                    /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                      className: "dsh-fleet-pill",
+                      children: label
+                    }),
+                    /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                      className: "dsh-fleet-row-time dsh-fleet-num",
+                      children: formatElapsed(now - pane.stateSince)
+                    })
+                  ]
+                }),
+                /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                  className: "dsh-fleet-stage-sub",
+                  children: [
+                    pane.workspaceLabel,
+                    " / ",
+                    pane.tabLabel,
+                    " · ",
+                    pane.cwd
+                  ]
+                })
+              ]
+            })
           }),
           /* @__PURE__ */ jsx_runtime5.jsxs("div", {
             className: "dsh-fleet-stage-actions",
@@ -7344,29 +7544,100 @@ function Stage({
                 onClick: () => dispatchAct({ verb: "interrupt", pane: pane.id }),
                 children: "中断"
               }),
-              pane.writable && /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+              compact ? /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                  /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                    className: "dsh-fleet-more-wrap",
+                    ref: moreRef,
+                    children: [
+                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "button",
+                        className: `dsh-fleet-btn dsh-fleet-btn--sm ${moreOpen ? "dsh-fleet-btn--active" : ""}`,
+                        "aria-haspopup": "menu",
+                        "aria-expanded": moreOpen,
+                        onClick: () => setMoreOpen((v) => !v),
+                        children: "更多 ▾"
+                      }),
+                      moreOpen && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                        className: "dsh-fleet-more-menu",
+                        role: "menu",
+                        children: [
+                          pane.writable && /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+                            children: [
+                              /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                                type: "button",
+                                role: "menuitem",
+                                className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                                disabled: sending,
+                                onClick: () => {
+                                  setMoreOpen(false);
+                                  setPendingConfirm("restart");
+                                },
+                                children: "重启"
+                              }),
+                              /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                                type: "button",
+                                role: "menuitem",
+                                className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger",
+                                disabled: sending,
+                                onClick: () => {
+                                  setMoreOpen(false);
+                                  setPendingConfirm("close");
+                                },
+                                children: "关闭"
+                              })
+                            ]
+                          }),
+                          /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                            type: "button",
+                            role: "menuitem",
+                            className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                            onClick: () => {
+                              setMoreOpen(false);
+                              handleCopyContext();
+                            },
+                            children: copied ? "已复制 ✓" : "复制上下文"
+                          })
+                        ]
+                      })
+                    ]
+                  }),
+                  typeof onOpenMain === "function" && /* @__PURE__ */ jsx_runtime5.jsx("button", {
                     type: "button",
                     className: "dsh-fleet-btn dsh-fleet-btn--sm",
-                    disabled: sending,
-                    onClick: () => setPendingConfirm("restart"),
-                    children: "重启"
-                  }),
-                  /* @__PURE__ */ jsx_runtime5.jsx("button", {
-                    type: "button",
-                    className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger",
-                    disabled: sending,
-                    onClick: () => setPendingConfirm("close"),
-                    children: "关闭"
+                    title: "在全屏指挥部打开",
+                    "aria-label": "在全屏指挥部打开",
+                    onClick: () => onOpenMain(pane.id),
+                    children: "⤢"
                   })
                 ]
-              }),
-              /* @__PURE__ */ jsx_runtime5.jsx("button", {
-                type: "button",
-                className: `dsh-fleet-btn dsh-fleet-btn--sm ${inspectorOpen ? "dsh-fleet-btn--active" : ""}`,
-                onClick: onToggleInspector,
-                children: "详情"
+              }) : /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+                children: [
+                  pane.writable && /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+                    children: [
+                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "button",
+                        className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                        disabled: sending,
+                        onClick: () => setPendingConfirm("restart"),
+                        children: "重启"
+                      }),
+                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "button",
+                        className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger",
+                        disabled: sending,
+                        onClick: () => setPendingConfirm("close"),
+                        children: "关闭"
+                      })
+                    ]
+                  }),
+                  typeof onToggleInspector === "function" && /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                    type: "button",
+                    className: `dsh-fleet-btn dsh-fleet-btn--sm ${inspectorOpen ? "dsh-fleet-btn--active" : ""}`,
+                    onClick: onToggleInspector,
+                    children: "详情"
+                  })
+                ]
               })
             ]
           })
@@ -7612,30 +7883,50 @@ function Stage({
             className: "dsh-fleet-screen-wrap",
             children: [
               /* @__PURE__ */ jsx_runtime5.jsxs("div", {
-                style: { display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, color: "var(--fleet-text-3)" },
+                style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap", fontSize: 11, color: "var(--fleet-text-3)" },
                 children: [
                   /* @__PURE__ */ jsx_runtime5.jsx("span", {
                     className: "dsh-fleet-num",
                     children: screenData?.ok ? `rev #${screenData.revision} · ${screenData.cols ?? "?"}×${screenData.rows ?? "?"}` : screenData?.message || "等待读取屏幕…"
                   }),
-                  /* @__PURE__ */ jsx_runtime5.jsx("button", {
-                    type: "button",
-                    className: "dsh-fleet-btn dsh-fleet-btn--sm",
-                    onClick: onRefreshScreen,
-                    disabled: screenLoading,
-                    children: screenLoading ? "刷新中…" : "刷新屏幕"
+                  /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                    style: { display: "inline-flex", alignItems: "center", gap: 4 },
+                    children: [
+                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "button",
+                        className: `dsh-fleet-btn dsh-fleet-btn--sm ${screenWrap ? "dsh-fleet-btn--active" : ""}`,
+                        "aria-pressed": screenWrap,
+                        onClick: () => setScreenWrap((v) => !v),
+                        children: "自动换行"
+                      }),
+                      pane.writable && /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "button",
+                        className: `dsh-fleet-btn dsh-fleet-btn--sm ${keysOpen || pane.status === "blocked" ? "dsh-fleet-btn--active" : ""}`,
+                        "aria-expanded": keysOpen || pane.status === "blocked",
+                        onClick: () => setKeysOpen((v) => !v),
+                        children: "⌨ 按键"
+                      }),
+                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "button",
+                        className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                        onClick: onRefreshScreen,
+                        disabled: screenLoading,
+                        children: screenLoading ? "刷新中…" : "刷新屏幕"
+                      })
+                    ]
                   })
                 ]
               }),
               screenData?.ok ? /* @__PURE__ */ jsx_runtime5.jsx(AnsiScreen, {
-                text: screenData.text
+                text: screenData.text,
+                wrap: screenWrap
               }) : /* @__PURE__ */ jsx_runtime5.jsx("div", {
                 className: "dsh-fleet-empty",
                 children: /* @__PURE__ */ jsx_runtime5.jsx("span", {
                   children: screenData?.message || "无法读取实时屏幕"
                 })
               }),
-              pane.writable && /* @__PURE__ */ jsx_runtime5.jsx("div", {
+              pane.writable && (pane.status === "blocked" || keysOpen) && /* @__PURE__ */ jsx_runtime5.jsx("div", {
                 className: "dsh-fleet-keybar",
                 "aria-label": "终端按键条",
                 children: SCREEN_KEYBAR.map(({ key, label: btnLabel }) => /* @__PURE__ */ jsx_runtime5.jsx("button", {
@@ -7727,70 +8018,185 @@ function Stage({
       /* @__PURE__ */ jsx_runtime5.jsxs("footer", {
         className: "dsh-fleet-footer",
         children: [
-          pane.writable && pane.status !== "blocked" && /* @__PURE__ */ jsx_runtime5.jsxs("form", {
-            className: "dsh-fleet-prompt-row",
-            onSubmit: handleSendPrompt,
+          compact ? /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
             children: [
-              /* @__PURE__ */ jsx_runtime5.jsx("textarea", {
-                className: "dsh-fleet-prompt-textarea",
-                value: promptText,
-                onChange: (e) => setPromptText(e.target.value),
-                onKeyDown: (e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                    e.preventDefault();
-                    handleSendPrompt();
-                  }
-                },
-                placeholder: "向该 Agent 发送指令… (⌘↵ 发送)",
-                rows: 2,
-                disabled: sending
+              pane.writable && pane.status !== "blocked" && /* @__PURE__ */ jsx_runtime5.jsxs("form", {
+                className: "dsh-fleet-prompt-row",
+                onSubmit: handleSendPrompt,
+                style: { flexDirection: "column", alignItems: "stretch", gap: 6 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime5.jsx("textarea", {
+                    className: "dsh-fleet-prompt-textarea",
+                    value: promptText,
+                    onChange: (e) => setPromptText(e.target.value),
+                    onKeyDown: (e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                        e.preventDefault();
+                        handleSendPrompt();
+                      }
+                    },
+                    placeholder: "向该 Agent 发送指令… (⌘↵ 发送)",
+                    rows: 2,
+                    disabled: sending
+                  }),
+                  /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                    className: "dsh-fleet-prompt-tools",
+                    children: [
+                      pane.agent && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                        style: { display: "inline-flex", alignItems: "center", gap: 6 },
+                        children: [
+                          /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                            type: "button",
+                            className: `dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? "dsh-fleet-btn--active" : ""}`,
+                            onClick: handleToggleHandoff,
+                            "aria-expanded": handoffOpen,
+                            children: "⇄ 转交"
+                          }),
+                          /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                            type: "button",
+                            className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                            title: "开一个新会话，带上这条线程的最近 20 条",
+                            onClick: () => onHandoffContinue?.(pane, framesData?.frames ?? []),
+                            children: "↗ 接着问"
+                          })
+                        ]
+                      }),
+                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "submit",
+                        className: "dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm",
+                        disabled: sending || !promptText.trim(),
+                        children: "发送"
+                      })
+                    ]
+                  })
+                ]
               }),
-              /* @__PURE__ */ jsx_runtime5.jsx("button", {
-                type: "submit",
-                className: "dsh-fleet-btn dsh-fleet-btn--primary",
-                disabled: sending || !promptText.trim(),
-                children: "发送"
-              })
-            ]
-          }),
-          !pane.writable && /* @__PURE__ */ jsx_runtime5.jsx("div", {
-            className: "dsh-fleet-readonly-notice",
-            children: /* @__PURE__ */ jsx_runtime5.jsxs("span", {
-              children: [
-                "⧉ ",
-                WRITABLE_REASON_TEXT[pane.writableReason] ?? "该面板只读，不提供输入框"
-              ]
-            })
-          }),
-          pane.agent && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
-            className: "dsh-fleet-handoff",
-            children: [
-              /* @__PURE__ */ jsx_runtime5.jsx("span", {
-                style: { fontSize: 11, color: "var(--fleet-text-3)" },
-                children: "可一键转交给其他可写 Agent / Bot，或带上最近 20 条消息开新会话"
-              }),
-              /* @__PURE__ */ jsx_runtime5.jsxs("div", {
-                className: "dsh-fleet-handoff-actions",
+              pane.writable && pane.status === "blocked" && pane.agent && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                className: "dsh-fleet-prompt-tools",
                 children: [
                   /* @__PURE__ */ jsx_runtime5.jsx("button", {
                     type: "button",
                     className: `dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? "dsh-fleet-btn--active" : ""}`,
                     onClick: handleToggleHandoff,
                     "aria-expanded": handoffOpen,
-                    children: "转交给 Agent / Bot"
+                    children: "⇄ 转交"
                   }),
                   /* @__PURE__ */ jsx_runtime5.jsx("button", {
                     type: "button",
                     className: "dsh-fleet-btn dsh-fleet-btn--sm",
                     title: "开一个新会话，带上这条线程的最近 20 条",
                     onClick: () => onHandoffContinue?.(pane, framesData?.frames ?? []),
-                    children: "接着问 → 开新会话"
+                    children: "↗ 接着问"
+                  })
+                ]
+              }),
+              !pane.writable && /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+                children: [
+                  /* @__PURE__ */ jsx_runtime5.jsx("div", {
+                    className: "dsh-fleet-readonly-notice",
+                    children: /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+                      children: [
+                        "⧉ ",
+                        WRITABLE_REASON_TEXT[pane.writableReason] ?? "该面板只读，不提供输入框"
+                      ]
+                    })
+                  }),
+                  pane.agent && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                    className: "dsh-fleet-prompt-tools",
+                    children: [
+                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "button",
+                        className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                        title: "开一个新会话，带上这条线程的最近 20 条",
+                        onClick: () => onHandoffContinue?.(pane, framesData?.frames ?? []),
+                        children: "接着问 → 开新会话"
+                      }),
+                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "button",
+                        className: `dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? "dsh-fleet-btn--active" : ""}`,
+                        onClick: handleToggleHandoff,
+                        "aria-expanded": handoffOpen,
+                        children: "转交给 Agent"
+                      }),
+                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "button",
+                        className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                        onClick: handleCopyContext,
+                        children: copied ? "已复制 ✓" : "复制上下文"
+                      })
+                    ]
+                  })
+                ]
+              })
+            ]
+          }) : /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+            children: [
+              pane.writable && pane.status !== "blocked" && /* @__PURE__ */ jsx_runtime5.jsxs("form", {
+                className: "dsh-fleet-prompt-row",
+                onSubmit: handleSendPrompt,
+                children: [
+                  /* @__PURE__ */ jsx_runtime5.jsx("textarea", {
+                    className: "dsh-fleet-prompt-textarea",
+                    value: promptText,
+                    onChange: (e) => setPromptText(e.target.value),
+                    onKeyDown: (e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                        e.preventDefault();
+                        handleSendPrompt();
+                      }
+                    },
+                    placeholder: "向该 Agent 发送指令… (⌘↵ 发送)",
+                    rows: 2,
+                    disabled: sending
                   }),
                   /* @__PURE__ */ jsx_runtime5.jsx("button", {
-                    type: "button",
-                    className: "dsh-fleet-btn dsh-fleet-btn--sm",
-                    onClick: handleCopyContext,
-                    children: copied ? "已复制 ✓" : "复制上下文"
+                    type: "submit",
+                    className: "dsh-fleet-btn dsh-fleet-btn--primary",
+                    disabled: sending || !promptText.trim(),
+                    children: "发送"
+                  })
+                ]
+              }),
+              !pane.writable && /* @__PURE__ */ jsx_runtime5.jsx("div", {
+                className: "dsh-fleet-readonly-notice",
+                children: /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+                  children: [
+                    "⧉ ",
+                    WRITABLE_REASON_TEXT[pane.writableReason] ?? "该面板只读，不提供输入框"
+                  ]
+                })
+              }),
+              pane.agent && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                className: "dsh-fleet-handoff",
+                children: [
+                  /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                    style: { fontSize: 11, color: "var(--fleet-text-3)" },
+                    children: "可一键转交给其他可写 Agent / Bot，或带上最近 20 条消息开新会话"
+                  }),
+                  /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                    className: "dsh-fleet-handoff-actions",
+                    children: [
+                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "button",
+                        className: `dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? "dsh-fleet-btn--active" : ""}`,
+                        onClick: handleToggleHandoff,
+                        "aria-expanded": handoffOpen,
+                        children: "转交给 Agent / Bot"
+                      }),
+                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "button",
+                        className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                        title: "开一个新会话，带上这条线程的最近 20 条",
+                        onClick: () => onHandoffContinue?.(pane, framesData?.frames ?? []),
+                        children: "接着问 → 开新会话"
+                      }),
+                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                        type: "button",
+                        className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                        onClick: handleCopyContext,
+                        children: copied ? "已复制 ✓" : "复制上下文"
+                      })
+                    ]
                   })
                 ]
               })
@@ -9269,31 +9675,6 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
   return /* @__PURE__ */ jsx_runtime8.jsxs("div", {
     className: "dsh-fleet-root dsh-fleet-pane-compact",
     children: [
-      /* @__PURE__ */ jsx_runtime8.jsxs("div", {
-        className: "dsh-fleet-pane-bar",
-        children: [
-          /* @__PURE__ */ jsx_runtime8.jsxs("span", {
-            className: "dsh-fleet-pane-bar-title",
-            children: [
-              /* @__PURE__ */ jsx_runtime8.jsx("span", {
-                className: `dsh-fleet-dot ${statusDotClass(pane, seen, Date.now())}`
-              }),
-              /* @__PURE__ */ jsx_runtime8.jsx("strong", {
-                children: pane.agent?.name || pane.agent?.display || pane.title || pane.id
-              })
-            ]
-          }),
-          /* @__PURE__ */ jsx_runtime8.jsx("div", {
-            className: "dsh-fleet-pane-bar-actions",
-            children: typeof onOpenMain === "function" && /* @__PURE__ */ jsx_runtime8.jsx("button", {
-              type: "button",
-              className: "dsh-fleet-btn dsh-fleet-btn--sm",
-              onClick: () => onOpenMain(pane.id),
-              children: "全屏指挥部"
-            })
-          })
-        ]
-      }),
       toast && /* @__PURE__ */ jsx_runtime8.jsxs("div", {
         className: `dsh-fleet-toast dsh-fleet-toast--${toast.kind}`,
         role: "status",
@@ -9340,7 +9721,9 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
         onHandoff: handleAgentHandoff,
         onHandoffContinue: handleContinue,
         inspectorOpen: false,
-        onToggleInspector: null
+        onToggleInspector: null,
+        compact: true,
+        onOpenMain
       })
     ]
   });
@@ -9519,7 +9902,7 @@ function registerFleet(ctx) {
     scope.effect(() => scope.slots.inject("sidebar.panellist", () => scope.slots.register({
       name: "sidebar.panellist",
       id: FLEET_PANEL_KEY,
-      order: 25,
+      order: 5,
       label: () => "Agent 舰队"
     }, FleetNavIcon)), "fleet: register left nav icon");
     function ComposerLeftEntry(props) {

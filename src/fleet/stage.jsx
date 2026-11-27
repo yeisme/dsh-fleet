@@ -7,7 +7,7 @@
  *  - Writable prompt bar when writable && status !== 'blocked'; ZERO textarea/input when read-only/offline
  *  - Confirm-guarded restart / close, interrupt, and Handoff bar
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatElapsed } from '../../lib/fleet/attention.js'
 import { parseAnsi, spanToReactStyle, stripAnsi } from './ansi.js'
 import { dotClassFor, statusLabelFor } from './roster.jsx'
@@ -315,10 +315,10 @@ function FrameItem({ frame, now }) {
 
 /* ------------------------------------------------------------------- ANSI Screen view */
 
-function AnsiScreen({ text }) {
+function AnsiScreen({ text, wrap = false }) {
   const lines = useMemo(() => parseAnsi(text), [text])
   return (
-    <pre className="dsh-fleet-screen-pre">
+    <pre className={`dsh-fleet-screen-pre ${wrap ? 'dsh-fleet-screen-pre--wrap' : ''}`}>
       {lines.map((spans, li) => (
         <div key={li}>
           {spans.length === 0 ? '\u00a0' : spans.map((span, si) => (
@@ -397,6 +397,8 @@ export function Stage({
   onHandoffContinue,
   inspectorOpen,
   onToggleInspector,
+  compact = false,
+  onOpenMain = null,
 }) {
   const [promptText, setPromptText] = useState('')
   const [answerText, setAnswerText] = useState('')
@@ -409,6 +411,10 @@ export function Stage({
   const [handoffTargetId, setHandoffTargetId] = useState('')
   const [handoffText, setHandoffText] = useState('')
   const [handoffSending, setHandoffSending] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [keysOpen, setKeysOpen] = useState(false)
+  const [screenWrap, setScreenWrap] = useState(false)
+  const moreRef = useRef(null)
 
   useEffect(() => {
     setActionNotice(null)
@@ -417,7 +423,29 @@ export function Stage({
     setHandoffOpen(false)
     setHandoffTargetId('')
     setHandoffText('')
+    setMoreOpen(false)
+    setKeysOpen(false)
   }, [pane?.id])
+
+  useEffect(() => {
+    if (!moreOpen) return undefined
+    const doc = globalThis.document
+    if (!doc) return undefined
+    const onPointerDown = (e) => {
+      if (moreRef.current && !moreRef.current.contains(e.target)) {
+        setMoreOpen(false)
+      }
+    }
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setMoreOpen(false)
+    }
+    doc.addEventListener('pointerdown', onPointerDown)
+    doc.addEventListener('keydown', onKeyDown)
+    return () => {
+      doc.removeEventListener('pointerdown', onPointerDown)
+      doc.removeEventListener('keydown', onKeyDown)
+    }
+  }, [moreOpen])
 
   const handoffTargets = useMemo(
     () => (panes ?? []).filter((p) => p.id !== pane?.id && p.agent !== null && p.writable),
@@ -433,7 +461,7 @@ export function Stage({
 
   if (!pane) {
     return (
-      <main className="dsh-fleet-stage">
+      <main className={`dsh-fleet-stage ${compact ? 'dsh-fleet-stage--compact' : ''}`}>
         <div className="dsh-fleet-empty">
           <strong>未选择面板</strong>
           <span>从左侧名册选择一个 Agent，或按 ⌘⌥A 跳到下一个需要你处理的面板。</span>
@@ -560,19 +588,36 @@ export function Stage({
   }, [screenData?.text, pane.summary])
 
   return (
-    <main className="dsh-fleet-stage" data-pane-readonly={!pane.writable ? '' : undefined}>
+    <main
+      className={`dsh-fleet-stage ${compact ? 'dsh-fleet-stage--compact' : ''}`}
+      data-pane-readonly={!pane.writable ? '' : undefined}
+    >
       {/* Header */}
       <header className="dsh-fleet-stage-header">
         <div className="dsh-fleet-stage-title-wrap">
-          <div className="dsh-fleet-stage-title">
-            <span className={dotClassFor(pane, now)} title={label} />
-            <span className="dsh-fleet-stage-title-text" title={pane.title}>{pane.title || pane.id}</span>
-            <span className="dsh-fleet-pill">{label}</span>
-            <span className="dsh-fleet-row-time dsh-fleet-num">{formatElapsed(now - pane.stateSince)}</span>
-          </div>
-          <div className="dsh-fleet-stage-sub">
-            {pane.workspaceLabel} / {pane.tabLabel} · {pane.cwd}
-          </div>
+          {compact ? (
+            <div className="dsh-fleet-stage-title">
+              <span className={dotClassFor(pane, now)} title={label} />
+              <span className="dsh-fleet-stage-title-text" title={pane.title || pane.id}>
+                {pane.agent?.name || pane.agent?.display || pane.title || pane.id}
+              </span>
+              <span className="dsh-fleet-row-time dsh-fleet-num">
+                · {label} · {formatElapsed(now - pane.stateSince)}
+              </span>
+            </div>
+          ) : (
+            <>
+              <div className="dsh-fleet-stage-title">
+                <span className={dotClassFor(pane, now)} title={label} />
+                <span className="dsh-fleet-stage-title-text" title={pane.title}>{pane.title || pane.id}</span>
+                <span className="dsh-fleet-pill">{label}</span>
+                <span className="dsh-fleet-row-time dsh-fleet-num">{formatElapsed(now - pane.stateSince)}</span>
+              </div>
+              <div className="dsh-fleet-stage-sub">
+                {pane.workspaceLabel} / {pane.tabLabel} · {pane.cwd}
+              </div>
+            </>
+          )}
         </div>
 
         <div className="dsh-fleet-stage-actions">
@@ -586,33 +631,107 @@ export function Stage({
               中断
             </button>
           )}
-          {pane.writable && (
+          {compact ? (
             <>
-              <button
-                type="button"
-                className="dsh-fleet-btn dsh-fleet-btn--sm"
-                disabled={sending}
-                onClick={() => setPendingConfirm('restart')}
-              >
-                重启
-              </button>
-              <button
-                type="button"
-                className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger"
-                disabled={sending}
-                onClick={() => setPendingConfirm('close')}
-              >
-                关闭
-              </button>
+              <div className="dsh-fleet-more-wrap" ref={moreRef}>
+                <button
+                  type="button"
+                  className={`dsh-fleet-btn dsh-fleet-btn--sm ${moreOpen ? 'dsh-fleet-btn--active' : ''}`}
+                  aria-haspopup="menu"
+                  aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen((v) => !v)}
+                >
+                  更多 ▾
+                </button>
+                {moreOpen && (
+                  <div className="dsh-fleet-more-menu" role="menu">
+                    {pane.writable && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="dsh-fleet-btn dsh-fleet-btn--sm"
+                          disabled={sending}
+                          onClick={() => {
+                            setMoreOpen(false)
+                            setPendingConfirm('restart')
+                          }}
+                        >
+                          重启
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger"
+                          disabled={sending}
+                          onClick={() => {
+                            setMoreOpen(false)
+                            setPendingConfirm('close')
+                          }}
+                        >
+                          关闭
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dsh-fleet-btn dsh-fleet-btn--sm"
+                      onClick={() => {
+                        setMoreOpen(false)
+                        void handleCopyContext()
+                      }}
+                    >
+                      {copied ? '已复制 ✓' : '复制上下文'}
+                    </button>
+                  </div>
+                )}
+              </div>
+              {typeof onOpenMain === 'function' && (
+                <button
+                  type="button"
+                  className="dsh-fleet-btn dsh-fleet-btn--sm"
+                  title="在全屏指挥部打开"
+                  aria-label="在全屏指挥部打开"
+                  onClick={() => onOpenMain(pane.id)}
+                >
+                  ⤢
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              {pane.writable && (
+                <>
+                  <button
+                    type="button"
+                    className="dsh-fleet-btn dsh-fleet-btn--sm"
+                    disabled={sending}
+                    onClick={() => setPendingConfirm('restart')}
+                  >
+                    重启
+                  </button>
+                  <button
+                    type="button"
+                    className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger"
+                    disabled={sending}
+                    onClick={() => setPendingConfirm('close')}
+                  >
+                    关闭
+                  </button>
+                </>
+              )}
+              {typeof onToggleInspector === 'function' && (
+                <button
+                  type="button"
+                  className={`dsh-fleet-btn dsh-fleet-btn--sm ${inspectorOpen ? 'dsh-fleet-btn--active' : ''}`}
+                  onClick={onToggleInspector}
+                >
+                  详情
+                </button>
+              )}
             </>
           )}
-          <button
-            type="button"
-            className={`dsh-fleet-btn dsh-fleet-btn--sm ${inspectorOpen ? 'dsh-fleet-btn--active' : ''}`}
-            onClick={onToggleInspector}
-          >
-            详情
-          </button>
         </div>
       </header>
 
@@ -824,31 +943,51 @@ export function Stage({
 
         {activeTab === 'screen' && (
           <div className="dsh-fleet-screen-wrap">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: 'var(--fleet-text-3)' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap', fontSize: 11, color: 'var(--fleet-text-3)' }}>
               <span className="dsh-fleet-num">
                 {screenData?.ok
                   ? `rev #${screenData.revision} · ${screenData.cols ?? '?'}×${screenData.rows ?? '?'}`
                   : (screenData?.message || '等待读取屏幕…')}
               </span>
-              <button
-                type="button"
-                className="dsh-fleet-btn dsh-fleet-btn--sm"
-                onClick={onRefreshScreen}
-                disabled={screenLoading}
-              >
-                {screenLoading ? '刷新中…' : '刷新屏幕'}
-              </button>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  type="button"
+                  className={`dsh-fleet-btn dsh-fleet-btn--sm ${screenWrap ? 'dsh-fleet-btn--active' : ''}`}
+                  aria-pressed={screenWrap}
+                  onClick={() => setScreenWrap((v) => !v)}
+                >
+                  自动换行
+                </button>
+                {pane.writable && (
+                  <button
+                    type="button"
+                    className={`dsh-fleet-btn dsh-fleet-btn--sm ${(keysOpen || pane.status === 'blocked') ? 'dsh-fleet-btn--active' : ''}`}
+                    aria-expanded={keysOpen || pane.status === 'blocked'}
+                    onClick={() => setKeysOpen((v) => !v)}
+                  >
+                    ⌨ 按键
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="dsh-fleet-btn dsh-fleet-btn--sm"
+                  onClick={onRefreshScreen}
+                  disabled={screenLoading}
+                >
+                  {screenLoading ? '刷新中…' : '刷新屏幕'}
+                </button>
+              </div>
             </div>
 
             {screenData?.ok ? (
-              <AnsiScreen text={screenData.text} />
+              <AnsiScreen text={screenData.text} wrap={screenWrap} />
             ) : (
               <div className="dsh-fleet-empty">
                 <span>{screenData?.message || '无法读取实时屏幕'}</span>
               </div>
             )}
 
-            {pane.writable && (
+            {pane.writable && (pane.status === 'blocked' || keysOpen) && (
               <div className="dsh-fleet-keybar" aria-label="终端按键条">
                 {SCREEN_KEYBAR.map(({ key, label: btnLabel }) => (
                   <button
@@ -904,69 +1043,179 @@ export function Stage({
 
       {/* Footer: Writable Prompt Bar OR Read-Only Notice (ZERO fake textarea/input!) + Handoff Bar */}
       <footer className="dsh-fleet-footer">
-        {pane.writable && pane.status !== 'blocked' && (
-          <form className="dsh-fleet-prompt-row" onSubmit={handleSendPrompt}>
-            <textarea
-              className="dsh-fleet-prompt-textarea"
-              value={promptText}
-              onChange={(e) => setPromptText(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                  e.preventDefault()
-                  void handleSendPrompt()
-                }
-              }}
-              placeholder="向该 Agent 发送指令… (⌘↵ 发送)"
-              rows={2}
-              disabled={sending}
-            />
-            <button
-              type="submit"
-              className="dsh-fleet-btn dsh-fleet-btn--primary"
-              disabled={sending || !promptText.trim()}
-            >
-              发送
-            </button>
-          </form>
-        )}
+        {compact ? (
+          <>
+            {pane.writable && pane.status !== 'blocked' && (
+              <form className="dsh-fleet-prompt-row" onSubmit={handleSendPrompt} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+                <textarea
+                  className="dsh-fleet-prompt-textarea"
+                  value={promptText}
+                  onChange={(e) => setPromptText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                      e.preventDefault()
+                      void handleSendPrompt()
+                    }
+                  }}
+                  placeholder="向该 Agent 发送指令… (⌘↵ 发送)"
+                  rows={2}
+                  disabled={sending}
+                />
+                <div className="dsh-fleet-prompt-tools">
+                  {pane.agent && (
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <button
+                        type="button"
+                        className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
+                        onClick={handleToggleHandoff}
+                        aria-expanded={handoffOpen}
+                      >
+                        ⇄ 转交
+                      </button>
+                      <button
+                        type="button"
+                        className="dsh-fleet-btn dsh-fleet-btn--sm"
+                        title="开一个新会话，带上这条线程的最近 20 条"
+                        onClick={() => onHandoffContinue?.(pane, framesData?.frames ?? [])}
+                      >
+                        ↗ 接着问
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
+                    disabled={sending || !promptText.trim()}
+                  >
+                    发送
+                  </button>
+                </div>
+              </form>
+            )}
 
-        {!pane.writable && (
-          <div className="dsh-fleet-readonly-notice">
-            <span>⧉ {WRITABLE_REASON_TEXT[pane.writableReason] ?? '该面板只读，不提供输入框'}</span>
-          </div>
-        )}
+            {pane.writable && pane.status === 'blocked' && pane.agent && (
+              <div className="dsh-fleet-prompt-tools">
+                <button
+                  type="button"
+                  className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
+                  onClick={handleToggleHandoff}
+                  aria-expanded={handoffOpen}
+                >
+                  ⇄ 转交
+                </button>
+                <button
+                  type="button"
+                  className="dsh-fleet-btn dsh-fleet-btn--sm"
+                  title="开一个新会话，带上这条线程的最近 20 条"
+                  onClick={() => onHandoffContinue?.(pane, framesData?.frames ?? [])}
+                >
+                  ↗ 接着问
+                </button>
+              </div>
+            )}
 
-        {pane.agent && (
-          <div className="dsh-fleet-handoff">
-            <span style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>
-              可一键转交给其他可写 Agent / Bot，或带上最近 20 条消息开新会话
-            </span>
-            <div className="dsh-fleet-handoff-actions">
-              <button
-                type="button"
-                className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
-                onClick={handleToggleHandoff}
-                aria-expanded={handoffOpen}
-              >
-                转交给 Agent / Bot
-              </button>
-              <button
-                type="button"
-                className="dsh-fleet-btn dsh-fleet-btn--sm"
-                title="开一个新会话，带上这条线程的最近 20 条"
-                onClick={() => onHandoffContinue?.(pane, framesData?.frames ?? [])}
-              >
-                接着问 → 开新会话
-              </button>
-              <button
-                type="button"
-                className="dsh-fleet-btn dsh-fleet-btn--sm"
-                onClick={handleCopyContext}
-              >
-                {copied ? '已复制 ✓' : '复制上下文'}
-              </button>
-            </div>
-          </div>
+            {!pane.writable && (
+              <>
+                <div className="dsh-fleet-readonly-notice">
+                  <span>⧉ {WRITABLE_REASON_TEXT[pane.writableReason] ?? '该面板只读，不提供输入框'}</span>
+                </div>
+                {pane.agent && (
+                  <div className="dsh-fleet-prompt-tools">
+                    <button
+                      type="button"
+                      className="dsh-fleet-btn dsh-fleet-btn--sm"
+                      title="开一个新会话，带上这条线程的最近 20 条"
+                      onClick={() => onHandoffContinue?.(pane, framesData?.frames ?? [])}
+                    >
+                      接着问 → 开新会话
+                    </button>
+                    <button
+                      type="button"
+                      className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
+                      onClick={handleToggleHandoff}
+                      aria-expanded={handoffOpen}
+                    >
+                      转交给 Agent
+                    </button>
+                    <button
+                      type="button"
+                      className="dsh-fleet-btn dsh-fleet-btn--sm"
+                      onClick={handleCopyContext}
+                    >
+                      {copied ? '已复制 ✓' : '复制上下文'}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        ) : (
+          <>
+            {pane.writable && pane.status !== 'blocked' && (
+              <form className="dsh-fleet-prompt-row" onSubmit={handleSendPrompt}>
+                <textarea
+                  className="dsh-fleet-prompt-textarea"
+                  value={promptText}
+                  onChange={(e) => setPromptText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                      e.preventDefault()
+                      void handleSendPrompt()
+                    }
+                  }}
+                  placeholder="向该 Agent 发送指令… (⌘↵ 发送)"
+                  rows={2}
+                  disabled={sending}
+                />
+                <button
+                  type="submit"
+                  className="dsh-fleet-btn dsh-fleet-btn--primary"
+                  disabled={sending || !promptText.trim()}
+                >
+                  发送
+                </button>
+              </form>
+            )}
+
+            {!pane.writable && (
+              <div className="dsh-fleet-readonly-notice">
+                <span>⧉ {WRITABLE_REASON_TEXT[pane.writableReason] ?? '该面板只读，不提供输入框'}</span>
+              </div>
+            )}
+
+            {pane.agent && (
+              <div className="dsh-fleet-handoff">
+                <span style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>
+                  可一键转交给其他可写 Agent / Bot，或带上最近 20 条消息开新会话
+                </span>
+                <div className="dsh-fleet-handoff-actions">
+                  <button
+                    type="button"
+                    className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
+                    onClick={handleToggleHandoff}
+                    aria-expanded={handoffOpen}
+                  >
+                    转交给 Agent / Bot
+                  </button>
+                  <button
+                    type="button"
+                    className="dsh-fleet-btn dsh-fleet-btn--sm"
+                    title="开一个新会话，带上这条线程的最近 20 条"
+                    onClick={() => onHandoffContinue?.(pane, framesData?.frames ?? [])}
+                  >
+                    接着问 → 开新会话
+                  </button>
+                  <button
+                    type="button"
+                    className="dsh-fleet-btn dsh-fleet-btn--sm"
+                    onClick={handleCopyContext}
+                  >
+                    {copied ? '已复制 ✓' : '复制上下文'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
 
         {pane.agent && handoffOpen && (

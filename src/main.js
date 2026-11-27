@@ -153,7 +153,7 @@ function registerFleet(ctx) {
     scope.effect(() => scope.slots.inject('sidebar.panellist', () => scope.slots.register({
       name: 'sidebar.panellist',
       id: FLEET_PANEL_KEY,
-      order: 25,
+      order: 5,
       label: () => 'Agent 舰队',
     }, FleetNavIcon)), 'fleet: register left nav icon')
 

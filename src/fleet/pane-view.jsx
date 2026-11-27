@@ -217,20 +217,6 @@ export function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinu
 
   return (
     <div className="dsh-fleet-root dsh-fleet-pane-compact">
-      <div className="dsh-fleet-pane-bar">
-        <span className="dsh-fleet-pane-bar-title">
-          <span className={`dsh-fleet-dot ${statusDotClass(pane, seen, Date.now())}`} />
-          <strong>{pane.agent?.name || pane.agent?.display || pane.title || pane.id}</strong>
-        </span>
-        <div className="dsh-fleet-pane-bar-actions">
-          {typeof onOpenMain === 'function' && (
-            <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={() => onOpenMain(pane.id)}>
-              全屏指挥部
-            </button>
-          )}
-        </div>
-      </div>
-
       {toast && (
         <div className={`dsh-fleet-toast dsh-fleet-toast--${toast.kind}`} role="status">
           <span>{toast.text}</span>
@@ -272,6 +258,8 @@ export function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinu
         onHandoffContinue={handleContinue}
         inspectorOpen={false}
         onToggleInspector={null}
+        compact={true}
+        onOpenMain={onOpenMain}
       />
     </div>
   )
