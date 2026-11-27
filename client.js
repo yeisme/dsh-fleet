@@ -6851,6 +6851,12 @@ var FLEET_CSS = `
   white-space: pre;
 }
 
+.dsh-fleet-screen-pre--fit-clipped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
+}
+
 .dsh-fleet-screen-pre--reflow {
   font-size: var(--tui-font-size, 12.5px);
   line-height: var(--tui-line-height, 1.55);
@@ -12901,7 +12907,7 @@ function Roster({
                 className: "dsh-fleet-row-time dsh-fleet-num",
                 children: [
                   state?.counts?.agents ?? 0,
-                  " bots"
+                  " 个 Agent"
                 ]
               })
             ]
@@ -14523,11 +14529,13 @@ function SmartComposer({
     if (!slashOpen)
       return { slashFlatItems: [], slashSections: [] };
     const { fleet, native } = filterSlashCommands(agentKind, slashQuery);
+    const fleetCmds = new Set(fleet.map((item) => item.cmd));
+    const uniqueNative = native.filter((item) => !fleetCmds.has(item.cmd));
     const sections = [];
     if (fleet.length > 0)
       sections.push({ key: "fleet", label: SLASH_GROUP_LABELS.fleet, items: fleet });
-    if (native.length > 0)
-      sections.push({ key: "native", label: SLASH_GROUP_LABELS.native, items: native });
+    if (uniqueNative.length > 0)
+      sections.push({ key: "native", label: SLASH_GROUP_LABELS.native, items: uniqueNative });
     const flat = [];
     for (const sec of sections) {
       for (const item of sec.items)
@@ -16935,15 +16943,24 @@ function InteractiveTui({
   }, [paneId]);
   import_react11.useEffect(() => () => clearTimeout(wheelTimerRef.current), []);
   const { cols: displayCols, rows: displayRows } = import_react11.useMemo(() => resolveGridDimensions(effectiveScreen, pane, measuredDims), [effectiveScreen, pane, measuredDims]);
+  const effectiveFitCols = import_react11.useMemo(() => {
+    const text = effectiveScreen?.text;
+    if (typeof text !== "string" || text.length === 0)
+      return displayCols;
+    const contentCols = measureDisplayCols(text);
+    if (contentCols <= 0)
+      return displayCols;
+    return Math.min(displayCols, Math.max(40, contentCols));
+  }, [effectiveScreen?.text, displayCols]);
   const fitMetrics = import_react11.useMemo(() => computeAutoFitMetrics({
     containerWidth: containerSize.width,
     containerHeight: containerSize.height,
-    cols: displayCols,
+    cols: effectiveFitCols,
     rows: displayRows,
     charAspect: containerSize.charAspect,
     minFont: 9.5,
     maxFont: 14.5
-  }), [containerSize.width, containerSize.height, containerSize.charAspect, displayCols, displayRows]);
+  }), [containerSize.width, containerSize.height, containerSize.charAspect, effectiveFitCols, displayRows]);
   const emitHint = import_react11.useCallback((kind, text) => {
     const fn = onStatusHintRef.current;
     if (typeof fn !== "function")
@@ -17075,6 +17092,7 @@ function InteractiveTui({
   const surfaceClassName = [
     "dsh-fleet-screen-pre",
     layoutMode === "fit" ? "dsh-fleet-screen-pre--fit" : "",
+    layoutMode === "fit" && fitMetrics.clipped ? "dsh-fleet-screen-pre--fit-clipped" : "",
     layoutMode === "reflow" ? "dsh-fleet-screen-pre--reflow dsh-fleet-screen-pre--wrap" : "",
     layoutMode === "native" ? "dsh-fleet-screen-pre--native" : "",
     focused ? "dsh-fleet-screen-pre--focused" : ""
@@ -20418,9 +20436,11 @@ function machineStatusLabel2(machine) {
     return "连接中";
   if (machine.status === "degraded")
     return "降级运行";
-  if (machine.reachable)
+  if (machine.reachable === true)
     return "可达（未接入）";
-  return "不可达";
+  if (machine.reachable === false)
+    return "不可达";
+  return "未连接";
 }
 function MachinesDrawer({
   machines = [],
@@ -22719,9 +22739,11 @@ function machineStatusText(machine) {
     return "连接中";
   if (machine.status === "degraded")
     return "降级运行";
-  if (machine.reachable)
+  if (machine.reachable === true)
     return "可达（未接入）";
-  return "不可达";
+  if (machine.reachable === false)
+    return "不可达";
+  return "未连接";
 }
 function FleetPluginConfig({
   view = null,
@@ -23552,12 +23574,36 @@ function registerFleet(ctx) {
   const jumpBus = createSignalBus();
   let pendingSelectedPaneId = null;
   let layoutService = null;
+  let sidebarRightService = null;
+  let sessionsService = null;
+  let conversationService = null;
   ctx.inject(["layout"], (scope) => {
     layoutService = scope.layout;
     scope.effect(() => () => {
       if (layoutService === scope.layout)
         layoutService = null;
     }, "fleet: bind layout service");
+  });
+  ctx.inject(["sidebarRight"], (scope) => {
+    sidebarRightService = scope.sidebarRight;
+    scope.effect(() => () => {
+      if (sidebarRightService === scope.sidebarRight)
+        sidebarRightService = null;
+    }, "fleet: bind sidebarRight service");
+  });
+  ctx.inject(["sessions"], (scope) => {
+    sessionsService = scope.sessions;
+    scope.effect(() => () => {
+      if (sessionsService === scope.sessions)
+        sessionsService = null;
+    }, "fleet: bind sessions service");
+  });
+  ctx.inject(["conversation"], (scope) => {
+    conversationService = scope.conversation;
+    scope.effect(() => () => {
+      if (conversationService === scope.conversation)
+        conversationService = null;
+    }, "fleet: bind conversation service");
   });
   const openMainFleet = (scope, paneId = null) => {
     if (paneId)
@@ -23581,7 +23627,8 @@ function registerFleet(ctx) {
     } catch {}
     if (paneId) {
       try {
-        scope?.sidebarRight?.openResource?.(fleetPaneAddress(paneId), { revealIfOpened: true });
+        const sr = scope?.sidebarRight ?? sidebarRightService;
+        sr?.openResource?.(fleetPaneAddress(paneId), { revealIfOpened: true });
       } catch {}
     }
   };
@@ -23589,19 +23636,23 @@ function registerFleet(ctx) {
     if (!paneId)
       return;
     try {
-      scope?.sidebarRight?.openResource?.(fleetPaneAddress(paneId), { revealIfOpened: true });
+      const sr = scope?.sidebarRight ?? sidebarRightService;
+      sr?.openResource?.(fleetPaneAddress(paneId), { revealIfOpened: true });
     } catch {}
   };
   const handoffContinue = (scope) => async (pane, contextText) => {
     try {
-      const id = await scope?.sessions?.create?.({ cwd: pane.cwd });
+      const sessions = scope?.sessions ?? sessionsService;
+      const conversation = scope?.conversation ?? conversationService;
+      const sr = scope?.sidebarRight ?? sidebarRightService;
+      const id = await sessions?.create?.({ cwd: pane.cwd });
       if (typeof id === "string" && id.length > 0) {
-        if (scope?.conversation?.input?.for && scope?.sessions?.using) {
-          await scope.sessions.using(id, { source: "paneChat" }, (reference) => {
-            scope.conversation.input.for(reference.binding.ctx).setDraft(contextText);
+        if (conversation?.input?.for && sessions?.using) {
+          await sessions.using(id, { source: "paneChat" }, (reference) => {
+            conversation.input.for(reference.binding.ctx).setDraft(contextText);
           }).catch(() => {});
         }
-        scope?.sidebarRight?.openResource?.(`dsh-resource://panechat/session/${id}`, { revealIfOpened: true });
+        sr?.openResource?.(`dsh-resource://panechat/session/${id}`, { revealIfOpened: true });
         return;
       }
     } catch {}

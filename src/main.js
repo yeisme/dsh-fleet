@@ -76,12 +76,36 @@ function registerFleet(ctx) {
   const jumpBus = createSignalBus()
   let pendingSelectedPaneId = null
   let layoutService = null
+  let sidebarRightService = null
+  let sessionsService = null
+  let conversationService = null
 
   ctx.inject(['layout'], (scope) => {
     layoutService = scope.layout
     scope.effect(() => () => {
       if (layoutService === scope.layout) layoutService = null
     }, 'fleet: bind layout service')
+  })
+
+  ctx.inject(['sidebarRight'], (scope) => {
+    sidebarRightService = scope.sidebarRight
+    scope.effect(() => () => {
+      if (sidebarRightService === scope.sidebarRight) sidebarRightService = null
+    }, 'fleet: bind sidebarRight service')
+  })
+
+  ctx.inject(['sessions'], (scope) => {
+    sessionsService = scope.sessions
+    scope.effect(() => () => {
+      if (sessionsService === scope.sessions) sessionsService = null
+    }, 'fleet: bind sessions service')
+  })
+
+  ctx.inject(['conversation'], (scope) => {
+    conversationService = scope.conversation
+    scope.effect(() => () => {
+      if (conversationService === scope.conversation) conversationService = null
+    }, 'fleet: bind conversation service')
   })
 
   const openMainFleet = (scope, paneId = null) => {
@@ -105,7 +129,8 @@ function registerFleet(ctx) {
     } catch { /* fall through */ }
     if (paneId) {
       try {
-        scope?.sidebarRight?.openResource?.(fleetPaneAddress(paneId), { revealIfOpened: true })
+        const sr = scope?.sidebarRight ?? sidebarRightService
+        sr?.openResource?.(fleetPaneAddress(paneId), { revealIfOpened: true })
       } catch { /* ignore */ }
     }
   }
@@ -113,20 +138,24 @@ function registerFleet(ctx) {
   const openRightPane = (scope, paneId) => {
     if (!paneId) return
     try {
-      scope?.sidebarRight?.openResource?.(fleetPaneAddress(paneId), { revealIfOpened: true })
+      const sr = scope?.sidebarRight ?? sidebarRightService
+      sr?.openResource?.(fleetPaneAddress(paneId), { revealIfOpened: true })
     } catch { /* ignore if sidebarRight unavailable */ }
   }
 
   const handoffContinue = (scope) => async (pane, contextText) => {
     try {
-      const id = await scope?.sessions?.create?.({ cwd: pane.cwd })
+      const sessions = scope?.sessions ?? sessionsService
+      const conversation = scope?.conversation ?? conversationService
+      const sr = scope?.sidebarRight ?? sidebarRightService
+      const id = await sessions?.create?.({ cwd: pane.cwd })
       if (typeof id === 'string' && id.length > 0) {
-        if (scope?.conversation?.input?.for && scope?.sessions?.using) {
-          await scope.sessions.using(id, { source: 'paneChat' }, (reference) => {
-            scope.conversation.input.for(reference.binding.ctx).setDraft(contextText)
+        if (conversation?.input?.for && sessions?.using) {
+          await sessions.using(id, { source: 'paneChat' }, (reference) => {
+            conversation.input.for(reference.binding.ctx).setDraft(contextText)
           }).catch(() => {})
         }
-        scope?.sidebarRight?.openResource?.(`dsh-resource://panechat/session/${id}`, { revealIfOpened: true })
+        sr?.openResource?.(`dsh-resource://panechat/session/${id}`, { revealIfOpened: true })
         return
       }
     } catch { /* fall back to clipboard */ }

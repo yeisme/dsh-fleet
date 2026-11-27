@@ -59,8 +59,9 @@ function machineStatusText(machine) {
   if (machine.status === 'connected') return '已接入'
   if (machine.status === 'connecting') return '连接中'
   if (machine.status === 'degraded') return '降级运行'
-  if (machine.reachable) return '可达（未接入）'
-  return '不可达'
+  if (machine.reachable === true) return '可达（未接入）'
+  if (machine.reachable === false) return '不可达'
+  return '未连接'
 }
 
 /**

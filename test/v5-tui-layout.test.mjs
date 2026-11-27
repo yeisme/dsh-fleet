@@ -736,6 +736,14 @@ describe('FleetTelemetry V5 aggregations', () => {
     assert.equal(latestBucket.done, 1)
     assert.equal(latestBucket.idle, 1)
 
+    // Advance 6 minutes (3 buckets) without new onChange events -> intermediate buckets carry forward steadily (no zero valley)
+    clock += 6 * 60_000
+    const steadySnap = telemetry.snapshot()
+    assert.equal(steadySnap.series.at(-2).working, 2)
+    assert.equal(steadySnap.series.at(-2).blocked, 1)
+    assert.equal(steadySnap.series.at(-3).working, 2)
+    assert.equal(steadySnap.series.at(-3).blocked, 1)
+
     telemetry.stop()
   })
 })

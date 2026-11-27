@@ -351,6 +351,9 @@ describe('SshSocketTunnel, CliMachineClient & createRemoteMachineClient', () => 
       '-o', 'ServerAliveInterval=15',
       '-o', 'ServerAliveCountMax=3',
       '-o', 'ExitOnForwardFailure=yes',
+      '-o', 'ControlMaster=no',
+      '-o', 'ControlPath=none',
+      '-o', 'ControlPersist=no',
       '-N',
       '-L', '/tmp/demo/local.sock:/tmp/herdr-work.sock',
       'dev@air.example',
@@ -372,7 +375,7 @@ describe('SshSocketTunnel, CliMachineClient & createRemoteMachineClient', () => 
     assert.ok(runnerCalls[0].argv.includes('BatchMode=yes'))
     tunnel1.stop()
 
-    // 2. fallback to `herdr socket-path` then `/tmp/herdr-<session>.sock`
+    // 2. fallback to `herdr socket-path`, then `$HOME/.config/herdr/herdr.sock`, then `/tmp/herdr-<session>.sock`
     const tunnel2 = new SshSocketTunnel({
       label: 's101',
       target: 'dev@s101.example',
@@ -384,6 +387,20 @@ describe('SshSocketTunnel, CliMachineClient & createRemoteMachineClient', () => 
     })
     assert.equal(await tunnel2.discoverRemoteSocket(), '/tmp/herdr-gpu-live.sock')
     tunnel2.stop()
+
+    const tunnelHome = new SshSocketTunnel({
+      label: 'air',
+      target: 'dev@air.example',
+      session: 'default',
+      runner: async (_cmd, argv) => {
+        if (argv.includes('printenv') && argv.includes('HOME')) {
+          return { ok: true, code: 0, stdout: '/tmp/demo-home\n', stderr: '' }
+        }
+        return { ok: false, code: 127, stdout: '', stderr: 'herdr: command not found' }
+      },
+    })
+    assert.equal(await tunnelHome.discoverRemoteSocket(), '/tmp/demo-home/.config/herdr/herdr.sock')
+    tunnelHome.stop()
 
     const tunnel3 = new SshSocketTunnel({
       label: 's102',
@@ -434,6 +451,9 @@ describe('SshSocketTunnel, CliMachineClient & createRemoteMachineClient', () => 
       '-o', 'ServerAliveInterval=15',
       '-o', 'ServerAliveCountMax=3',
       '-o', 'ExitOnForwardFailure=yes',
+      '-o', 'ControlMaster=no',
+      '-o', 'ControlPath=none',
+      '-o', 'ControlPersist=no',
       '-N',
       '-L', `${tunnel.localSocketPath}:/tmp/herdr-default.sock`,
       'dev@air.example',
@@ -522,13 +542,22 @@ describe('SshSocketTunnel, CliMachineClient & createRemoteMachineClient', () => 
       assert.equal(c.opts.shell, false)
       assert.equal(c.args[0], '--machine')
       assert.equal(c.args[1], 'winbox')
-      assert.equal(c.args[2], '--session')
-      assert.equal(c.args[3], 'main')
-      assert.equal(c.args[4], 'api')
+      assert.ok(!c.args.includes('--session'), 'must not combine --machine with --session')
+      assert.equal(c.args[2], 'api')
     }
+
+    // Verify `{ id, result: { snapshot } }` real CLI envelope unwrapping
+    const envelopeCli = new CliMachineClient({
+      label: 'air',
+      herdrBin: '/tmp/demo/herdr',
+      runner: async () => ({ ok: true, code: 0, stdout: JSON.stringify({ id: 'cli:api:snapshot', result: { snapshot: world.snapshot() } }), stderr: '' }),
+    })
+    const envSnap = await envelopeCli.snapshot()
+    assert.equal(envSnap.snapshot.panes.length, 3)
 
     // Also test buildCliArgs directly
     assert.deepEqual(buildCliArgs('air', 'session.snapshot'), ['--machine', 'air', 'api', 'snapshot'])
+    assert.deepEqual(buildCliArgs('air', 'session.snapshot', {}, 'default'), ['--machine', 'air', 'api', 'snapshot'])
 
     cli.close()
     await assert.rejects(() => cli.snapshot(), /closed/)

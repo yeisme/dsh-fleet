@@ -205,14 +205,16 @@ export function SmartComposer({
     }
   }, [mentionOpen, mentionQuery, paneId, baseUrl])
 
-  // Build grouped slash candidates
+  // Build grouped slash candidates (deduplicate native commands already covered by fleet group)
   const slashQuery = slashTrigger?.query ?? ''
   const { slashFlatItems, slashSections } = useMemo(() => {
     if (!slashOpen) return { slashFlatItems: [], slashSections: [] }
     const { fleet, native } = filterSlashCommands(agentKind, slashQuery)
+    const fleetCmds = new Set(fleet.map((item) => item.cmd))
+    const uniqueNative = native.filter((item) => !fleetCmds.has(item.cmd))
     const sections = []
     if (fleet.length > 0) sections.push({ key: 'fleet', label: SLASH_GROUP_LABELS.fleet, items: fleet })
-    if (native.length > 0) sections.push({ key: 'native', label: SLASH_GROUP_LABELS.native, items: native })
+    if (uniqueNative.length > 0) sections.push({ key: 'native', label: SLASH_GROUP_LABELS.native, items: uniqueNative })
     const flat = []
     for (const sec of sections) {
       for (const item of sec.items) flat.push(item)

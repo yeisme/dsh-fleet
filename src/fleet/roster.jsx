@@ -361,7 +361,7 @@ export function Roster({
             ))}
           </select>
           <span className="dsh-fleet-row-time dsh-fleet-num">
-            {state?.counts?.agents ?? 0} bots
+            {state?.counts?.agents ?? 0} 个 Agent
           </span>
         </div>
         <div className="dsh-fleet-policy-row">

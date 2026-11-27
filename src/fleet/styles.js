@@ -2853,6 +2853,12 @@ export const FLEET_CSS = `
   white-space: pre;
 }
 
+.dsh-fleet-screen-pre--fit-clipped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
+}
+
 .dsh-fleet-screen-pre--reflow {
   font-size: var(--tui-font-size, 12.5px);
   line-height: var(--tui-line-height, 1.55);

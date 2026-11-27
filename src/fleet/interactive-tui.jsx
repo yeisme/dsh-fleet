@@ -389,17 +389,27 @@ export function InteractiveTui({
     [effectiveScreen, pane, measuredDims],
   )
 
+  const effectiveFitCols = useMemo(() => {
+    const text = effectiveScreen?.text
+    if (typeof text !== 'string' || text.length === 0) return displayCols
+    const contentCols = measureDisplayCols(text)
+    if (contentCols <= 0) return displayCols
+    // When a wide Herdr pane has narrower visible content, fit to actual content columns
+    // (capped by physical grid width and floored at 40) for crisper legibility in narrow panes.
+    return Math.min(displayCols, Math.max(40, contentCols))
+  }, [effectiveScreen?.text, displayCols])
+
   const fitMetrics = useMemo(
     () => computeAutoFitMetrics({
       containerWidth: containerSize.width,
       containerHeight: containerSize.height,
-      cols: displayCols,
+      cols: effectiveFitCols,
       rows: displayRows,
       charAspect: containerSize.charAspect,
       minFont: 9.5,
       maxFont: 14.5,
     }),
-    [containerSize.width, containerSize.height, containerSize.charAspect, displayCols, displayRows],
+    [containerSize.width, containerSize.height, containerSize.charAspect, effectiveFitCols, displayRows],
   )
 
   const emitHint = useCallback((kind, text) => {
@@ -573,6 +583,7 @@ export function InteractiveTui({
   const surfaceClassName = [
     'dsh-fleet-screen-pre',
     layoutMode === 'fit' ? 'dsh-fleet-screen-pre--fit' : '',
+    layoutMode === 'fit' && fitMetrics.clipped ? 'dsh-fleet-screen-pre--fit-clipped' : '',
     layoutMode === 'reflow' ? 'dsh-fleet-screen-pre--reflow dsh-fleet-screen-pre--wrap' : '',
     layoutMode === 'native' ? 'dsh-fleet-screen-pre--native' : '',
     focused ? 'dsh-fleet-screen-pre--focused' : '',
