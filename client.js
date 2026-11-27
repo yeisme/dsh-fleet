@@ -16954,19 +16954,33 @@ var FLEET_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 0 14px;
+  gap: 8px;
+  padding: 0 12px;
   min-height: 44px;
   border-bottom: 0.5px solid var(--fleet-border);
   background: var(--fleet-bg);
   flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.dsh-fleet-topbar::-webkit-scrollbar {
+  display: none;
 }
 
 .dsh-fleet-topbar-left, .dsh-fleet-topbar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.dsh-fleet-topbar .dsh-fleet-btn,
+.dsh-fleet-topbar .dsh-fleet-pill,
+.dsh-fleet-topbar .dsh-fleet-tab,
+.dsh-fleet-topbar .dsh-fleet-select {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dsh-fleet-brand {
@@ -16974,6 +16988,7 @@ var FLEET_CSS = `
   font-weight: 590;
   letter-spacing: -0.01em;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dsh-fleet-stat-strip {
@@ -16982,12 +16997,16 @@ var FLEET_CSS = `
   gap: 8px;
   font-size: 12px;
   color: var(--fleet-text-2);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dsh-fleet-stat-item {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dsh-fleet-banner {
@@ -17395,7 +17414,8 @@ var FLEET_CSS = `
 .dsh-fleet-row-meta {
   display: flex;
   align-items: center;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 4px 5px;
   font-size: 11px;
   color: var(--fleet-text-3);
   min-width: 0;
@@ -29568,6 +29588,28 @@ function TokenFlowSankey({
         y += h + gapY;
       }
     });
+    const minLabelGap = 25;
+    const labelMinY = 26;
+    const labelMaxY = height - 12;
+    for (let colIdx = 0;colIdx < 3; colIdx += 1) {
+      const colNodes = positionedNodes.filter((n) => n.col === colIdx).sort((a, b) => a.y + a.h / 2 - (b.y + b.h / 2));
+      for (const n of colNodes) {
+        n.labelY = clamp(n.y + n.h / 2, labelMinY, labelMaxY);
+      }
+      for (let i = 1;i < colNodes.length; i += 1) {
+        if (colNodes[i].labelY - colNodes[i - 1].labelY < minLabelGap) {
+          colNodes[i].labelY = colNodes[i - 1].labelY + minLabelGap;
+        }
+      }
+      if (colNodes.length > 0 && colNodes[colNodes.length - 1].labelY > labelMaxY) {
+        colNodes[colNodes.length - 1].labelY = labelMaxY;
+        for (let i = colNodes.length - 2;i >= 0; i -= 1) {
+          if (colNodes[i + 1].labelY - colNodes[i].labelY < minLabelGap) {
+            colNodes[i].labelY = Math.max(labelMinY, colNodes[i + 1].labelY - minLabelGap);
+          }
+        }
+      }
+    }
     const sortedLinks = [...raw.links].filter((lk) => nodeMap.has(lk.from) && nodeMap.has(lk.to)).sort((a, b) => {
       const na = nodeMap.get(a.from);
       const nb = nodeMap.get(b.from);
@@ -29732,7 +29774,7 @@ function TokenFlowSankey({
                 }),
                 /* @__PURE__ */ jsx_runtime8.jsx("text", {
                   x: labelX,
-                  y: n.y + n.h / 2 - 2,
+                  y: (n.labelY ?? n.y + n.h / 2) - 2,
                   textAnchor: anchor,
                   fontSize: "11",
                   fontWeight: "560",
@@ -29742,7 +29784,7 @@ function TokenFlowSankey({
                 }),
                 /* @__PURE__ */ jsx_runtime8.jsxs("text", {
                   x: labelX,
-                  y: n.y + n.h / 2 + 10,
+                  y: (n.labelY ?? n.y + n.h / 2) + 10,
                   textAnchor: anchor,
                   fontSize: "10",
                   fill: CHART_COLORS.textTertiary,
@@ -30059,7 +30101,7 @@ var HEATMAP_ROWS = [
 ];
 function heatmapColorFor(ratio, isZero) {
   if (isZero || ratio <= 0)
-    return "var(--fleet-bg-subtle, rgba(128, 128, 128, 0.08))";
+    return "color-mix(in srgb, var(--fleet-text, #888) 6%, var(--fleet-bg, #fff))";
   if (ratio < 0.25)
     return "color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 22%, var(--fleet-bg))";
   if (ratio < 0.5)
@@ -30198,8 +30240,8 @@ function ActivityHeatmapChart({
                     height: cellH,
                     rx: 4,
                     fill: heatmapColorFor(ratio, val <= 0),
-                    stroke: isHovered ? CHART_COLORS.textPrimary : isNowCol ? CHART_COLORS.working : "transparent",
-                    strokeWidth: isHovered ? 1.4 : isNowCol ? 1.1 : 0,
+                    stroke: isHovered ? CHART_COLORS.textPrimary : isNowCol ? CHART_COLORS.working : val <= 0 ? "var(--fleet-border, rgba(128, 128, 128, 0.18))" : "transparent",
+                    strokeWidth: isHovered ? 1.4 : isNowCol ? 1.1 : val <= 0 ? 0.6 : 0,
                     onMouseEnter: () => setHoveredCell({ hour: h.hour, rowKey: row.key }),
                     style: { cursor: "pointer", transition: "fill 120ms ease" }
                   }, h.hour);
@@ -30747,25 +30789,41 @@ function LatencyHistogramChart({ latencyStats = null, panes = [], width = 440, h
               ]
             }, b.label);
           }),
-          markers.map((m, idx) => {
-            const mx = xForMs(m.ms);
-            if (mx === null)
-              return null;
-            return /* @__PURE__ */ jsx_runtime8.jsxs("g", {
+          (() => {
+            const placed = markers.map((m) => ({ ...m, mx: xForMs(m.ms) })).filter((m) => m.mx !== null).sort((a, b) => a.mx - b.mx);
+            const minGap = 26;
+            const minX = padL + 12;
+            const maxX = width - padR - 12;
+            for (const m of placed)
+              m.labelX = clamp(m.mx, minX, maxX);
+            for (let i = 1;i < placed.length; i += 1) {
+              if (placed[i].labelX - placed[i - 1].labelX < minGap) {
+                placed[i].labelX = placed[i - 1].labelX + minGap;
+              }
+            }
+            if (placed.length > 0 && placed[placed.length - 1].labelX > maxX) {
+              placed[placed.length - 1].labelX = maxX;
+              for (let i = placed.length - 2;i >= 0; i -= 1) {
+                if (placed[i + 1].labelX - placed[i].labelX < minGap) {
+                  placed[i].labelX = Math.max(minX, placed[i + 1].labelX - minGap);
+                }
+              }
+            }
+            return placed.map((m) => /* @__PURE__ */ jsx_runtime8.jsxs("g", {
               pointerEvents: "none",
               children: [
                 /* @__PURE__ */ jsx_runtime8.jsx("line", {
-                  x1: mx,
+                  x1: m.mx,
                   y1: padT - 6,
-                  x2: mx,
+                  x2: m.mx,
                   y2: padT + innerH,
                   stroke: m.color,
                   strokeWidth: "1.5",
                   strokeDasharray: "3.5 2.5"
                 }),
                 /* @__PURE__ */ jsx_runtime8.jsx("text", {
-                  x: mx,
-                  y: padT - 10 + (idx % 2 === 1 ? -1 : 0),
+                  x: m.labelX,
+                  y: padT - 10,
                   textAnchor: "middle",
                   fontSize: "9.5",
                   fontWeight: "640",
@@ -30773,8 +30831,8 @@ function LatencyHistogramChart({ latencyStats = null, panes = [], width = 440, h
                   children: m.key
                 })
               ]
-            }, m.key);
-          })
+            }, m.key));
+          })()
         ]
       }),
       hovered && /* @__PURE__ */ jsx_runtime8.jsxs("div", {
@@ -38669,6 +38727,7 @@ function GitDiffView({
   const [historyOpen, setHistoryOpen] = import_react13.useState(false);
   const [historyScopeFile, setHistoryScopeFile] = import_react13.useState(null);
   const [isNarrow, setIsNarrow] = import_react13.useState(false);
+  const [isTightDualSide, setIsTightDualSide] = import_react13.useState(false);
   const [fileFilter, setFileFilter] = import_react13.useState("");
   const [copiedKey, setCopiedKey] = import_react13.useState(null);
   const [blameCache, setBlameCache] = import_react13.useState(() => new Map);
@@ -38705,6 +38764,7 @@ function GitDiffView({
     const checkWidth = (width) => {
       if (typeof width === "number" && width > 0) {
         setIsNarrow(width < SPLIT_MIN_WIDTH_PX);
+        setIsTightDualSide(width < 940);
       }
     };
     checkWidth(el.getBoundingClientRect?.().width ?? el.clientWidth ?? 0);
@@ -39557,749 +39617,752 @@ function GitDiffView({
           children: "正在读取 Git 变更…"
         })
       }),
-      (mergedFiles.length > 0 || historyOpen) && /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-        className: "dsh-fleet-diff-workspace",
-        style: {
-          display: "grid",
-          gridTemplateColumns: [
-            treeOpen && mergedFiles.length > 0 && !isNarrow ? "232px" : null,
-            "minmax(0, 1fr)",
-            historyOpen && !isNarrow ? "260px" : null
-          ].filter(Boolean).join(" "),
-          gap: 10,
-          alignItems: "start",
-          minWidth: 0,
-          flex: "1 1 auto"
-        },
-        children: [
-          treeOpen && mergedFiles.length > 0 && /* @__PURE__ */ jsx_runtime13.jsxs("aside", {
-            className: "dsh-fleet-diff-tree-sidebar",
-            "aria-label": "变更文件目录树",
-            style: {
-              display: "flex",
-              flexDirection: "column",
-              gap: 6,
-              padding: 8,
-              borderRadius: 10,
-              border: "0.5px solid var(--fleet-border)",
-              background: "var(--fleet-card)",
-              maxHeight: isNarrow ? 210 : "72vh",
-              overflowY: "auto",
-              minWidth: 0
-            },
-            children: [
-              /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-                style: { display: "flex", alignItems: "center", gap: 5 },
-                children: [
-                  /* @__PURE__ */ jsx_runtime13.jsx("input", {
-                    type: "search",
-                    className: "dsh-fleet-diff-filter",
-                    value: fileFilter,
-                    onChange: (e) => setFileFilter(e.target.value),
-                    placeholder: "筛选文件…",
-                    "aria-label": "筛选变更文件",
-                    style: {
-                      flex: "1 1 auto",
-                      minWidth: 0,
-                      height: 26,
-                      padding: "2px 8px",
-                      borderRadius: 6,
-                      border: "0.5px solid var(--fleet-border)",
-                      background: "var(--fleet-bg)",
-                      color: "var(--fleet-text)",
-                      fontSize: 11.5,
-                      outline: "none"
-                    }
-                  }),
-                  fileFilter && /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                    type: "button",
-                    className: "dsh-fleet-ghost-btn",
-                    onClick: () => setFileFilter(""),
-                    "aria-label": "清空文件筛选",
-                    children: /* @__PURE__ */ jsx_runtime13.jsx(IconClose, {
-                      size: 11
+      (mergedFiles.length > 0 || historyOpen) && (() => {
+        const showTreeSidebar = treeOpen && mergedFiles.length > 0 && !(historyOpen && isTightDualSide);
+        return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+          className: "dsh-fleet-diff-workspace",
+          style: {
+            display: "grid",
+            gridTemplateColumns: [
+              showTreeSidebar && !isNarrow ? "220px" : null,
+              "minmax(0, 1fr)",
+              historyOpen && !isNarrow ? "248px" : null
+            ].filter(Boolean).join(" "),
+            gap: 10,
+            alignItems: "start",
+            minWidth: 0,
+            flex: "1 1 auto"
+          },
+          children: [
+            showTreeSidebar && /* @__PURE__ */ jsx_runtime13.jsxs("aside", {
+              className: "dsh-fleet-diff-tree-sidebar",
+              "aria-label": "变更文件目录树",
+              style: {
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                padding: 8,
+                borderRadius: 10,
+                border: "0.5px solid var(--fleet-border)",
+                background: "var(--fleet-card)",
+                maxHeight: isNarrow ? 210 : "72vh",
+                overflowY: "auto",
+                minWidth: 0
+              },
+              children: [
+                /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                  style: { display: "flex", alignItems: "center", gap: 5 },
+                  children: [
+                    /* @__PURE__ */ jsx_runtime13.jsx("input", {
+                      type: "search",
+                      className: "dsh-fleet-diff-filter",
+                      value: fileFilter,
+                      onChange: (e) => setFileFilter(e.target.value),
+                      placeholder: "筛选文件…",
+                      "aria-label": "筛选变更文件",
+                      style: {
+                        flex: "1 1 auto",
+                        minWidth: 0,
+                        height: 26,
+                        padding: "2px 8px",
+                        borderRadius: 6,
+                        border: "0.5px solid var(--fleet-border)",
+                        background: "var(--fleet-bg)",
+                        color: "var(--fleet-text)",
+                        fontSize: 11.5,
+                        outline: "none"
+                      }
+                    }),
+                    fileFilter && /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                      type: "button",
+                      className: "dsh-fleet-ghost-btn",
+                      onClick: () => setFileFilter(""),
+                      "aria-label": "清空文件筛选",
+                      children: /* @__PURE__ */ jsx_runtime13.jsx(IconClose, {
+                        size: 11
+                      })
                     })
+                  ]
+                }),
+                filteredFiles.length > 1 && /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+                  type: "button",
+                  onClick: () => setSelectedPath(null),
+                  className: "dsh-fleet-diff-tree-all",
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "4px 8px",
+                    borderRadius: 5,
+                    border: "none",
+                    background: selectedPath === null ? "color-mix(in srgb, var(--fleet-accent) 13%, transparent)" : "transparent",
+                    color: "var(--fleet-text)",
+                    fontSize: 11,
+                    fontWeight: selectedPath === null ? 580 : 440,
+                    cursor: "pointer",
+                    textAlign: "left"
+                  },
+                  children: [
+                    /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                      children: [
+                        "全部变更 (",
+                        filteredFiles.length,
+                        ")"
+                      ]
+                    }),
+                    /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                      className: "dsh-fleet-num",
+                      style: { fontFamily: "var(--fleet-mono)", display: "inline-flex", gap: 4 },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                          style: { color: "var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))" },
+                          children: [
+                            "+",
+                            totals.added
+                          ]
+                        }),
+                        /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                          style: { color: "var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))" },
+                          children: [
+                            "-",
+                            totals.removed
+                          ]
+                        })
+                      ]
+                    })
+                  ]
+                }),
+                /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                  role: "list",
+                  "aria-label": "变更文件列表",
+                  style: { display: "flex", flexDirection: "column", gap: 1 },
+                  children: filteredFiles.length === 0 ? /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                    style: { padding: "8px", fontSize: 11.5, color: "var(--fleet-text-3)" },
+                    children: "无匹配文件"
+                  }) : /* @__PURE__ */ jsx_runtime13.jsx(FileTreeBranch, {
+                    nodes: fileTree,
+                    collapsedDirs,
+                    onToggleDir: handleToggleDir,
+                    selectedPath,
+                    onSelectFile: setSelectedPath,
+                    canStageActions,
+                    activeBase,
+                    actionBusyPath,
+                    onGitAction: (act, fp) => void handleGitAction(act, fp, false),
+                    onRequestDiscard: (fp) => setDiscardTarget(fp)
                   })
-                ]
-              }),
-              filteredFiles.length > 1 && /* @__PURE__ */ jsx_runtime13.jsxs("button", {
-                type: "button",
-                onClick: () => setSelectedPath(null),
-                className: "dsh-fleet-diff-tree-all",
-                style: {
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  padding: "4px 8px",
-                  borderRadius: 5,
-                  border: "none",
-                  background: selectedPath === null ? "color-mix(in srgb, var(--fleet-accent) 13%, transparent)" : "transparent",
-                  color: "var(--fleet-text)",
-                  fontSize: 11,
-                  fontWeight: selectedPath === null ? 580 : 440,
-                  cursor: "pointer",
-                  textAlign: "left"
-                },
-                children: [
-                  /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                    children: [
-                      "全部变更 (",
-                      filteredFiles.length,
-                      ")"
-                    ]
-                  }),
-                  /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                    className: "dsh-fleet-num",
-                    style: { fontFamily: "var(--fleet-mono)", display: "inline-flex", gap: 4 },
-                    children: [
-                      /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                        style: { color: "var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))" },
-                        children: [
-                          "+",
-                          totals.added
-                        ]
-                      }),
-                      /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                        style: { color: "var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))" },
-                        children: [
-                          "-",
-                          totals.removed
-                        ]
-                      })
-                    ]
-                  })
-                ]
-              }),
-              /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                role: "list",
-                "aria-label": "变更文件列表",
-                style: { display: "flex", flexDirection: "column", gap: 1 },
-                children: filteredFiles.length === 0 ? /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                  style: { padding: "8px", fontSize: 11.5, color: "var(--fleet-text-3)" },
-                  children: "无匹配文件"
-                }) : /* @__PURE__ */ jsx_runtime13.jsx(FileTreeBranch, {
-                  nodes: fileTree,
-                  collapsedDirs,
-                  onToggleDir: handleToggleDir,
-                  selectedPath,
-                  onSelectFile: setSelectedPath,
-                  canStageActions,
-                  activeBase,
-                  actionBusyPath,
-                  onGitAction: (act, fp) => void handleGitAction(act, fp, false),
-                  onRequestDiscard: (fp) => setDiscardTarget(fp)
                 })
-              })
-            ]
-          }),
-          /* @__PURE__ */ jsx_runtime13.jsx("div", {
-            className: "dsh-fleet-diff-main",
-            style: { display: "flex", flexDirection: "column", gap: 10, minWidth: 0 },
-            children: visibleFiles.map((file) => {
-              const hunks = annotatedByPath.get(file.path) ?? [];
-              const isCopied = copiedKey === `path:${file.path}`;
-              const fileBlame = blameCache.get(file.path);
-              const currentHunkIdx = hunkCursorByFile.get(file.path) ?? 0;
-              const isStagedFile = activeBase === "staged" || file.staged && !file.unstaged;
-              return /* @__PURE__ */ jsx_runtime13.jsxs("section", {
-                className: "dsh-fleet-diff-file-card",
-                onMouseEnter: () => {
-                  if (blameEnabled && file.status !== "?" && !file.isBinary && !blameCache.has(file.path)) {
-                    ensureBlame(file.path);
-                  }
-                },
-                style: {
-                  borderRadius: 10,
-                  border: "0.5px solid var(--fleet-border)",
-                  background: "var(--fleet-bg)",
-                  overflow: "hidden",
-                  minWidth: 0
-                },
-                children: [
-                  /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-                    className: "dsh-fleet-diff-file-head",
-                    style: {
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                      flexWrap: "wrap",
-                      padding: "6px 10px",
-                      borderBottom: "0.5px solid var(--fleet-border)",
-                      background: "var(--fleet-bg-elev)",
-                      fontSize: 11.5
-                    },
-                    children: [
-                      /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                        style: { display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 },
-                        children: [
-                          /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                            style: {
-                              ...statusBadgeStyle(file.status),
-                              display: "inline-flex",
-                              alignItems: "center",
-                              justifyContent: "center",
-                              width: 16,
-                              height: 16,
-                              borderRadius: 4,
-                              borderWidth: 0.5,
-                              borderStyle: "solid",
-                              fontFamily: "var(--fleet-mono)",
-                              fontSize: 10,
-                              fontWeight: 600,
-                              flexShrink: 0
-                            },
-                            children: file.status
-                          }),
-                          /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                            style: {
-                              fontFamily: "var(--fleet-mono)",
-                              fontWeight: 560,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap"
-                            },
-                            title: file.path,
-                            children: file.path
-                          })
-                        ]
-                      }),
-                      /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                        style: { display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, flexWrap: "wrap" },
-                        children: [
-                          /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                            className: "dsh-fleet-num",
-                            style: { fontFamily: "var(--fleet-mono)", display: "inline-flex", alignItems: "center", gap: 5 },
-                            children: [
-                              /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                style: { color: "var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))" },
-                                children: [
-                                  "+",
-                                  file.added
-                                ]
-                              }),
-                              /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                style: { color: "var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))" },
-                                children: [
-                                  "-",
-                                  file.removed
-                                ]
-                              }),
-                              /* @__PURE__ */ jsx_runtime13.jsx(DiffStatMicroBar, {
-                                added: file.added,
-                                removed: file.removed
-                              })
-                            ]
-                          }),
-                          hunks.length > 1 && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                            className: "dsh-fleet-diff-hunk-nav",
-                            style: { display: "inline-flex", alignItems: "center", gap: 2 },
-                            children: [
-                              /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                                type: "button",
-                                className: "dsh-fleet-ghost-btn",
-                                onClick: () => handleJumpHunk(file.path, hunks.length, -1),
-                                title: "上一处变更 (Prev Hunk)",
-                                "aria-label": "上一处变更",
-                                children: /* @__PURE__ */ jsx_runtime13.jsx(IconArrowUp, {
-                                  size: 11
-                                })
-                              }),
-                              /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                className: "dsh-fleet-num",
-                                style: { fontSize: 10.5, color: "var(--fleet-text-3)" },
-                                children: [
-                                  currentHunkIdx + 1,
-                                  "/",
-                                  hunks.length
-                                ]
-                              }),
-                              /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                                type: "button",
-                                className: "dsh-fleet-ghost-btn",
-                                onClick: () => handleJumpHunk(file.path, hunks.length, 1),
-                                title: "下一处变更 (Next Hunk)",
-                                "aria-label": "下一处变更",
-                                children: /* @__PURE__ */ jsx_runtime13.jsx(IconArrowDown, {
-                                  size: 11
-                                })
-                              })
-                            ]
-                          }),
-                          canStageActions && /* @__PURE__ */ jsx_runtime13.jsxs(jsx_runtime13.Fragment, {
-                            children: [
-                              /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                                type: "button",
-                                className: "dsh-fleet-ghost-btn",
-                                disabled: actionBusyPath === file.path,
-                                onClick: () => void handleGitAction(isStagedFile ? "unstage" : "stage", file.path, false),
-                                children: /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                  children: isStagedFile ? "取消暂存" : "暂存"
-                                })
-                              }),
-                              activeBase === "working" && file.status !== "?" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                                type: "button",
-                                className: "dsh-fleet-ghost-btn dsh-fleet-more-item--danger",
-                                disabled: actionBusyPath === file.path,
-                                onClick: () => setDiscardTarget(file.path),
-                                title: `丢弃 ${file.path} 的未暂存修改`,
-                                children: /* @__PURE__ */ jsx_runtime13.jsx(IconTrash, {
-                                  size: 11
-                                })
-                              })
-                            ]
-                          }),
-                          /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                            type: "button",
-                            className: "dsh-fleet-ghost-btn",
-                            onClick: () => {
-                              setHistoryScopeFile(file.path);
-                              setHistoryOpen(true);
-                            },
-                            title: `查看 ${file.path} 的 Git 历史`,
-                            children: /* @__PURE__ */ jsx_runtime13.jsx(IconHistory, {
-                              size: 11
+              ]
+            }),
+            /* @__PURE__ */ jsx_runtime13.jsx("div", {
+              className: "dsh-fleet-diff-main",
+              style: { display: "flex", flexDirection: "column", gap: 10, minWidth: 0 },
+              children: visibleFiles.map((file) => {
+                const hunks = annotatedByPath.get(file.path) ?? [];
+                const isCopied = copiedKey === `path:${file.path}`;
+                const fileBlame = blameCache.get(file.path);
+                const currentHunkIdx = hunkCursorByFile.get(file.path) ?? 0;
+                const isStagedFile = activeBase === "staged" || file.staged && !file.unstaged;
+                return /* @__PURE__ */ jsx_runtime13.jsxs("section", {
+                  className: "dsh-fleet-diff-file-card",
+                  onMouseEnter: () => {
+                    if (blameEnabled && file.status !== "?" && !file.isBinary && !blameCache.has(file.path)) {
+                      ensureBlame(file.path);
+                    }
+                  },
+                  style: {
+                    borderRadius: 10,
+                    border: "0.5px solid var(--fleet-border)",
+                    background: "var(--fleet-bg)",
+                    overflow: "hidden",
+                    minWidth: 0
+                  },
+                  children: [
+                    /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                      className: "dsh-fleet-diff-file-head",
+                      style: {
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        flexWrap: "wrap",
+                        padding: "6px 10px",
+                        borderBottom: "0.5px solid var(--fleet-border)",
+                        background: "var(--fleet-bg-elev)",
+                        fontSize: 11.5
+                      },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                          style: { display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 },
+                          children: [
+                            /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                              style: {
+                                ...statusBadgeStyle(file.status),
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                width: 16,
+                                height: 16,
+                                borderRadius: 4,
+                                borderWidth: 0.5,
+                                borderStyle: "solid",
+                                fontFamily: "var(--fleet-mono)",
+                                fontSize: 10,
+                                fontWeight: 600,
+                                flexShrink: 0
+                              },
+                              children: file.status
+                            }),
+                            /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                              style: {
+                                fontFamily: "var(--fleet-mono)",
+                                fontWeight: 560,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap"
+                              },
+                              title: file.path,
+                              children: file.path
                             })
-                          }),
-                          /* @__PURE__ */ jsx_runtime13.jsxs("button", {
-                            type: "button",
-                            className: "dsh-fleet-ghost-btn",
-                            onClick: () => flashCopy(`path:${file.path}`, file.path),
-                            title: `复制路径 ${file.path}`,
-                            children: [
-                              isCopied ? /* @__PURE__ */ jsx_runtime13.jsx(IconCheck, {
-                                size: 12
-                              }) : /* @__PURE__ */ jsx_runtime13.jsx(IconCopy, {
-                                size: 12
-                              }),
-                              /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                children: isCopied ? "已复制" : "复制"
-                              })
-                            ]
-                          })
-                        ]
-                      })
-                    ]
-                  }),
-                  file.isBinary ? /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                    style: { padding: "10px 12px", fontSize: 12, color: "var(--fleet-text-3)" },
-                    children: "二进制文件变更，不支持文本 diff 预览。"
-                  }) : file.hunks.length === 0 ? /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                    style: { padding: "10px 12px", fontSize: 12, color: "var(--fleet-text-3)" },
-                    children: file.status === "?" ? "未跟踪的新文件（尚未 git add），暂未包含在 git diff 中。" : "无文本行变更。"
-                  }) : effectiveMode === "split" ? /* @__PURE__ */ jsx_runtime13.jsx(SplitColumns, {
-                    file,
-                    hunks,
-                    wrap: wrapLines,
-                    blameEnabled,
-                    blameByLine: fileBlame?.byLine,
-                    activeLineKey,
-                    selectedLineKey,
-                    onHoverLine: setActiveLineKey,
-                    onSelectLine: setSelectedLineKey,
-                    onOpenBlameCard: setBlameCard,
-                    onHoverBlameStart: handleHoverBlameStart,
-                    onHoverBlameEnd: handleHoverBlameEnd,
-                    onOpenComment: setCommentTarget,
-                    commentTarget,
-                    onSubmitComment: handleSubmitLineComment,
-                    onCancelComment: () => setCommentTarget(null),
-                    onCopyHunk: (fp, hk, hid) => flashCopy(hid, buildHunkPatch(fp, hk)),
-                    copiedHunkKey: copiedKey,
-                    onReviewHunk: onRequestReview ? handleReviewHunk : null
-                  }) : /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                    className: "dsh-fleet-diff-unified",
-                    "data-diff-wrap": wrapLines ? "" : undefined,
-                    style: {
-                      overflowX: wrapLines ? "hidden" : "auto",
-                      font: "var(--dsw-font-markdown-code-block, 12px/22px var(--fleet-mono))"
-                    },
-                    children: hunks.map((hunk, hi) => {
-                      const hunkId = `${file.path}#hunk-${hi}`;
-                      const hunkCopied = copiedKey === hunkId;
-                      return /* @__PURE__ */ jsx_runtime13.jsxs("section", {
-                        "data-hunk-id": hunkId,
-                        className: "dsh-fleet-diff-hunk",
-                        children: [
-                          /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-                            className: "dsh-fleet-diff-hunk-header",
-                            style: {
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              gap: 8,
-                              padding: "3px 10px",
-                              minHeight: 26,
-                              background: "color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg-subtle))",
-                              color: "var(--dsw-alias-label-tertiary, var(--fleet-text-2))",
-                              borderTop: hi > 0 ? "0.5px solid var(--fleet-border)" : "none",
-                              borderBottom: "0.5px solid var(--fleet-border)",
-                              whiteSpace: "pre",
-                              fontSize: 11
-                            },
-                            children: [
-                              /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                style: { overflow: "hidden", textOverflow: "ellipsis" },
-                                children: hunk.header
-                              }),
-                              /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                className: "dsh-fleet-diff-hunk-actions",
-                                style: { display: "inline-flex", alignItems: "center", gap: 4 },
-                                children: [
-                                  /* @__PURE__ */ jsx_runtime13.jsxs("button", {
-                                    type: "button",
-                                    className: "dsh-fleet-ghost-btn",
-                                    onClick: () => flashCopy(hunkId, buildHunkPatch(file.path, hunk)),
-                                    title: "复制此 Hunk Patch",
-                                    children: [
-                                      hunkCopied ? /* @__PURE__ */ jsx_runtime13.jsx(IconCheck, {
-                                        size: 11
-                                      }) : /* @__PURE__ */ jsx_runtime13.jsx(IconCopy, {
-                                        size: 11
-                                      }),
-                                      /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                        children: hunkCopied ? "已复制" : "Patch"
-                                      })
-                                    ]
-                                  }),
-                                  typeof onRequestReview === "function" && /* @__PURE__ */ jsx_runtime13.jsxs("button", {
-                                    type: "button",
-                                    className: "dsh-fleet-ghost-btn",
-                                    onClick: () => handleReviewHunk(file.path, hunk),
-                                    title: "让 Agent 审查此 Hunk",
-                                    children: [
-                                      /* @__PURE__ */ jsx_runtime13.jsx(IconMessage, {
-                                        size: 11
-                                      }),
-                                      /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                        children: "审查此段"
-                                      })
-                                    ]
-                                  })
-                                ]
-                              })
-                            ]
-                          }),
-                          hunk.unifiedLines.map((row, ri) => {
-                            const vis = dshRowVisual(row.type);
-                            const sign = row.type === "add" ? "+" : row.type === "del" ? "-" : " ";
-                            const lineNo = row.newNum ?? row.oldNum;
-                            const rowKey = `${file.path}:u:${hi}:${ri}`;
-                            const isHovered = activeLineKey === rowKey || selectedLineKey === rowKey;
-                            const blameInfo = blameEnabled && row.newNum ? fileBlame?.byLine?.get(row.newNum) : null;
-                            const isCommenting = commentTarget && commentTarget.rowKey === rowKey;
-                            const hasCommented = lineNo && commentedLines.has(`${file.path}:${lineNo}`);
-                            return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                          ]
+                        }),
+                        /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                          style: { display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, flexWrap: "wrap" },
+                          children: [
+                            /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                              className: "dsh-fleet-num",
+                              style: { fontFamily: "var(--fleet-mono)", display: "inline-flex", alignItems: "center", gap: 5 },
                               children: [
-                                /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-                                  className: `dsh-fleet-diff-line dsh-fleet-diff-line--${row.type}`,
-                                  onMouseEnter: () => setActiveLineKey(rowKey),
-                                  onClick: () => setSelectedLineKey(rowKey),
-                                  style: {
-                                    display: "grid",
-                                    gridTemplateColumns: "48px 42px 18px minmax(0, 1fr)",
-                                    minHeight: 22,
-                                    lineHeight: "22px",
-                                    background: vis.bg,
-                                    whiteSpace: wrapLines ? "pre-wrap" : "pre",
-                                    minWidth: wrapLines ? "100%" : "max-content"
-                                  },
+                                /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                  style: { color: "var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))" },
                                   children: [
-                                    /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                      className: "dsh-fleet-diff-gutter dsh-fleet-num",
-                                      style: {
-                                        position: "relative",
-                                        display: "inline-flex",
-                                        alignItems: "center",
-                                        justifyContent: "flex-end",
-                                        paddingRight: 7,
-                                        background: vis.gutter,
-                                        color: row.type === "add" || row.type === "del" ? vis.marker : "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
-                                        boxShadow: row.type === "add" || row.type === "del" ? `inset 3px 0 0 ${vis.marker}` : "none",
-                                        userSelect: "none"
-                                      },
+                                    "+",
+                                    file.added
+                                  ]
+                                }),
+                                /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                  style: { color: "var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))" },
+                                  children: [
+                                    "-",
+                                    file.removed
+                                  ]
+                                }),
+                                /* @__PURE__ */ jsx_runtime13.jsx(DiffStatMicroBar, {
+                                  added: file.added,
+                                  removed: file.removed
+                                })
+                              ]
+                            }),
+                            hunks.length > 1 && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                              className: "dsh-fleet-diff-hunk-nav",
+                              style: { display: "inline-flex", alignItems: "center", gap: 2 },
+                              children: [
+                                /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                                  type: "button",
+                                  className: "dsh-fleet-ghost-btn",
+                                  onClick: () => handleJumpHunk(file.path, hunks.length, -1),
+                                  title: "上一处变更 (Prev Hunk)",
+                                  "aria-label": "上一处变更",
+                                  children: /* @__PURE__ */ jsx_runtime13.jsx(IconArrowUp, {
+                                    size: 11
+                                  })
+                                }),
+                                /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                  className: "dsh-fleet-num",
+                                  style: { fontSize: 10.5, color: "var(--fleet-text-3)" },
+                                  children: [
+                                    currentHunkIdx + 1,
+                                    "/",
+                                    hunks.length
+                                  ]
+                                }),
+                                /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                                  type: "button",
+                                  className: "dsh-fleet-ghost-btn",
+                                  onClick: () => handleJumpHunk(file.path, hunks.length, 1),
+                                  title: "下一处变更 (Next Hunk)",
+                                  "aria-label": "下一处变更",
+                                  children: /* @__PURE__ */ jsx_runtime13.jsx(IconArrowDown, {
+                                    size: 11
+                                  })
+                                })
+                              ]
+                            }),
+                            canStageActions && /* @__PURE__ */ jsx_runtime13.jsxs(jsx_runtime13.Fragment, {
+                              children: [
+                                /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                                  type: "button",
+                                  className: "dsh-fleet-ghost-btn",
+                                  disabled: actionBusyPath === file.path,
+                                  onClick: () => void handleGitAction(isStagedFile ? "unstage" : "stage", file.path, false),
+                                  children: /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                    children: isStagedFile ? "取消暂存" : "暂存"
+                                  })
+                                }),
+                                activeBase === "working" && file.status !== "?" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                                  type: "button",
+                                  className: "dsh-fleet-ghost-btn dsh-fleet-more-item--danger",
+                                  disabled: actionBusyPath === file.path,
+                                  onClick: () => setDiscardTarget(file.path),
+                                  title: `丢弃 ${file.path} 的未暂存修改`,
+                                  children: /* @__PURE__ */ jsx_runtime13.jsx(IconTrash, {
+                                    size: 11
+                                  })
+                                })
+                              ]
+                            }),
+                            /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                              type: "button",
+                              className: "dsh-fleet-ghost-btn",
+                              onClick: () => {
+                                setHistoryScopeFile(file.path);
+                                setHistoryOpen(true);
+                              },
+                              title: `查看 ${file.path} 的 Git 历史`,
+                              children: /* @__PURE__ */ jsx_runtime13.jsx(IconHistory, {
+                                size: 11
+                              })
+                            }),
+                            /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+                              type: "button",
+                              className: "dsh-fleet-ghost-btn",
+                              onClick: () => flashCopy(`path:${file.path}`, file.path),
+                              title: `复制路径 ${file.path}`,
+                              children: [
+                                isCopied ? /* @__PURE__ */ jsx_runtime13.jsx(IconCheck, {
+                                  size: 12
+                                }) : /* @__PURE__ */ jsx_runtime13.jsx(IconCopy, {
+                                  size: 12
+                                }),
+                                /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                  children: isCopied ? "已复制" : "复制"
+                                })
+                              ]
+                            })
+                          ]
+                        })
+                      ]
+                    }),
+                    file.isBinary ? /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                      style: { padding: "10px 12px", fontSize: 12, color: "var(--fleet-text-3)" },
+                      children: "二进制文件变更，不支持文本 diff 预览。"
+                    }) : file.hunks.length === 0 ? /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                      style: { padding: "10px 12px", fontSize: 12, color: "var(--fleet-text-3)" },
+                      children: file.status === "?" ? "未跟踪的新文件（尚未 git add），暂未包含在 git diff 中。" : "无文本行变更。"
+                    }) : effectiveMode === "split" ? /* @__PURE__ */ jsx_runtime13.jsx(SplitColumns, {
+                      file,
+                      hunks,
+                      wrap: wrapLines,
+                      blameEnabled,
+                      blameByLine: fileBlame?.byLine,
+                      activeLineKey,
+                      selectedLineKey,
+                      onHoverLine: setActiveLineKey,
+                      onSelectLine: setSelectedLineKey,
+                      onOpenBlameCard: setBlameCard,
+                      onHoverBlameStart: handleHoverBlameStart,
+                      onHoverBlameEnd: handleHoverBlameEnd,
+                      onOpenComment: setCommentTarget,
+                      commentTarget,
+                      onSubmitComment: handleSubmitLineComment,
+                      onCancelComment: () => setCommentTarget(null),
+                      onCopyHunk: (fp, hk, hid) => flashCopy(hid, buildHunkPatch(fp, hk)),
+                      copiedHunkKey: copiedKey,
+                      onReviewHunk: onRequestReview ? handleReviewHunk : null
+                    }) : /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                      className: "dsh-fleet-diff-unified",
+                      "data-diff-wrap": wrapLines ? "" : undefined,
+                      style: {
+                        overflowX: wrapLines ? "hidden" : "auto",
+                        font: "var(--dsw-font-markdown-code-block, 12px/22px var(--fleet-mono))"
+                      },
+                      children: hunks.map((hunk, hi) => {
+                        const hunkId = `${file.path}#hunk-${hi}`;
+                        const hunkCopied = copiedKey === hunkId;
+                        return /* @__PURE__ */ jsx_runtime13.jsxs("section", {
+                          "data-hunk-id": hunkId,
+                          className: "dsh-fleet-diff-hunk",
+                          children: [
+                            /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                              className: "dsh-fleet-diff-hunk-header",
+                              style: {
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 8,
+                                padding: "3px 10px",
+                                minHeight: 26,
+                                background: "color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg-subtle))",
+                                color: "var(--dsw-alias-label-tertiary, var(--fleet-text-2))",
+                                borderTop: hi > 0 ? "0.5px solid var(--fleet-border)" : "none",
+                                borderBottom: "0.5px solid var(--fleet-border)",
+                                whiteSpace: "pre",
+                                fontSize: 11
+                              },
+                              children: [
+                                /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                  style: { overflow: "hidden", textOverflow: "ellipsis" },
+                                  children: hunk.header
+                                }),
+                                /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                  className: "dsh-fleet-diff-hunk-actions",
+                                  style: { display: "inline-flex", alignItems: "center", gap: 4 },
+                                  children: [
+                                    /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+                                      type: "button",
+                                      className: "dsh-fleet-ghost-btn",
+                                      onClick: () => flashCopy(hunkId, buildHunkPatch(file.path, hunk)),
+                                      title: "复制此 Hunk Patch",
                                       children: [
-                                        lineNo && row.type !== "meta" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                                          type: "button",
-                                          className: "dsh-fleet-diff-line-add-comment",
-                                          onClick: () => setCommentTarget({ file: file.path, line: lineNo, code: row.text, rowKey }),
-                                          title: `在第 ${lineNo} 行添加审查批注`,
-                                          "aria-label": `在第 ${lineNo} 行添加审查批注`,
-                                          style: {
-                                            position: "absolute",
-                                            left: 4,
-                                            width: 15,
-                                            height: 15,
-                                            borderRadius: 4,
-                                            border: "none",
-                                            background: "var(--fleet-accent)",
-                                            color: "var(--fleet-btn-primary-fg)",
-                                            fontSize: 11,
-                                            lineHeight: "15px",
-                                            padding: 0,
-                                            cursor: "pointer",
-                                            opacity: isHovered ? 1 : 0,
-                                            pointerEvents: isHovered ? "auto" : "none"
-                                          },
-                                          children: "+"
+                                        hunkCopied ? /* @__PURE__ */ jsx_runtime13.jsx(IconCheck, {
+                                          size: 11
+                                        }) : /* @__PURE__ */ jsx_runtime13.jsx(IconCopy, {
+                                          size: 11
                                         }),
                                         /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                          children: row.oldNum ?? ""
+                                          children: hunkCopied ? "已复制" : "Patch"
                                         })
                                       ]
                                     }),
-                                    /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                      className: "dsh-fleet-diff-gutter dsh-fleet-num",
-                                      style: {
-                                        paddingRight: 7,
-                                        textAlign: "right",
-                                        background: vis.gutter,
-                                        color: row.type === "add" || row.type === "del" ? vis.marker : "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
-                                        userSelect: "none"
-                                      },
-                                      children: row.newNum ?? ""
-                                    }),
-                                    /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                      className: "dsh-fleet-diff-sign",
-                                      style: {
-                                        textAlign: "center",
-                                        color: vis.marker,
-                                        fontWeight: 600,
-                                        userSelect: "none"
-                                      },
-                                      children: sign
-                                    }),
-                                    /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                      className: "dsh-fleet-diff-code",
-                                      style: {
-                                        paddingRight: 16,
-                                        overflowWrap: wrapLines ? "anywhere" : "normal",
-                                        display: "inline-flex",
-                                        alignItems: "center",
-                                        gap: 14
-                                      },
+                                    typeof onRequestReview === "function" && /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+                                      type: "button",
+                                      className: "dsh-fleet-ghost-btn",
+                                      onClick: () => handleReviewHunk(file.path, hunk),
+                                      title: "让 Agent 审查此 Hunk",
                                       children: [
+                                        /* @__PURE__ */ jsx_runtime13.jsx(IconMessage, {
+                                          size: 11
+                                        }),
                                         /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                          children: renderLineSegments(row.text, row.segments, row.type, file.path)
-                                        }),
-                                        hasCommented && /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                          className: "dsh-fleet-pill",
-                                          style: { fontSize: 10, padding: "0 5px", height: 16 },
-                                          children: "已批注"
-                                        }),
-                                        isHovered && blameInfo && /* @__PURE__ */ jsx_runtime13.jsxs("button", {
-                                          type: "button",
-                                          className: "dsh-fleet-diff-ghost-blame",
-                                          onMouseEnter: () => handleHoverBlameStart({ file: file.path, line: row.newNum, blame: blameInfo }),
-                                          onMouseLeave: handleHoverBlameEnd,
-                                          onClick: (e) => {
-                                            e.stopPropagation();
-                                            setBlameCard({ file: file.path, line: row.newNum, blame: blameInfo });
-                                          },
-                                          title: "点击查看提交详情或对比此提交",
-                                          style: {
-                                            border: "none",
-                                            background: "transparent",
-                                            padding: "0 4px",
-                                            fontFamily: "inherit",
-                                            fontSize: 11,
-                                            color: "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
-                                            opacity: 0.78,
-                                            cursor: "pointer",
-                                            whiteSpace: "nowrap"
-                                          },
-                                          children: [
-                                            blameInfo.author,
-                                            ", ",
-                                            blameInfo.relativeTime || formatRelativeTime(blameInfo.timeMs),
-                                            " · ",
-                                            blameInfo.summary
-                                          ]
+                                          children: "审查此段"
                                         })
                                       ]
                                     })
                                   ]
-                                }),
-                                isCommenting && /* @__PURE__ */ jsx_runtime13.jsx(InlineCommentComposer, {
-                                  filePath: file.path,
-                                  lineNo,
-                                  codeText: row.text,
-                                  onSubmit: handleSubmitLineComment,
-                                  onCancel: () => setCommentTarget(null)
                                 })
                               ]
-                            }, ri);
-                          })
-                        ]
-                      }, hi);
+                            }),
+                            hunk.unifiedLines.map((row, ri) => {
+                              const vis = dshRowVisual(row.type);
+                              const sign = row.type === "add" ? "+" : row.type === "del" ? "-" : " ";
+                              const lineNo = row.newNum ?? row.oldNum;
+                              const rowKey = `${file.path}:u:${hi}:${ri}`;
+                              const isHovered = activeLineKey === rowKey || selectedLineKey === rowKey;
+                              const blameInfo = blameEnabled && row.newNum ? fileBlame?.byLine?.get(row.newNum) : null;
+                              const isCommenting = commentTarget && commentTarget.rowKey === rowKey;
+                              const hasCommented = lineNo && commentedLines.has(`${file.path}:${lineNo}`);
+                              return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                                children: [
+                                  /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                                    className: `dsh-fleet-diff-line dsh-fleet-diff-line--${row.type}`,
+                                    onMouseEnter: () => setActiveLineKey(rowKey),
+                                    onClick: () => setSelectedLineKey(rowKey),
+                                    style: {
+                                      display: "grid",
+                                      gridTemplateColumns: "48px 42px 18px minmax(0, 1fr)",
+                                      minHeight: 22,
+                                      lineHeight: "22px",
+                                      background: vis.bg,
+                                      whiteSpace: wrapLines ? "pre-wrap" : "pre",
+                                      minWidth: wrapLines ? "100%" : "max-content"
+                                    },
+                                    children: [
+                                      /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                        className: "dsh-fleet-diff-gutter dsh-fleet-num",
+                                        style: {
+                                          position: "relative",
+                                          display: "inline-flex",
+                                          alignItems: "center",
+                                          justifyContent: "flex-end",
+                                          paddingRight: 7,
+                                          background: vis.gutter,
+                                          color: row.type === "add" || row.type === "del" ? vis.marker : "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
+                                          boxShadow: row.type === "add" || row.type === "del" ? `inset 3px 0 0 ${vis.marker}` : "none",
+                                          userSelect: "none"
+                                        },
+                                        children: [
+                                          lineNo && row.type !== "meta" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                                            type: "button",
+                                            className: "dsh-fleet-diff-line-add-comment",
+                                            onClick: () => setCommentTarget({ file: file.path, line: lineNo, code: row.text, rowKey }),
+                                            title: `在第 ${lineNo} 行添加审查批注`,
+                                            "aria-label": `在第 ${lineNo} 行添加审查批注`,
+                                            style: {
+                                              position: "absolute",
+                                              left: 4,
+                                              width: 15,
+                                              height: 15,
+                                              borderRadius: 4,
+                                              border: "none",
+                                              background: "var(--fleet-accent)",
+                                              color: "var(--fleet-btn-primary-fg)",
+                                              fontSize: 11,
+                                              lineHeight: "15px",
+                                              padding: 0,
+                                              cursor: "pointer",
+                                              opacity: isHovered ? 1 : 0,
+                                              pointerEvents: isHovered ? "auto" : "none"
+                                            },
+                                            children: "+"
+                                          }),
+                                          /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                            children: row.oldNum ?? ""
+                                          })
+                                        ]
+                                      }),
+                                      /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                        className: "dsh-fleet-diff-gutter dsh-fleet-num",
+                                        style: {
+                                          paddingRight: 7,
+                                          textAlign: "right",
+                                          background: vis.gutter,
+                                          color: row.type === "add" || row.type === "del" ? vis.marker : "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
+                                          userSelect: "none"
+                                        },
+                                        children: row.newNum ?? ""
+                                      }),
+                                      /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                        className: "dsh-fleet-diff-sign",
+                                        style: {
+                                          textAlign: "center",
+                                          color: vis.marker,
+                                          fontWeight: 600,
+                                          userSelect: "none"
+                                        },
+                                        children: sign
+                                      }),
+                                      /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                        className: "dsh-fleet-diff-code",
+                                        style: {
+                                          paddingRight: 16,
+                                          overflowWrap: wrapLines ? "anywhere" : "normal",
+                                          display: "inline-flex",
+                                          alignItems: "center",
+                                          gap: 14
+                                        },
+                                        children: [
+                                          /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                            children: renderLineSegments(row.text, row.segments, row.type, file.path)
+                                          }),
+                                          hasCommented && /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                            className: "dsh-fleet-pill",
+                                            style: { fontSize: 10, padding: "0 5px", height: 16 },
+                                            children: "已批注"
+                                          }),
+                                          isHovered && blameInfo && /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+                                            type: "button",
+                                            className: "dsh-fleet-diff-ghost-blame",
+                                            onMouseEnter: () => handleHoverBlameStart({ file: file.path, line: row.newNum, blame: blameInfo }),
+                                            onMouseLeave: handleHoverBlameEnd,
+                                            onClick: (e) => {
+                                              e.stopPropagation();
+                                              setBlameCard({ file: file.path, line: row.newNum, blame: blameInfo });
+                                            },
+                                            title: "点击查看提交详情或对比此提交",
+                                            style: {
+                                              border: "none",
+                                              background: "transparent",
+                                              padding: "0 4px",
+                                              fontFamily: "inherit",
+                                              fontSize: 11,
+                                              color: "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
+                                              opacity: 0.78,
+                                              cursor: "pointer",
+                                              whiteSpace: "nowrap"
+                                            },
+                                            children: [
+                                              blameInfo.author,
+                                              ", ",
+                                              blameInfo.relativeTime || formatRelativeTime(blameInfo.timeMs),
+                                              " · ",
+                                              blameInfo.summary
+                                            ]
+                                          })
+                                        ]
+                                      })
+                                    ]
+                                  }),
+                                  isCommenting && /* @__PURE__ */ jsx_runtime13.jsx(InlineCommentComposer, {
+                                    filePath: file.path,
+                                    lineNo,
+                                    codeText: row.text,
+                                    onSubmit: handleSubmitLineComment,
+                                    onCancel: () => setCommentTarget(null)
+                                  })
+                                ]
+                              }, ri);
+                            })
+                          ]
+                        }, hi);
+                      })
                     })
-                  })
-                ]
-              }, file.path);
-            })
-          }),
-          historyOpen && /* @__PURE__ */ jsx_runtime13.jsxs("aside", {
-            className: "dsh-fleet-diff-history-drawer",
-            "aria-label": "Git 提交历史",
-            style: {
-              display: "flex",
-              flexDirection: "column",
-              gap: 8,
-              padding: 10,
-              borderRadius: 10,
-              border: "0.5px solid var(--fleet-border)",
-              background: "var(--fleet-card)",
-              maxHeight: isNarrow ? 260 : "72vh",
-              overflowY: "auto",
-              minWidth: 0
-            },
-            children: [
-              /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-                style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 },
-                children: [
-                  /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                    style: { display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, fontWeight: 600 },
-                    children: [
-                      /* @__PURE__ */ jsx_runtime13.jsx(IconHistory, {
-                        size: 13
-                      }),
-                      /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                        children: "提交历史"
-                      })
-                    ]
-                  }),
-                  /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-                    style: { display: "inline-flex", alignItems: "center", gap: 4 },
-                    children: [
-                      historyScopeFile && /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                        type: "button",
-                        className: "dsh-fleet-ghost-btn",
-                        onClick: () => setHistoryScopeFile(null),
-                        title: "切换为整个仓库历史",
-                        style: { fontSize: 10.5 },
-                        children: "全仓"
-                      }),
-                      /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                        type: "button",
-                        className: "dsh-fleet-ghost-btn",
-                        onClick: () => setHistoryOpen(false),
-                        "aria-label": "关闭历史抽屉",
-                        children: /* @__PURE__ */ jsx_runtime13.jsx(IconClose, {
-                          size: 12
-                        })
-                      })
-                    ]
-                  })
-                ]
-              }),
-              historyScopeFile && /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                style: {
-                  fontFamily: "var(--fleet-mono)",
-                  fontSize: 10.5,
-                  color: "var(--fleet-text-3)",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap"
-                },
-                title: historyScopeFile,
-                children: historyScopeFile
-              }),
-              historyData.loading && /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                style: { fontSize: 11.5, color: "var(--fleet-text-3)", padding: "8px 0" },
-                children: "正在加载提交记录…"
-              }),
-              historyData.error && /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                style: { fontSize: 11.5, color: "var(--fleet-c-error)" },
-                children: historyData.error
-              }),
-              !historyData.loading && !historyData.error && historyData.commits.length === 0 && /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                style: { fontSize: 11.5, color: "var(--fleet-text-3)" },
-                children: "暂无历史提交记录。"
-              }),
-              historyData.commits.length > 0 && /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                className: "dsh-fleet-diff-history-list",
-                style: { display: "flex", flexDirection: "column", gap: 4 },
-                children: historyData.commits.map((c) => {
-                  const isCurrent = activeBase === c.sha;
-                  return /* @__PURE__ */ jsx_runtime13.jsxs("button", {
-                    type: "button",
-                    className: `dsh-fleet-diff-history-item ${isCurrent ? "dsh-fleet-diff-history-item--active" : ""}`,
-                    onClick: () => setActiveBase(isCurrent ? "working" : c.sha),
-                    style: {
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 3,
-                      padding: "7px 8px",
-                      borderRadius: 7,
-                      border: isCurrent ? "0.5px solid var(--fleet-accent)" : "0.5px solid var(--fleet-border)",
-                      background: isCurrent ? "color-mix(in srgb, var(--fleet-accent) 10%, var(--fleet-bg))" : "var(--fleet-bg)",
-                      color: "var(--fleet-text)",
-                      textAlign: "left",
-                      cursor: "pointer"
-                    },
-                    children: [
-                      /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-                        style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 },
-                        children: [
-                          /* @__PURE__ */ jsx_runtime13.jsx("code", {
-                            style: { fontFamily: "var(--fleet-mono)", fontSize: 10.5, color: "var(--fleet-accent)" },
-                            children: c.shortSha || String(c.sha || "").slice(0, 7)
-                          }),
-                          /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                            style: { fontSize: 10.5, color: "var(--fleet-text-3)" },
-                            children: formatRelativeTime(c.timeMs)
-                          })
-                        ]
-                      }),
-                      /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                        style: {
-                          fontSize: 11.5,
-                          fontWeight: 520,
-                          lineHeight: 1.35,
-                          display: "-webkit-box",
-                          WebkitLineClamp: 2,
-                          WebkitBoxOrient: "vertical",
-                          overflow: "hidden"
-                        },
-                        children: c.subject || "(no subject)"
-                      }),
-                      /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-                        className: "dsh-fleet-num",
-                        style: { display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 10.5, color: "var(--fleet-text-3)" },
-                        children: [
-                          /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                            style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-                            children: c.author || "—"
-                          }),
-                          (Number.isFinite(c.added) || Number.isFinite(c.deleted)) && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                            style: { fontFamily: "var(--fleet-mono)", display: "inline-flex", gap: 4 },
-                            children: [
-                              c.added > 0 && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                style: { color: "var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))" },
-                                children: [
-                                  "+",
-                                  c.added
-                                ]
-                              }),
-                              c.deleted > 0 && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                style: { color: "var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))" },
-                                children: [
-                                  "-",
-                                  c.deleted
-                                ]
-                              })
-                            ]
-                          })
-                        ]
-                      })
-                    ]
-                  }, c.sha);
-                })
+                  ]
+                }, file.path);
               })
-            ]
-          })
-        ]
-      }),
+            }),
+            historyOpen && /* @__PURE__ */ jsx_runtime13.jsxs("aside", {
+              className: "dsh-fleet-diff-history-drawer",
+              "aria-label": "Git 提交历史",
+              style: {
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+                padding: 10,
+                borderRadius: 10,
+                border: "0.5px solid var(--fleet-border)",
+                background: "var(--fleet-card)",
+                maxHeight: isNarrow ? 260 : "72vh",
+                overflowY: "auto",
+                minWidth: 0
+              },
+              children: [
+                /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                  style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 },
+                  children: [
+                    /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                      style: { display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, fontWeight: 600 },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime13.jsx(IconHistory, {
+                          size: 13
+                        }),
+                        /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                          children: "提交历史"
+                        })
+                      ]
+                    }),
+                    /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                      style: { display: "inline-flex", alignItems: "center", gap: 4 },
+                      children: [
+                        historyScopeFile && /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                          type: "button",
+                          className: "dsh-fleet-ghost-btn",
+                          onClick: () => setHistoryScopeFile(null),
+                          title: "切换为整个仓库历史",
+                          style: { fontSize: 10.5 },
+                          children: "全仓"
+                        }),
+                        /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                          type: "button",
+                          className: "dsh-fleet-ghost-btn",
+                          onClick: () => setHistoryOpen(false),
+                          "aria-label": "关闭历史抽屉",
+                          children: /* @__PURE__ */ jsx_runtime13.jsx(IconClose, {
+                            size: 12
+                          })
+                        })
+                      ]
+                    })
+                  ]
+                }),
+                historyScopeFile && /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                  style: {
+                    fontFamily: "var(--fleet-mono)",
+                    fontSize: 10.5,
+                    color: "var(--fleet-text-3)",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap"
+                  },
+                  title: historyScopeFile,
+                  children: historyScopeFile
+                }),
+                historyData.loading && /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                  style: { fontSize: 11.5, color: "var(--fleet-text-3)", padding: "8px 0" },
+                  children: "正在加载提交记录…"
+                }),
+                historyData.error && /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                  style: { fontSize: 11.5, color: "var(--fleet-c-error)" },
+                  children: historyData.error
+                }),
+                !historyData.loading && !historyData.error && historyData.commits.length === 0 && /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                  style: { fontSize: 11.5, color: "var(--fleet-text-3)" },
+                  children: "暂无历史提交记录。"
+                }),
+                historyData.commits.length > 0 && /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                  className: "dsh-fleet-diff-history-list",
+                  style: { display: "flex", flexDirection: "column", gap: 4 },
+                  children: historyData.commits.map((c) => {
+                    const isCurrent = activeBase === c.sha;
+                    return /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+                      type: "button",
+                      className: `dsh-fleet-diff-history-item ${isCurrent ? "dsh-fleet-diff-history-item--active" : ""}`,
+                      onClick: () => setActiveBase(isCurrent ? "working" : c.sha),
+                      style: {
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 3,
+                        padding: "7px 8px",
+                        borderRadius: 7,
+                        border: isCurrent ? "0.5px solid var(--fleet-accent)" : "0.5px solid var(--fleet-border)",
+                        background: isCurrent ? "color-mix(in srgb, var(--fleet-accent) 10%, var(--fleet-bg))" : "var(--fleet-bg)",
+                        color: "var(--fleet-text)",
+                        textAlign: "left",
+                        cursor: "pointer"
+                      },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                          style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 },
+                          children: [
+                            /* @__PURE__ */ jsx_runtime13.jsx("code", {
+                              style: { fontFamily: "var(--fleet-mono)", fontSize: 10.5, color: "var(--fleet-accent)" },
+                              children: c.shortSha || String(c.sha || "").slice(0, 7)
+                            }),
+                            /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                              style: { fontSize: 10.5, color: "var(--fleet-text-3)" },
+                              children: formatRelativeTime(c.timeMs)
+                            })
+                          ]
+                        }),
+                        /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                          style: {
+                            fontSize: 11.5,
+                            fontWeight: 520,
+                            lineHeight: 1.35,
+                            display: "-webkit-box",
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: "vertical",
+                            overflow: "hidden"
+                          },
+                          children: c.subject || "(no subject)"
+                        }),
+                        /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                          className: "dsh-fleet-num",
+                          style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 10.5, color: "var(--fleet-text-3)" },
+                          children: [
+                            /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                              style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 },
+                              children: c.author || "—"
+                            }),
+                            (Number.isFinite(c.added) || Number.isFinite(c.deleted)) && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                              style: { fontFamily: "var(--fleet-mono)", display: "inline-flex", gap: 4, flexShrink: 0 },
+                              children: [
+                                c.added > 0 && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                  style: { color: "var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))" },
+                                  children: [
+                                    "+",
+                                    c.added
+                                  ]
+                                }),
+                                c.deleted > 0 && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                  style: { color: "var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))" },
+                                  children: [
+                                    "-",
+                                    c.deleted
+                                  ]
+                                })
+                              ]
+                            })
+                          ]
+                        })
+                      ]
+                    }, c.sha);
+                  })
+                })
+              ]
+            })
+          ]
+        });
+      })(),
       /* @__PURE__ */ jsx_runtime13.jsx(DiffRiskModal, {
         targetFile: discardTarget,
         busy: Boolean(discardTarget && actionBusyPath === discardTarget),
@@ -41976,7 +42039,7 @@ function GatesPanel({
           }) : !ciLoading && !ciError && ciData && /* @__PURE__ */ jsx_runtime14.jsx("div", {
             className: "dsh-fleet-cfg-empty",
             children: /* @__PURE__ */ jsx_runtime14.jsx("span", {
-              children: ciData.error ? ciData.error : !ciData.cliAvailable ? "未检测到可用的 gh / glab CLI，已展示本地工作流清单。安装并登录 gh CLI 后可实时联动 GitHub Actions 与 PR Checks。" : !ciData.authOk ? "检测到 CI CLI 但尚未完成鉴权，请在终端运行 gh auth login 后刷新。" : "当前分支暂无关联的 Workflow Runs。"
+              children: ciData.error ? ciData.error : ciData.provider === "other" || ciData.provider === "none" ? "当前仓库未配置 GitHub / GitLab 远端，已展示本地工作流清单。" : !ciData.cliAvailable ? "未检测到可用的 gh / glab CLI，已展示本地工作流清单。安装并登录 gh CLI 后可实时联动 GitHub Actions 与 PR Checks。" : !ciData.authOk ? "检测到 CI CLI 但尚未完成鉴权，请在终端运行 gh auth login 后刷新。" : "当前分支暂无关联的 Workflow Runs。"
             })
           })
         ]
@@ -42665,15 +42728,20 @@ function XtermTerminal({
     const xterm = terminalRef.current;
     if (!xterm)
       return;
-    xterm.options.disableStdin = !writable;
-    xterm.options.cursorBlink = mode === "pty" && writable;
+    xterm.options.disableStdin = !writable || !visible;
+    xterm.options.cursorBlink = mode === "pty" && writable && visible;
+    if (!visible) {
+      try {
+        xterm.blur?.();
+      } catch {}
+    }
     if (xterm.options.fontSize !== fontSize) {
       xterm.options.fontSize = fontSize;
       try {
         fitRef.current?.fit();
       } catch {}
     }
-  }, [writable, mode, fontSize]);
+  }, [writable, visible, mode, fontSize]);
   import_react15.useEffect(() => {
     if (visible && writable && mode === "pty") {
       terminalRef.current?.focus();
@@ -44892,6 +44960,52 @@ function Stage({
     const preferred = handoffTargets.find((p) => p.status !== "blocked") ?? handoffTargets[0];
     setHandoffTargetId(preferred?.id ?? "");
   }, [handoffOpen, handoffTargets, handoffTargetId]);
+  const approvalExcerpt = import_react18.useMemo(() => {
+    if (!screenData?.text)
+      return pane?.summary || "等待读取最新屏幕…";
+    const plain = stripAnsi(screenData.text).trim();
+    const lines = plain.split(`
+`).filter((l) => l.trim() !== "");
+    return lines.slice(-10).join(`
+`) || pane?.summary || "";
+  }, [screenData?.text, pane?.summary]);
+  const digestBlocks = import_react18.useMemo(() => {
+    if (!screenData?.ok || !screenData.text)
+      return [];
+    return parseScreenDigest(screenData.text);
+  }, [screenData?.ok, screenData?.text]);
+  const machineKey = pane ? machineKeyOf(pane) : "local";
+  const isRemotePane = Boolean(pane && (pane.isRemote || machineKey !== "local"));
+  const isBot = pane ? isBotPane5(pane) : false;
+  const machineInfo = import_react18.useMemo(() => isRemotePane ? (machines ?? []).find((m) => m.label === machineKey) ?? { label: machineKey, target: pane?.remoteTarget ?? null } : null, [isRemotePane, machines, machineKey, pane?.remoteTarget]);
+  const isOfflinePane = pane?.status === "offline";
+  const canWritePane = Boolean(pane?.writable && !isOfflinePane);
+  const dockNotice = import_react18.useMemo(() => {
+    if (actionNotice)
+      return actionNotice;
+    if (copied) {
+      return { tone: "success", text: "已复制会话上下文到剪贴板", _ephemeral: true };
+    }
+    if (pane?.status === "blocked" && activeTab !== "transcript" && activeTab !== "screen") {
+      return {
+        tone: "warn",
+        text: "该 Agent 正在等待审批或回答",
+        actionLabel: "查看审批",
+        onAction: () => onTabChange("transcript"),
+        _passive: true
+      };
+    }
+    if (isRemotePane && !canWritePane && activeTab !== "screen") {
+      return {
+        tone: "info",
+        text: `远程主机 ${machineKey} 当前只读${machineInfo?.readOnly ? "（主机已开启只读保护）" : ""}`,
+        actionLabel: typeof onOpenMachines === "function" ? "远程主机" : null,
+        onAction: () => onOpenMachines?.(machineKey),
+        _passive: true
+      };
+    }
+    return null;
+  }, [actionNotice, copied, pane?.status, activeTab, isRemotePane, canWritePane, machineKey, machineInfo?.readOnly, onOpenMachines, onTabChange]);
   if (!pane) {
     return /* @__PURE__ */ jsx_runtime18.jsx("main", {
       className: `dsh-fleet-stage ${compact ? "dsh-fleet-stage--compact" : ""}`,
@@ -45147,57 +45261,11 @@ function Stage({
       setHandoffSending(false);
     }
   }
-  const approvalExcerpt = import_react18.useMemo(() => {
-    if (!screenData?.text)
-      return pane.summary || "等待读取最新屏幕…";
-    const plain = stripAnsi(screenData.text).trim();
-    const lines = plain.split(`
-`).filter((l) => l.trim() !== "");
-    return lines.slice(-10).join(`
-`) || pane.summary;
-  }, [screenData?.text, pane.summary]);
-  const digestBlocks = import_react18.useMemo(() => {
-    if (!screenData?.ok || !screenData.text)
-      return [];
-    return parseScreenDigest(screenData.text);
-  }, [screenData?.ok, screenData?.text]);
-  const machineKey = machineKeyOf(pane);
-  const isRemotePane = Boolean(pane.isRemote || machineKey !== "local");
-  const isBot = isBotPane5(pane);
-  const machineInfo = import_react18.useMemo(() => isRemotePane ? (machines ?? []).find((m) => m.label === machineKey) ?? { label: machineKey, target: pane.remoteTarget ?? null } : null, [isRemotePane, machines, machineKey, pane.remoteTarget]);
   const displayTitle = paneDisplayTitle(pane);
   const displayBrief = paneWorkBrief(pane);
-  const isOfflinePane = pane.status === "offline";
-  const canWritePane = Boolean(pane.writable && !isOfflinePane);
   const showComposer = activeTab !== "screen" && canWritePane && pane.status !== "blocked";
   const showReadonlyBar = activeTab !== "screen" && !canWritePane;
   const showHandoffDrawer = Boolean(pane.agent && canWritePane && handoffOpen);
-  const dockNotice = import_react18.useMemo(() => {
-    if (actionNotice)
-      return actionNotice;
-    if (copied) {
-      return { tone: "success", text: "已复制会话上下文到剪贴板", _ephemeral: true };
-    }
-    if (pane.status === "blocked" && activeTab !== "transcript" && activeTab !== "screen") {
-      return {
-        tone: "warn",
-        text: "该 Agent 正在等待审批或回答",
-        actionLabel: "查看审批",
-        onAction: () => onTabChange("transcript"),
-        _passive: true
-      };
-    }
-    if (isRemotePane && !canWritePane && activeTab !== "screen") {
-      return {
-        tone: "info",
-        text: `远程主机 ${machineKey} 当前只读${machineInfo?.readOnly ? "（主机已开启只读保护）" : ""}`,
-        actionLabel: typeof onOpenMachines === "function" ? "远程主机" : null,
-        onAction: () => onOpenMachines?.(machineKey),
-        _passive: true
-      };
-    }
-    return null;
-  }, [actionNotice, copied, pane.status, activeTab, isRemotePane, canWritePane, machineKey, machineInfo?.readOnly, onOpenMachines, onTabChange]);
   const showDock = activeTab !== "screen" && pane.agent !== null;
   const showFooter = showComposer || showReadonlyBar || showHandoffDrawer || activeTab !== "screen" && Boolean(dockNotice || showDock && (metrics || isRemotePane));
   return /* @__PURE__ */ jsx_runtime18.jsxs("main", {
@@ -49759,7 +49827,7 @@ function PaneContextMenu({
   const top = Math.max(8, Math.min(menu.y, vh - 310));
   const machineKey = machineKeyOf(pane);
   const isRemote = Boolean(pane.isRemote || machineKey !== "local");
-  const sshTargetLabel = isRemote ? machineKey : machines.find((m) => !m.readOnly)?.label || null;
+  const sshTargetLabel = isRemote ? machineKey : null;
   const canInterrupt = Boolean(pane.writable && (pane.status === "working" || pane.status === "blocked"));
   return /* @__PURE__ */ jsx_runtime21.jsxs("div", {
     ref: menuRef,

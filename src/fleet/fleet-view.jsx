@@ -755,7 +755,7 @@ function PaneContextMenu({
   const top = Math.max(8, Math.min(menu.y, vh - 310))
   const machineKey = machineKeyOf(pane)
   const isRemote = Boolean(pane.isRemote || machineKey !== 'local')
-  const sshTargetLabel = isRemote ? machineKey : (machines.find((m) => !m.readOnly)?.label || null)
+  const sshTargetLabel = isRemote ? machineKey : null
   const canInterrupt = Boolean(pane.writable && (pane.status === 'working' || pane.status === 'blocked'))
 
   return (

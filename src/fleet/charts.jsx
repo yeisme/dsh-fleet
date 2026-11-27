@@ -1963,6 +1963,34 @@ export function TokenFlowSankey({
       }
     })
 
+    // De-collide vertical label positions per column so small stacked nodes (e.g. 2.8% & 0.7%) never overlap
+    const minLabelGap = 25
+    const labelMinY = 26
+    const labelMaxY = height - 12
+    for (let colIdx = 0; colIdx < 3; colIdx += 1) {
+      const colNodes = positionedNodes
+        .filter((n) => n.col === colIdx)
+        .sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2))
+      for (const n of colNodes) {
+        n.labelY = clamp(n.y + n.h / 2, labelMinY, labelMaxY)
+      }
+      // Forward pass: push overlapping labels down
+      for (let i = 1; i < colNodes.length; i += 1) {
+        if (colNodes[i].labelY - colNodes[i - 1].labelY < minLabelGap) {
+          colNodes[i].labelY = colNodes[i - 1].labelY + minLabelGap
+        }
+      }
+      // Backward pass: pull back inside bottom bound while keeping spacing
+      if (colNodes.length > 0 && colNodes[colNodes.length - 1].labelY > labelMaxY) {
+        colNodes[colNodes.length - 1].labelY = labelMaxY
+        for (let i = colNodes.length - 2; i >= 0; i -= 1) {
+          if (colNodes[i + 1].labelY - colNodes[i].labelY < minLabelGap) {
+            colNodes[i].labelY = Math.max(labelMinY, colNodes[i + 1].labelY - minLabelGap)
+          }
+        }
+      }
+    }
+
     // Sort links deterministically to minimize crossings
     const sortedLinks = [...raw.links]
       .filter((lk) => nodeMap.has(lk.from) && nodeMap.has(lk.to))
@@ -2142,7 +2170,7 @@ export function TokenFlowSankey({
               />
               <text
                 x={labelX}
-                y={n.y + n.h / 2 - 2}
+                y={(n.labelY ?? (n.y + n.h / 2)) - 2}
                 textAnchor={anchor}
                 fontSize="11"
                 fontWeight="560"
@@ -2153,7 +2181,7 @@ export function TokenFlowSankey({
               </text>
               <text
                 x={labelX}
-                y={n.y + n.h / 2 + 10}
+                y={(n.labelY ?? (n.y + n.h / 2)) + 10}
                 textAnchor={anchor}
                 fontSize="10"
                 fill={CHART_COLORS.textTertiary}
@@ -2463,7 +2491,7 @@ const HEATMAP_ROWS = [
 ]
 
 function heatmapColorFor(ratio, isZero) {
-  if (isZero || ratio <= 0) return 'var(--fleet-bg-subtle, rgba(128, 128, 128, 0.08))'
+  if (isZero || ratio <= 0) return 'color-mix(in srgb, var(--fleet-text, #888) 6%, var(--fleet-bg, #fff))'
   if (ratio < 0.25) return 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 22%, var(--fleet-bg))'
   if (ratio < 0.5) return 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 45%, var(--fleet-bg))'
   if (ratio < 0.78) return 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 72%, var(--fleet-bg))'
@@ -2615,8 +2643,10 @@ export function ActivityHeatmapChart({
                       ? CHART_COLORS.textPrimary
                       : isNowCol
                         ? CHART_COLORS.working
-                        : 'transparent'}
-                    strokeWidth={isHovered ? 1.4 : isNowCol ? 1.1 : 0}
+                        : val <= 0
+                          ? 'var(--fleet-border, rgba(128, 128, 128, 0.18))'
+                          : 'transparent'}
+                    strokeWidth={isHovered ? 1.4 : isNowCol ? 1.1 : val <= 0 ? 0.6 : 0}
                     onMouseEnter={() => setHoveredCell({ hour: h.hour, rowKey: row.key })}
                     style={{ cursor: 'pointer', transition: 'fill 120ms ease' }}
                   />
@@ -3139,24 +3169,43 @@ export function LatencyHistogramChart({ latencyStats = null, panes = [], width =
           )
         })}
 
-        {/* P50 / P90 / P99 vertical dashed rules */}
-        {markers.map((m, idx) => {
-          const mx = xForMs(m.ms)
-          if (mx === null) return null
-          return (
+        {/* P50 / P90 / P99 vertical dashed rules (with horizontal label de-collision) */}
+        {(() => {
+          const placed = markers
+            .map((m) => ({ ...m, mx: xForMs(m.ms) }))
+            .filter((m) => m.mx !== null)
+            .sort((a, b) => a.mx - b.mx)
+          const minGap = 26
+          const minX = padL + 12
+          const maxX = width - padR - 12
+          for (const m of placed) m.labelX = clamp(m.mx, minX, maxX)
+          for (let i = 1; i < placed.length; i += 1) {
+            if (placed[i].labelX - placed[i - 1].labelX < minGap) {
+              placed[i].labelX = placed[i - 1].labelX + minGap
+            }
+          }
+          if (placed.length > 0 && placed[placed.length - 1].labelX > maxX) {
+            placed[placed.length - 1].labelX = maxX
+            for (let i = placed.length - 2; i >= 0; i -= 1) {
+              if (placed[i + 1].labelX - placed[i].labelX < minGap) {
+                placed[i].labelX = Math.max(minX, placed[i + 1].labelX - minGap)
+              }
+            }
+          }
+          return placed.map((m) => (
             <g key={m.key} pointerEvents="none">
               <line
-                x1={mx}
+                x1={m.mx}
                 y1={padT - 6}
-                x2={mx}
+                x2={m.mx}
                 y2={padT + innerH}
                 stroke={m.color}
                 strokeWidth="1.5"
                 strokeDasharray="3.5 2.5"
               />
               <text
-                x={mx}
-                y={padT - 10 + (idx % 2 === 1 ? -1 : 0)}
+                x={m.labelX}
+                y={padT - 10}
                 textAnchor="middle"
                 fontSize="9.5"
                 fontWeight="640"
@@ -3165,8 +3214,8 @@ export function LatencyHistogramChart({ latencyStats = null, panes = [], width =
                 {m.key}
               </text>
             </g>
-          )
-        })}
+          ))
+        })()}
       </svg>
 
       {hovered && (

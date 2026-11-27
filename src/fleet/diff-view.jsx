@@ -1548,6 +1548,7 @@ export function GitDiffView({
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyScopeFile, setHistoryScopeFile] = useState(null)
   const [isNarrow, setIsNarrow] = useState(false)
+  const [isTightDualSide, setIsTightDualSide] = useState(false)
   const [fileFilter, setFileFilter] = useState('')
   const [copiedKey, setCopiedKey] = useState(null)
 
@@ -1601,6 +1602,7 @@ export function GitDiffView({
     const checkWidth = (width) => {
       if (typeof width === 'number' && width > 0) {
         setIsNarrow(width < SPLIT_MIN_WIDTH_PX)
+        setIsTightDualSide(width < 940)
       }
     }
     checkWidth(el.getBoundingClientRect?.().width ?? el.clientWidth ?? 0)
@@ -2373,15 +2375,17 @@ export function GitDiffView({
       )}
 
       {/* Main 3-Zone GitLens Workspace: [File Tree Sidebar] | [Diff Surface] | [File History Drawer] */}
-      {(mergedFiles.length > 0 || historyOpen) && (
+      {(mergedFiles.length > 0 || historyOpen) && (() => {
+        const showTreeSidebar = treeOpen && mergedFiles.length > 0 && !(historyOpen && isTightDualSide)
+        return (
         <div
           className="dsh-fleet-diff-workspace"
           style={{
             display: 'grid',
             gridTemplateColumns: [
-              treeOpen && mergedFiles.length > 0 && !isNarrow ? '232px' : null,
+              showTreeSidebar && !isNarrow ? '220px' : null,
               'minmax(0, 1fr)',
-              historyOpen && !isNarrow ? '260px' : null,
+              historyOpen && !isNarrow ? '248px' : null,
             ].filter(Boolean).join(' '),
             gap: 10,
             alignItems: 'start',
@@ -2390,7 +2394,7 @@ export function GitDiffView({
           }}
         >
           {/* Left: Collapsible File Tree Sidebar */}
-          {treeOpen && mergedFiles.length > 0 && (
+          {showTreeSidebar && (
             <aside
               className="dsh-fleet-diff-tree-sidebar"
               aria-label="变更文件目录树"
@@ -3017,10 +3021,10 @@ export function GitDiffView({
                         >
                           {c.subject || '(no subject)'}
                         </div>
-                        <div className="dsh-fleet-num" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10.5, color: 'var(--fleet-text-3)' }}>
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.author || '—'}</span>
+                        <div className="dsh-fleet-num" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 10.5, color: 'var(--fleet-text-3)' }}>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{c.author || '—'}</span>
                           {(Number.isFinite(c.added) || Number.isFinite(c.deleted)) && (
-                            <span style={{ fontFamily: 'var(--fleet-mono)', display: 'inline-flex', gap: 4 }}>
+                            <span style={{ fontFamily: 'var(--fleet-mono)', display: 'inline-flex', gap: 4, flexShrink: 0 }}>
                               {c.added > 0 && <span style={{ color: 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))' }}>+{c.added}</span>}
                               {c.deleted > 0 && <span style={{ color: 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))' }}>-{c.deleted}</span>}
                             </span>
@@ -3034,7 +3038,8 @@ export function GitDiffView({
             </aside>
           )}
         </div>
-      )}
+        )
+      })()}
 
       {/* Discard RiskConfirmation Modal */}
       <DiffRiskModal

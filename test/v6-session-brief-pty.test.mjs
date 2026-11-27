@@ -924,6 +924,47 @@ Host local
       ['snapshot-read', 'skip'],
     ])
     assert.match(herdrFail.steps[2].hint, /Install herdr/)
+
+    // 5. Non-login SSH PATH fallback: bare `herdr` returns 127, PATH-enriched shell invocation succeeds!
+    const pathRetryCalls = []
+    const pathFallbackRunner = async (cmd, args, opts) => {
+      pathRetryCalls.push({ cmd, args, opts })
+      if (args.includes('dsh-ok')) return { ok: true, code: 0, stdout: 'dsh-ok\n', stderr: '' }
+      const joined = args.join(' ')
+      const isEnriched = joined.includes('PATH="$HOME/.local/bin')
+      if (!isEnriched) {
+        return { ok: false, code: 127, stdout: '', stderr: 'zsh:1: command not found: herdr\n' }
+      }
+      if (joined.includes('status')) {
+        return {
+          ok: true,
+          code: 0,
+          stdout: JSON.stringify({ server: { version: '0.9.5', socket: '/tmp/herdr.sock' } }),
+          stderr: '',
+        }
+      }
+      if (joined.includes('snapshot')) {
+        return {
+          ok: true,
+          code: 0,
+          stdout: JSON.stringify({ result: { snapshot: { panes: [{ pane_id: 'w1:p1' }] } } }),
+          stderr: '',
+        }
+      }
+      return { ok: false, code: 1, stdout: '', stderr: 'unexpected' }
+    }
+    const pathRetryDiag = await diagnoseMachine('air', { target: 'dev@air.example', runner: pathFallbackRunner, now: tick })
+    assert.equal(pathRetryDiag.ok, true)
+    assert.deepEqual(pathRetryDiag.steps.map((s) => [s.id, s.status]), [
+      ['ssh-reach', 'pass'],
+      ['ssh-auth', 'pass'],
+      ['herdr-probe', 'pass'],
+      ['snapshot-read', 'pass'],
+    ])
+    assert.match(pathRetryDiag.steps[2].detail, /0\.9\.5/)
+    assert.match(pathRetryDiag.steps[2].detail, /herdr\.sock/)
+    assert.match(pathRetryDiag.steps[3].detail, /1 panes/)
+    assert.ok(pathRetryCalls.every((c) => c.opts.shell === false))
   })
 
   it('MachineRegistry tracks rolling 12-sample latencyHistory across discover & diagnose', async () => {

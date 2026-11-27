@@ -737,13 +737,16 @@ export function XtermTerminal({
   useEffect(() => {
     const xterm = terminalRef.current
     if (!xterm) return
-    xterm.options.disableStdin = !writable
-    xterm.options.cursorBlink = mode === 'pty' && writable
+    xterm.options.disableStdin = !writable || !visible
+    xterm.options.cursorBlink = mode === 'pty' && writable && visible
+    if (!visible) {
+      try { xterm.blur?.() } catch { /* ignore */ }
+    }
     if (xterm.options.fontSize !== fontSize) {
       xterm.options.fontSize = fontSize
       try { fitRef.current?.fit() } catch { /* ignore */ }
     }
-  }, [writable, mode, fontSize])
+  }, [writable, visible, mode, fontSize])
 
   // Focus when becoming visible & writable
   useEffect(() => {

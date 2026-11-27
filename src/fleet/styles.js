@@ -179,19 +179,33 @@ export const FLEET_CSS = `
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 0 14px;
+  gap: 8px;
+  padding: 0 12px;
   min-height: 44px;
   border-bottom: 0.5px solid var(--fleet-border);
   background: var(--fleet-bg);
   flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.dsh-fleet-topbar::-webkit-scrollbar {
+  display: none;
 }
 
 .dsh-fleet-topbar-left, .dsh-fleet-topbar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.dsh-fleet-topbar .dsh-fleet-btn,
+.dsh-fleet-topbar .dsh-fleet-pill,
+.dsh-fleet-topbar .dsh-fleet-tab,
+.dsh-fleet-topbar .dsh-fleet-select {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dsh-fleet-brand {
@@ -199,6 +213,7 @@ export const FLEET_CSS = `
   font-weight: 590;
   letter-spacing: -0.01em;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dsh-fleet-stat-strip {
@@ -207,12 +222,16 @@ export const FLEET_CSS = `
   gap: 8px;
   font-size: 12px;
   color: var(--fleet-text-2);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dsh-fleet-stat-item {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dsh-fleet-banner {
@@ -620,7 +639,8 @@ export const FLEET_CSS = `
 .dsh-fleet-row-meta {
   display: flex;
   align-items: center;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 4px 5px;
   font-size: 11px;
   color: var(--fleet-text-3);
   min-width: 0;

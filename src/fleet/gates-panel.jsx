@@ -1391,11 +1391,13 @@ export function GatesPanel({
               <span>
                 {ciData.error
                   ? ciData.error
-                  : !ciData.cliAvailable
-                    ? '未检测到可用的 gh / glab CLI，已展示本地工作流清单。安装并登录 gh CLI 后可实时联动 GitHub Actions 与 PR Checks。'
-                    : !ciData.authOk
-                      ? '检测到 CI CLI 但尚未完成鉴权，请在终端运行 gh auth login 后刷新。'
-                      : '当前分支暂无关联的 Workflow Runs。'}
+                  : (ciData.provider === 'other' || ciData.provider === 'none')
+                    ? '当前仓库未配置 GitHub / GitLab 远端，已展示本地工作流清单。'
+                    : !ciData.cliAvailable
+                      ? '未检测到可用的 gh / glab CLI，已展示本地工作流清单。安装并登录 gh CLI 后可实时联动 GitHub Actions 与 PR Checks。'
+                      : !ciData.authOk
+                        ? '检测到 CI CLI 但尚未完成鉴权，请在终端运行 gh auth login 后刷新。'
+                        : '当前分支暂无关联的 Workflow Runs。'}
               </span>
             </div>
           )

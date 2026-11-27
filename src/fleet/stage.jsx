@@ -439,6 +439,55 @@ export function Stage({
     setHandoffTargetId(preferred?.id ?? '')
   }, [handoffOpen, handoffTargets, handoffTargetId])
 
+  const approvalExcerpt = useMemo(() => {
+    if (!screenData?.text) return pane?.summary || '等待读取最新屏幕…'
+    const plain = stripAnsi(screenData.text).trim()
+    const lines = plain.split('\n').filter((l) => l.trim() !== '')
+    return lines.slice(-10).join('\n') || pane?.summary || ''
+  }, [screenData?.text, pane?.summary])
+
+  const digestBlocks = useMemo(() => {
+    if (!screenData?.ok || !screenData.text) return []
+    return parseScreenDigest(screenData.text)
+  }, [screenData?.ok, screenData?.text])
+
+  const machineKey = pane ? machineKeyOf(pane) : 'local'
+  const isRemotePane = Boolean(pane && (pane.isRemote || machineKey !== 'local'))
+  const isBot = pane ? isBotPane(pane) : false
+  const machineInfo = useMemo(
+    () => (isRemotePane ? (machines ?? []).find((m) => m.label === machineKey) ?? { label: machineKey, target: pane?.remoteTarget ?? null } : null),
+    [isRemotePane, machines, machineKey, pane?.remoteTarget],
+  )
+
+  const isOfflinePane = pane?.status === 'offline'
+  const canWritePane = Boolean(pane?.writable && !isOfflinePane)
+
+  const dockNotice = useMemo(() => {
+    if (actionNotice) return actionNotice
+    if (copied) {
+      return { tone: 'success', text: '已复制会话上下文到剪贴板', _ephemeral: true }
+    }
+    if (pane?.status === 'blocked' && activeTab !== 'transcript' && activeTab !== 'screen') {
+      return {
+        tone: 'warn',
+        text: '该 Agent 正在等待审批或回答',
+        actionLabel: '查看审批',
+        onAction: () => onTabChange('transcript'),
+        _passive: true,
+      }
+    }
+    if (isRemotePane && !canWritePane && activeTab !== 'screen') {
+      return {
+        tone: 'info',
+        text: `远程主机 ${machineKey} 当前只读${machineInfo?.readOnly ? '（主机已开启只读保护）' : ''}`,
+        actionLabel: typeof onOpenMachines === 'function' ? '远程主机' : null,
+        onAction: () => onOpenMachines?.(machineKey),
+        _passive: true,
+      }
+    }
+    return null
+  }, [actionNotice, copied, pane?.status, activeTab, isRemotePane, canWritePane, machineKey, machineInfo?.readOnly, onOpenMachines, onTabChange])
+
   if (!pane) {
     return (
       <main className={`dsh-fleet-stage ${compact ? 'dsh-fleet-stage--compact' : ''}`}>
@@ -705,60 +754,11 @@ export function Stage({
     }
   }
 
-  const approvalExcerpt = useMemo(() => {
-    if (!screenData?.text) return pane.summary || '等待读取最新屏幕…'
-    const plain = stripAnsi(screenData.text).trim()
-    const lines = plain.split('\n').filter((l) => l.trim() !== '')
-    return lines.slice(-10).join('\n') || pane.summary
-  }, [screenData?.text, pane.summary])
-
-  const digestBlocks = useMemo(() => {
-    if (!screenData?.ok || !screenData.text) return []
-    return parseScreenDigest(screenData.text)
-  }, [screenData?.ok, screenData?.text])
-
-  const machineKey = machineKeyOf(pane)
-  const isRemotePane = Boolean(pane.isRemote || machineKey !== 'local')
-  const isBot = isBotPane(pane)
-  const machineInfo = useMemo(
-    () => (isRemotePane ? (machines ?? []).find((m) => m.label === machineKey) ?? { label: machineKey, target: pane.remoteTarget ?? null } : null),
-    [isRemotePane, machines, machineKey, pane.remoteTarget],
-  )
-
   const displayTitle = paneDisplayTitle(pane)
   const displayBrief = paneWorkBrief(pane)
-  const isOfflinePane = pane.status === 'offline'
-  const canWritePane = Boolean(pane.writable && !isOfflinePane)
   const showComposer = activeTab !== 'screen' && canWritePane && pane.status !== 'blocked'
   const showReadonlyBar = activeTab !== 'screen' && !canWritePane
   const showHandoffDrawer = Boolean(pane.agent && canWritePane && handoffOpen)
-
-  const dockNotice = useMemo(() => {
-    if (actionNotice) return actionNotice
-    if (copied) {
-      return { tone: 'success', text: '已复制会话上下文到剪贴板', _ephemeral: true }
-    }
-    if (pane.status === 'blocked' && activeTab !== 'transcript' && activeTab !== 'screen') {
-      return {
-        tone: 'warn',
-        text: '该 Agent 正在等待审批或回答',
-        actionLabel: '查看审批',
-        onAction: () => onTabChange('transcript'),
-        _passive: true,
-      }
-    }
-    if (isRemotePane && !canWritePane && activeTab !== 'screen') {
-      return {
-        tone: 'info',
-        text: `远程主机 ${machineKey} 当前只读${machineInfo?.readOnly ? '（主机已开启只读保护）' : ''}`,
-        actionLabel: typeof onOpenMachines === 'function' ? '远程主机' : null,
-        onAction: () => onOpenMachines?.(machineKey),
-        _passive: true,
-      }
-    }
-    return null
-  }, [actionNotice, copied, pane.status, activeTab, isRemotePane, canWritePane, machineKey, machineInfo?.readOnly, onOpenMachines, onTabChange])
-
   const showDock = activeTab !== 'screen' && pane.agent !== null
   const showFooter = showComposer || showReadonlyBar || showHandoffDrawer || (activeTab !== 'screen' && Boolean(dockNotice || (showDock && (metrics || isRemotePane))))
 
