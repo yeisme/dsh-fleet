@@ -481,6 +481,142 @@ export class LiveTransport {
     return await this._json(`${this.baseUrl}/state`)
   }
 
+  async getTelemetry() {
+    return await this._json(`${this.baseUrl}/telemetry`)
+  }
+
+  async getMetrics(paneId) {
+    const params = new URLSearchParams({ pane: paneId })
+    return await this._json(`${this.baseUrl}/metrics?${params.toString()}`)
+  }
+
+  async getMachines({ refresh = false } = {}) {
+    const qs = refresh ? '?refresh=1' : ''
+    return await this._json(`${this.baseUrl}/machines${qs}`)
+  }
+
+  async listMachines(opts) {
+    return await this.getMachines(opts)
+  }
+
+  async toggleMachine(labelOrPayload, patch = undefined) {
+    const payload = typeof labelOrPayload === 'string'
+      ? { label: labelOrPayload, ...(patch ?? {}) }
+      : labelOrPayload
+    return await this._json(`${this.baseUrl}/machines/toggle`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async reconnectMachine(label) {
+    const payload = typeof label === 'string' ? { label } : label
+    return await this._json(`${this.baseUrl}/machines/reconnect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async connectAllMachines() {
+    return await this._json(`${this.baseUrl}/machines/connect-all`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+  }
+
+  async addMachine(payload) {
+    return await this._json(`${this.baseUrl}/machines/add`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async removeMachine(label) {
+    const payload = typeof label === 'string' ? { label } : label
+    return await this._json(`${this.baseUrl}/machines/remove`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  subscribeTerminal(paneId, onFrame, opts = {}) {
+    if (typeof this._EventSource !== 'function' || !paneId) {
+      return () => {}
+    }
+    const source = opts?.source === 'recent_unwrapped' ? 'recent_unwrapped' : 'visible'
+    const params = new URLSearchParams({ pane: paneId, source })
+    const url = `${this.baseUrl}/terminal/stream?${params.toString()}`
+    let closed = false
+    let es
+    try {
+      es = new this._EventSource(url)
+    } catch {
+      opts?.onError?.()
+      return () => {}
+    }
+    const handle = (event) => {
+      if (closed || !event?.data) return
+      try {
+        const parsed = JSON.parse(event.data)
+        onFrame?.(parsed)
+      } catch { /* ignore malformed SSE payload */ }
+    }
+    es.onopen = () => { if (!closed) opts?.onOpen?.() }
+    es.onmessage = handle
+    es.addEventListener?.('screen', handle)
+    es.addEventListener?.('frame', handle)
+    es.onerror = (err) => { if (!closed) opts?.onError?.(err) }
+    return () => {
+      closed = true
+      try { es.close() } catch { /* ignore */ }
+    }
+  }
+
+  async terminalInput(paneId, payload = {}) {
+    return await this._json(`${this.baseUrl}/terminal/input`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pane: paneId, ...payload }),
+    })
+  }
+
+  async terminalResize(paneId, { cols, rows } = {}) {
+    return await this._json(`${this.baseUrl}/terminal/resize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pane: paneId, cols, rows }),
+    })
+  }
+
+  async terminalScroll(paneId, body = {}) {
+    const payload = isPlainObject(body) ? body : { lines: body }
+    return await this._json(`${this.baseUrl}/terminal/scroll`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        pane: paneId,
+        paneId,
+        ...(payload.deltaLines !== undefined ? { deltaLines: payload.deltaLines } : {}),
+        ...(payload.lines !== undefined ? { lines: payload.lines } : {}),
+        ...(payload.offsetFromBottom !== undefined ? { offsetFromBottom: payload.offsetFromBottom } : {}),
+      }),
+    })
+  }
+
+  async terminalLayout(paneId, body = {}) {
+    const payload = isPlainObject(body) ? body : {}
+    return await this._json(`${this.baseUrl}/terminal/layout`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pane: paneId, paneId, ...payload }),
+    })
+  }
+
   async getFrames(paneId, { after, before, limit } = {}) {
     const params = new URLSearchParams({ pane: paneId })
     if (after !== undefined && after !== null) params.set('after', String(after))
@@ -524,6 +660,10 @@ export class LiveTransport {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(spec),
     })
+  }
+
+  async spawnAgent(spec) {
+    return await this.spawn(spec)
   }
 
   close() {
@@ -573,6 +713,7 @@ export class FixtureTransport {
     this._fixedDelta = typeof delta === 'number' ? delta : null
     this._listeners = new Set()
     this._dshPanes = new Set()
+    this._machines = []
     this._seq = 1
     this.setScenario(scenario)
   }
@@ -619,6 +760,178 @@ export class FixtureTransport {
 
   async getState() {
     return structuredClone(this._state)
+  }
+
+  async getTelemetry() {
+    return null
+  }
+
+  async getMetrics(paneId) {
+    const pane = this._state.panes.find((p) => p.id === paneId)
+    if (!pane || pane.agent === null) {
+      return { ok: true, paneId, available: false, activity: null, usage: null, context: null }
+    }
+    const framesCount = this._frames[paneId]?.frames?.length ?? 4
+    const turns = Math.max(1, Math.min(12, Math.ceil(framesCount / 2)))
+    const steps = turns * 2 + 1
+    const toolCalls = Math.max(1, turns + 2)
+    const uncachedInputTokens = 14_200 + turns * 1800
+    const cacheReadTokens = 68_400 + turns * 6400
+    const cacheWriteTokens = 4_200
+    const outputTokens = 3_600 + turns * 520
+    const totalTokens = uncachedInputTokens + cacheReadTokens + cacheWriteTokens + outputTokens
+    const cacheDenom = uncachedInputTokens + cacheReadTokens + cacheWriteTokens
+    const cacheHitPercent = cacheDenom > 0 ? Math.round((cacheReadTokens / cacheDenom) * 1000) / 10 : null
+    const windowTokens = 200_000
+    const usedTokens = uncachedInputTokens + cacheReadTokens + cacheWriteTokens
+    return {
+      ok: true,
+      paneId,
+      available: true,
+      model: `${pane.agent.kind}-demo`,
+      activity: {
+        turns,
+        steps,
+        toolCalls,
+        llmMs: turns * 3200,
+        toolMs: toolCalls * 840,
+        decodeTokPerSec: 64,
+      },
+      usage: {
+        uncachedInputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        outputTokens,
+        totalTokens,
+        cacheHitPercent,
+      },
+      context: {
+        usedTokens,
+        windowTokens,
+        percent: Math.round((usedTokens / windowTokens) * 1000) / 10,
+        estimated: true,
+      },
+    }
+  }
+
+  async getMachines() {
+    return { ok: true, machines: structuredClone(this._machines) }
+  }
+
+  async listMachines() {
+    return await this.getMachines()
+  }
+
+  async toggleMachine(labelOrPayload, patch = undefined) {
+    const payload = typeof labelOrPayload === 'string'
+      ? { label: labelOrPayload, ...(patch ?? {}) }
+      : (labelOrPayload ?? {})
+    const found = this._machines.find((m) => m.label === payload.label)
+    if (!found) {
+      return { ok: false, status: 404, reason: 'not-found', message: `未找到主机 ${String(payload.label ?? '')}` }
+    }
+    if (typeof payload.fleetEnabled === 'boolean') {
+      found.fleetEnabled = payload.fleetEnabled
+      found.status = payload.fleetEnabled ? 'connected' : 'offline'
+      found.transport = payload.fleetEnabled ? 'ssh-tunnel' : null
+    }
+    if (typeof payload.readOnly === 'boolean') {
+      found.readOnly = payload.readOnly
+    }
+    return { ok: true, machine: structuredClone(found), machines: structuredClone(this._machines) }
+  }
+
+  async reconnectMachine(label) {
+    const key = typeof label === 'string' ? label : label?.label
+    const found = this._machines.find((m) => m.label === key)
+    if (!found) {
+      return { ok: false, status: 404, reason: 'not-found', message: `未找到主机 ${String(key ?? '')}` }
+    }
+    found.fleetEnabled = true
+    found.status = 'connected'
+    found.reachable = true
+    found.transport = 'ssh-tunnel'
+    found.lastError = null
+    return { ok: true, machine: structuredClone(found), machines: structuredClone(this._machines) }
+  }
+
+  async connectAllMachines() {
+    const connected = []
+    for (const m of this._machines) {
+      if (m.reachable) {
+        m.fleetEnabled = true
+        m.status = 'connected'
+        m.transport = 'ssh-tunnel'
+        connected.push(m.label)
+      }
+    }
+    return { ok: true, connected, failed: [], machines: structuredClone(this._machines) }
+  }
+
+  async addMachine(payload) {
+    if (!isPlainObject(payload) || typeof payload.label !== 'string' || !payload.label.trim() || typeof payload.target !== 'string' || !payload.target.trim()) {
+      return { ok: false, status: 400, reason: 'invalid-request', message: 'label 和 target 不能为空' }
+    }
+    const label = payload.label.trim()
+    const target = payload.target.trim()
+    const machine = {
+      id: `m:${label}`,
+      label,
+      target,
+      session: payload.session ? String(payload.session).trim() : null,
+      discovered: false,
+      reachable: true,
+      latencyMs: 18,
+      fleetEnabled: payload.fleetEnabled === true,
+      readOnly: payload.readOnly === true,
+      status: payload.fleetEnabled === true ? 'connected' : 'offline',
+      transport: payload.fleetEnabled === true ? 'ssh-tunnel' : null,
+      paneCount: 0,
+      activeCount: 0,
+      lastError: null,
+    }
+    const idx = this._machines.findIndex((m) => m.label === label)
+    if (idx >= 0) this._machines[idx] = machine
+    else this._machines.push(machine)
+    return { ok: true, machine: structuredClone(machine), machines: structuredClone(this._machines) }
+  }
+
+  async removeMachine(label) {
+    const key = typeof label === 'string' ? label : label?.label
+    const before = this._machines.length
+    this._machines = this._machines.filter((m) => m.label !== key)
+    if (this._machines.length === before) {
+      return { ok: false, status: 404, reason: 'not-found', message: `未找到主机 ${String(key ?? '')}` }
+    }
+    return { ok: true, label: key, removed: true, machines: structuredClone(this._machines) }
+  }
+
+  subscribeTerminal(paneId, onFrame, opts = {}) {
+    const source = opts?.source === 'recent_unwrapped' ? 'recent_unwrapped' : 'visible'
+    let cancelled = false
+    void this.getScreen(paneId).then((res) => {
+      if (cancelled || !res?.ok) return
+      opts?.onOpen?.()
+      onFrame?.({ ...res, source, offsetFromBottom: 0 })
+    })
+    return () => { cancelled = true }
+  }
+
+  async terminalInput(paneId, payload = {}) {
+    return { ok: true, pane: paneId, accepted: true, ...payload }
+  }
+
+  async terminalResize(paneId, { cols = 80, rows = 24 } = {}) {
+    return { ok: true, pane: paneId, cols, rows }
+  }
+
+  async terminalScroll(paneId, body = {}) {
+    const offset = typeof body?.offsetFromBottom === 'number' ? Math.max(0, body.offsetFromBottom) : 0
+    return { ok: true, pane: paneId, offsetFromBottom: offset, maxOffsetFromBottom: 0, viewportRows: 32 }
+  }
+
+  async terminalLayout(paneId, body = {}) {
+    return { ok: true, pane: paneId, action: body?.action ?? 'zoom-toggle' }
   }
 
   async getFrames(paneId, { after, before, limit } = {}) {
@@ -1042,11 +1355,27 @@ export class FixtureTransport {
       }
     }
 
+    const targetMachine = typeof spec.machine === 'string' && spec.machine.trim() && spec.machine.trim() !== 'local'
+      ? spec.machine.trim()
+      : null
+    if (targetMachine) {
+      const remote = this._machines.find((m) => m.label === targetMachine)
+      if (remote?.readOnly) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'machine-read-only',
+          reason: 'policy-denied',
+          message: `远程主机 ${targetMachine} 已开启只读保护`,
+        }
+      }
+    }
+
     const nowMs = this._now()
     const seq = this._seq++
     const agentName = rawName || `dsh-${spec.kind}-${seq}`
     const baseCwd = spec.cwd.trim().replace(/\/+$/, '') || '/'
-    const useWorktree = spec.worktree === true
+    const useWorktree = !targetMachine && spec.worktree === true
     const effectiveCwd = useWorktree
       ? `${baseCwd === '/' ? '' : baseCwd}/.worktrees/${agentName}`
       : baseCwd
@@ -1054,9 +1383,9 @@ export class FixtureTransport {
     const promptText = typeof spec.prompt === 'string' ? spec.prompt.trim() : ''
 
     const firstWs = this._state.workspaces[0]
-    const workspaceId = firstWs?.id ?? 'w1'
+    const workspaceId = targetMachine ? `m:${targetMachine}:w1` : (firstWs?.id ?? 'w1')
     const workspaceLabel = firstWs?.label ?? 'dsh-fleet'
-    const paneId = `${workspaceId}:spawn-${seq}`
+    const paneId = targetMachine ? `m:${targetMachine}:spawn-${seq}` : `${workspaceId}:spawn-${seq}`
 
     const pane = {
       id: paneId,
@@ -1088,6 +1417,7 @@ export class FixtureTransport {
       writable: true,
       writableReason: null,
       checks: { ...NO_CHECKS, steps: [] },
+      ...(targetMachine ? { machine: targetMachine, isRemote: true } : {}),
     }
 
     this._dshPanes.add(paneId)
@@ -1132,7 +1462,12 @@ export class FixtureTransport {
       name: agentName,
       cwd: effectiveCwd,
       worktree: worktreeBranch,
+      ...(targetMachine ? { machine: targetMachine } : {}),
     }
+  }
+
+  async spawnAgent(spec) {
+    return await this.spawn(spec)
   }
 
   close() {

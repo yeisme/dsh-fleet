@@ -291,6 +291,21 @@
         },
         "checks": {
           "$ref": "#/$defs/Checks"
+        },
+        "machine": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "isRemote": {
+          "type": "boolean"
+        },
+        "remoteTarget": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 255
         }
       }
     },

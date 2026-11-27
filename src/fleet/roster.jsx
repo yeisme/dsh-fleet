@@ -11,7 +11,7 @@ import {
   isUnread,
   sortByAttention,
 } from '../../lib/fleet/attention.js'
-import { IconLock, IconUnlock } from './icons.jsx'
+import { AgentGlyph, IconLock, IconServer, IconUnlock } from './icons.jsx'
 
 export const POLICY_OPTIONS = [
   { value: 'all', label: '全部可写' },
@@ -27,6 +27,18 @@ const SOURCE_FILTERS = [
 
 export function isBotPane(pane) {
   return Boolean(pane && (pane.id?.startsWith('bot:') || pane.workspaceId === 'bots'))
+}
+
+export function machineKeyOf(pane) {
+  if (!pane) return 'local'
+  if (typeof pane.machine === 'string' && pane.machine.trim() && pane.machine !== 'local') {
+    return pane.machine.trim()
+  }
+  if (typeof pane.id === 'string' && pane.id.startsWith('m:')) {
+    const parts = pane.id.split(':')
+    if (parts[1]) return parts[1]
+  }
+  return 'local'
 }
 
 const GATE_LABELS = {
@@ -63,6 +75,9 @@ function PaneRow({ pane, selected, now, seen, onSelect }) {
   const elapsed = formatElapsed(now - pane.stateSince)
   const gate = pane.checks?.gate
   const label = statusLabelFor(pane, now, seen)
+  const isBot = isBotPane(pane)
+  const machineKey = machineKeyOf(pane)
+  const isRemote = Boolean(pane.isRemote || machineKey !== 'local')
   const rowClass = [
     'dsh-fleet-row',
     selected ? 'dsh-fleet-row--selected' : '',
@@ -79,6 +94,14 @@ function PaneRow({ pane, selected, now, seen, onSelect }) {
     >
       <div className="dsh-fleet-row-top">
         <span className={dotClassFor(pane, now)} title={label} aria-label={label} />
+        {pane.agent !== null && (
+          <AgentGlyph
+            kind={pane.agent?.kind}
+            isBot={isBot}
+            isRemote={isRemote}
+            size={14}
+          />
+        )}
         <span className="dsh-fleet-row-title" title={title}>{title}</span>
         <span className="dsh-fleet-row-time dsh-fleet-num">{elapsed}</span>
       </div>
@@ -86,8 +109,14 @@ function PaneRow({ pane, selected, now, seen, onSelect }) {
         {pane.agent && (
           <span className="dsh-fleet-pill">{pane.agent.kind}</span>
         )}
-        {isBotPane(pane) && (
+        {isBot && (
           <span className="dsh-fleet-pill dsh-fleet-pill--bot">Bot</span>
+        )}
+        {isRemote && (
+          <span className="dsh-fleet-pill dsh-fleet-pill--remote" title={`远程主机 ${machineKey}`}>
+            <IconServer size={10} />
+            <span>{machineKey}</span>
+          </span>
         )}
         {pane.agent?.name && (
           <span>@{pane.agent.name}</span>
@@ -99,7 +128,10 @@ function PaneRow({ pane, selected, now, seen, onSelect }) {
           </span>
         )}
         {!pane.writable && (
-          <span title={pane.writableReason ?? 'readonly'}>只读</span>
+          <span className="dsh-fleet-row-readonly" title={pane.writableReason ?? 'readonly'}>
+            <IconLock size={10} />
+            <span>只读</span>
+          </span>
         )}
       </div>
       {pane.summary && (
@@ -111,6 +143,7 @@ function PaneRow({ pane, selected, now, seen, onSelect }) {
 
 export function Roster({
   state,
+  machines = [],
   now,
   seen,
   selectedId,
@@ -124,6 +157,7 @@ export function Roster({
   const [search, setSearch] = useState('')
   const [workspaceId, setWorkspaceId] = useState('all')
   const [sourceFilter, setSourceFilter] = useState('all')
+  const [machineFilter, setMachineFilter] = useState('all')
   const [onlyNeedsMe, setOnlyNeedsMe] = useState(false)
   const [idleExpanded, setIdleExpanded] = useState(false)
   const [shellsExpanded, setShellsExpanded] = useState(false)
@@ -131,6 +165,30 @@ export function Roster({
   const panes = state?.panes ?? []
   const workspaces = state?.workspaces ?? []
   const policyWrite = state?.policy?.write ?? 'read-only'
+
+  const machinePills = useMemo(() => {
+    const map = new Map()
+    for (const pane of panes) {
+      if (pane.agent === null) continue
+      const key = machineKeyOf(pane)
+      map.set(key, (map.get(key) ?? 0) + 1)
+    }
+    for (const m of machines ?? []) {
+      if (m?.label && m.fleetEnabled && !map.has(m.label)) {
+        map.set(m.label, m.paneCount ?? 0)
+      }
+    }
+    const remoteKeys = [...map.keys()].filter((k) => k !== 'local').sort()
+    if (remoteKeys.length === 0) return []
+    const total = panes.filter((p) => p.agent !== null).length
+    return [
+      { key: 'all', label: '全部主机', count: total, remote: false },
+      { key: 'local', label: state?.machine?.label || '本机', count: map.get('local') ?? 0, remote: false },
+      ...remoteKeys.map((k) => ({ key: k, label: k, count: map.get(k) ?? 0, remote: true })),
+    ]
+  }, [panes, machines, state?.machine?.label])
+
+  const effectiveMachineFilter = machinePills.some((m) => m.key === machineFilter) ? machineFilter : 'all'
 
   const sourceCounts = useMemo(() => {
     let herdr = 0
@@ -148,6 +206,7 @@ export function Roster({
     const filtered = panes.filter((pane) => {
       if (sourceFilter === 'bots' && !isBotPane(pane)) return false
       if (sourceFilter === 'herdr' && isBotPane(pane)) return false
+      if (effectiveMachineFilter !== 'all' && machineKeyOf(pane) !== effectiveMachineFilter) return false
       if (workspaceId !== 'all' && pane.workspaceId !== workspaceId) return false
       if (query) {
         const hay = [
@@ -156,6 +215,7 @@ export function Roster({
           pane.cwd,
           pane.workspaceLabel,
           pane.summary,
+          pane.machine,
           pane.agent?.name,
           pane.agent?.kind,
           pane.agent?.display,
@@ -202,7 +262,7 @@ export function Roster({
       ],
       shells: bucket.shells,
     }
-  }, [panes, sourceFilter, workspaceId, search, onlyNeedsMe, now, seen])
+  }, [panes, sourceFilter, effectiveMachineFilter, workspaceId, search, onlyNeedsMe, now, seen])
 
   const selectedInIdle = groups.find((g) => g.key === 'idle')?.items.some((p) => p.id === selectedId) ?? false
   const showIdle = idleExpanded || selectedInIdle || search.trim().length > 0
@@ -269,6 +329,23 @@ export function Roster({
             仅看需要我
           </button>
         </div>
+        {machinePills.length > 0 && (
+          <div className="dsh-fleet-machine-pills" role="group" aria-label="按主机筛选">
+            {machinePills.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                className={`dsh-fleet-source-pill ${effectiveMachineFilter === opt.key ? 'dsh-fleet-source-pill--active' : ''}`}
+                onClick={() => setMachineFilter(opt.key)}
+                aria-pressed={effectiveMachineFilter === opt.key}
+              >
+                {opt.remote && <IconServer size={10} />}
+                <span>{opt.label}</span>
+                <span className="dsh-fleet-num">{opt.count}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="dsh-fleet-filter-row">
           <select
             className="dsh-fleet-select"

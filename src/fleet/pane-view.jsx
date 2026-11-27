@@ -262,6 +262,8 @@ export function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinu
         onToggleInspector={null}
         compact={true}
         onOpenMain={onOpenMain}
+        transport={transport}
+        baseUrl={(transport?.baseUrl || '').replace(/\/plugin\/fleet\/?$/, '')}
       />
     </div>
   )

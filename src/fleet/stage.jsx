@@ -9,13 +9,16 @@
  *  - DSH-native SmartComposer when writable && status !== 'blocked'; ZERO textarea/input when read-only/offline
  *  - Secondary actions (`转交`, `新会话继续`, `复制上下文`, `重启`, `关闭`) unified in header `更多` menu
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatElapsed } from '../../lib/fleet/attention.js'
 import { stripAnsi } from './ansi.js'
+import { ComposerDock, DockNoticeStrip } from './composer-dock.jsx'
 import { SmartComposer } from './composer.jsx'
 import { GitDiffView } from './diff-view.jsx'
 import {
+  AgentGlyph,
   IconAlert,
+  IconArrowDown,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
@@ -26,12 +29,13 @@ import {
   IconEye,
   IconMore,
   IconRefresh,
+  IconServer,
   IconTerminal,
   IconTransfer,
 } from './icons.jsx'
 import { InteractiveTui } from './interactive-tui.jsx'
 import { RichMarkdown, RichToolCard } from './rich-render.jsx'
-import { dotClassFor, statusLabelFor } from './roster.jsx'
+import { dotClassFor, isBotPane, machineKeyOf, statusLabelFor } from './roster.jsx'
 import { parseScreenDigest } from './screen-digest.js'
 
 const WRITABLE_REASON_TEXT = {
@@ -287,11 +291,16 @@ export function Stage({
   onToggleInspector,
   compact = false,
   onOpenMain = null,
+  transport = null,
+  baseUrl = '',
+  machines = [],
+  onOpenMachines = null,
+  onTerminalSourceChange = null,
 }) {
   const [answerText, setAnswerText] = useState('')
   const [answerEnter, setAnswerEnter] = useState(true)
   const [sending, setSending] = useState(false)
-  const [actionNotice, setActionNotice] = useState(null) // { kind: 'warn' | 'error' | 'info', text }
+  const [actionNotice, setActionNotice] = useState(null) // { kind/tone: 'warn' | 'error' | 'info' | 'success', text, actionLabel?, onAction? }
   const [pendingConfirm, setPendingConfirm] = useState(null) // 'restart' | 'close' | null
   const [copied, setCopied] = useState(false)
   const [handoffOpen, setHandoffOpen] = useState(false)
@@ -300,7 +309,16 @@ export function Stage({
   const [handoffSending, setHandoffSending] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [keysOpen, setKeysOpen] = useState(false)
+  const [metrics, setMetrics] = useState(null)
+  const [showScrollBottom, setShowScrollBottom] = useState(false)
   const moreRef = useRef(null)
+  const scrollRef = useRef(null)
+  const stickToBottomRef = useRef(true)
+
+  const originBase = useMemo(
+    () => (baseUrl || (transport?.baseUrl ?? '')).replace(/\/plugin\/fleet\/?$/, ''),
+    [baseUrl, transport?.baseUrl],
+  )
 
   useEffect(() => {
     setActionNotice(null)
@@ -311,7 +329,89 @@ export function Stage({
     setHandoffText('')
     setMoreOpen(false)
     setKeysOpen(false)
+    setMetrics(null)
+    stickToBottomRef.current = true
+    setShowScrollBottom(false)
   }, [pane?.id])
+
+  // Fetch per-pane telemetry metrics for ComposerDock when pane / revision / status updates
+  useEffect(() => {
+    const paneId = pane?.id
+    if (!paneId || !pane?.agent || pane?.status === 'offline') {
+      setMetrics(null)
+      return undefined
+    }
+    let cancelled = false
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const fetchMetrics = async () => {
+      try {
+        if (typeof transport?.getMetrics === 'function') {
+          const res = await transport.getMetrics(paneId)
+          if (!cancelled) setMetrics(res?.ok && res.available ? res : null)
+          return
+        }
+        const fetchFn = globalThis.fetch
+        if (typeof fetchFn !== 'function') return
+        const res = await fetchFn(
+          `${originBase}/plugin/fleet/metrics?pane=${encodeURIComponent(paneId)}`,
+          { credentials: 'same-origin', ...(controller ? { signal: controller.signal } : {}) },
+        )
+        const json = await res.json().catch(() => null)
+        if (!cancelled) setMetrics(res.ok && json?.ok && json.available ? json : null)
+      } catch {
+        if (!cancelled) setMetrics(null)
+      }
+    }
+    void fetchMetrics()
+    return () => {
+      cancelled = true
+      controller?.abort()
+    }
+  }, [transport, originBase, pane?.id, pane?.revision, pane?.status, Boolean(pane?.agent)])
+
+  // Smart auto-scroll for dialogue stream
+  const handleStageScroll = useCallback(() => {
+    const el = scrollRef.current
+    if (!el || activeTab !== 'transcript') {
+      setShowScrollBottom(false)
+      return
+    }
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight
+    stickToBottomRef.current = dist <= 80
+    setShowScrollBottom(dist > 120)
+  }, [activeTab])
+
+  const scrollToBottom = useCallback((smooth = true) => {
+    const el = scrollRef.current
+    if (!el) return
+    stickToBottomRef.current = true
+    setShowScrollBottom(false)
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+    } else {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [])
+
+  const frameCount = framesData?.frames?.length ?? 0
+  const lastFrameId = frameCount > 0 ? framesData.frames[frameCount - 1]?.id : null
+
+  useEffect(() => {
+    if (activeTab !== 'transcript') {
+      setShowScrollBottom(false)
+      return
+    }
+    if (!stickToBottomRef.current) return
+    const raf = globalThis.requestAnimationFrame ?? ((cb) => setTimeout(cb, 0))
+    const cancelRaf = globalThis.cancelAnimationFrame ?? clearTimeout
+    const id = raf(() => {
+      const el = scrollRef.current
+      if (!el || !stickToBottomRef.current) return
+      el.scrollTop = el.scrollHeight
+      setShowScrollBottom(false)
+    })
+    return () => cancelRaf(id)
+  }, [activeTab, pane?.id, frameCount, lastFrameId])
 
   useEffect(() => {
     if (!moreOpen) return undefined
@@ -370,11 +470,15 @@ export function Stage({
           await onRefreshScreen()
           setActionNotice({
             kind: 'warn',
+            tone: 'warn',
             text: `屏幕内容已变化（当前版本 #${res.detail?.revision ?? '?'}），已刷新最新画面，请确认后再重新操作（不会自动重试）。`,
+            actionLabel: '刷新屏幕',
+            onAction: () => { void onRefreshScreen?.() },
           })
         } else {
           setActionNotice({
             kind: 'error',
+            tone: 'error',
             text: res?.message || `操作被拒绝：${res?.reason ?? 'unknown'}`,
           })
         }
@@ -389,6 +493,28 @@ export function Stage({
     const text = String(fullText ?? '').trim()
     if (!text || sending) return { ok: false }
     return dispatchAct({ verb: 'prompt', pane: pane.id, text })
+  }
+
+  function handleFleetCommand(cmd) {
+    if (cmd === 'diff') {
+      onTabChange('diff')
+    } else if (cmd === 'tui') {
+      onTabChange('screen')
+    } else if (cmd === 'checks') {
+      onTabChange('checks')
+    } else if (cmd === 'handoff') {
+      if (pane.agent && pane.writable && pane.status !== 'offline') {
+        if (!handoffOpen) handleToggleHandoff()
+      }
+    } else if (cmd === 'interrupt') {
+      if (pane.writable && pane.status !== 'offline') {
+        void dispatchAct({ verb: 'interrupt', pane: pane.id })
+      }
+    } else if (cmd === 'compact') {
+      if (pane.writable && pane.status !== 'offline') {
+        void handleSendPromptText('/compact')
+      }
+    }
   }
 
   function handleRequestDiffReview(summaryText) {
@@ -488,15 +614,53 @@ export function Stage({
     return parseScreenDigest(screenData.text)
   }, [screenData?.ok, screenData?.text])
 
-  const showComposer = activeTab !== 'screen' && pane.writable && pane.status !== 'blocked'
-  const showReadonlyBar = activeTab !== 'screen' && !pane.writable
-  const showHandoffDrawer = Boolean(pane.agent && handoffOpen)
-  const showFooter = showComposer || showReadonlyBar || showHandoffDrawer
+  const machineKey = machineKeyOf(pane)
+  const isRemotePane = Boolean(pane.isRemote || machineKey !== 'local')
+  const isBot = isBotPane(pane)
+  const machineInfo = useMemo(
+    () => (isRemotePane ? (machines ?? []).find((m) => m.label === machineKey) ?? { label: machineKey, target: pane.remoteTarget ?? null } : null),
+    [isRemotePane, machines, machineKey, pane.remoteTarget],
+  )
+
+  const isOfflinePane = pane.status === 'offline'
+  const canWritePane = Boolean(pane.writable && !isOfflinePane)
+  const showComposer = activeTab !== 'screen' && canWritePane && pane.status !== 'blocked'
+  const showReadonlyBar = activeTab !== 'screen' && !canWritePane
+  const showHandoffDrawer = Boolean(pane.agent && canWritePane && handoffOpen)
+
+  const dockNotice = useMemo(() => {
+    if (actionNotice) return actionNotice
+    if (copied) {
+      return { tone: 'success', text: '已复制会话上下文到剪贴板', _ephemeral: true }
+    }
+    if (pane.status === 'blocked' && activeTab !== 'transcript' && activeTab !== 'screen') {
+      return {
+        tone: 'warn',
+        text: '该 Agent 正在等待审批或回答',
+        actionLabel: '查看审批',
+        onAction: () => onTabChange('transcript'),
+        _passive: true,
+      }
+    }
+    if (isRemotePane && !canWritePane && activeTab !== 'screen') {
+      return {
+        tone: 'info',
+        text: `远程主机 ${machineKey} 当前只读${machineInfo?.readOnly ? '（主机已开启只读保护）' : ''}`,
+        actionLabel: typeof onOpenMachines === 'function' ? '远程主机' : null,
+        onAction: () => onOpenMachines?.(machineKey),
+        _passive: true,
+      }
+    }
+    return null
+  }, [actionNotice, copied, pane.status, activeTab, isRemotePane, canWritePane, machineKey, machineInfo?.readOnly, onOpenMachines, onTabChange])
+
+  const showDock = activeTab !== 'screen' && pane.agent !== null
+  const showFooter = showComposer || showReadonlyBar || showHandoffDrawer || (activeTab !== 'screen' && Boolean(dockNotice || (showDock && (metrics || isRemotePane))))
 
   return (
     <main
       className={`dsh-fleet-stage ${compact ? 'dsh-fleet-stage--compact' : ''}`}
-      data-pane-readonly={!pane.writable ? '' : undefined}
+      data-pane-readonly={!canWritePane ? '' : undefined}
     >
       {/* Header */}
       <header className="dsh-fleet-stage-header">
@@ -504,9 +668,18 @@ export function Stage({
           {compact ? (
             <div className="dsh-fleet-stage-title">
               <span className={dotClassFor(pane, now)} title={label} />
+              {pane.agent !== null && (
+                <AgentGlyph kind={pane.agent?.kind} isBot={isBot} isRemote={isRemotePane} size={14} />
+              )}
               <span className="dsh-fleet-stage-title-text" title={pane.title || pane.id}>
                 {pane.agent?.name || pane.agent?.display || pane.title || pane.id}
               </span>
+              {isRemotePane && (
+                <span className="dsh-fleet-pill dsh-fleet-pill--remote" title={`远程主机 ${machineKey}`}>
+                  <IconServer size={10} />
+                  <span>{machineKey}</span>
+                </span>
+              )}
               <span className="dsh-fleet-row-time dsh-fleet-num">
                 · {label} · {formatElapsed(now - pane.stateSince)}
               </span>
@@ -515,19 +688,28 @@ export function Stage({
             <>
               <div className="dsh-fleet-stage-title">
                 <span className={dotClassFor(pane, now)} title={label} />
+                {pane.agent !== null && (
+                  <AgentGlyph kind={pane.agent?.kind} isBot={isBot} isRemote={isRemotePane} size={16} />
+                )}
                 <span className="dsh-fleet-stage-title-text" title={pane.title}>{pane.title || pane.id}</span>
                 <span className="dsh-fleet-pill">{label}</span>
+                {isRemotePane && (
+                  <span className="dsh-fleet-pill dsh-fleet-pill--remote" title={`远程主机 ${machineKey}`}>
+                    <IconServer size={10} />
+                    <span>{machineKey}</span>
+                  </span>
+                )}
                 <span className="dsh-fleet-row-time dsh-fleet-num">{formatElapsed(now - pane.stateSince)}</span>
               </div>
               <div className="dsh-fleet-stage-sub">
-                {pane.workspaceLabel} / {pane.tabLabel} · {pane.cwd}
+                {isRemotePane ? `${machineKey} · ` : ''}{pane.workspaceLabel} / {pane.tabLabel} · {pane.cwd}
               </div>
             </>
           )}
         </div>
 
         <div className="dsh-fleet-stage-actions">
-          {pane.writable && (pane.status === 'working' || pane.status === 'blocked') && (
+          {canWritePane && (pane.status === 'working' || pane.status === 'blocked') && (
             <button
               type="button"
               className="dsh-fleet-btn dsh-fleet-btn--sm"
@@ -562,20 +744,22 @@ export function Stage({
               <div className="dsh-fleet-more-menu" role="menu">
                 {pane.agent && (
                   <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="dsh-fleet-more-item"
-                      onClick={() => {
-                        setMoreOpen(false)
-                        handleToggleHandoff()
-                      }}
-                    >
-                      <span className="dsh-fleet-more-item-lead">
-                        <IconTransfer size={13} />
-                        <span>{handoffOpen ? '收起转交面板' : '转交给 Agent / Bot'}</span>
-                      </span>
-                    </button>
+                    {canWritePane && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="dsh-fleet-more-item"
+                        onClick={() => {
+                          setMoreOpen(false)
+                          handleToggleHandoff()
+                        }}
+                      >
+                        <span className="dsh-fleet-more-item-lead">
+                          <IconTransfer size={13} />
+                          <span>{handoffOpen ? '收起转交面板' : '转交给 Agent / Bot'}</span>
+                        </span>
+                      </button>
+                    )}
                     {typeof onHandoffContinue === 'function' && (
                       <button
                         type="button"
@@ -608,8 +792,8 @@ export function Stage({
                     </button>
                   </>
                 )}
-                {pane.agent && pane.writable && <div className="dsh-fleet-more-sep" />}
-                {pane.writable && (
+                {pane.agent && canWritePane && <div className="dsh-fleet-more-sep" />}
+                {canWritePane && (
                   <>
                     <button
                       type="button"
@@ -699,23 +883,6 @@ export function Stage({
         </div>
       )}
 
-      {/* Action Warning / Error Notice */}
-      {actionNotice && (
-        <div
-          className={`dsh-fleet-banner dsh-fleet-banner--${actionNotice.kind}`}
-          role="alert"
-        >
-          <span>{actionNotice.text}</span>
-          <button
-            type="button"
-            className="dsh-fleet-btn dsh-fleet-btn--sm"
-            onClick={() => setActionNotice(null)}
-          >
-            知道了
-          </button>
-        </div>
-      )}
-
       {/* DSH-Native Borderless Underline Tabs */}
       <nav className="dsh-fleet-tabs" role="tablist">
         <button
@@ -783,7 +950,7 @@ export function Stage({
             </div>
           </div>
           <pre className="dsh-fleet-approval-screen">{approvalExcerpt}</pre>
-          {pane.writable ? (
+          {canWritePane ? (
             <>
               <div className="dsh-fleet-approval-keys">
                 {APPROVAL_KEYS.map(({ key, label: btnLabel }) => (
@@ -834,141 +1001,195 @@ export function Stage({
       )}
 
       {/* Tab Content */}
-      <div className="dsh-fleet-stage-scroll">
-        {activeTab === 'transcript' && (
-          <div className="dsh-fleet-dialogue">
-            {framesData?.hasEarlier && (
-              <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: 4 }}>
-                <button
-                  type="button"
-                  className="dsh-fleet-btn dsh-fleet-btn--sm"
-                  disabled={framesLoading}
-                  onClick={() => onLoadEarlier(framesData.cursor?.start)}
-                >
-                  {framesLoading ? '加载中…' : '加载更早记录'}
-                </button>
-              </div>
-            )}
-
-            {framesData?.partial && (
-              <div className="dsh-fleet-digest-meta">
-                会话文件较大，仅展示尾部窗口
-              </div>
-            )}
-
-            {framesData && framesData.source !== 'transcript' ? (
-              screenData?.ok && screenData.text && digestBlocks.length > 0 ? (
-                <LiveScreenDigest
-                  blocks={digestBlocks}
-                  onSwitchToScreen={() => onTabChange('screen')}
-                />
-              ) : (
-                <div className="dsh-fleet-empty">
-                  <strong>{FRAME_REASON_TEXT[framesData.reason] ?? '暂无结构化对话记录'}</strong>
-                  <span>source: {framesData.source} · reason: {framesData.reason ?? 'none'}</span>
+      <div className="dsh-fleet-stage-body">
+        <div
+          ref={scrollRef}
+          className="dsh-fleet-stage-scroll"
+          onScroll={handleStageScroll}
+        >
+          {activeTab === 'transcript' && (
+            <div className="dsh-fleet-dialogue">
+              {framesData?.hasEarlier && (
+                <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: 4 }}>
                   <button
-                    type="button"
-                    className="dsh-fleet-btn dsh-fleet-btn--primary"
-                    onClick={() => onTabChange('screen')}
-                  >
-                    切换到交互 TUI
-                  </button>
-                </div>
-              )
-            ) : (
-              <>
-                {(framesData?.frames ?? []).map((frame) => (
-                  <FrameItem key={frame.id} frame={frame} now={now} />
-                ))}
-                {!framesLoading && (framesData?.frames?.length ?? 0) === 0 && (
-                  <div className="dsh-fleet-empty">
-                    <span>暂无对话帧</span>
-                  </div>
-                )}
-              </>
-            )}
-
-            {(framesData?.unknownFrames ?? 0) > 0 && (
-              <div className="dsh-fleet-digest-meta dsh-fleet-num" style={{ textAlign: 'center' }}>
-                已跳过 {framesData.unknownFrames} 条未识别条目
-              </div>
-            )}
-          </div>
-        )}
-
-        {activeTab === 'screen' && (
-          <div className="dsh-fleet-screen-wrap">
-            <InteractiveTui
-              pane={pane}
-              screenData={screenData}
-              keysOpen={keysOpen || pane.status === 'blocked'}
-              onToggleKeys={pane.writable ? () => setKeysOpen((v) => !v) : null}
-              onStatusHint={(hint) => {
-                if (hint?.kind === 'error') setActionNotice({ kind: 'error', text: hint.text })
-              }}
-            />
-
-            {pane.writable && (pane.status === 'blocked' || keysOpen) && (
-              <div className="dsh-fleet-keybar" aria-label="终端按键条">
-                {SCREEN_KEYBAR.map(({ key, label: btnLabel }) => (
-                  <button
-                    key={key}
                     type="button"
                     className="dsh-fleet-btn dsh-fleet-btn--sm"
-                    disabled={sending || !screenData?.ok}
-                    onClick={() => handleSendKey(key)}
-                    title={`发送按键 ${key}`}
+                    disabled={framesLoading}
+                    onClick={() => onLoadEarlier(framesData.cursor?.start)}
                   >
-                    {btnLabel}
+                    {framesLoading ? '加载中…' : '加载更早记录'}
                   </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+                </div>
+              )}
 
-        {activeTab === 'diff' && (
-          <GitDiffView pane={pane} onRequestReview={handleRequestDiffReview} />
-        )}
+              {framesData?.partial && (
+                <div className="dsh-fleet-digest-meta">
+                  会话文件较大，仅展示尾部窗口
+                </div>
+              )}
 
-        {activeTab === 'checks' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <strong>门禁状态：{checks.gate}</strong>
-              {checks.durationMs !== null && (
-                <span className="dsh-fleet-row-time dsh-fleet-num">总耗时 {formatElapsed(checks.durationMs)}</span>
+              {framesData && framesData.source !== 'transcript' ? (
+                screenData?.ok && screenData.text && digestBlocks.length > 0 ? (
+                  <LiveScreenDigest
+                    blocks={digestBlocks}
+                    onSwitchToScreen={() => onTabChange('screen')}
+                  />
+                ) : (
+                  <div className="dsh-fleet-empty">
+                    <strong>{FRAME_REASON_TEXT[framesData.reason] ?? '暂无结构化对话记录'}</strong>
+                    <span>source: {framesData.source} · reason: {framesData.reason ?? 'none'}</span>
+                    <button
+                      type="button"
+                      className="dsh-fleet-btn dsh-fleet-btn--primary"
+                      onClick={() => onTabChange('screen')}
+                    >
+                      切换到交互 TUI
+                    </button>
+                  </div>
+                )
+              ) : (
+                <>
+                  {(framesData?.frames ?? []).map((frame) => (
+                    <FrameItem key={frame.id} frame={frame} now={now} />
+                  ))}
+                  {!framesLoading && (framesData?.frames?.length ?? 0) === 0 && (
+                    <div className="dsh-fleet-empty">
+                      <span>暂无对话帧</span>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {(framesData?.unknownFrames ?? 0) > 0 && (
+                <div className="dsh-fleet-digest-meta dsh-fleet-num" style={{ textAlign: 'center' }}>
+                  已跳过 {framesData.unknownFrames} 条未识别条目
+                </div>
               )}
             </div>
-            {checks.steps.length === 0 ? (
-              <div className="dsh-fleet-empty">
-                <span>当前面板尚未运行门禁校验。</span>
+          )}
+
+          {activeTab === 'screen' && (
+            <div className="dsh-fleet-screen-wrap">
+              <InteractiveTui
+                pane={pane}
+                transport={transport}
+                baseUrl={originBase}
+                screenData={screenData}
+                isFixture={transport?.kind === 'fixture'}
+                keysOpen={keysOpen || pane.status === 'blocked'}
+                onToggleKeys={canWritePane ? () => setKeysOpen((v) => !v) : null}
+                onSourceChange={onTerminalSourceChange}
+                onRefresh={onRefreshScreen}
+                onStatusHint={(hint) => {
+                  if (hint?.text) {
+                    setActionNotice({
+                      kind: hint.kind === 'error' ? 'error' : 'info',
+                      tone: hint.kind === 'error' ? 'error' : 'info',
+                      text: hint.text,
+                    })
+                  }
+                }}
+              />
+
+              {canWritePane && (pane.status === 'blocked' || keysOpen) && (
+                <div className="dsh-fleet-keybar" aria-label="终端按键条">
+                  {SCREEN_KEYBAR.map(({ key, label: btnLabel }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className="dsh-fleet-btn dsh-fleet-btn--sm"
+                      disabled={sending || !screenData?.ok}
+                      onClick={() => handleSendKey(key)}
+                      title={`发送按键 ${key}`}
+                    >
+                      {btnLabel}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'diff' && (
+            <GitDiffView
+              pane={pane}
+              baseUrl={originBase}
+              onRequestReview={handleRequestDiffReview}
+            />
+          )}
+
+          {activeTab === 'checks' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <strong>门禁状态：{checks.gate}</strong>
+                {checks.durationMs !== null && (
+                  <span className="dsh-fleet-row-time dsh-fleet-num">总耗时 {formatElapsed(checks.durationMs)}</span>
+                )}
               </div>
-            ) : (
-              checks.steps.map((step, i) => (
-                <div className="dsh-fleet-check-step" key={`${step.name}-${i}`}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <strong>{step.name} ({step.status})</strong>
-                    <span className="dsh-fleet-num">{step.durationMs} ms</span>
+              {checks.steps.length === 0 ? (
+                <div className="dsh-fleet-empty">
+                  <span>当前面板尚未运行门禁校验。</span>
+                </div>
+              ) : (
+                checks.steps.map((step, i) => (
+                  <div className="dsh-fleet-check-step" key={`${step.name}-${i}`}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <strong>{step.name} ({step.status})</strong>
+                      <span className="dsh-fleet-num">{step.durationMs} ms</span>
+                    </div>
+                    {step.summary && <span>{step.summary}</span>}
                   </div>
-                  {step.summary && <span>{step.summary}</span>}
+                ))
+              )}
+              {checks.failure && (
+                <div>
+                  <div style={{ color: 'var(--fleet-c-error)', fontWeight: 560, fontSize: 12 }}>
+                    失败：{checks.failure.step} — {checks.failure.reason}
+                  </div>
+                  <pre className="dsh-fleet-check-excerpt">{checks.failure.excerpt}</pre>
                 </div>
-              ))
-            )}
-            {checks.failure && (
-              <div>
-                <div style={{ color: 'var(--fleet-c-error)', fontWeight: 560, fontSize: 12 }}>
-                  失败：{checks.failure.step} — {checks.failure.reason}
-                </div>
-                <pre className="dsh-fleet-check-excerpt">{checks.failure.excerpt}</pre>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Floating Circular Back-to-Bottom Button (when scrolled > 120px up in dialogue) */}
+        {activeTab === 'transcript' && showScrollBottom && (
+          <button
+            type="button"
+            className="dsh-fleet-scroll-bottom-btn"
+            onClick={() => scrollToBottom(true)}
+            aria-label="回到底部"
+            title="回到底部"
+          >
+            <IconArrowDown size={15} />
+          </button>
         )}
       </div>
 
-      {/* Footer: Floating DSH-Native SmartComposer (zero extra TUI bar, zero 转交/接着问 buttons, zero inputs on read-only) */}
+      {/* Screen-tab action error/hint strip when bottom composer footer is hidden */}
+      {!showFooter && activeTab === 'screen' && actionNotice && (
+        <div className="dsh-fleet-footer">
+          <DockNoticeStrip
+            notice={actionNotice}
+            onDismiss={() => setActionNotice(null)}
+          />
+        </div>
+      )}
+
+      {/* Footer: DockNoticeStrip + Floating DSH-Native SmartComposer + ComposerDock (ZERO inputs when read-only/offline) */}
       {showFooter && (
         <footer className={`dsh-fleet-footer ${showComposer ? 'dsh-fleet-footer--composer' : ''}`}>
+          {dockNotice && (
+            <DockNoticeStrip
+              notice={dockNotice}
+              onDismiss={dockNotice._passive ? null : () => {
+                setActionNotice(null)
+                setCopied(false)
+              }}
+            />
+          )}
+
           {showHandoffDrawer && (
             <form className="dsh-fleet-handoff-composer" onSubmit={handleSubmitHandoff}>
               <div className="dsh-fleet-handoff-composer-head">
@@ -1048,8 +1269,11 @@ export function Stage({
               panes={panes}
               framesData={framesData}
               onSend={handleSendPromptText}
+              onFleetCommand={handleFleetCommand}
+              onInterrupt={() => { void dispatchAct({ verb: 'interrupt', pane: pane.id }) }}
               sending={sending}
               compact={compact}
+              baseUrl={originBase}
             />
           )}
 
@@ -1058,6 +1282,16 @@ export function Stage({
               <IconEye size={13} />
               <span>{WRITABLE_REASON_TEXT[pane.writableReason] ?? '该面板只读，不提供输入框'}</span>
             </div>
+          )}
+
+          {showDock && (
+            <ComposerDock
+              pane={pane}
+              metrics={metrics}
+              machineInfo={machineInfo}
+              onRunSlash={canWritePane ? (cmd) => { void handleSendPromptText(cmd) } : null}
+              onOpenMachines={onOpenMachines}
+            />
           )}
         </footer>
       )}

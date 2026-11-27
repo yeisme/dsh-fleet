@@ -1,6 +1,6 @@
 /**
- * Uniform 14px / 1.5px-stroke monochrome SVG icon primitives aligned with DSH UI.
- * Zero external icon dependencies; replaces all ad-hoc emojis and unicode glyphs.
+ * Uniform 14px / 1.5px-stroke monochrome SVG icon primitives + crisp runtime AgentGlyph
+ * aligned with DSH UI. Zero external icon dependencies; zero UI emojis.
  */
 
 function Svg({ size = 14, className, style, children, ...rest }) {
@@ -248,5 +248,354 @@ export function IconExternal({ size = 13, ...props }) {
       <path d="M12.75 3.25L5.25 10.75" />
       <path d="M10.5 12.75H3.25V5.5" />
     </Svg>
+  )
+}
+
+/* ------------------------------------------------------------------------- V5 Interaction & Telemetry Icons */
+
+export function IconGauge({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M2.65 11.75a5.85 5.85 0 1 1 10.7 0" />
+      <path d="M8 10.5L10.8 6.7" />
+      <circle cx="8" cy="10.5" r="0.95" fill="currentColor" stroke="none" />
+    </Svg>
+  )
+}
+
+export function IconDatabase({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <ellipse cx="8" cy="4" rx="5" ry="1.85" />
+      <path d="M3 4v8c0 1.02 2.24 1.85 5 1.85s5-.83 5-1.85V4" />
+      <path d="M3 8c0 1.02 2.24 1.85 5 1.85s5-.83 5-1.85" />
+    </Svg>
+  )
+}
+
+export function IconServer({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <rect x="2.25" y="2.75" width="11.5" height="4.25" rx="1.2" />
+      <rect x="2.25" y="9" width="11.5" height="4.25" rx="1.2" />
+      <circle cx="4.75" cy="4.88" r="0.65" fill="currentColor" stroke="none" />
+      <circle cx="4.75" cy="11.12" r="0.65" fill="currentColor" stroke="none" />
+      <path d="M8.5 4.88h3" />
+      <path d="M8.5 11.12h3" />
+    </Svg>
+  )
+}
+
+export function IconSlash({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M10.4 2.75L5.6 13.25" />
+    </Svg>
+  )
+}
+
+export function IconStop({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <rect x="4.25" y="4.25" width="7.5" height="7.5" rx="1.5" fill="currentColor" stroke="none" />
+    </Svg>
+  )
+}
+
+export function IconArrowDown({ size = 14, ...props }) {
+  return (
+    <Svg size={size} strokeWidth="1.8" {...props}>
+      <path d="M8 3.5V12.5" />
+      <path d="M4 8.75L8 12.75L12 8.75" />
+    </Svg>
+  )
+}
+
+export function IconGitCommit({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <circle cx="8" cy="8" r="2.25" />
+      <path d="M2 8h3.75" />
+      <path d="M10.25 8H14" />
+    </Svg>
+  )
+}
+
+export function IconWorktree({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <circle cx="4.25" cy="3.75" r="1.4" />
+      <circle cx="11.75" cy="3.75" r="1.4" />
+      <circle cx="8" cy="12.25" r="1.4" />
+      <path d="M4.25 5.15v1.6a2 2 0 0 0 2 2h3.5a2 2 0 0 0 2-2v-1.6" />
+      <path d="M8 8.75v2.1" />
+    </Svg>
+  )
+}
+
+export function IconFit({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M2.75 5.5V3.75a1 1 0 0 1 1-1H5.5" />
+      <path d="M10.5 2.75h1.75a1 1 0 0 1 1 1V5.5" />
+      <path d="M13.25 10.5v1.75a1 1 0 0 1-1 1H10.5" />
+      <path d="M5.5 13.25H3.75a1 1 0 0 1-1-1V10.5" />
+      <rect x="5.75" y="5.75" width="4.5" height="4.5" rx="0.8" />
+    </Svg>
+  )
+}
+
+export function IconZoom({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <circle cx="7.25" cy="7.25" r="4.5" />
+      <path d="M10.6 10.6L13.5 13.5" />
+      <path d="M7.25 5.35v3.8" />
+      <path d="M5.35 7.25h3.8" />
+    </Svg>
+  )
+}
+
+export function IconChart({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M2.5 13h11" />
+      <path d="M4.75 9.75V13" />
+      <path d="M8 6.5V13" />
+      <path d="M11.25 3.75V13" />
+    </Svg>
+  )
+}
+
+export function IconSliders({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M2.5 4.25h3.25M8.25 4.25h5.25" />
+      <circle cx="7" cy="4.25" r="1.25" />
+      <path d="M2.5 8h6.25M11.25 8h2.25" />
+      <circle cx="10" cy="8" r="1.25" />
+      <path d="M2.5 11.75h2.25M7.25 11.75h6.25" />
+      <circle cx="6" cy="11.75" r="1.25" />
+    </Svg>
+  )
+}
+
+export function IconPlug({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M6 2.5v2.75" />
+      <path d="M10 2.5v2.75" />
+      <path d="M4 5.25h8v2a4 4 0 0 1-8 0v-2Z" />
+      <path d="M8 11.25v2.5" />
+    </Svg>
+  )
+}
+
+export function IconWifiOff({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M2.25 2.25L13.75 13.75" />
+      <path d="M13.25 6.35a7.5 7.5 0 0 0-5.25-2.1c-.85 0-1.67.14-2.43.4" />
+      <path d="M2.75 6.35a7.5 7.5 0 0 1 1.25-.98" />
+      <path d="M11.1 8.85a4.5 4.5 0 0 0-1.65-.92" />
+      <path d="M4.9 8.85a4.5 4.5 0 0 1 2.2-1.2" />
+      <circle cx="8" cy="12" r="0.9" fill="currentColor" stroke="none" />
+    </Svg>
+  )
+}
+
+/* ------------------------------------------------------------------------- Runtime Agent Glyph System */
+
+const AGENT_GLYPH_COLORS = {
+  agy: 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))',
+  claude: '#d97757',
+  codex: 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #10a37f))',
+  pi: 'var(--dsw-alias-chart-messages, #0ea5e9)',
+  opencode: 'var(--dsw-alias-chart-system, #6366f1)',
+  bot: 'var(--dsw-alias-chart-tools, #8b5cf6)',
+  default: 'var(--fleet-text-2, currentColor)',
+}
+
+function resolveAgentGlyphKind(kind, isBot) {
+  if (isBot) return 'bot'
+  const raw = String(kind || '').trim().toLowerCase()
+  if (!raw) return 'default'
+  if (raw === 'agy' || raw === 'antigravity' || raw === 'antigravity-cli') return 'agy'
+  if (raw === 'claude' || raw === 'claude-code' || raw.startsWith('claude')) return 'claude'
+  if (raw === 'codex' || raw === 'openai') return 'codex'
+  if (raw === 'pi') return 'pi'
+  if (raw === 'opencode' || raw === 'open-code') return 'opencode'
+  if (raw === 'bot' || raw === 'webhook' || raw === 'daemon' || raw === 'im') return 'bot'
+  return 'default'
+}
+
+function renderGlyphMark(resolved) {
+  switch (resolved) {
+    case 'agy':
+      return (
+        <g>
+          {/* Twin-orbit prism star mark */}
+          <ellipse
+            cx="8"
+            cy="8"
+            rx="6"
+            ry="2.2"
+            transform="rotate(-32 8 8)"
+            stroke="currentColor"
+            strokeWidth="1.15"
+            opacity="0.52"
+          />
+          <ellipse
+            cx="8"
+            cy="8"
+            rx="6"
+            ry="2.2"
+            transform="rotate(32 8 8)"
+            stroke="currentColor"
+            strokeWidth="1.15"
+            opacity="0.52"
+          />
+          <path
+            d="M8 2.6L9.45 6.55L13.4 8L9.45 9.45L8 13.4L6.55 9.45L2.6 8L6.55 6.55Z"
+            fill="currentColor"
+            stroke="none"
+          />
+        </g>
+      )
+
+    case 'claude':
+      return (
+        <g stroke="currentColor" strokeLinecap="round">
+          {/* 8-ray radial geometric starburst */}
+          <path d="M8 2.1V5.2M8 10.8V13.9M2.1 8H5.2M10.8 8H13.9" strokeWidth="1.65" />
+          <path d="M3.9 3.9L6 6M10 10L12.1 12.1M12.1 3.9L10 6M6 10L3.9 12.1" strokeWidth="1.45" />
+          <circle cx="8" cy="8" r="1.45" fill="currentColor" stroke="none" />
+        </g>
+      )
+
+    case 'codex':
+      return (
+        <g stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          {/* Sharp terminal bracket/cursor box */}
+          <rect x="2" y="2.6" width="12" height="10.8" rx="2.3" />
+          <path d="M4.8 6.2L7.3 8L4.8 9.8" />
+          <path d="M8.8 9.8H11.4" />
+        </g>
+      )
+
+    case 'pi':
+      return (
+        <g stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
+          {/* Crisp geometric pi glyph */}
+          <path d="M2.8 4.8H13.2" />
+          <path d="M5.6 4.8V12.5" />
+          <path d="M10.3 4.8V11.1C10.3 12 10.95 12.6 11.95 12.5" />
+        </g>
+      )
+
+    case 'opencode':
+      return (
+        <g>
+          {/* Open angle code diamond */}
+          <path
+            d="M6.2 3.7L2.2 8L6.2 12.3M9.8 3.7L13.8 8L9.8 12.3"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path d="M8 6.1L9.9 8L8 9.9L6.1 8Z" fill="currentColor" stroke="none" />
+        </g>
+      )
+
+    case 'bot':
+      return (
+        <g>
+          {/* Hex/circuit external bot node */}
+          <path
+            d="M8 1.9L13.1 4.9V11.1L8 14.1L2.9 11.1V4.9Z"
+            stroke="currentColor"
+            strokeWidth="1.45"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M8 6.1V3.6M6.4 8.9L4.3 10.1M9.6 8.9L11.7 10.1"
+            stroke="currentColor"
+            strokeWidth="1.2"
+            strokeLinecap="round"
+            opacity="0.72"
+          />
+          <circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none" />
+        </g>
+      )
+
+    default:
+      return (
+        <g>
+          {/* Clean agent node mark */}
+          <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.45" />
+          <path d="M8 5.2L10.8 8L8 10.8L5.2 8Z" fill="currentColor" stroke="none" />
+        </g>
+      )
+  }
+}
+
+export function AgentGlyph({
+  kind,
+  isBot = false,
+  isRemote = false,
+  size = 16,
+  className = '',
+  style,
+  ...rest
+}) {
+  const resolved = resolveAgentGlyphKind(kind, isBot)
+  const color = AGENT_GLYPH_COLORS[resolved] || AGENT_GLYPH_COLORS.default
+  const cls = [
+    'dsh-fleet-agent-glyph',
+    `dsh-fleet-agent-glyph--${resolved}`,
+    isRemote ? 'dsh-fleet-agent-glyph--remote' : '',
+    className,
+  ].filter(Boolean).join(' ')
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      className={cls}
+      data-agent-glyph={resolved}
+      data-remote={isRemote ? 'true' : undefined}
+      style={{
+        flexShrink: 0,
+        display: 'inline-block',
+        verticalAlign: 'middle',
+        color,
+        ...style,
+      }}
+      {...rest}
+    >
+      {renderGlyphMark(resolved)}
+      {isRemote && (
+        <g>
+          <circle
+            cx="13.25"
+            cy="2.75"
+            r="2.45"
+            fill="var(--fleet-bg, #ffffff)"
+            stroke="none"
+          />
+          <circle
+            cx="13.25"
+            cy="2.75"
+            r="1.55"
+            fill="var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))"
+            stroke="none"
+          />
+        </g>
+      )}
+    </svg>
   )
 }

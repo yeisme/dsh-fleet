@@ -9,7 +9,17 @@ import {
   formatElapsed,
   sortByAttention,
 } from '../../lib/fleet/attention.js'
-import { IconCheck, IconCopy } from './icons.jsx'
+import {
+  IconAlert,
+  IconCheck,
+  IconClose,
+  IconCopy,
+  IconLock,
+  IconRefresh,
+  IconServer,
+  IconUnlock,
+  IconWifiOff,
+} from './icons.jsx'
 import { Inspector } from './inspector.jsx'
 import { MonitorView } from './monitor-view.jsx'
 import { POLICY_OPTIONS, Roster } from './roster.jsx'
@@ -27,8 +37,308 @@ const SPAWN_UI_KINDS = [
   { value: 'opencode', label: 'opencode' },
 ]
 
-function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
+const ROSTER_W_KEY = 'dsh-fleet:roster-w'
+const INSPECTOR_W_KEY = 'dsh-fleet:inspector-w'
+const ROSTER_W_DEFAULT = 268
+const ROSTER_W_MIN = 220
+const ROSTER_W_MAX = 380
+const INSPECTOR_W_DEFAULT = 276
+const INSPECTOR_W_MIN = 240
+const INSPECTOR_W_MAX = 400
+
+function loadStoredWidth(key, fallback, min, max) {
+  try {
+    const raw = globalThis.localStorage?.getItem(key)
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed)) return Math.max(min, Math.min(max, Math.round(parsed)))
+  } catch { /* ignore */ }
+  return fallback
+}
+
+function saveStoredWidth(key, value) {
+  try {
+    globalThis.localStorage?.setItem(key, String(Math.round(value)))
+  } catch { /* ignore */ }
+}
+
+function machineDotClass(machine) {
+  if (!machine) return 'dsh-fleet-dot dsh-fleet-dot--idle'
+  if (machine.status === 'connected') return 'dsh-fleet-dot dsh-fleet-dot--success'
+  if (machine.status === 'connecting' || machine.status === 'degraded') return 'dsh-fleet-dot dsh-fleet-dot--blocked'
+  if (machine.reachable) return 'dsh-fleet-dot dsh-fleet-dot--working'
+  return 'dsh-fleet-dot dsh-fleet-dot--idle'
+}
+
+function machineStatusLabel(machine) {
+  if (machine.status === 'connected') return '已接入'
+  if (machine.status === 'connecting') return '连接中'
+  if (machine.status === 'degraded') return '降级运行'
+  if (machine.reachable) return '可达（未接入）'
+  return '不可达'
+}
+
+function MachinesDrawer({
+  machines = [],
+  loading = false,
+  onClose,
+  onRefresh,
+  onToggle,
+  onReconnect,
+  onConnectAll,
+  onAdd,
+  onRemove,
+}) {
+  const [busyKey, setBusyKey] = useState(null)
+  const [addOpen, setAddOpen] = useState(false)
+  const [label, setLabel] = useState('')
+  const [target, setTarget] = useState('')
+  const [session, setSession] = useState('')
+  const [readOnly, setReadOnly] = useState(false)
+  const [formError, setFormError] = useState(null)
+
+  const reachableIdleCount = useMemo(
+    () => machines.filter((m) => m.reachable && !m.fleetEnabled).length,
+    [machines],
+  )
+
+  async function runAction(key, fn) {
+    setBusyKey(key)
+    setFormError(null)
+    try {
+      const res = await fn()
+      if (res && res.ok === false) {
+        setFormError(res.message || res.reason || '操作失败')
+      }
+      return res
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  async function handleAddSubmit(e) {
+    e.preventDefault()
+    const cleanLabel = label.trim()
+    const cleanTarget = target.trim()
+    if (!cleanLabel || !cleanTarget) {
+      setFormError('请输入主机标识 (label) 和 SSH 目标')
+      return
+    }
+    const res = await runAction('add', () => onAdd({
+      label: cleanLabel,
+      target: cleanTarget,
+      ...(session.trim() ? { session: session.trim() } : {}),
+      readOnly,
+    }))
+    if (res?.ok) {
+      setLabel('')
+      setTarget('')
+      setSession('')
+      setReadOnly(false)
+      setAddOpen(false)
+    }
+  }
+
+  return (
+    <section className="dsh-fleet-machines-drawer" aria-label="远程 Herdr 主机管理">
+      <div className="dsh-fleet-bot-drawer-head">
+        <span className="dsh-fleet-cfg-card-title">
+          <IconServer size={14} />
+          <strong>远程 Herdr 主机</strong>
+          <span className="dsh-fleet-pill dsh-fleet-num">{machines.length}</span>
+        </span>
+        <div className="dsh-fleet-cfg-head-actions">
+          <button
+            type="button"
+            className="dsh-fleet-btn dsh-fleet-btn--sm"
+            disabled={loading || busyKey === 'connect-all' || machines.length === 0}
+            onClick={() => void runAction('connect-all', () => onConnectAll())}
+          >
+            连接全部可达{reachableIdleCount > 0 ? ` (${reachableIdleCount})` : ''}
+          </button>
+          <button
+            type="button"
+            className="dsh-fleet-btn dsh-fleet-btn--sm"
+            onClick={() => setAddOpen((v) => !v)}
+          >
+            {addOpen ? '取消添加' : '+ 添加 SSH 主机'}
+          </button>
+          <button
+            type="button"
+            className="dsh-fleet-ghost-btn"
+            disabled={loading}
+            onClick={() => void onRefresh({ refresh: true })}
+            aria-label="刷新远程主机"
+            title="刷新远程主机发现状态"
+          >
+            <IconRefresh size={13} />
+          </button>
+          <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+      </div>
+
+      {formError && (
+        <div className="dsh-fleet-bot-error" role="alert">{formError}</div>
+      )}
+
+      {addOpen && (
+        <form className="dsh-fleet-cfg-add-form" onSubmit={handleAddSubmit}>
+          <div className="dsh-fleet-cfg-add-grid">
+            <label className="dsh-fleet-field">
+              <span>主机标识 (label) *</span>
+              <input
+                type="text"
+                className="dsh-fleet-input"
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="例如 gpu-box"
+                disabled={busyKey === 'add'}
+              />
+            </label>
+            <label className="dsh-fleet-field">
+              <span>SSH 目标 (user@host) *</span>
+              <input
+                type="text"
+                className="dsh-fleet-input"
+                value={target}
+                onChange={(e) => setTarget(e.target.value)}
+                placeholder="例如 dev@gpu-box.example"
+                disabled={busyKey === 'add'}
+              />
+            </label>
+            <label className="dsh-fleet-field">
+              <span>Herdr Session (可选)</span>
+              <input
+                type="text"
+                className="dsh-fleet-input"
+                value={session}
+                onChange={(e) => setSession(e.target.value)}
+                placeholder="default"
+                disabled={busyKey === 'add'}
+              />
+            </label>
+          </div>
+          <div className="dsh-fleet-cfg-add-foot">
+            <label className="dsh-fleet-spawn-check">
+              <input
+                type="checkbox"
+                checked={readOnly}
+                onChange={(e) => setReadOnly(e.target.checked)}
+                disabled={busyKey === 'add'}
+              />
+              <span>默认开启只读保护</span>
+            </label>
+            <button
+              type="submit"
+              className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
+              disabled={busyKey === 'add' || !label.trim() || !target.trim()}
+            >
+              {busyKey === 'add' ? '保存中…' : '保存主机'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {loading && machines.length === 0 ? (
+        <div className="dsh-fleet-cfg-empty">正在发现 Herdr 远程主机…</div>
+      ) : machines.length === 0 ? (
+        <div className="dsh-fleet-cfg-empty">
+          <IconWifiOff size={14} />
+          <span>暂未发现远程 Herdr 主机，可点击「+ 添加 SSH 主机」手动接入。</span>
+        </div>
+      ) : (
+        <div className="dsh-fleet-cfg-machine-list">
+          {machines.map((m) => {
+            const rowBusy = busyKey === `toggle:${m.label}`
+              || busyKey === `reconnect:${m.label}`
+              || busyKey === `remove:${m.label}`
+            return (
+              <div key={m.label} className="dsh-fleet-cfg-machine-row">
+                <div className="dsh-fleet-cfg-machine-info">
+                  <div className="dsh-fleet-cfg-machine-head">
+                    <span className={machineDotClass(m)} />
+                    <strong className="dsh-fleet-cfg-machine-label">{m.label}</strong>
+                    <span className="dsh-fleet-cfg-machine-target">{m.target || '—'}</span>
+                    {m.transport && <span className="dsh-fleet-pill">{m.transport}</span>}
+                    {Number.isFinite(m.latencyMs) && (
+                      <span className="dsh-fleet-num dsh-fleet-cfg-machine-lat">{Math.round(m.latencyMs)}ms</span>
+                    )}
+                  </div>
+                  <div className="dsh-fleet-cfg-machine-sub dsh-fleet-num">
+                    <span>{machineStatusLabel(m)}</span>
+                    {m.fleetEnabled && (
+                      <>
+                        <span>·</span>
+                        <span>面板 {m.paneCount ?? 0}</span>
+                        <span>·</span>
+                        <span>活跃 {m.activeCount ?? 0}</span>
+                      </>
+                    )}
+                    {m.lastError && (
+                      <span className="dsh-fleet-cfg-machine-err">
+                        <IconAlert size={11} />
+                        <span>{m.lastError}</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="dsh-fleet-cfg-machine-controls">
+                  <label className="dsh-fleet-cfg-switch">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(m.fleetEnabled)}
+                      disabled={rowBusy}
+                      onChange={(e) => void runAction(`toggle:${m.label}`, () => onToggle(m.label, { fleetEnabled: e.target.checked }))}
+                    />
+                    <span>接入舰队</span>
+                  </label>
+                  <label className="dsh-fleet-cfg-switch">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(m.readOnly)}
+                      disabled={rowBusy}
+                      onChange={(e) => void runAction(`toggle:${m.label}`, () => onToggle(m.label, { readOnly: e.target.checked }))}
+                    />
+                    <span>{m.readOnly ? <IconLock size={11} /> : <IconUnlock size={11} />} 只读</span>
+                  </label>
+                  {m.fleetEnabled && (
+                    <button
+                      type="button"
+                      className="dsh-fleet-ghost-btn"
+                      disabled={rowBusy}
+                      onClick={() => void runAction(`reconnect:${m.label}`, () => onReconnect(m.label))}
+                      title={`重连 ${m.label}`}
+                    >
+                      <IconRefresh size={12} />
+                      <span>重连</span>
+                    </button>
+                  )}
+                  {!m.discovered && (
+                    <button
+                      type="button"
+                      className="dsh-fleet-ghost-btn dsh-fleet-more-item--danger"
+                      disabled={rowBusy}
+                      onClick={() => void runAction(`remove:${m.label}`, () => onRemove(m.label))}
+                      title={`移除自定义主机 ${m.label}`}
+                      aria-label={`移除主机 ${m.label}`}
+                    >
+                      <IconClose size={12} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function SpawnAgentDrawer({ defaultCwd, machines = [], onClose, onSpawn }) {
   const [kind, setKind] = useState('claude')
+  const [targetMachine, setTargetMachine] = useState('local')
   const [cwd, setCwd] = useState(() => defaultCwd || '~/workspace')
   const [name, setName] = useState('')
   const [worktree, setWorktree] = useState(false)
@@ -36,6 +346,11 @@ function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState(null)
 
+  const remoteOptions = useMemo(
+    () => (machines ?? []).filter((m) => m && m.label && m.label !== 'local'),
+    [machines],
+  )
+  const isRemoteTarget = targetMachine !== 'local'
   const previewName = name.trim() || `dsh-${kind}`
   const cleanCwd = cwd.trim().replace(/\/+$/, '') || '~/workspace'
 
@@ -52,8 +367,9 @@ function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
       const payload = {
         kind,
         cwd: targetCwd,
-        worktree,
+        worktree: isRemoteTarget ? false : worktree,
       }
+      if (isRemoteTarget) payload.machine = targetMachine
       if (name.trim()) payload.name = name.trim()
       if (prompt.trim()) payload.prompt = prompt.trim()
       const res = await onSpawn(payload)
@@ -61,9 +377,10 @@ function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
         setName('')
         setPrompt('')
         setWorktree(false)
+        setTargetMachine('local')
         onClose()
       } else {
-        setFormError(res?.message || `派发失败：${res?.reason ?? 'unknown'}`)
+        setFormError(res?.message || `派发失败：${res?.error ?? res?.reason ?? 'unknown'}`)
       }
     } finally {
       setSubmitting(false)
@@ -95,6 +412,34 @@ function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
             </select>
           </label>
           <label className="dsh-fleet-field">
+            <span>目标主机</span>
+            <select
+              className="dsh-fleet-input"
+              value={targetMachine}
+              onChange={(e) => {
+                setTargetMachine(e.target.value)
+                if (e.target.value !== 'local') setWorktree(false)
+              }}
+              disabled={submitting}
+              aria-label="目标主机"
+            >
+              <option value="local">本机 (local)</option>
+              {remoteOptions.map((m) => {
+                const usable = m.fleetEnabled && m.status === 'connected' && !m.readOnly
+                const suffix = m.readOnly
+                  ? '（只读保护）'
+                  : m.fleetEnabled && m.status === 'connected'
+                    ? ''
+                    : '（未连接）'
+                return (
+                  <option key={m.label} value={m.label} disabled={!usable}>
+                    {m.label}{suffix}
+                  </option>
+                )
+              })}
+            </select>
+          </label>
+          <label className="dsh-fleet-field">
             <span>工作目录 (cwd) *</span>
             <input
               type="text"
@@ -121,12 +466,14 @@ function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
         <label className="dsh-fleet-spawn-check">
           <input
             type="checkbox"
-            checked={worktree}
+            checked={!isRemoteTarget && worktree}
             onChange={(e) => setWorktree(e.target.checked)}
-            disabled={submitting}
+            disabled={submitting || isRemoteTarget}
           />
           <span>新建 Git Worktree 隔离</span>
-          {worktree && (
+          {isRemoteTarget ? (
+            <span className="dsh-fleet-spawn-hint">远程主机派发将直接使用目标路径</span>
+          ) : worktree && (
             <span className="dsh-fleet-spawn-hint">
               {cleanCwd}/.worktrees/{previewName}
             </span>
@@ -376,11 +723,18 @@ export function FleetView({
   const [policyUpdating, setPolicyUpdating] = useState(false)
   const [botDrawerOpen, setBotDrawerOpen] = useState(false)
   const [spawnDrawerOpen, setSpawnDrawerOpen] = useState(false)
+  const [machinesDrawerOpen, setMachinesDrawerOpen] = useState(false)
+  const [machines, setMachines] = useState([])
+  const [machinesLoading, setMachinesLoading] = useState(false)
+  const [rosterWidth, setRosterWidth] = useState(() => loadStoredWidth(ROSTER_W_KEY, ROSTER_W_DEFAULT, ROSTER_W_MIN, ROSTER_W_MAX))
+  const [inspectorWidth, setInspectorWidth] = useState(() => loadStoredWidth(INSPECTOR_W_KEY, INSPECTOR_W_DEFAULT, INSPECTOR_W_MIN, INSPECTOR_W_MAX))
+  const [draggingSplit, setDraggingSplit] = useState(null) // 'roster' | 'inspector' | null
   const [toast, setToast] = useState(null) // { kind: 'success' | 'error' | 'info', text, targetPaneId?, targetLabel? }
 
   const searchInputRef = useRef(null)
   const lastFetchedRef = useRef({ paneId: null, revision: null, cursorEnd: null })
   const toastTimerRef = useRef(null)
+  const dragCleanupRef = useRef(null)
 
   const showToast = useCallback((nextToast, durationMs = 5000) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
@@ -395,7 +749,64 @@ export function FleetView({
 
   useEffect(() => () => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    dragCleanupRef.current?.()
   }, [])
+
+  const startSplitDrag = useCallback((side, event) => {
+    if (event.button !== undefined && event.button !== 0) return
+    event.preventDefault()
+    dragCleanupRef.current?.()
+
+    const target = event.currentTarget
+    const pointerId = event.pointerId
+    const startX = event.clientX
+    const initialW = side === 'roster' ? rosterWidth : inspectorWidth
+    const minW = side === 'roster' ? ROSTER_W_MIN : INSPECTOR_W_MIN
+    const maxW = side === 'roster' ? ROSTER_W_MAX : INSPECTOR_W_MAX
+    let latestW = initialW
+
+    setDraggingSplit(side)
+    try { target?.setPointerCapture?.(pointerId) } catch { /* ignore */ }
+    const docBody = globalThis.document?.body
+    const prevSelect = docBody?.style?.userSelect ?? ''
+    const prevCursor = docBody?.style?.cursor ?? ''
+    if (docBody?.style) {
+      docBody.style.userSelect = 'none'
+      docBody.style.cursor = 'col-resize'
+    }
+
+    const onMove = (ev) => {
+      const dx = ev.clientX - startX
+      const raw = side === 'roster' ? initialW + dx : initialW - dx
+      const clamped = Math.max(minW, Math.min(maxW, Math.round(raw)))
+      latestW = clamped
+      if (side === 'roster') setRosterWidth(clamped)
+      else setInspectorWidth(clamped)
+    }
+
+    const cleanup = () => {
+      setDraggingSplit(null)
+      if (docBody?.style) {
+        docBody.style.userSelect = prevSelect
+        docBody.style.cursor = prevCursor
+      }
+      try { target?.releasePointerCapture?.(pointerId) } catch { /* ignore */ }
+      globalThis.window?.removeEventListener('pointermove', onMove)
+      globalThis.window?.removeEventListener('pointerup', onEnd)
+      globalThis.window?.removeEventListener('pointercancel', onEnd)
+      dragCleanupRef.current = null
+    }
+
+    const onEnd = () => {
+      saveStoredWidth(side === 'roster' ? ROSTER_W_KEY : INSPECTOR_W_KEY, latestW)
+      cleanup()
+    }
+
+    globalThis.window?.addEventListener('pointermove', onMove)
+    globalThis.window?.addEventListener('pointerup', onEnd)
+    globalThis.window?.addEventListener('pointercancel', onEnd)
+    dragCleanupRef.current = cleanup
+  }, [rosterWidth, inspectorWidth])
 
   useEffect(() => {
     ensureFleetStyles()
@@ -582,10 +993,11 @@ export function FleetView({
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return
       if (e.metaKey || e.ctrlKey || e.altKey) return
       if (e.key === 'Escape') {
-        if (botDrawerOpen || spawnDrawerOpen) {
+        if (botDrawerOpen || spawnDrawerOpen || machinesDrawerOpen) {
           e.preventDefault()
           setBotDrawerOpen(false)
           setSpawnDrawerOpen(false)
+          setMachinesDrawerOpen(false)
         }
         return
       }
@@ -606,7 +1018,7 @@ export function FleetView({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [orderedPanes, selectedId, botDrawerOpen, spawnDrawerOpen])
+  }, [orderedPanes, selectedId, botDrawerOpen, spawnDrawerOpen, machinesDrawerOpen])
 
   const handleAct = useCallback((req) => transport.act(req), [transport])
 
@@ -708,20 +1120,135 @@ export function FleetView({
     }
   }, [onHandoffContinue])
 
+  const originBase = useMemo(
+    () => (transport?.baseUrl || '').replace(/\/plugin\/fleet\/?$/, ''),
+    [transport?.baseUrl],
+  )
+
+  const refreshMachines = useCallback(async ({ refresh = false } = {}) => {
+    if (typeof transport?.getMachines !== 'function') return
+    setMachinesLoading(true)
+    try {
+      const res = await transport.getMachines({ refresh })
+      if (res?.ok && Array.isArray(res.machines)) {
+        setMachines(res.machines)
+      }
+    } catch { /* ignore transient machine poll errors */ } finally {
+      setMachinesLoading(false)
+    }
+  }, [transport])
+
+  useEffect(() => {
+    void refreshMachines()
+  }, [refreshMachines])
+
+  useEffect(() => {
+    if (!machinesDrawerOpen) return undefined
+    const timer = setInterval(() => { void refreshMachines() }, 15_000)
+    return () => clearInterval(timer)
+  }, [machinesDrawerOpen, refreshMachines])
+
+  const handleToggleMachine = useCallback(async (label, patch) => {
+    if (typeof transport?.toggleMachine !== 'function') {
+      return { ok: false, message: '当前传输层不支持远程主机操作' }
+    }
+    const res = await transport.toggleMachine(label, patch)
+    if (res?.ok) {
+      if (Array.isArray(res.machines)) setMachines(res.machines)
+      else await refreshMachines()
+      showToast({
+        kind: 'success',
+        text: patch.fleetEnabled === true
+          ? `已接入远程主机 ${label}`
+          : patch.fleetEnabled === false
+            ? `已断开远程主机 ${label}`
+            : `已更新远程主机 ${label} 保护策略`,
+      })
+    } else {
+      showToast({ kind: 'error', text: res?.message || `更新远程主机 ${label} 失败` })
+    }
+    return res
+  }, [transport, refreshMachines, showToast])
+
+  const handleReconnectMachine = useCallback(async (label) => {
+    if (typeof transport?.reconnectMachine !== 'function') {
+      return { ok: false, message: '当前传输层不支持重连远程主机' }
+    }
+    const res = await transport.reconnectMachine(label)
+    if (res?.ok) {
+      if (Array.isArray(res.machines)) setMachines(res.machines)
+      else await refreshMachines()
+      showToast({ kind: 'success', text: `已重连远程主机 ${label}` })
+    } else {
+      showToast({ kind: 'error', text: res?.message || `重连远程主机 ${label} 失败` })
+    }
+    return res
+  }, [transport, refreshMachines, showToast])
+
+  const handleConnectAllMachines = useCallback(async () => {
+    if (typeof transport?.connectAllMachines !== 'function') {
+      return { ok: false, message: '当前传输层不支持批量连接' }
+    }
+    const res = await transport.connectAllMachines()
+    if (res?.ok) {
+      if (Array.isArray(res.machines)) setMachines(res.machines)
+      else await refreshMachines()
+      const count = Array.isArray(res.connected) ? res.connected.length : 0
+      showToast({ kind: 'success', text: count > 0 ? `已接入 ${count} 台可达远程主机` : '没有新的可达远程主机需要连接' })
+    } else {
+      showToast({ kind: 'error', text: res?.message || '批量连接远程主机失败' })
+    }
+    return res
+  }, [transport, refreshMachines, showToast])
+
+  const handleAddMachine = useCallback(async (payload) => {
+    if (typeof transport?.addMachine !== 'function') {
+      return { ok: false, message: '当前传输层不支持添加主机' }
+    }
+    const res = await transport.addMachine(payload)
+    if (res?.ok) {
+      if (Array.isArray(res.machines)) setMachines(res.machines)
+      else await refreshMachines()
+      showToast({ kind: 'success', text: `已添加远程主机 ${payload.label}` })
+    } else {
+      showToast({ kind: 'error', text: res?.message || '添加远程主机失败' })
+    }
+    return res
+  }, [transport, refreshMachines, showToast])
+
+  const handleRemoveMachine = useCallback(async (label) => {
+    if (typeof transport?.removeMachine !== 'function') {
+      return { ok: false, message: '当前传输层不支持移除主机' }
+    }
+    const res = await transport.removeMachine(label)
+    if (res?.ok) {
+      if (Array.isArray(res.machines)) setMachines(res.machines)
+      else await refreshMachines()
+      showToast({ kind: 'info', text: `已移除自定义主机 ${label}` })
+    } else {
+      showToast({ kind: 'error', text: res?.message || `移除远程主机 ${label} 失败` })
+    }
+    return res
+  }, [transport, refreshMachines, showToast])
+
   const refreshTelemetry = useCallback(async () => {
     if (mode !== 'live' && mode !== 'custom') {
       setTelemetry(null)
       return
     }
     try {
-      const base = transport.baseUrl || ''
-      const res = await fetch(`${base}/plugin/fleet/telemetry`, { credentials: 'same-origin' })
+      if (typeof transport?.getTelemetry === 'function') {
+        const data = await transport.getTelemetry()
+        if (data?.ok) setTelemetry(data)
+        return
+      }
+      const res = await fetch(`${originBase}/plugin/fleet/telemetry`, { credentials: 'same-origin' })
       if (res.ok) {
         const data = await res.json()
         if (data?.ok) setTelemetry(data)
       }
     } catch { /* fallback telemetry derived from state */ }
-  }, [mode, transport.baseUrl])
+  }, [mode, transport, originBase])
 
   useEffect(() => {
     if (pageView !== 'monitor') return undefined
@@ -729,6 +1256,11 @@ export function FleetView({
     const timer = setInterval(() => { void refreshTelemetry() }, 5000)
     return () => clearInterval(timer)
   }, [pageView, refreshTelemetry])
+
+  const connectedRemoteCount = useMemo(
+    () => machines.filter((m) => m.fleetEnabled && m.status === 'connected').length,
+    [machines],
+  )
 
   const health = state?.health
   const counts = state?.counts
@@ -802,6 +1334,23 @@ export function FleetView({
         </div>
 
         <div className="dsh-fleet-topbar-right">
+          <button
+            type="button"
+            className={`dsh-fleet-btn dsh-fleet-btn--sm ${machinesDrawerOpen ? 'dsh-fleet-btn--active' : ''}`}
+            onClick={() => {
+              setBotDrawerOpen(false)
+              setSpawnDrawerOpen(false)
+              setMachinesDrawerOpen((v) => !v)
+            }}
+            aria-expanded={machinesDrawerOpen}
+            title="管理与接入远程 Herdr 主机"
+          >
+            <IconServer size={12} />
+            <span>远程主机</span>
+            {connectedRemoteCount > 0 && (
+              <span className="dsh-fleet-pill dsh-fleet-pill--passed dsh-fleet-num">{connectedRemoteCount}</span>
+            )}
+          </button>
           {selectedPane && typeof onPinToRightPane === 'function' && (
             <button
               type="button"
@@ -885,10 +1434,26 @@ export function FleetView({
         </div>
       )}
 
+      {/* Inline Remote Machines Drawer */}
+      {machinesDrawerOpen && (
+        <MachinesDrawer
+          machines={machines}
+          loading={machinesLoading}
+          onClose={() => setMachinesDrawerOpen(false)}
+          onRefresh={refreshMachines}
+          onToggle={handleToggleMachine}
+          onReconnect={handleReconnectMachine}
+          onConnectAll={handleConnectAllMachines}
+          onAdd={handleAddMachine}
+          onRemove={handleRemoveMachine}
+        />
+      )}
+
       {/* Inline Spawn Agent Drawer */}
       {spawnDrawerOpen && (
         <SpawnAgentDrawer
           defaultCwd={selectedPane?.cwd || '~/workspace'}
+          machines={machines}
           onClose={() => setSpawnDrawerOpen(false)}
           onSpawn={handleSpawn}
         />
@@ -944,6 +1509,7 @@ export function FleetView({
           <MonitorView
             state={state}
             telemetry={telemetry}
+            machines={machines}
             now={now}
             seen={seen}
             onSelectPane={(id) => {
@@ -958,6 +1524,7 @@ export function FleetView({
         <div className="dsh-fleet-page-scroll">
           <TopologyView
             state={state}
+            machines={machines}
             seen={seen}
             now={now}
             selectedId={selectedId}
@@ -969,9 +1536,16 @@ export function FleetView({
           />
         </div>
       ) : (
-        <div className={`dsh-fleet-body ${inspectorOpen && selectedPane ? '' : 'dsh-fleet-body--no-inspector'}`}>
+        <div
+          className={`dsh-fleet-body ${inspectorOpen && selectedPane ? '' : 'dsh-fleet-body--no-inspector'}`}
+          style={{
+            '--fleet-roster-w': `${rosterWidth}px`,
+            '--fleet-inspector-w': `${inspectorWidth}px`,
+          }}
+        >
           <Roster
             state={state}
+            machines={machines}
             now={now}
             seen={seen}
             selectedId={selectedId}
@@ -981,11 +1555,25 @@ export function FleetView({
             policyUpdating={policyUpdating}
             onOpenSpawnDrawer={() => {
               setBotDrawerOpen(false)
+              setMachinesDrawerOpen(false)
               setSpawnDrawerOpen((v) => !v)
             }}
             onOpenBotDrawer={() => {
               setSpawnDrawerOpen(false)
+              setMachinesDrawerOpen(false)
               setBotDrawerOpen((v) => !v)
+            }}
+          />
+          <div
+            className="dsh-fleet-split-handle"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整左侧名册宽度"
+            data-dragging={draggingSplit === 'roster' ? 'true' : undefined}
+            onPointerDown={(e) => startSplitDrag('roster', e)}
+            onDoubleClick={() => {
+              setRosterWidth(ROSTER_W_DEFAULT)
+              saveStoredWidth(ROSTER_W_KEY, ROSTER_W_DEFAULT)
             }}
           />
           <Stage
@@ -1006,14 +1594,36 @@ export function FleetView({
             onHandoffContinue={handleHandoff}
             inspectorOpen={inspectorOpen}
             onToggleInspector={() => setInspectorOpen((v) => !v)}
+            transport={transport}
+            baseUrl={originBase}
+            machines={machines}
+            onOpenMachines={() => {
+              setBotDrawerOpen(false)
+              setSpawnDrawerOpen(false)
+              setMachinesDrawerOpen(true)
+            }}
           />
           {inspectorOpen && selectedPane && (
-            <Inspector
-              pane={selectedPane}
-              now={now}
-              onAct={handleAct}
-              onClose={() => setInspectorOpen(false)}
-            />
+            <>
+              <div
+                className="dsh-fleet-split-handle dsh-fleet-split-handle--inspector"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="调整右侧详情栏宽度"
+                data-dragging={draggingSplit === 'inspector' ? 'true' : undefined}
+                onPointerDown={(e) => startSplitDrag('inspector', e)}
+                onDoubleClick={() => {
+                  setInspectorWidth(INSPECTOR_W_DEFAULT)
+                  saveStoredWidth(INSPECTOR_W_KEY, INSPECTOR_W_DEFAULT)
+                }}
+              />
+              <Inspector
+                pane={selectedPane}
+                now={now}
+                onAct={handleAct}
+                onClose={() => setInspectorOpen(false)}
+              />
+            </>
           )}
         </div>
       )}

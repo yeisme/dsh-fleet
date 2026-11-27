@@ -1,5 +1,6 @@
 /**
  * Left Navigation Panel Icon (`sidebar.panellist` id='fleet', label='Agent 舰队').
+ * Derived directly from the geometric constellation emblem in `icon.svg`.
  * Subscribes to the shared Fleet SSE store to show live attention badges:
  *  - Amber count pill when any agent is `blocked` (waiting for approval)
  *  - Green dot (`--dsw-alias-state-success-primary`) when unread `done` agents exist
@@ -47,22 +48,26 @@ export function FleetNavIcon({ size = 16, active = false }) {
         height={size}
         viewBox="0 0 16 16"
         fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
         aria-hidden="true"
       >
-        <rect
-          x="1.75"
-          y="2.25"
-          width="12.5"
-          height="11.5"
-          rx="2.25"
-          stroke="currentColor"
-          strokeWidth="1.35"
+        {/* Formation tracks linking flagship to 3 wingmen */}
+        <path d="M6.2 7.2L4.2 10.1" strokeWidth="1.2" opacity="0.58" />
+        <path d="M9.8 7.2L11.8 10.1" strokeWidth="1.2" opacity="0.58" />
+        <path d="M8 8.1V11.3" strokeWidth="1.2" opacity="0.58" />
+        {/* Flagship diamond/chevron */}
+        <path
+          d="M8 2.1L11.1 5.6L8 7.8L4.9 5.6Z"
+          fill={active ? 'currentColor' : 'none'}
+          fillOpacity={active ? 0.18 : 0}
         />
-        <path d="M6.25 2.5v11" stroke="currentColor" strokeWidth="1.25" />
-        <path d="M6.25 8h7.75" stroke="currentColor" strokeWidth="1.25" />
-        <circle cx="4" cy="5.5" r="0.9" fill="currentColor" />
-        <circle cx="4" cy="8.5" r="0.9" fill="currentColor" opacity="0.6" />
-        <circle cx="4" cy="11.2" r="0.9" fill="currentColor" opacity="0.35" />
+        {/* 3 balanced constellation wingman nodes */}
+        <circle cx="3.4" cy="11.1" r="1.3" />
+        <circle cx="12.6" cy="11.1" r="1.3" />
+        <circle cx="8" cy="12.85" r="1.3" />
       </svg>
       {badge}
     </span>

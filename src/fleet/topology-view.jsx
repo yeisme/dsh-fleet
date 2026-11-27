@@ -1,12 +1,12 @@
 /**
- * Interactive Agent Team & Worktree Topology Map for Fleet Control Room.
+ * Interactive Agent Team, Multi-Machine & Worktree Topology Map (V5).
  * Renders a 3-tier Mission Control graph with zero heavy graph libraries:
- *   - Tier 1: Workspaces / Projects (grouped by workspaceLabel / repo basename)
- *   - Tier 2: Coding Agents & Worktrees (Herdr coding agents + ACP agents)
- *   - Tier 3: External Bots & Gate Verifiers (Bot endpoints + active/verified gates)
+ *   - Tier 1: Workspaces / Projects (separated by host machine when remote hosts exist)
+ *   - Tier 2: Coding Agents & Worktrees (grouped by host machine with AgentGlyph + Server badges)
+ *   - Tier 3: External Bots & Gate Verifiers
  *
- * Smooth curved SVG Bézier connectors link each Workspace to its Agents/Bots
- * and highlight active, blocked, or selected connections.
+ * Clean minimal hairline SVG Bézier connectors link each Workspace to its Agents/Bots
+ * and Agents to their Gate Verifiers (no neon glow, no UI emojis).
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -15,12 +15,18 @@ import {
   isUnread,
   sortByAttention,
 } from '../../lib/fleet/attention.js'
+import {
+  AgentGlyph,
+  IconLock,
+  IconServer,
+  IconWorktree,
+} from './icons.jsx'
 
 const STATUS_COLORS = {
-  working: 'var(--fleet-c-working, #0a84ff)',
-  blocked: 'var(--fleet-c-blocked, #ff9f0a)',
-  done: 'var(--fleet-c-success, var(--dsw-alias-state-success-primary, #30d158))',
-  stalled: 'var(--fleet-c-error, #ff453a)',
+  working: 'var(--dsw-alias-state-business-primary, var(--fleet-c-working, #3964fe))',
+  blocked: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, var(--fleet-c-blocked, #ff9f0a)))',
+  done: 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #30d158))',
+  stalled: 'var(--dsw-alias-state-error-primary, var(--fleet-c-error, #ff453a))',
   idle: 'var(--fleet-c-idle, #8e8e93)',
   unknown: 'var(--fleet-c-idle, #8e8e93)',
 }
@@ -46,13 +52,38 @@ function isAcpPane(pane) {
   )
 }
 
+function machineKeyFor(pane) {
+  if (!pane) return 'local'
+  if (typeof pane.machine === 'string' && pane.machine.trim() && pane.machine !== 'local') {
+    return pane.machine.trim()
+  }
+  if (typeof pane.id === 'string' && pane.id.startsWith('m:')) {
+    const parts = pane.id.split(':')
+    if (parts[1]) return parts[1]
+  }
+  return 'local'
+}
+
+function isRemotePane(pane) {
+  return Boolean(pane?.isRemote || machineKeyFor(pane) !== 'local')
+}
+
 function effectiveStatus(pane, now) {
   if (!pane) return 'idle'
-  if (pane.status === 'working' && isStalled(pane, now)) return 'stalled'
+  if (pane.status === 'working' && (pane.stalled === true || isStalled(pane, now))) return 'stalled'
   if (pane.status === 'blocked' || pane.status === 'working' || pane.status === 'done' || pane.status === 'idle') {
     return pane.status
   }
   return 'unknown'
+}
+
+function dotClassFor(status) {
+  if (status === 'working') return 'dsh-fleet-dot dsh-fleet-dot--working'
+  if (status === 'blocked') return 'dsh-fleet-dot dsh-fleet-dot--blocked'
+  if (status === 'done') return 'dsh-fleet-dot dsh-fleet-dot--done'
+  if (status === 'stalled') return 'dsh-fleet-dot dsh-fleet-dot--stalled'
+  if (status === 'idle') return 'dsh-fleet-dot dsh-fleet-dot--idle'
+  return 'dsh-fleet-dot dsh-fleet-dot--unknown'
 }
 
 function workspaceNameFor(pane) {
@@ -62,6 +93,11 @@ function workspaceNameFor(pane) {
     if (parts.length > 0) return parts[parts.length - 1]
   }
   return pane?.workspaceId || '默认工作区'
+}
+
+function workspaceIdFor(pane) {
+  const mKey = machineKeyFor(pane)
+  return `ws:${mKey}:${workspaceNameFor(pane)}`
 }
 
 function worktreeLabelFor(pane) {
@@ -80,10 +116,10 @@ function paneTitle(pane) {
 function edgeStroke(status, highlighted) {
   if (status === 'blocked') return STATUS_COLORS.blocked
   if (status === 'stalled') return STATUS_COLORS.stalled
-  if (highlighted) return 'var(--fleet-accent, #0a84ff)'
+  if (highlighted) return 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))'
   if (status === 'working') return STATUS_COLORS.working
   if (status === 'done') return STATUS_COLORS.done
-  return 'var(--fleet-border-strong, rgba(0,0,0,0.18))'
+  return 'var(--dsw-alias-border-l2, var(--fleet-border-strong, rgba(0, 0, 0, 0.14)))'
 }
 
 function bezierPath(x1, y1, x2, y2) {
@@ -102,6 +138,7 @@ export function TopologyView({
   const containerRef = useRef(null)
   const nodeRefs = useRef(new Map())
   const [activeWorkspace, setActiveWorkspace] = useState(null)
+  const [activeMachine, setActiveMachine] = useState(null)
   const [measured, setMeasured] = useState({ width: 0, height: 0, edges: [] })
 
   const graph = useMemo(() => {
@@ -111,15 +148,41 @@ export function TopologyView({
       { now, seen },
     )
 
-    // Tier 1: Workspaces / Projects
+    // Machine summary for multi-host grouping & filter bar
+    const machineMap = new Map()
+    for (const pane of agentPanes) {
+      const key = machineKeyFor(pane)
+      if (!machineMap.has(key)) {
+        machineMap.set(key, {
+          key,
+          label: key === 'local' ? (state?.machine?.label || '本机') : key,
+          isLocal: key === 'local',
+          count: 0,
+          readOnly: key !== 'local' && !pane.writable && pane.writableReason === 'machine-read-only',
+        })
+      }
+      const entry = machineMap.get(key)
+      entry.count += 1
+      if (pane.writable) entry.readOnly = false
+    }
+    const machines = Array.from(machineMap.values()).sort((a, b) => {
+      if (a.isLocal !== b.isLocal) return a.isLocal ? -1 : 1
+      return a.label.localeCompare(b.label)
+    })
+    const hasRemoteMachines = machines.some((m) => !m.isLocal)
+
+    // Tier 1: Workspaces / Projects (scoped per host machine)
     const wsMap = new Map()
     for (const pane of agentPanes) {
       const label = workspaceNameFor(pane)
-      const wsKey = `ws:${label}`
+      const machine = machineKeyFor(pane)
+      const wsKey = workspaceIdFor(pane)
       if (!wsMap.has(wsKey)) {
         wsMap.set(wsKey, {
           id: wsKey,
           label,
+          machine,
+          isRemote: machine !== 'local',
           panes: [],
           working: 0,
           blocked: 0,
@@ -138,9 +201,27 @@ export function TopologyView({
 
     const workspaces = Array.from(wsMap.values())
 
-    // Tier 2: Coding Agents & Worktrees (Herdr + ACP; if all panes are bots, keep bots in Tier 2 too)
+    // Tier 2: Coding Agents & Worktrees grouped by host machine
     const codingAgents = agentPanes.filter((p) => !isBotPane(p))
     const botAgents = agentPanes.filter((p) => isBotPane(p))
+
+    const codingGroupMap = new Map()
+    for (const pane of codingAgents) {
+      const key = machineKeyFor(pane)
+      if (!codingGroupMap.has(key)) {
+        codingGroupMap.set(key, {
+          key,
+          label: key === 'local' ? (state?.machine?.label || '本机') : key,
+          isRemote: key !== 'local',
+          panes: [],
+        })
+      }
+      codingGroupMap.get(key).panes.push(pane)
+    }
+    const codingGroups = Array.from(codingGroupMap.values()).sort((a, b) => {
+      if (a.isRemote !== b.isRemote) return a.isRemote ? 1 : -1
+      return a.label.localeCompare(b.label)
+    })
 
     // Tier 3: External Bots + Gate Verdict Nodes
     const gateNodes = codingAgents
@@ -149,6 +230,7 @@ export function TopologyView({
         id: `gate:${p.id}`,
         kind: 'gate',
         pane: p,
+        machine: machineKeyFor(p),
         gate: p.checks.gate,
         title: paneTitle(p),
         durationMs: p.checks?.durationMs ?? null,
@@ -156,22 +238,23 @@ export function TopologyView({
       }))
 
     const tier3Items = [
-      ...botAgents.map((p) => ({ id: `node:${p.id}`, kind: 'bot', pane: p })),
+      ...botAgents.map((p) => ({ id: `node:${p.id}`, kind: 'bot', machine: machineKeyFor(p), pane: p })),
       ...gateNodes,
     ]
 
-    // Logical edges
+    // Logical hairline edges
     const edges = []
     for (const ws of workspaces) {
       for (const pane of ws.panes) {
         const st = effectiveStatus(pane, now)
-        const targetId = isBotPane(pane) ? `node:${pane.id}` : `node:${pane.id}`
+        const targetId = `node:${pane.id}`
         edges.push({
           id: `${ws.id}->${targetId}`,
           from: ws.id,
           to: targetId,
           paneId: pane.id,
           wsId: ws.id,
+          machine: ws.machine,
           status: st,
           active: st === 'working' || st === 'blocked' || pane.id === selectedId,
         })
@@ -183,7 +266,8 @@ export function TopologyView({
         from: `node:${g.pane.id}`,
         to: g.id,
         paneId: g.pane.id,
-        wsId: `ws:${workspaceNameFor(g.pane)}`,
+        wsId: workspaceIdFor(g.pane),
+        machine: g.machine,
         status: g.gate === 'failed' ? 'stalled' : g.gate === 'passed' ? 'done' : 'working',
         active: g.gate === 'running' || g.gate === 'failed' || g.pane.id === selectedId,
       })
@@ -191,8 +275,11 @@ export function TopologyView({
 
     return {
       agentPanes,
+      machines,
+      hasRemoteMachines,
       workspaces,
       codingAgents,
+      codingGroups,
       tier3Items,
       edges,
     }
@@ -231,7 +318,7 @@ export function TopologyView({
 
   useLayoutEffect(() => {
     measureEdges()
-  }, [graph, activeWorkspace, selectedId])
+  }, [graph, activeWorkspace, activeMachine, selectedId])
 
   useEffect(() => {
     const root = containerRef.current
@@ -241,7 +328,7 @@ export function TopologyView({
     return () => ro.disconnect()
   }, [graph])
 
-  // Deterministic fallback SVG edges for SSR / non-layout environments (e.g. jsdom)
+  // Deterministic fallback SVG edges for SSR / non-layout environments
   const fallbackSvg = useMemo(() => {
     const width = 900
     const rowH = 92
@@ -284,13 +371,19 @@ export function TopologyView({
 
   const svgModel = measured.width > 0 && measured.edges.length > 0 ? measured : fallbackSvg
 
+  const isDimmedByFilter = (wsId, machine) => {
+    if (activeWorkspace && wsId !== activeWorkspace) return true
+    if (activeMachine && machine !== activeMachine) return true
+    return false
+  }
+
   if (graph.agentPanes.length === 0) {
     return (
       <div className="dsh-fleet-stage-scroll" data-fleet-view="topology">
         <div className="dsh-fleet-empty">
           <strong>暂无拓扑节点</strong>
           <div style={{ fontSize: 12, color: 'var(--fleet-text-3)' }}>
-            启动编码 Agent、ACP 会话或接入外部 Bot 后，这里将展示工作区与 Agent 舰队的实时拓扑连接。
+            启动编码 Agent、接入远程 Herdr 主机或外部 Bot 后，这里将展示工作区与 Agent 舰队的实时拓扑连接。
           </div>
         </div>
       </div>
@@ -299,12 +392,13 @@ export function TopologyView({
 
   return (
     <div
-      className="dsh-fleet-stage-scroll"
+      className="dsh-fleet-stage-scroll dsh-fleet-topology"
       data-fleet-view="topology"
       style={{ gap: 12, padding: '14px 16px 20px' }}
     >
       {/* Header */}
       <div
+        className="dsh-fleet-topology-head"
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -313,18 +407,44 @@ export function TopologyView({
           flexWrap: 'wrap',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <strong style={{ fontSize: 14, fontWeight: 600 }}>Agent 团队与 Worktree 拓扑</strong>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: 14, fontWeight: 600 }}>Agent 团队与多机拓扑</strong>
           <span className="dsh-fleet-pill dsh-fleet-num">
-            {graph.workspaces.length} 工作区 · {graph.agentPanes.length} 节点
+            {graph.machines.length} 主机 · {graph.workspaces.length} 工作区 · {graph.agentPanes.length} 节点
           </span>
+          {graph.hasRemoteMachines && (
+            <div className="dsh-fleet-source-pills dsh-fleet-topology-machines" role="group" aria-label="按主机筛选拓扑">
+              <button
+                type="button"
+                className={`dsh-fleet-source-pill${activeMachine === null ? ' dsh-fleet-source-pill--active' : ''}`}
+                onClick={() => setActiveMachine(null)}
+              >
+                全部主机
+              </button>
+              {graph.machines.map((m) => (
+                <button
+                  key={m.key}
+                  type="button"
+                  className={`dsh-fleet-source-pill${activeMachine === m.key ? ' dsh-fleet-source-pill--active' : ''}`}
+                  onClick={() => setActiveMachine((cur) => (cur === m.key ? null : m.key))}
+                >
+                  <IconServer size={11} />
+                  <span>{m.label}</span>
+                  <span className="dsh-fleet-num">{m.count}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--fleet-text-3)' }}>
-          {activeWorkspace && (
+          {(activeWorkspace || activeMachine) && (
             <button
               type="button"
               className="dsh-fleet-btn dsh-fleet-btn--sm"
-              onClick={() => setActiveWorkspace(null)}
+              onClick={() => {
+                setActiveWorkspace(null)
+                setActiveMachine(null)
+              }}
             >
               清除高亮
             </button>
@@ -336,23 +456,24 @@ export function TopologyView({
       {/* 3-tier Topology Canvas */}
       <div
         ref={containerRef}
+        className="dsh-fleet-topology-canvas"
         style={{
           position: 'relative',
           display: 'grid',
           gridTemplateColumns: graph.tier3Items.length > 0
-            ? 'minmax(175px, 0.9fr) minmax(240px, 1.4fr) minmax(190px, 1fr)'
-            : 'minmax(190px, 0.9fr) minmax(280px, 1.6fr)',
+            ? 'minmax(185px, 0.9fr) minmax(255px, 1.45fr) minmax(195px, 1fr)'
+            : 'minmax(200px, 0.9fr) minmax(290px, 1.6fr)',
           gap: 48,
           alignItems: 'start',
           padding: '16px 14px',
           borderRadius: 12,
-          border: '0.5px solid var(--fleet-border)',
+          border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
           background: 'var(--fleet-bg-elev)',
           minHeight: 240,
           overflowX: 'auto',
         }}
       >
-        {/* Curved SVG Bézier Connector Overlay */}
+        {/* Minimal Hairline SVG Bézier Connector Overlay (no neon glow) */}
         <svg
           viewBox={`0 0 ${svgModel.width} ${svgModel.height}`}
           width={measured.width > 0 ? measured.width : '100%'}
@@ -367,11 +488,15 @@ export function TopologyView({
           }}
         >
           {svgModel.edges.map((edge) => {
-            const isWsMatch = !activeWorkspace || edge.wsId === activeWorkspace
-            const highlighted = edge.paneId === selectedId || (activeWorkspace && edge.wsId === activeWorkspace)
+            const dimmed = isDimmedByFilter(edge.wsId, edge.machine)
+            const highlighted = !dimmed && (
+              edge.paneId === selectedId ||
+              (activeWorkspace && edge.wsId === activeWorkspace) ||
+              (activeMachine && edge.machine === activeMachine)
+            )
             const stroke = edgeStroke(edge.status, highlighted)
-            const opacity = !isWsMatch ? 0.14 : (highlighted || edge.active ? 0.92 : 0.45)
-            const strokeWidth = highlighted ? 2.2 : (edge.active ? 1.7 : 1.2)
+            const opacity = dimmed ? 0.12 : (highlighted ? 0.88 : (edge.active ? 0.68 : 0.42))
+            const strokeWidth = highlighted ? 1.75 : (edge.active ? 1.35 : 1.0)
             return (
               <g key={edge.id}>
                 <path
@@ -380,10 +505,10 @@ export function TopologyView({
                   stroke={stroke}
                   strokeWidth={strokeWidth}
                   strokeOpacity={opacity}
-                  strokeDasharray={edge.status === 'blocked' ? '5 3' : undefined}
+                  strokeDasharray={edge.status === 'blocked' ? '4 3' : undefined}
                 />
-                <circle cx={edge.x1} cy={edge.y1} r={2.5} fill={stroke} fillOpacity={opacity} />
-                <circle cx={edge.x2} cy={edge.y2} r={2.5} fill={stroke} fillOpacity={opacity} />
+                <circle cx={edge.x1} cy={edge.y1} r={2} fill={stroke} fillOpacity={opacity} />
+                <circle cx={edge.x2} cy={edge.y2} r={2} fill={stroke} fillOpacity={opacity} />
               </g>
             )
           })}
@@ -394,14 +519,17 @@ export function TopologyView({
           <div style={tierHeaderStyle}>工作区 / 项目</div>
           {graph.workspaces.map((ws) => {
             const isSelectedWs = activeWorkspace === ws.id
+            const dimmed = Boolean(activeMachine && ws.machine !== activeMachine)
             const hasBlocked = ws.blocked > 0
             return (
               <button
                 key={ws.id}
                 ref={registerNode(ws.id)}
                 type="button"
+                className={`dsh-fleet-topology-ws${isSelectedWs ? ' dsh-fleet-topology-ws--active' : ''}`}
                 onClick={() => setActiveWorkspace((cur) => (cur === ws.id ? null : ws.id))}
                 data-topology-workspace={ws.label}
+                data-topology-machine={ws.machine}
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
@@ -409,19 +537,21 @@ export function TopologyView({
                   width: '100%',
                   padding: '10px 11px',
                   borderRadius: 9,
-                  border: `1px solid ${
+                  border: `0.5px solid ${
                     isSelectedWs
                       ? 'var(--fleet-border-selected)'
                       : hasBlocked
-                        ? 'color-mix(in srgb, var(--fleet-c-blocked) 50%, transparent)'
-                        : 'var(--fleet-border-strong)'
+                        ? `color-mix(in srgb, ${STATUS_COLORS.blocked} 45%, transparent)`
+                        : 'var(--dsw-alias-border-l2, var(--fleet-border-strong))'
                   }`,
                   background: isSelectedWs
-                    ? 'color-mix(in srgb, var(--fleet-accent) 10%, var(--fleet-card))'
-                    : 'var(--fleet-card)',
+                    ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 8%, var(--fleet-bg))'
+                    : 'var(--fleet-bg)',
                   color: 'var(--fleet-text)',
                   textAlign: 'left',
                   cursor: 'pointer',
+                  opacity: dimmed ? 0.34 : 1,
+                  transition: 'opacity 140ms ease, border-color 140ms ease',
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
@@ -439,6 +569,14 @@ export function TopologyView({
                   </strong>
                   <span className="dsh-fleet-pill dsh-fleet-num">{ws.panes.length}</span>
                 </div>
+                {ws.isRemote && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <span className="dsh-fleet-pill dsh-fleet-topology-host-pill" style={{ fontSize: 10.5, padding: '0 6px' }}>
+                      <IconServer size={11} />
+                      <span>{ws.machine}</span>
+                    </span>
+                  </div>
+                )}
                 <div
                   className="dsh-fleet-num"
                   style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, color: 'var(--fleet-text-2)' }}
@@ -464,13 +602,69 @@ export function TopologyView({
           })}
         </div>
 
-        {/* Tier 2: Coding Agents & Worktrees */}
+        {/* Tier 2: Coding Agents & Worktrees (grouped by host machine when remote hosts exist) */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, position: 'relative', zIndex: 1 }}>
           <div style={tierHeaderStyle}>编码 Agent 与 Worktree</div>
           {graph.codingAgents.length === 0 ? (
             <div style={{ fontSize: 12, color: 'var(--fleet-text-3)', padding: '12px 8px' }}>
-              暂无本地或 ACP 编码 Agent
+              暂无本地或远程编码 Agent
             </div>
+          ) : graph.hasRemoteMachines ? (
+            graph.codingGroups.map((group) => {
+              const groupDimmed = Boolean(activeMachine && group.key !== activeMachine)
+              return (
+                <div
+                  key={group.key}
+                  className={`dsh-fleet-topology-host-group${group.isRemote ? ' dsh-fleet-topology-host-group--remote' : ''}`}
+                  data-topology-host-group={group.key}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    padding: '9px 10px',
+                    borderRadius: 10,
+                    border: '0.5px dashed var(--dsw-alias-border-l2, var(--fleet-border-strong))',
+                    background: 'color-mix(in srgb, var(--fleet-bg) 55%, transparent)',
+                    opacity: groupDimmed ? 0.35 : 1,
+                    transition: 'opacity 140ms ease',
+                  }}
+                >
+                  <div
+                    className="dsh-fleet-topology-host-head"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                      fontSize: 11,
+                      fontWeight: 560,
+                      color: 'var(--fleet-text-2)',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <IconServer size={12} />
+                      <span>{group.label}</span>
+                    </span>
+                    <span className="dsh-fleet-num" style={{ color: 'var(--fleet-text-3)' }}>
+                      {group.panes.length} 节点
+                    </span>
+                  </div>
+                  {group.panes.map((pane) => (
+                    <AgentTopologyCard
+                      key={pane.id}
+                      refCb={registerNode(`node:${pane.id}`)}
+                      pane={pane}
+                      now={now}
+                      seen={seen}
+                      selected={pane.id === selectedId}
+                      dimmed={isDimmedByFilter(workspaceIdFor(pane), machineKeyFor(pane))}
+                      onSelectPane={onSelectPane}
+                      onPinPane={onPinPane}
+                    />
+                  ))}
+                </div>
+              )
+            })
           ) : (
             graph.codingAgents.map((pane) => (
               <AgentTopologyCard
@@ -480,7 +674,7 @@ export function TopologyView({
                 now={now}
                 seen={seen}
                 selected={pane.id === selectedId}
-                dimmed={Boolean(activeWorkspace && `ws:${workspaceNameFor(pane)}` !== activeWorkspace)}
+                dimmed={isDimmedByFilter(workspaceIdFor(pane), machineKeyFor(pane))}
                 onSelectPane={onSelectPane}
                 onPinPane={onPinPane}
               />
@@ -502,7 +696,7 @@ export function TopologyView({
                     now={now}
                     seen={seen}
                     selected={item.pane.id === selectedId}
-                    dimmed={Boolean(activeWorkspace && `ws:${workspaceNameFor(item.pane)}` !== activeWorkspace)}
+                    dimmed={isDimmedByFilter(workspaceIdFor(item.pane), item.machine)}
                     onSelectPane={onSelectPane}
                     onPinPane={onPinPane}
                   />
@@ -515,12 +709,13 @@ export function TopologyView({
                   : item.gate === 'running'
                     ? STATUS_COLORS.working
                     : STATUS_COLORS.blocked
-              const dimmed = Boolean(activeWorkspace && `ws:${workspaceNameFor(item.pane)}` !== activeWorkspace)
+              const dimmed = isDimmedByFilter(workspaceIdFor(item.pane), item.machine)
               return (
                 <button
                   key={item.id}
                   ref={registerNode(item.id)}
                   type="button"
+                  className="dsh-fleet-topology-gate"
                   onClick={() => onSelectPane?.(item.pane.id)}
                   style={{
                     display: 'flex',
@@ -529,12 +724,13 @@ export function TopologyView({
                     width: '100%',
                     padding: '9px 10px',
                     borderRadius: 9,
-                    border: `1px solid color-mix(in srgb, ${gateColor} 45%, transparent)`,
-                    background: 'var(--fleet-card)',
+                    border: `0.5px solid color-mix(in srgb, ${gateColor} 42%, var(--fleet-border))`,
+                    background: 'var(--fleet-bg)',
                     color: 'var(--fleet-text)',
                     textAlign: 'left',
                     cursor: 'pointer',
-                    opacity: dimmed ? 0.35 : 1,
+                    opacity: dimmed ? 0.34 : 1,
+                    transition: 'opacity 140ms ease',
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
@@ -590,20 +786,24 @@ function AgentTopologyCard({
   onPinPane,
 }) {
   const status = effectiveStatus(pane, now)
-  const ringColor = STATUS_COLORS[status] || STATUS_COLORS.idle
+  const borderAccent = STATUS_COLORS[status] || STATUS_COLORS.idle
   const title = paneTitle(pane)
   const elapsed = formatElapsed(now - (pane.stateSince ?? now))
   const gate = pane.checks?.gate
   const bot = isBotPane(pane)
   const acp = isAcpPane(pane)
+  const remote = isRemotePane(pane)
+  const machine = machineKeyFor(pane)
   const wt = worktreeLabelFor(pane)
   const unread = isUnread(pane, seen)
+  const readOnly = pane.writable === false
 
   return (
     <div
       ref={refCb}
       role="button"
       tabIndex={0}
+      className={`dsh-fleet-topology-node${selected ? ' dsh-fleet-topology-node--selected' : ''}${remote ? ' dsh-fleet-topology-node--remote' : ''}`}
       onClick={() => onSelectPane?.(pane.id)}
       onDoubleClick={() => onPinPane?.(pane.id)}
       onKeyDown={(e) => {
@@ -613,37 +813,28 @@ function AgentTopologyCard({
         }
       }}
       data-topology-pane-id={pane.id}
+      data-topology-machine={machine}
       style={{
         display: 'flex',
         flexDirection: 'column',
-        gap: 5,
+        gap: 6,
         padding: '10px 12px',
         borderRadius: 10,
         border: selected
           ? '1px solid var(--fleet-border-selected)'
-          : `0.5px solid color-mix(in srgb, ${ringColor} 36%, var(--fleet-border))`,
+          : `0.5px solid color-mix(in srgb, ${borderAccent} 34%, var(--dsw-alias-border-l2, var(--fleet-border)))`,
         boxShadow: 'none',
         background: selected
-          ? 'color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg))'
+          ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 7%, var(--fleet-bg))'
           : 'var(--fleet-bg)',
         color: 'var(--fleet-text)',
         cursor: 'pointer',
-        opacity: dimmed ? 0.35 : 1,
+        opacity: dimmed ? 0.34 : 1,
         transition: 'opacity 140ms ease, border-color 140ms ease',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-        {/* Live status ring */}
-        <span
-          style={{
-            width: 9,
-            height: 9,
-            borderRadius: '50%',
-            background: ringColor,
-            boxShadow: `0 0 0 2.5px color-mix(in srgb, ${ringColor} 22%, transparent)`,
-            flexShrink: 0,
-          }}
-        />
+      <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+        <AgentGlyph kind={pane.agent?.kind} isBot={bot} isRemote={remote} size={16} />
         <span
           title={title}
           style={{
@@ -658,6 +849,7 @@ function AgentTopologyCard({
         >
           {title}
         </span>
+        <span className={dotClassFor(status)} title={status} />
         <span className="dsh-fleet-num" style={{ fontSize: 11, color: 'var(--fleet-text-3)', flexShrink: 0 }}>
           {elapsed}
         </span>
@@ -669,9 +861,22 @@ function AgentTopologyCard({
             {bot ? 'Bot' : acp ? 'ACP' : pane.agent.kind}
           </span>
         )}
+        {remote && (
+          <span className="dsh-fleet-pill dsh-fleet-topology-host-pill" title={`远程主机：${machine}`}>
+            <IconServer size={11} />
+            <span>{machine}</span>
+          </span>
+        )}
+        {readOnly && remote && (
+          <span className="dsh-fleet-pill" title={pane.writableReason || '只读保护'}>
+            <IconLock size={10} />
+            <span>只读</span>
+          </span>
+        )}
         {wt && (
           <span className="dsh-fleet-pill" style={{ fontFamily: 'var(--fleet-mono)' }}>
-            {wt}
+            <IconWorktree size={11} />
+            <span>{wt}</span>
           </span>
         )}
         {gate && gate !== 'none' && (

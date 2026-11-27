@@ -15,6 +15,7 @@ import { homedir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { discoverSocket } from './lib/herdr/discover.js'
+import { MachineRegistry } from './lib/herdr/machines.js'
 import { HerdrClient } from './lib/herdr/protocol.js'
 import { HerdrState } from './lib/herdr/state.js'
 import { FleetStore } from './lib/fleet/store.js'
@@ -22,7 +23,10 @@ import { FleetService } from './lib/fleet/service.js'
 import { createBotCommand } from './lib/fleet/spawn.js'
 import { ProviderRegistry } from './lib/fleet/providers/registry.js'
 import { ExternalBotProvider } from './lib/fleet/providers/external-bots.js'
+import { RemoteHerdrManager } from './lib/fleet/providers/remote-herdr.js'
 import { installBotRoutes } from './lib/fleet/bots-http.js'
+import { installMachineRoutes } from './lib/fleet/machines-http.js'
+import { PaneMetricsEngine } from './lib/fleet/pane-metrics.js'
 import { TerminalBridge } from './lib/fleet/terminal-bridge.js'
 import { inspectGit } from './lib/fleet/git-inspector.js'
 import { FleetTelemetry } from './lib/fleet/telemetry.js'
@@ -832,20 +836,37 @@ export function apply(ctx) {
     })
     const fleetRegistry = new ProviderRegistry()
     fleetRegistry.register(botProvider)
+    const metricsEngine = new PaneMetricsEngine({ state: fleetState })
+    const machineRegistry = new MachineRegistry({
+      configPath: join(homedir(), '.dsh', 'fleet', 'machines.json'),
+    })
+    const remoteManager = new RemoteHerdrManager({
+      machineRegistry,
+      providerRegistry: fleetRegistry,
+      store: fleetStore,
+      policy: () => ({ write: fleetStore.policy, dshPanes: fleetStore.dshPanes }),
+      log: fleetLog,
+    })
     const fleetService = new FleetService({
       client: fleetClient,
       state: fleetState,
       store: fleetStore,
       registry: fleetRegistry,
+      resolveMachineClient: (label) => remoteManager.resolveMachineClient(label),
       log: fleetLog,
     })
     const terminalBridge = new TerminalBridge({
       client: fleetClient,
       state: fleetState,
       store: fleetStore,
+      resolveClient: (paneId) => remoteManager.getClientForPane(paneId),
       log: fleetLog,
     })
-    const fleetTelemetry = new FleetTelemetry({ service: fleetService })
+    const fleetTelemetry = new FleetTelemetry({
+      service: fleetService,
+      metricsEngine,
+      machineManager: remoteManager,
+    })
     installFleetRoutes(ctx, { service: fleetService })
     installBotRoutes(ctx, { provider: botProvider })
     installV2Routes(ctx, {
@@ -853,14 +874,21 @@ export function apply(ctx) {
       gitInspector: inspectGit,
       telemetry: fleetTelemetry,
       service: fleetService,
+      metricsEngine,
+      client: fleetClient,
     })
+    installMachineRoutes(ctx, { manager: remoteManager })
     ctx.effect(() => ctx.commands.register(createBotCommand(fleetService)), 'fleet: /bot')
     ctx.effect(() => {
       void fleetRegistry.start().catch((error) => {
         ctx.logger?.warn?.('fleet: registry start failed: %s', String(error?.name ?? 'Error'))
       })
       void fleetService.start()
+      void remoteManager.start().catch((error) => {
+        ctx.logger?.warn?.('fleet: remote manager start failed: %s', String(error?.name ?? 'Error'))
+      })
       return () => {
+        remoteManager.stopAll()
         fleetTelemetry.stop()
         terminalBridge.stop()
         fleetService.stop()

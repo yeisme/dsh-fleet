@@ -1,1 +1,7 @@
-{ "meta": { "title": "Attached threads", "description": "Read terminal-hosted agent sessions (pi, including herdr panes) inside the DSH Web UI, with fork and owned continuation.", "detail": "docs/DETAIL.md" } }
+{
+  "meta": {
+    "title": "Agent Fleet",
+    "description": "Orchestrate local and remote Herdr multi-machine agent fleets inside DSH: live transcripts, adaptive interactive TUI, external bot hosting, context & cache hit telemetry, and safe approval controls.",
+    "detail": "docs/DETAIL.md"
+  }
+}

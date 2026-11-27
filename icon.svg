@@ -1,11 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="BTW side questions">
-  <g fill="none" stroke="#3F4652" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="7.5" y="11.5" width="37" height="27" rx="9"/>
-    <path d="M23 38.5v6.5l7.5-6.5"/>
-    <path d="M16 20.5h20M16 27.5h13"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Agent 舰队">
+  <defs>
+    <linearGradient id="dsh-fleet-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7F9FF"/>
+      <stop offset="100%" stop-color="#E6EEFF"/>
+    </linearGradient>
+    <linearGradient id="dsh-fleet-flagship" x1="32" y1="11.5" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4B74FF"/>
+      <stop offset="100%" stop-color="#2D57F2"/>
+    </linearGradient>
+  </defs>
+  <!-- Crisp squircle backdrop readable on both Light and Quartz Dark surfaces -->
+  <rect x="3" y="3" width="58" height="58" rx="15" fill="url(#dsh-fleet-bg)" stroke="#3964FE" stroke-opacity="0.22" stroke-width="1.5"/>
+  <!-- Secondary formation linkage between wingmen -->
+  <path d="M18 40.5L32 48.5L46 40.5" fill="none" stroke="#3964FE" stroke-opacity="0.22" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Primary formation tracks from flagship to 3 wingman nodes -->
+  <g fill="none" stroke="#3964FE" stroke-opacity="0.46" stroke-width="2" stroke-linecap="round">
+    <path d="M32 28.5L18 40.5"/>
+    <path d="M32 28.5L46 40.5"/>
+    <path d="M32 30V48.5"/>
   </g>
-  <g>
-    <rect x="36" y="28" width="20.5" height="16.5" rx="6.5" fill="#2E6BE6"/>
-    <path d="M41 34.5h11M41 39h7" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/>
+  <!-- Geometric flagship chevron/diamond node -->
+  <path d="M32 12L42.8 23.2L32 30.8L21.2 23.2Z" fill="url(#dsh-fleet-flagship)"/>
+  <path d="M32 18.2L36.1 22.8L32 25.9L27.9 22.8Z" fill="#FFFFFF" fill-opacity="0.92"/>
+  <!-- 3 balanced wingman constellation nodes -->
+  <g fill="#3964FE" stroke="#F4F7FF" stroke-width="1.8">
+    <circle cx="18" cy="40.5" r="4.6"/>
+    <circle cx="46" cy="40.5" r="4.6"/>
+    <circle cx="32" cy="48.5" r="4.4"/>
   </g>
 </svg>

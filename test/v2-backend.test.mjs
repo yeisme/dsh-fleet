@@ -207,10 +207,31 @@ describe('TerminalBridge', () => {
       await assert.rejects(() => bridge.scroll(agent.id, { lines: -201 }), { reason: 'invalid-request' })
       await assert.rejects(() => bridge.scroll(agent.id, { lines: 1.5 }), { reason: 'invalid-request' })
 
-      fake.handle('pane.scroll', () => ({ type: 'ok' }))
-      const res = await bridge.scroll(agent.id, { lines: -25 })
-      assert.deepEqual(res, { ok: true, applied: true, paneId: agent.id, lines: -25 })
-      assert.deepEqual(fake.requestsOf('pane.scroll')[0].params, { pane_id: agent.id, lines: -25 })
+      fake.handle('pane.scroll', (params) => ({
+        type: 'pane_info',
+        pane: {
+          pane_id: params.pane_id,
+          scroll: {
+            offset_from_bottom: params.offset_from_bottom,
+            max_offset_from_bottom: 120,
+            viewport_rows: 36,
+          },
+        },
+      }))
+      const up = await bridge.scroll(agent.id, { lines: 25 })
+      assert.deepEqual(up, {
+        ok: true,
+        applied: true,
+        paneId: agent.id,
+        offsetFromBottom: 25,
+        maxOffsetFromBottom: 120,
+        viewportRows: 36,
+      })
+      assert.deepEqual(fake.requestsOf('pane.scroll')[0].params, { pane_id: agent.id, offset_from_bottom: 25 })
+
+      const down = await bridge.scroll(agent.id, { lines: -10 })
+      assert.equal(down.offsetFromBottom, 15)
+      assert.deepEqual(fake.requestsOf('pane.scroll')[1].params, { pane_id: agent.id, offset_from_bottom: 15 })
     } finally {
       bridge.stop()
       await cleanup()

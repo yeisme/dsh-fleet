@@ -1,1 +1,7 @@
-{ "meta": { "title": "线程挂载", "description": "把终端里跑着的 agent 会话（pi / herdr 面板）读进 DSH Web UI，只读看历史、分叉继续、托管续写。", "detail": "docs/DETAIL.md" } }
+{
+  "meta": {
+    "title": "Agent 舰队",
+    "description": "在 DSH 中统一编排本地与远程 Herdr 多机 Agent 舰队：实时对话与自适应交互 TUI、外部 Bot 托管、上下文与缓存命中遥测，以及安全审批控制。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,11 +1,16 @@
 /**
- * Mission Control Monitoring & Visualization view for Fleet Control Room.
- * Renders KPI telemetry cards with SVG sparkline, a 60-minute SVG swimlane
- * timeline per agent, and a filterable live event feed.
+ * Mission Control Monitoring & Visualization view for Fleet Control Room (V5).
+ * Integrates the zero-dependency DSH SVG chart suite (`./charts.jsx`):
+ *   - FleetStatusDonut (interactive status filter)
+ *   - ActivityAreaChart (60-minute 3-series smooth stacked area)
+ *   - GateHealthStrip (pass/fail/running segmented bar + approval SLA)
+ *   - TokenCacheBarChart (token consumption & cache hit leaders)
+ *   - MachineLoadChart (multi-machine load & latency distribution)
+ *   - FleetSwimlaneChart (60-minute interactive swimlane with AgentGlyph & machine tags)
+ *   - Filterable Global Live Event Feed
  *
- * Gracefully derives fallback telemetry from `state` whenever `telemetry` is
- * null (e.g. Fixture mode or before initial telemetry fetch) so the view
- * always renders informative visuals and never crashes on empty state.
+ * Smoothly derives fallback telemetry from `state.panes` whenever live `telemetry`
+ * is loading or partial so the dashboard always renders clean visuals.
  */
 import { useMemo, useState } from 'react'
 import {
@@ -13,18 +18,25 @@ import {
   isStalled,
   sortByAttention,
 } from '../../lib/fleet/attention.js'
+import {
+  ActivityAreaChart,
+  CHART_COLORS,
+  FleetStatusDonut,
+  FleetSwimlaneChart,
+  GateHealthStrip,
+  MachineLoadChart,
+  TokenCacheBarChart,
+} from './charts.jsx'
+import {
+  AgentGlyph,
+  IconChart,
+  IconClose,
+  IconRefresh,
+  IconServer,
+} from './icons.jsx'
 
 const WINDOW_MS_DEFAULT = 3_600_000
-const SPARKLINE_BUCKETS = 30
-
-const STATUS_COLORS = {
-  working: 'var(--fleet-c-working, #0a84ff)',
-  blocked: 'var(--fleet-c-blocked, #ff9f0a)',
-  done: 'var(--fleet-c-success, var(--dsw-alias-state-success-primary, #30d158))',
-  stalled: 'var(--fleet-c-error, #ff453a)',
-  idle: 'var(--fleet-c-idle, #8e8e93)',
-  unknown: 'var(--fleet-c-idle, #8e8e93)',
-}
+const SERIES_BUCKETS = 30
 
 const STATUS_LABELS = {
   working: '运行中',
@@ -43,15 +55,15 @@ const EVENT_FILTERS = [
 ]
 
 const EVENT_META = {
-  blocked: { label: '审批触发', category: 'approval', color: STATUS_COLORS.blocked },
-  'gate-passed': { label: '门禁通过', category: 'gate', color: STATUS_COLORS.done },
-  'gate-failed': { label: '门禁失败', category: 'gate', color: STATUS_COLORS.stalled },
-  'gate-running': { label: '门禁运行', category: 'gate', color: STATUS_COLORS.working },
-  stalled: { label: '响应停滞', category: 'anomaly', color: STATUS_COLORS.stalled },
-  error: { label: '异常告警', category: 'anomaly', color: STATUS_COLORS.stalled },
-  done: { label: '任务完成', category: 'status', color: STATUS_COLORS.done },
-  'status-change': { label: '状态跃迁', category: 'status', color: STATUS_COLORS.working },
-  'bot-heartbeat': { label: 'Bot 心跳', category: 'status', color: 'var(--fleet-accent, #0a84ff)' },
+  blocked: { label: '审批触发', category: 'approval', color: CHART_COLORS.blocked },
+  'gate-passed': { label: '门禁通过', category: 'gate', color: CHART_COLORS.done },
+  'gate-failed': { label: '门禁失败', category: 'gate', color: CHART_COLORS.stalled },
+  'gate-running': { label: '门禁运行', category: 'gate', color: CHART_COLORS.working },
+  stalled: { label: '响应停滞', category: 'anomaly', color: CHART_COLORS.stalled },
+  error: { label: '异常告警', category: 'anomaly', color: CHART_COLORS.stalled },
+  done: { label: '任务完成', category: 'status', color: CHART_COLORS.done },
+  'status-change': { label: '状态跃迁', category: 'status', color: CHART_COLORS.working },
+  'bot-heartbeat': { label: 'Bot 心跳', category: 'status', color: CHART_COLORS.working },
 }
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v)
@@ -60,32 +72,29 @@ function isBotPane(pane) {
   return Boolean(pane && (pane.id?.startsWith('bot:') || pane.workspaceId === 'bots'))
 }
 
-function isAcpPane(pane) {
-  return Boolean(
-    pane && (
-      pane.id?.startsWith('acp:') ||
-      pane.agent?.kind === 'acp' ||
-      pane.agent?.session?.source?.startsWith?.('acp')
-    ),
-  )
+function machineKeyFor(pane) {
+  if (!pane) return 'local'
+  if (typeof pane.machine === 'string' && pane.machine.trim() && pane.machine !== 'local') {
+    return pane.machine.trim()
+  }
+  if (typeof pane.id === 'string' && pane.id.startsWith('m:')) {
+    const parts = pane.id.split(':')
+    if (parts[1]) return parts[1]
+  }
+  return 'local'
+}
+
+function isRemotePane(pane) {
+  return Boolean(pane?.isRemote || machineKeyFor(pane) !== 'local')
 }
 
 function effectiveStatus(pane, now) {
   if (!pane) return 'idle'
-  if (pane.status === 'working' && isStalled(pane, now)) return 'stalled'
+  if (pane.status === 'working' && (pane.stalled === true || isStalled(pane, now))) return 'stalled'
   if (pane.status === 'blocked' || pane.status === 'working' || pane.status === 'done' || pane.status === 'idle') {
     return pane.status
   }
   return 'unknown'
-}
-
-function dotClassFor(status) {
-  if (status === 'working') return 'dsh-fleet-dot dsh-fleet-dot--working'
-  if (status === 'blocked') return 'dsh-fleet-dot dsh-fleet-dot--blocked'
-  if (status === 'done') return 'dsh-fleet-dot dsh-fleet-dot--done'
-  if (status === 'stalled') return 'dsh-fleet-dot dsh-fleet-dot--stalled'
-  if (status === 'idle') return 'dsh-fleet-dot dsh-fleet-dot--idle'
-  return 'dsh-fleet-dot dsh-fleet-dot--unknown'
 }
 
 function paneTitle(pane) {
@@ -104,7 +113,6 @@ function buildFallbackSegments(pane, now, windowMs) {
   const segments = []
 
   if (since > windowStart + 60_000) {
-    // Show realistic pre-transition history in fallback mode based on current state
     if (status === 'blocked' || status === 'done' || status === 'stalled') {
       const workLeadMs = Math.min(since - windowStart, 12 * 60_000)
       const workStart = since - workLeadMs
@@ -168,54 +176,128 @@ function extractLaneSegmentsMap(telemetry) {
   return map
 }
 
-function buildFallbackSparkline(agentPanes, now, windowMs) {
-  const bucketMs = windowMs / SPARKLINE_BUCKETS
+function buildFallbackSeries(agentPanes, now, windowMs) {
+  const bucketMs = windowMs / SERIES_BUCKETS
   const windowStart = now - windowMs
   const buckets = []
 
-  for (let i = 0; i < SPARKLINE_BUCKETS; i += 1) {
+  for (let i = 0; i < SERIES_BUCKETS; i += 1) {
     const bucketStart = windowStart + i * bucketMs
     const bucketEnd = bucketStart + bucketMs
-    let active = 0
+    let working = 0
     let blocked = 0
     let done = 0
+    let idle = 0
 
     for (const pane of agentPanes) {
       const segs = buildFallbackSegments(pane, now, windowMs)
       const hit = segs.find((s) => s.from < bucketEnd && s.to > bucketStart)
       if (!hit) continue
-      if (hit.status === 'working' || hit.status === 'stalled') active += 1
-      else if (hit.status === 'blocked') {
-        active += 1
-        blocked += 1
-      } else if (hit.status === 'done') {
-        done += 1
-      }
+      if (hit.status === 'working' || hit.status === 'stalled') working += 1
+      else if (hit.status === 'blocked') blocked += 1
+      else if (hit.status === 'done') done += 1
+      else idle += 1
     }
-    buckets.push({ from: bucketStart, to: bucketEnd, active, blocked, done })
+    buckets.push({
+      at: bucketStart,
+      from: bucketStart,
+      to: bucketEnd,
+      active: working + blocked,
+      working,
+      blocked,
+      done,
+      idle,
+    })
   }
   return buckets
 }
 
-function normalizeSparkline(rawSparkline, agentPanes, now, windowMs) {
-  if (!Array.isArray(rawSparkline) || rawSparkline.length === 0) {
-    return buildFallbackSparkline(agentPanes, now, windowMs)
+function normalizeSeries(rawSeries, agentPanes, now, windowMs) {
+  if (!Array.isArray(rawSeries) || rawSeries.length === 0) {
+    return buildFallbackSeries(agentPanes, now, windowMs)
   }
-  return rawSparkline.slice(-SPARKLINE_BUCKETS).map((item, idx) => {
+  return rawSeries.slice(-SERIES_BUCKETS).map((item, idx) => {
     if (typeof item === 'number') {
-      return { idx, active: Math.max(0, item), blocked: 0, done: 0 }
+      return { idx, at: null, working: Math.max(0, item), active: Math.max(0, item), blocked: 0, done: 0, idle: 0 }
     }
-    const active = finite(item?.active)
-      ? item.active
-      : (finite(item?.working) ? item.working : 0) + (finite(item?.blocked) ? item.blocked : 0)
+    const blocked = finite(item?.blocked) ? Math.max(0, item.blocked) : 0
+    const done = finite(item?.done) ? Math.max(0, item.done) : 0
+    const working = finite(item?.working)
+      ? Math.max(0, item.working)
+      : finite(item?.active)
+        ? Math.max(0, item.active - blocked)
+        : 0
+    const idle = finite(item?.idle) ? Math.max(0, item.idle) : 0
     return {
       idx,
+      at: finite(item?.at) ? item.at : (finite(item?.from) ? item.from : null),
       from: item?.from ?? item?.at,
-      active: Math.max(0, active),
-      blocked: finite(item?.blocked) ? item.blocked : 0,
-      done: finite(item?.done) ? item.done : 0,
+      active: working + blocked,
+      working,
+      blocked,
+      done,
+      idle,
     }
   })
+}
+
+function buildFallbackMachines(agentPanes, state, now) {
+  const map = new Map()
+  const localLabel = state?.machine?.label || '本机'
+  const localConnected = state?.health?.connected !== false
+
+  map.set('local', {
+    label: localLabel,
+    isLocal: true,
+    status: localConnected ? 'connected' : 'offline',
+    latencyMs: null,
+    total: 0,
+    working: 0,
+    blocked: 0,
+    readOnly: state?.policy?.write === 'read-only',
+    transport: 'local',
+  })
+
+  for (const pane of agentPanes) {
+    const mKey = machineKeyFor(pane)
+    if (!map.has(mKey)) {
+      map.set(mKey, {
+        label: mKey,
+        isLocal: false,
+        status: 'connected',
+        latencyMs: null,
+        total: 0,
+        working: 0,
+        blocked: 0,
+        readOnly: !pane.writable && pane.writableReason === 'machine-read-only',
+        transport: 'ssh-tunnel',
+      })
+    }
+    const row = map.get(mKey)
+    row.total += 1
+    const st = effectiveStatus(pane, now)
+    if (st === 'working' || st === 'stalled') row.working += 1
+    else if (st === 'blocked') row.blocked += 1
+  }
+
+  return Array.from(map.values())
+}
+
+function buildFallbackUsageLeaders(agentPanes) {
+  const leaders = []
+  for (const pane of agentPanes) {
+    const usage = pane?.metrics?.usage || pane?.usage
+    if (!usage || typeof usage !== 'object') continue
+    leaders.push({
+      paneId: pane.id,
+      label: paneTitle(pane),
+      kind: pane.agent?.kind || null,
+      isBot: isBotPane(pane),
+      isRemote: isRemotePane(pane),
+      usage,
+    })
+  }
+  return leaders
 }
 
 function buildFallbackEvents(agentPanes, now) {
@@ -332,7 +414,7 @@ function normalizeEvents(rawEvents, agentPanes, paneById, now) {
         id: ev.id || `ev-${idx}-${ev.paneId || 'global'}-${ev.at || idx}`,
         type,
         paneId: ev.paneId || null,
-        title: ev.title || (pane ? paneTitle(pane) : ev.paneId || '系统事件'),
+        title: ev.title || ev.label || (pane ? paneTitle(pane) : ev.paneId || '系统事件'),
         workspaceLabel: ev.workspaceLabel || pane?.workspaceLabel || '',
         message: ev.message || ev.summary || ev.detail || EVENT_META[type]?.label || type,
         at: finite(ev.at) ? ev.at : (finite(ev.ts) ? ev.ts : now),
@@ -362,9 +444,12 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
   let blocked = 0
   let done = 0
   let stalled = 0
+  let idle = 0
   let longestBlockedMs = 0
   let gatePassed = 0
   let gateFailed = 0
+  let gateRunning = 0
+  let gateUnknown = 0
 
   for (const pane of agentPanes) {
     const st = effectiveStatus(pane, now)
@@ -377,11 +462,18 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
       }
     } else if (st === 'done') {
       done += 1
+    } else {
+      idle += 1
     }
 
-    if (pane.checks?.gate === 'passed') gatePassed += 1
-    else if (pane.checks?.gate === 'failed') gateFailed += 1
+    const g = pane.checks?.gate
+    if (g === 'passed') gatePassed += 1
+    else if (g === 'failed') gateFailed += 1
+    else if (g === 'running') gateRunning += 1
+    else if (g && g !== 'none') gateUnknown += 1
   }
+
+  const series = buildFallbackSeries(agentPanes, now, WINDOW_MS_DEFAULT)
 
   return {
     ok: true,
@@ -398,135 +490,31 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
       gatePassed,
       gateFailed,
     },
-    sparkline: buildFallbackSparkline(agentPanes, now, WINDOW_MS_DEFAULT),
+    statusCounts: {
+      working,
+      blocked,
+      done,
+      stalled,
+      idle,
+      offline: 0,
+    },
+    series,
+    sparkline: series,
+    machines: buildFallbackMachines(agentPanes, state, now),
+    usageLeaders: buildFallbackUsageLeaders(agentPanes),
+    gateStats: {
+      passed: gatePassed,
+      failed: gateFailed,
+      running: gateRunning,
+      unknown: gateUnknown,
+      maxApprovalWaitSec: Math.round(longestBlockedMs / 1000),
+    },
     lanes: agentPanes.map((pane) => ({
       paneId: pane.id,
       segments: buildFallbackSegments(pane, now, WINDOW_MS_DEFAULT),
     })),
     events: buildFallbackEvents(agentPanes, now),
   }
-}
-
-function SparklineSvg({ buckets }) {
-  const width = 180
-  const height = 42
-  const padX = 4
-  const padY = 5
-  const values = buckets.map((b) => (finite(b?.active) ? b.active : 0))
-  const maxVal = Math.max(1, ...values)
-  const count = Math.max(1, values.length)
-  const stepX = count > 1 ? (width - padX * 2) / (count - 1) : 0
-
-  const points = values.map((v, i) => {
-    const x = padX + i * stepX
-    const y = height - padY - (v / maxVal) * (height - padY * 2)
-    return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), v }
-  })
-
-  const lineD = points
-    .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`)
-    .join(' ')
-
-  const areaD = points.length > 0
-    ? `${lineD} L ${points[points.length - 1].x} ${height - padY} L ${points[0].x} ${height - padY} Z`
-    : ''
-
-  const last = points[points.length - 1]
-
-  return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      width="100%"
-      height={height}
-      role="img"
-      aria-label="最近 60 分钟活跃吞吐趋势图"
-      style={{ display: 'block', overflow: 'visible' }}
-    >
-      <defs>
-        <linearGradient id="dsh-fleet-spark-fill" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="var(--fleet-c-working, #0a84ff)" stopOpacity="0.28" />
-          <stop offset="100%" stopColor="var(--fleet-c-working, #0a84ff)" stopOpacity="0.02" />
-        </linearGradient>
-      </defs>
-      <line
-        x1={padX}
-        y1={height - padY}
-        x2={width - padX}
-        y2={height - padY}
-        stroke="var(--fleet-border, rgba(0,0,0,0.08))"
-        strokeWidth="1"
-      />
-      {areaD && <path d={areaD} fill="url(#dsh-fleet-spark-fill)" />}
-      {lineD && (
-        <path
-          d={lineD}
-          fill="none"
-          stroke="var(--fleet-c-working, #0a84ff)"
-          strokeWidth="1.75"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      )}
-      {last && (
-        <circle
-          cx={last.x}
-          cy={last.y}
-          r="2.8"
-          fill="var(--fleet-c-working, #0a84ff)"
-          stroke="var(--fleet-card, #ffffff)"
-          strokeWidth="1.2"
-        />
-      )}
-    </svg>
-  )
-}
-
-function SwimlaneBarSvg({ segments, windowStart, windowMs, title }) {
-  const width = 600
-  const height = 18
-  const barY = 3
-  const barH = 12
-  const span = Math.max(1, windowMs)
-
-  return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      width="100%"
-      height={height}
-      preserveAspectRatio="none"
-      role="img"
-      aria-label={`${title} 60 分钟状态泳道`}
-      style={{ display: 'block', borderRadius: 4, background: 'var(--fleet-bg-subtle)' }}
-    >
-      {/* Subtle tick guidelines at -30m (50%) and -15m (75%) */}
-      <line x1={300} y1={0} x2={300} y2={height} stroke="var(--fleet-border)" strokeWidth="1" strokeDasharray="2 2" />
-      <line x1={450} y1={0} x2={450} y2={height} stroke="var(--fleet-border)" strokeWidth="1" strokeDasharray="2 2" />
-      {segments.map((seg, idx) => {
-        const x1 = clamp(((seg.from - windowStart) / span) * width, 0, width)
-        const x2 = clamp(((seg.to - windowStart) / span) * width, x1, width)
-        const w = Math.max(3, x2 - x1)
-        const fill = STATUS_COLORS[seg.status] || STATUS_COLORS.idle
-        const opacity = seg.status === 'idle' ? 0.25 : 0.88
-        return (
-          <rect
-            key={`${seg.status}-${idx}`}
-            x={Number(x1.toFixed(1))}
-            y={barY}
-            width={Number(Math.min(w, width - x1).toFixed(1))}
-            height={barH}
-            rx={3}
-            ry={3}
-            fill={fill}
-            fillOpacity={opacity}
-          >
-            <title>
-              {`${STATUS_LABELS[seg.status] || seg.status} · ${formatElapsed(Math.max(0, seg.to - seg.from))}`}
-            </title>
-          </rect>
-        )
-      })}
-    </svg>
-  )
 }
 
 export function MonitorView({
@@ -539,6 +527,8 @@ export function MonitorView({
   onRefreshTelemetry,
 }) {
   const [eventFilter, setEventFilter] = useState('all')
+  const [statusFilter, setStatusFilter] = useState(null)
+  const [machineFilter, setMachineFilter] = useState(null)
 
   const model = useMemo(() => {
     const panes = Array.isArray(state?.panes) ? state.panes : []
@@ -567,353 +557,298 @@ export function MonitorView({
       gateFailed: finite(rawKpis.gateFailed) ? rawKpis.gateFailed : fallback.kpis.gateFailed,
     }
 
+    const statusCounts = telemetry?.statusCounts && typeof telemetry.statusCounts === 'object'
+      ? {
+          working: finite(telemetry.statusCounts.working) ? telemetry.statusCounts.working : fallback.statusCounts.working,
+          blocked: finite(telemetry.statusCounts.blocked) ? telemetry.statusCounts.blocked : fallback.statusCounts.blocked,
+          done: finite(telemetry.statusCounts.done) ? telemetry.statusCounts.done : fallback.statusCounts.done,
+          stalled: finite(telemetry.statusCounts.stalled) ? telemetry.statusCounts.stalled : fallback.statusCounts.stalled,
+          idle: finite(telemetry.statusCounts.idle) ? telemetry.statusCounts.idle : fallback.statusCounts.idle,
+          offline: finite(telemetry.statusCounts.offline) ? telemetry.statusCounts.offline : 0,
+        }
+      : fallback.statusCounts
+
+    const rawSeries = telemetry?.series || telemetry?.timeline || telemetry?.sparkline
+    const series = normalizeSeries(rawSeries, agentPanes, now, windowMs)
+
+    const machines = Array.isArray(telemetry?.machines) && telemetry.machines.length > 0
+      ? telemetry.machines
+      : fallback.machines
+
+    const rawLeaders = Array.isArray(telemetry?.usageLeaders) && telemetry.usageLeaders.length > 0
+      ? telemetry.usageLeaders.map((item) => {
+          const pane = paneById.get(item.paneId || item.id)
+          return {
+            ...item,
+            label: item.label || item.title || (pane ? paneTitle(pane) : item.paneId),
+            kind: item.agentKind || item.kind || pane?.agent?.kind || null,
+            isBot: item.isBot ?? (pane ? isBotPane(pane) : false),
+            isRemote: item.isRemote ?? (pane ? isRemotePane(pane) : false),
+            machine: item.machine || (pane ? machineKeyFor(pane) : 'local'),
+          }
+        })
+      : fallback.usageLeaders
+
+    const gateStats = telemetry?.gateStats && typeof telemetry.gateStats === 'object'
+      ? {
+          passed: finite(telemetry.gateStats.passed) ? telemetry.gateStats.passed : kpis.gatePassed,
+          failed: finite(telemetry.gateStats.failed) ? telemetry.gateStats.failed : kpis.gateFailed,
+          running: finite(telemetry.gateStats.running) ? telemetry.gateStats.running : fallback.gateStats.running,
+          unknown: finite(telemetry.gateStats.unknown) ? telemetry.gateStats.unknown : fallback.gateStats.unknown,
+          maxApprovalWaitSec: finite(telemetry.gateStats.maxApprovalWaitSec)
+            ? telemetry.gateStats.maxApprovalWaitSec
+            : Math.round(kpis.longestBlockedMs / 1000),
+        }
+      : {
+          ...fallback.gateStats,
+          passed: kpis.gatePassed,
+          failed: kpis.gateFailed,
+          maxApprovalWaitSec: Math.round(kpis.longestBlockedMs / 1000),
+        }
+
     const botCount = agentPanes.filter(isBotPane).length
-    const acpCount = agentPanes.filter(isAcpPane).length
+    const remoteCount = agentPanes.filter(isRemotePane).length
     const laneMap = extractLaneSegmentsMap(telemetry)
 
     const lanes = agentPanes.map((pane) => ({
       pane,
       status: effectiveStatus(pane, now),
+      machine: machineKeyFor(pane),
       segments: normalizeSegments(laneMap.get(pane.id), pane, now, windowMs),
     }))
 
-    const sparkline = normalizeSparkline(telemetry?.sparkline, agentPanes, now, windowMs)
     const events = normalizeEvents(telemetry?.events, agentPanes, paneById, now)
 
     return {
       isLiveTelemetry,
       windowMs,
       windowStart: now - windowMs,
+      agentPanes,
+      paneById,
       kpis,
+      statusCounts,
+      series,
+      machines,
+      usageLeaders: rawLeaders,
+      gateStats,
       botCount,
-      acpCount,
+      remoteCount,
       lanes,
-      sparkline,
       events,
     }
   }, [state, telemetry, now, seen])
 
-  const filteredEvents = useMemo(() => {
-    if (eventFilter === 'all') return model.events
-    return model.events.filter((ev) => eventCategory(ev) === eventFilter)
-  }, [model.events, eventFilter])
+  const filteredLanes = useMemo(() => {
+    return model.lanes.filter((lane) => {
+      if (statusFilter && lane.status !== statusFilter) return false
+      if (machineFilter && lane.machine !== machineFilter) return false
+      return true
+    })
+  }, [model.lanes, statusFilter, machineFilter])
 
-  const gateTotal = model.kpis.gatePassed + model.kpis.gateFailed
-  const gateRate = gateTotal > 0 ? Math.round((model.kpis.gatePassed / gateTotal) * 100) : null
-  const latestThroughput = model.sparkline.length > 0
-    ? model.sparkline[model.sparkline.length - 1].active
-    : 0
+  const filteredUsageLeaders = useMemo(() => {
+    if (!machineFilter) return model.usageLeaders
+    return model.usageLeaders.filter((item) => {
+      const m = item.machine || machineKeyFor(model.paneById.get(item.paneId))
+      return m === machineFilter
+    })
+  }, [model.usageLeaders, model.paneById, machineFilter])
+
+  const filteredEvents = useMemo(() => {
+    return model.events.filter((ev) => {
+      if (eventFilter !== 'all' && eventCategory(ev) !== eventFilter) return false
+      if (machineFilter && ev.paneId) {
+        const pane = model.paneById.get(ev.paneId)
+        if (pane && machineKeyFor(pane) !== machineFilter) return false
+      }
+      if (statusFilter && ev.paneId) {
+        const pane = model.paneById.get(ev.paneId)
+        if (pane && effectiveStatus(pane, now) !== statusFilter) return false
+      }
+      return true
+    })
+  }, [model.events, model.paneById, eventFilter, machineFilter, statusFilter, now])
+
+  const hasFilters = Boolean(statusFilter || machineFilter)
 
   return (
     <div
-      className="dsh-fleet-stage-scroll"
+      className="dsh-fleet-stage-scroll dsh-fleet-monitor"
       data-fleet-view="monitor"
-      style={{ gap: 14, padding: '14px 16px 20px' }}
+      style={{ gap: 14, padding: '14px 16px 24px' }}
     >
       {/* Top header */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 10,
-          flexWrap: 'wrap',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div className="dsh-fleet-monitor-head" style={panelHeadStyle}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <IconChart size={15} style={{ color: CHART_COLORS.working }} />
           <strong style={{ fontSize: 14, fontWeight: 600 }}>舰队监控中心</strong>
           <span className="dsh-fleet-pill">
             {model.isLiveTelemetry ? '实时遥测' : '状态推演'}
           </span>
-          <span style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>
-            窗口：最近 {Math.round(model.windowMs / 60_000)} 分钟
+          <span style={{ fontSize: 11, color: CHART_COLORS.textTertiary }} className="dsh-fleet-num">
+            最近 {Math.round(model.windowMs / 60_000)} 分钟
+            {model.botCount > 0 ? ` · Bot ${model.botCount}` : ''}
+            {model.remoteCount > 0 ? ` · 远程 ${model.remoteCount}` : ''}
           </span>
+
+          {statusFilter && (
+            <button
+              type="button"
+              className="dsh-fleet-monitor-filter-chip"
+              onClick={() => setStatusFilter(null)}
+              style={filterChipStyle}
+            >
+              <span>状态：{STATUS_LABELS[statusFilter] || statusFilter}</span>
+              <IconClose size={11} />
+            </button>
+          )}
+          {machineFilter && (
+            <button
+              type="button"
+              className="dsh-fleet-monitor-filter-chip"
+              onClick={() => setMachineFilter(null)}
+              style={filterChipStyle}
+            >
+              <IconServer size={11} />
+              <span>主机：{machineFilter === 'local' ? '本机' : machineFilter}</span>
+              <IconClose size={11} />
+            </button>
+          )}
         </div>
-        {onRefreshTelemetry && (
-          <button
-            type="button"
-            className="dsh-fleet-btn dsh-fleet-btn--sm"
-            onClick={onRefreshTelemetry}
-          >
-            刷新遥测
-          </button>
-        )}
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {hasFilters && (
+            <button
+              type="button"
+              className="dsh-fleet-btn dsh-fleet-btn--sm"
+              onClick={() => {
+                setStatusFilter(null)
+                setMachineFilter(null)
+              }}
+            >
+              清除筛选
+            </button>
+          )}
+          {onRefreshTelemetry && (
+            <button
+              type="button"
+              className="dsh-fleet-btn dsh-fleet-btn--sm"
+              onClick={onRefreshTelemetry}
+            >
+              <IconRefresh size={12} />
+              <span>刷新遥测</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* KPI Telemetry Row */}
+      {/* Row 1: Hero Analytics Grid — Status Donut + 60m Multi-Series Area */}
       <section
-        aria-label="核心监控指标"
+        aria-label="舰队状态分布与活跃趋势"
+        className="dsh-fleet-monitor-grid-hero"
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
-          gap: 10,
+          gridTemplateColumns: 'minmax(275px, 1fr) minmax(340px, 1.65fr)',
+          gap: 12,
         }}
       >
-        {/* KPI 1: Online Agents / Bots */}
-        <div style={cardStyle}>
-          <div style={cardLabelStyle}>在线 Agent / Bot</div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-            <span className="dsh-fleet-num" style={cardValueStyle}>
-              {model.kpis.agents}
-            </span>
-            <span
-              className="dsh-fleet-num"
-              style={{ fontSize: 12, color: 'var(--fleet-c-working)', fontWeight: 500 }}
-            >
-              运行中 {model.kpis.working}
+        <div className="dsh-fleet-monitor-card" style={panelStyle}>
+          <div style={panelHeadStyle}>
+            <strong style={cardTitleStyle}>状态分布</strong>
+            <span style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+              点击扇区筛选泳道
             </span>
           </div>
-          <div style={cardSubStyle} className="dsh-fleet-num">
-            已完成 {model.kpis.done}
-            {model.botCount > 0 ? ` · Bot ${model.botCount}` : ''}
-            {model.acpCount > 0 ? ` · ACP ${model.acpCount}` : ''}
-            {model.kpis.stalled > 0 ? ` · 停滞 ${model.kpis.stalled}` : ''}
-          </div>
+          <FleetStatusDonut
+            statusCounts={model.statusCounts}
+            panes={model.agentPanes}
+            activeStatusFilter={statusFilter}
+            onSelectStatus={setStatusFilter}
+          />
         </div>
 
-        {/* KPI 2: Blocked Approvals + SLA */}
-        <div
-          style={{
-            ...cardStyle,
-            borderColor: model.kpis.blocked > 0
-              ? 'color-mix(in srgb, var(--fleet-c-blocked) 45%, transparent)'
-              : 'var(--fleet-border)',
-            background: model.kpis.blocked > 0
-              ? 'color-mix(in srgb, var(--fleet-c-blocked) 6%, var(--fleet-card))'
-              : 'var(--fleet-card)',
-          }}
-        >
-          <div style={cardLabelStyle}>待审批 (Blocked)</div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-            <span
-              className="dsh-fleet-num"
-              style={{
-                ...cardValueStyle,
-                color: model.kpis.blocked > 0 ? 'var(--fleet-c-blocked)' : 'var(--fleet-text)',
-              }}
-            >
-              {model.kpis.blocked}
-            </span>
-            <span
-              className="dsh-fleet-num"
-              style={{
-                fontSize: 12,
-                color: model.kpis.blocked > 0 ? 'var(--fleet-c-blocked)' : 'var(--fleet-text-3)',
-                fontWeight: 500,
-              }}
-            >
-              SLA {model.kpis.longestBlockedMs > 0 ? formatElapsed(model.kpis.longestBlockedMs) : '0s'}
+        <div className="dsh-fleet-monitor-card" style={panelStyle}>
+          <div style={panelHeadStyle}>
+            <strong style={cardTitleStyle}>60 分钟活跃趋势（堆叠）</strong>
+            <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+              运行 {model.statusCounts.working} · 待审 {model.statusCounts.blocked} · 完成 {model.statusCounts.done}
             </span>
           </div>
-          <div style={cardSubStyle}>
-            {model.kpis.blocked > 0 ? '最长等待审批时长 · 需优先处理' : '当前无阻塞审批项'}
-          </div>
-        </div>
-
-        {/* KPI 3: Gate Pass Rate */}
-        <div style={cardStyle}>
-          <div style={cardLabelStyle}>门禁通过率</div>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-            <span
-              className="dsh-fleet-num"
-              style={{
-                ...cardValueStyle,
-                color: gateRate === null
-                  ? 'var(--fleet-text)'
-                  : gateRate >= 80
-                    ? 'var(--fleet-c-success)'
-                    : gateRate >= 50
-                      ? 'var(--fleet-c-blocked)'
-                      : 'var(--fleet-c-error)',
-              }}
-            >
-              {gateRate === null ? '—' : `${gateRate}%`}
-            </span>
-            <span className="dsh-fleet-num" style={{ fontSize: 12, color: 'var(--fleet-text-2)' }}>
-              {model.kpis.gatePassed}/{gateTotal}
-            </span>
-          </div>
-          <div style={cardSubStyle} className="dsh-fleet-num">
-            通过 {model.kpis.gatePassed} · 失败 {model.kpis.gateFailed}
-          </div>
-        </div>
-
-        {/* KPI 4: Active Throughput Sparkline */}
-        <div style={cardStyle}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-            <span style={cardLabelStyle}>活跃吞吐 (30 桶)</span>
-            <span className="dsh-fleet-num" style={{ fontSize: 11, color: 'var(--fleet-c-working)', fontWeight: 560 }}>
-              当前 {latestThroughput}
-            </span>
-          </div>
-          <div style={{ marginTop: 2 }}>
-            <SparklineSvg buckets={model.sparkline} />
-          </div>
+          <ActivityAreaChart series={model.series} />
         </div>
       </section>
 
-      {/* 60-minute SVG Swimlane Timeline */}
-      <section aria-label="60 分钟实时泳道时间轴" style={panelStyle}>
-        <div style={panelHeadStyle}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <strong style={{ fontSize: 12, fontWeight: 600 }}>60 分钟实时泳道时间轴</strong>
-            <span className="dsh-fleet-num" style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>
-              {model.lanes.length} 个 Agent
+      {/* Row 2: Gate Health & Approval SLA Strip */}
+      <section aria-label="门禁健康与审批 SLA" className="dsh-fleet-monitor-card" style={panelStyle}>
+        <GateHealthStrip gateStats={model.gateStats} />
+      </section>
+
+      {/* Row 3: Token/Cache Leaders + Multi-Machine Load Grid */}
+      <section
+        aria-label="Token 缓存与多机负载"
+        className="dsh-fleet-monitor-grid-split"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+          gap: 12,
+        }}
+      >
+        <div className="dsh-fleet-monitor-card" style={panelStyle}>
+          <div style={panelHeadStyle}>
+            <strong style={cardTitleStyle}>Token 消耗与缓存命中率</strong>
+            <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+              {filteredUsageLeaders.length} 个会话
             </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 11, color: 'var(--fleet-text-2)' }}>
-            {(['working', 'blocked', 'done', 'stalled', 'idle']).map((st) => (
-              <span key={st} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <span
-                  style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: 2,
-                    background: STATUS_COLORS[st],
-                    opacity: st === 'idle' ? 0.35 : 0.9,
-                  }}
-                />
-                {STATUS_LABELS[st]}
-              </span>
-            ))}
+          <TokenCacheBarChart
+            usageLeaders={filteredUsageLeaders}
+            onSelectPane={onSelectPane}
+          />
+        </div>
+
+        <div className="dsh-fleet-monitor-card" style={panelStyle}>
+          <div style={panelHeadStyle}>
+            <strong style={cardTitleStyle}>多机负载与延迟</strong>
+            <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+              {model.machines.length} 台主机 · 点击按主机筛选
+            </span>
+          </div>
+          <MachineLoadChart
+            machines={model.machines}
+            activeMachineFilter={machineFilter}
+            onSelectMachine={setMachineFilter}
+          />
+        </div>
+      </section>
+
+      {/* Row 4: 60-minute Interactive Swimlane Timeline */}
+      <section aria-label="60 分钟实时泳道时间轴" className="dsh-fleet-monitor-card" style={panelStyle}>
+        <div style={panelHeadStyle}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <strong style={cardTitleStyle}>60 分钟实时泳道时间轴</strong>
+            <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+              {filteredLanes.length} / {model.lanes.length} 个 Agent
+            </span>
           </div>
         </div>
 
-        {model.lanes.length === 0 ? (
-          <div className="dsh-fleet-empty" style={{ padding: '24px 16px' }}>
-            <div>暂无在线 Agent 或 Bot</div>
-            <div style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>
-              启动编码 Agent 或接入外部 Bot 后，这里将实时呈现 60 分钟状态泳道。
-            </div>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {model.lanes.map(({ pane, status, segments }) => {
-              const title = paneTitle(pane)
-              const elapsed = formatElapsed(now - (pane.stateSince ?? now))
-              const bot = isBotPane(pane)
-              const acp = isAcpPane(pane)
-              return (
-                <div
-                  key={pane.id}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => onSelectPane?.(pane.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      onSelectPane?.(pane.id)
-                    }
-                  }}
-                  data-monitor-lane-id={pane.id}
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'minmax(150px, 210px) minmax(0, 1fr) auto',
-                    alignItems: 'center',
-                    gap: 10,
-                    padding: '7px 10px',
-                    borderRadius: 8,
-                    border: 'none',
-                    background: status === 'blocked'
-                      ? 'color-mix(in srgb, var(--fleet-c-blocked) 6%, var(--fleet-bg-elev))'
-                      : 'var(--fleet-bg-elev)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                    <span className={dotClassFor(status)} title={STATUS_LABELS[status]} />
-                    <span
-                      title={title}
-                      style={{
-                        flex: '1 1 auto',
-                        minWidth: 0,
-                        fontSize: 12,
-                        fontWeight: 540,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {title}
-                    </span>
-                    {pane.agent?.kind && (
-                      <span className={`dsh-fleet-pill${bot ? ' dsh-fleet-pill--bot' : ''}`}>
-                        {bot ? 'Bot' : acp ? 'ACP' : pane.agent.kind}
-                      </span>
-                    )}
-                  </div>
-
-                  <div style={{ minWidth: 0 }}>
-                    <SwimlaneBarSvg
-                      segments={segments}
-                      windowStart={model.windowStart}
-                      windowMs={model.windowMs}
-                      title={title}
-                    />
-                  </div>
-
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                    <span
-                      className="dsh-fleet-num"
-                      style={{ fontSize: 11, color: 'var(--fleet-text-3)', minWidth: 34, textAlign: 'right' }}
-                    >
-                      {elapsed}
-                    </span>
-                    {onPinPane && (
-                      <button
-                        type="button"
-                        className="dsh-fleet-btn dsh-fleet-btn--sm"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onPinPane(pane.id)
-                        }}
-                        title="固定到右侧分栏"
-                      >
-                        钉右栏
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )
-            })}
-
-            {/* Time axis aligned under the SVG bar column */}
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'minmax(150px, 210px) minmax(0, 1fr) auto',
-                gap: 10,
-                padding: '2px 8px 0',
-                fontSize: 10,
-                color: 'var(--fleet-text-3)',
-              }}
-            >
-              <span />
-              <div
-                className="dsh-fleet-num"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                }}
-              >
-                <span>-60m</span>
-                <span>-30m</span>
-                <span>-15m</span>
-                <span>现在</span>
-              </div>
-              <span style={{ width: onPinPane ? 90 : 34 }} />
-            </div>
-          </div>
-        )}
+        <FleetSwimlaneChart
+          lanes={filteredLanes}
+          panes={model.agentPanes}
+          windowStart={model.windowStart}
+          windowMs={model.windowMs}
+          now={now}
+          onSelectPane={onSelectPane}
+          onPinPane={onPinPane}
+        />
       </section>
 
-      {/* Global Live Event Feed */}
-      <section aria-label="全局实时事件流" style={panelStyle}>
+      {/* Row 5: Global Live Event Feed */}
+      <section aria-label="全局实时事件流" className="dsh-fleet-monitor-card" style={panelStyle}>
         <div style={panelHeadStyle}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <strong style={{ fontSize: 12, fontWeight: 600 }}>全局实时事件流</strong>
-            <span className="dsh-fleet-num" style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>
+            <strong style={cardTitleStyle}>全局实时事件流</strong>
+            <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
               {filteredEvents.length} 条
             </span>
           </div>
@@ -934,15 +869,16 @@ export function MonitorView({
         </div>
 
         {filteredEvents.length === 0 ? (
-          <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: 12, color: 'var(--fleet-text-3)' }}>
+          <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: 12, color: CHART_COLORS.textTertiary }}>
             当前筛选条件下暂无事件记录
           </div>
         ) : (
           <div
+            className="dsh-fleet-monitor-events"
             style={{
               display: 'flex',
               flexDirection: 'column',
-              gap: 4,
+              gap: 3,
               maxHeight: 260,
               overflowY: 'auto',
             }}
@@ -950,27 +886,29 @@ export function MonitorView({
             {filteredEvents.slice(0, 60).map((ev) => {
               const meta = EVENT_META[ev.type] || {
                 label: ev.type,
-                color: 'var(--fleet-text-2)',
+                color: CHART_COLORS.textSecondary,
               }
+              const pane = ev.paneId ? model.paneById.get(ev.paneId) : null
               const ago = formatElapsed(Math.max(0, now - (ev.at ?? now)))
               const clickable = Boolean(ev.paneId && onSelectPane)
               return (
                 <button
                   key={ev.id}
                   type="button"
+                  className="dsh-fleet-monitor-event-row"
                   disabled={!clickable}
                   onClick={() => clickable && onSelectPane(ev.paneId)}
                   style={{
                     display: 'grid',
-                    gridTemplateColumns: '52px 72px minmax(90px, 140px) minmax(0, 1fr)',
+                    gridTemplateColumns: '52px 72px minmax(110px, 165px) minmax(0, 1fr)',
                     alignItems: 'center',
                     gap: 8,
                     width: '100%',
-                    padding: '7px 10px',
+                    padding: '6px 10px',
                     borderRadius: 8,
                     border: 'none',
                     background: 'transparent',
-                    color: 'var(--fleet-text)',
+                    color: CHART_COLORS.textPrimary,
                     textAlign: 'left',
                     fontSize: 12,
                     cursor: clickable ? 'pointer' : 'default',
@@ -978,7 +916,7 @@ export function MonitorView({
                 >
                   <span
                     className="dsh-fleet-num"
-                    style={{ fontSize: 11, color: 'var(--fleet-text-3)', whiteSpace: 'nowrap' }}
+                    style={{ fontSize: 11, color: CHART_COLORS.textTertiary, whiteSpace: 'nowrap' }}
                   >
                     {ago === '—' ? '刚刚' : `${ago}前`}
                   </span>
@@ -995,18 +933,29 @@ export function MonitorView({
                   <span
                     title={ev.title}
                     style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      minWidth: 0,
                       fontWeight: 540,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
                     }}
                   >
-                    {ev.title}
+                    {pane && (
+                      <AgentGlyph
+                        kind={pane.agent?.kind}
+                        isBot={isBotPane(pane)}
+                        isRemote={isRemotePane(pane)}
+                        size={13}
+                      />
+                    )}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {ev.title}
+                    </span>
                   </span>
                   <span
                     title={ev.message}
                     style={{
-                      color: 'var(--fleet-text-2)',
+                      color: CHART_COLORS.textSecondary,
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -1024,38 +973,10 @@ export function MonitorView({
   )
 }
 
-const cardStyle = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 5,
-  padding: '12px 14px',
-  borderRadius: 12,
-  border: '0.5px solid var(--fleet-border)',
-  background: 'var(--fleet-bg)',
-  minWidth: 0,
-}
-
-const cardLabelStyle = {
-  fontSize: 11.5,
-  fontWeight: 500,
-  color: 'var(--fleet-text-3)',
-  letterSpacing: '0.01em',
-}
-
-const cardValueStyle = {
-  fontSize: 24,
+const cardTitleStyle = {
+  fontSize: 12.5,
   fontWeight: 600,
-  lineHeight: 1.15,
-  letterSpacing: '-0.02em',
-  color: 'var(--fleet-text)',
-}
-
-const cardSubStyle = {
-  fontSize: 11.5,
-  color: 'var(--fleet-text-3)',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
+  color: CHART_COLORS.textPrimary,
 }
 
 const panelStyle = {
@@ -1064,8 +985,9 @@ const panelStyle = {
   gap: 10,
   padding: '14px 16px',
   borderRadius: 12,
-  border: '0.5px solid var(--fleet-border)',
+  border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
   background: 'var(--fleet-bg)',
+  minWidth: 0,
 }
 
 const panelHeadStyle = {
@@ -1074,4 +996,18 @@ const panelHeadStyle = {
   justifyContent: 'space-between',
   gap: 10,
   flexWrap: 'wrap',
+}
+
+const filterChipStyle = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  padding: '2px 8px',
+  borderRadius: 999,
+  border: '0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 42%, transparent)',
+  background: 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 10%, transparent)',
+  color: 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))',
+  fontSize: 11,
+  fontWeight: 520,
+  cursor: 'pointer',
 }

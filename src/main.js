@@ -29,6 +29,7 @@ import {
   fleetPaneAddress,
   parseFleetPaneAddress,
 } from './fleet/pane-view.jsx'
+import { FleetPluginBadge, FleetPluginConfig } from './fleet/plugin-config.jsx'
 import { getSharedFleetStore } from './fleet/store-client.js'
 
 /* global createLegacyPlugin -- defined by the classic prelude that scripts/build.mjs inlines
@@ -198,6 +199,39 @@ function registerFleet(ctx) {
       order: 20,
       label: () => 'Agent 舰队提醒',
     }, ComposerRightEntry)), 'fleet: register composer right alert')
+
+    /* Official DSH Plugin Center Slots (`plugins.bundle.config` + `plugins.detail.badge`) */
+    function PluginConfigEntry({ view, form }) {
+      return React.createElement(
+        FleetErrorBoundary,
+        null,
+        React.createElement(FleetPluginConfig, {
+          view,
+          form,
+          transport: getSharedFleetStore().transport,
+          onOpenFleet: () => openMainFleet(scope),
+        }),
+      )
+    }
+
+    function PluginDetailBadgeEntry({ subject }) {
+      return React.createElement(FleetPluginBadge, {
+        subject,
+        store: getSharedFleetStore(),
+      })
+    }
+
+    scope.effect(() => scope.slots.inject('plugins.bundle.config', () => scope.slots.register({
+      name: 'plugins.bundle.config',
+      key: 'dsh-fleet',
+    }, PluginConfigEntry)), 'fleet: register plugins bundle config')
+
+    scope.effect(() => scope.slots.inject('plugins.detail.badge', () => scope.slots.register({
+      name: 'plugins.detail.badge',
+      id: 'dsh-fleet-status',
+      order: 20,
+      label: () => 'Agent 舰队状态',
+    }, PluginDetailBadgeEntry)), 'fleet: register plugins detail badge')
   })
 
   /* 3. Right Sidebar Resource Protocol (`dsh-resource://fleet/pane/<id>`) */
