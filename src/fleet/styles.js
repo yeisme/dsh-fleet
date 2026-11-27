@@ -5146,6 +5146,8 @@ export const FLEET_CSS = `
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
+  min-height: 36px;
 }
 
 .dsh-fleet-diff-base-bar {
@@ -6680,12 +6682,34 @@ export const FLEET_CSS = `
 /* Diff V7: Single-row toolbar, PR badge, Staged/Unstaged tree, Sticky headers, Context Expander, Minimap */
 .dsh-fleet-diff-toolbar--single-row {
   flex-wrap: nowrap;
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 2px 0;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
+}
+
+.dsh-fleet-diff-toolbar--single-row > * {
+  flex-shrink: 0;
 }
 
 .dsh-fleet-diff-toolbar--single-row::-webkit-scrollbar {
   display: none;
+}
+
+.dsh-fleet-diff-tree-file .dsh-fleet-diff-tree-act {
+  display: none;
+}
+
+.dsh-fleet-diff-tree-file:hover .dsh-fleet-diff-tree-act,
+.dsh-fleet-diff-tree-file:focus-within .dsh-fleet-diff-tree-act {
+  display: inline-flex;
+}
+
+.dsh-fleet-diff-tree-file:hover .dsh-fleet-diff-statbar,
+.dsh-fleet-diff-tree-file:focus-within .dsh-fleet-diff-statbar {
+  display: none !important;
 }
 
 .dsh-fleet-diff-pr-badge {

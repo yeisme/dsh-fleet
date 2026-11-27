@@ -94,6 +94,24 @@ describe('extractRuntimeFooter', () => {
     })
   })
 
+  it('parses wide >160-col agy footers with subagents and Claude permission bars', () => {
+    const wideAgy = `? for shortcuts${' '.repeat(110)}plan · Gemini 4 Neon · xhigh · 1 subagent(s)`
+    const res = extractRuntimeFooter(wideAgy)
+    assert.equal(res.runtime?.mode, 'plan')
+    assert.equal(res.runtime?.model, 'Gemini 4 Neon')
+    assert.equal(res.runtime?.effort, 'xhigh')
+
+    const wideAuto = `? for shortcuts${' '.repeat(112)}auto · Orchestrator · Gemini 4 Neon · xhigh`
+    const resAuto = extractRuntimeFooter(wideAuto)
+    assert.equal(resAuto.runtime?.mode, 'auto')
+    assert.equal(resAuto.runtime?.profile, 'Orchestrator')
+    assert.equal(resAuto.runtime?.model, 'Gemini 4 Neon')
+    assert.equal(resAuto.runtime?.effort, 'xhigh')
+
+    const claudePerm = extractRuntimeFooter('  ⏵⏵ bypass permissions on')
+    assert.equal(claudePerm.runtime?.mode, 'bypass')
+  })
+
   it('does not falsely match ordinary prose containing middle dots', () => {
     const res = extractRuntimeFooter('已完成改动 · 共 3 个文件 · 全部测试通过。')
     assert.equal(res.runtime, null)
@@ -234,6 +252,21 @@ describe('V7 chat rendering helpers (runtime merge, swarm normalizer, tool coale
     assert.equal(fromScreen.state, 'done')
     assert.equal(fromScreen.stateLabel, '已完成')
     assert.equal(fromScreen.posts, 104)
+
+    // Real metrics.swarm / plan.json shape: object goal + object-map tasks + string[] thread tasks
+    const fromRealMetrics = normalizeSwarmData({
+      goal: { title: 'Ship dsh-fleet V7 polish & cleanup', line: 'Agy render + fixed dock' },
+      tasks: { monitor: 'Stall monitor', 'v7-verifier': 'Live 3082 QA' },
+      threads: [{ id: 't-verify', title: 'Live QA', goal: 'Dual-theme QA', tasks: ['v7-verifier'] }],
+      workerCount: 2,
+      postCount: 20,
+      active: true,
+    })
+    assert.equal(fromRealMetrics.title, 'Ship dsh-fleet V7 polish & cleanup')
+    assert.equal(fromRealMetrics.state, 'working')
+    assert.equal(fromRealMetrics.posts, 20)
+    assert.deepEqual(fromRealMetrics.workers.map((w) => w.name), ['monitor', 'v7-verifier'])
+    assert.equal(fromRealMetrics.threads.length, 1)
   })
 
   it('coalesces consecutive read-only tool steps, detects Swarm frames, and extracts relative file paths', () => {

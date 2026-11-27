@@ -101,6 +101,8 @@ export function extractRuntimeBadge(pane, metricsProp = null) {
   return { mode, profile, model, effort, label, raw: src.raw || label, modeColor }
 }
 
+const RAW_CLI_TITLE_RE = /^(?:agy|antigravity(?:-cli)?|claude(?:-code)?|codex(?:-cli)?|pi|opencode)\s+-{1,2}[a-z0-9]/i
+
 /** Extract compact Swarm orchestration summary from metrics or pane. */
 export function extractSwarmSummary(pane, metricsProp = null) {
   const src = (metricsProp && typeof metricsProp === 'object' ? metricsProp.swarm : null)
@@ -109,8 +111,19 @@ export function extractSwarmSummary(pane, metricsProp = null) {
     || null
   if (!src) return null
 
-  const workers = Array.isArray(src.workers) ? src.workers.filter(Boolean) : []
-  const title = typeof src.title === 'string' && src.title.trim() ? src.title.trim() : null
+  let workers = Array.isArray(src.workers) ? src.workers.filter(Boolean) : []
+  if (workers.length === 0 && src.tasks && !Array.isArray(src.tasks) && typeof src.tasks === 'object') {
+    const defaultStatus = src.active === false ? 'done' : 'working'
+    workers = Object.entries(src.tasks).map(([name, task]) => ({
+      name,
+      status: defaultStatus,
+      task: typeof task === 'string' ? task : '',
+    }))
+  }
+  const goalTitle = src.goal && typeof src.goal === 'object'
+    ? (typeof src.goal.title === 'string' && src.goal.title.trim() ? src.goal.title.trim() : (typeof src.goal.line === 'string' && src.goal.line.trim() ? src.goal.line.trim() : null))
+    : (typeof src.goal === 'string' && src.goal.trim() ? src.goal.trim() : null)
+  const title = goalTitle || (typeof src.title === 'string' && src.title.trim() ? src.title.trim() : null)
   const state = typeof src.state === 'string' && src.state.trim() ? src.state.trim() : null
   const posts = finite(src.posts) ? src.posts : (finite(src.postCount) ? src.postCount : null)
   const activeWorkers = workers.filter((w) => w.state === 'working' || w.status === 'working').length
@@ -139,9 +152,15 @@ export function paneDisplayTitle(pane) {
     pane.id,
   ]
   for (const c of candidates) {
-    if (typeof c === 'string' && c.trim()) return c.trim()
+    if (typeof c === 'string' && c.trim() && !RAW_CLI_TITLE_RE.test(c.trim())) return c.trim()
   }
-  return '未命名会话'
+  if (typeof pane.cwd === 'string' && pane.cwd.trim()) {
+    const base = pane.cwd.trim().replace(/[/\\]+$/, '').split(/[/\\]/).pop()
+    const kind = pane.agent?.kind
+    if (base && kind) return `${base} · ${kind}`
+    if (base) return base
+  }
+  return pane.title || pane.id || '未命名会话'
 }
 
 /** Compute real task work description with V6 taskBrief priority. */

@@ -512,10 +512,20 @@ export function Stage({
     [screenFooter.runtime, metrics?.runtime, pane?.runtime],
   )
 
-  const swarmInfo = useMemo(
-    () => metrics?.swarm || screenFooter.swarm || pane?.swarm || null,
-    [metrics?.swarm, screenFooter.swarm, pane?.swarm],
-  )
+  const swarmInfo = useMemo(() => {
+    const base = metrics?.swarm || pane?.swarm || null
+    const live = screenFooter.swarm || null
+    if (!base) return live
+    if (!live) return base
+    const basePosts = Number.isFinite(base.posts) ? base.posts : (Number.isFinite(base.postCount) ? base.postCount : null)
+    const livePosts = Number.isFinite(live.posts) ? live.posts : null
+    const posts = basePosts !== null && livePosts !== null ? Math.max(basePosts, livePosts) : (livePosts ?? basePosts)
+    return {
+      ...base,
+      ...(live.state ? { state: live.state } : {}),
+      ...(posts !== null ? { posts } : {}),
+    }
+  }, [metrics?.swarm, screenFooter.swarm, pane?.swarm])
 
   const liveActivity = screenFooter.liveActivity
 

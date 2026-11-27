@@ -128,7 +128,10 @@ const RUNTIME_PROFILES = new Set([
 
 const MODEL_NAME_RE = /(?:gemini|claude|gpt|o[134](?:\b|-)|codex|sonnet|opus|haiku|deepseek|qwen|llama|mistral|grok|kimi|glm|minimax|command-r|nova|titan|anthropic\/|openai\/|google\/)/i
 
-const RUNTIME_IGNORED_SEGMENT_RE = /^(?:\d+(?:\.\d+)?%\s*(?:ctx|context)?|(?:ctx|context)\s*\d+(?:\.\d+)?%|\?\s+for\s+shortcuts|esc\s+to\s+cancel|(?:ctrl|alt|shift)\+[a-z0-9]+(?:\s+.*)?|enter\s+to\s+.*)$/i
+const RUNTIME_IGNORED_SEGMENT_RE = /^(?:\d+(?:\.\d+)?%\s*(?:ctx|context)?|(?:ctx|context)\s*\d+(?:\.\d+)?%|\d+\s+subagents?(?:\(s\))?|\?\s+for\s+shortcuts|esc\s+to\s+cancel|(?:ctrl|alt|shift)\+[a-z0-9]+(?:\s+.*)?|enter\s+to\s+.*)$/i
+
+// Ephemeral subagent status bar printed below the Swarm footer (`● Agent(worker: ...) ... · 5m45s`).
+const EPHEMERAL_AGENT_BAR_RE = /^[●○◌◉•▸▶\u2800-\u28ff\s]*Agent\([^)]+\)\s+.+(?:·\s*(?:\d+[hms]\s*)+|\d+(?:\.\d+)?s)$/i
 
 const CJK_RE = /[\u4e00-\u9fff]/
 
@@ -157,7 +160,7 @@ function cleanInlineChrome(text) {
 
 function stripRuntimeChromeHints(trimmed) {
   let s = trimmed
-    .replace(/^[▸▶•●○◌◉┃│\s]+/, '')
+    .replace(/^[▸▶⏵•●○◌◉┃│\s]+/, '')
     .replace(/\((?:shift\+tab|ctrl\+[a-z]|alt\+[a-z])\s+to\s+[^)]+\)/gi, '  ')
   // Strip leading or trailing shortcut hints separated by whitespace or pipes
   s = s.replace(/^(?:esc\s+to\s+cancel|\?\s+for\s+shortcuts|shift\+tab\s+to\s+\S+(?:\s+\S+)?|ctrl\+[a-z]\s+to\s+\S+(?:\s+\S+)?)(?:\s{2,}|\s*[·•|]\s*)/i, '')
@@ -170,12 +173,23 @@ function stripRuntimeChromeHints(trimmed) {
  * Returns `{ mode, profile, model, effort, raw }` or `null`.
  */
 export function parseRuntimeFooterLine(trimmed) {
-  if (!trimmed || trimmed.length > 160) return null
+  if (!trimmed || trimmed.length > 420) return null
   if (/^[-*+]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) return null
   if (/^\s*[●○◌◉•▸▶\u2800-\u28ff\s]*Swarm\(/i.test(trimmed)) return null
 
   const cleaned = stripRuntimeChromeHints(trimmed)
-  if (!cleaned) return null
+  if (!cleaned || cleaned.length > 180) return null
+
+  // Single-item Claude Code permission bar (`⏵⏵ bypass permissions on` / `▸▸ accept edits on`)
+  if (/^[▸▶⏵]{1,2}\s+/.test(trimmed) && RUNTIME_MODES.has(cleaned.toLowerCase())) {
+    return {
+      mode: RUNTIME_MODES.get(cleaned.toLowerCase()),
+      profile: null,
+      model: null,
+      effort: null,
+      raw: trimmed,
+    }
+  }
 
   const hasDotSep = /[·•|]/.test(cleaned)
   if (!hasDotSep && !/\s{2,}/.test(cleaned)) return null
@@ -424,6 +438,7 @@ export function extractRuntimeFooter(ansiText) {
 
 function isNoiseChromeLine(trimmed) {
   if (TERMINAL_CHROME_RE.test(trimmed)) return true
+  if (EPHEMERAL_AGENT_BAR_RE.test(trimmed)) return true
   if (parseRuntimeFooterLine(trimmed) !== null) return true
   if (parseSwarmFooterLine(trimmed) !== null) return true
   if (LIVE_SPINNER_RE.test(trimmed)) return true
@@ -815,7 +830,10 @@ function normalizeSwarmState(rawState, activeFlag, workers) {
 export function normalizeSwarmData(swarm) {
   if (!swarm || typeof swarm !== 'object') return null
 
-  const title = String(swarm.goal || swarm.title || swarm.name || '').trim()
+  const goalText = swarm.goal && typeof swarm.goal === 'object'
+    ? String(swarm.goal.title || swarm.goal.line || swarm.goal.name || '').trim()
+    : String(swarm.goal || '').trim()
+  const title = (goalText || String(swarm.title || swarm.name || '').trim())
   const posts = Number.isFinite(swarm.posts)
     ? swarm.posts
     : Number.isFinite(swarm.postCount)
@@ -827,19 +845,20 @@ export function normalizeSwarmData(swarm) {
     const cleanName = String(name || '').trim().replace(/^@/, '')
     if (!cleanName) return
     const nextStatus = normalizeWorkerStatus(status)
+    const cleanTask = String(task || '').trim().replace(/^"([^"]*)"?$/, '$1')
     const prev = workerMap.get(cleanName)
     if (!prev) {
       workerMap.set(cleanName, {
         name: cleanName,
         status: nextStatus,
-        task: String(task || '').trim(),
+        task: cleanTask,
         model: model ? String(model) : null,
       })
     } else {
       if (nextStatus === 'working' || (prev.status === 'waiting' && nextStatus !== 'waiting')) {
         prev.status = nextStatus
       }
-      if (!prev.task && task) prev.task = String(task).trim()
+      if (!prev.task && cleanTask) prev.task = cleanTask
       if (!prev.model && model) prev.model = String(model)
     }
   }
@@ -867,6 +886,17 @@ export function normalizeSwarmData(swarm) {
       addWorker(owner, t.status || t.state, t.title || t.description || t.summary || t.goal)
     }
   }
+  // Support `plan.json` / `metrics.swarm` object-map format: `tasks: { [workerName]: taskDescription }`.
+  if (swarm.tasks && !Array.isArray(swarm.tasks) && typeof swarm.tasks === 'object') {
+    const defaultTaskStatus = swarm.active === false ? 'done' : 'working'
+    for (const [workerName, desc] of Object.entries(swarm.tasks)) {
+      if (typeof desc === 'string') {
+        addWorker(workerName, defaultTaskStatus, desc)
+      } else if (desc && typeof desc === 'object') {
+        addWorker(workerName, desc.status || desc.state || defaultTaskStatus, desc.title || desc.description || desc.summary || '')
+      }
+    }
+  }
 
   const rawThreads = Array.isArray(swarm.threads) ? swarm.threads : []
   const threads = []
@@ -874,7 +904,7 @@ export function normalizeSwarmData(swarm) {
     if (!th || typeof th !== 'object') continue
     const thTitle = String(th.title || th.topic || th.name || th.id || '').trim()
     const thGoal = String(th.goal || th.description || th.summary || '').trim()
-    const thStatus = normalizeWorkerStatus(th.status || th.state)
+    const thStatus = normalizeWorkerStatus(th.status || th.state || (swarm.active === true ? 'working' : null))
     const owner = th.owner || th.worker || th.assignee || th.agent
     if (owner) addWorker(owner, th.status || th.state, thTitle || thGoal)
     if (Array.isArray(th.workers)) {
@@ -883,12 +913,17 @@ export function normalizeSwarmData(swarm) {
         else if (tw && typeof tw === 'object') addWorker(tw.name || tw.id, tw.status || th.status, tw.task || thTitle)
       }
     }
+    if (Array.isArray(th.tasks)) {
+      for (const taskWorker of th.tasks) {
+        if (typeof taskWorker === 'string') addWorker(taskWorker, th.status || th.state || (swarm.active === true ? 'working' : 'waiting'), thTitle || thGoal)
+      }
+    }
     if (thTitle || thGoal) {
       threads.push({
         title: thTitle || thGoal,
         goal: thTitle && thGoal && thGoal !== thTitle ? thGoal : '',
         status: thStatus,
-        owner: owner ? String(owner) : null,
+        owner: owner ? String(owner) : (Array.isArray(th.tasks) && th.tasks.length > 0 ? String(th.tasks[0]) : null),
       })
     }
   }

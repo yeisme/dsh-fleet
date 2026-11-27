@@ -21982,6 +21982,8 @@ var FLEET_CSS = `
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
+  min-height: 36px;
 }
 
 .dsh-fleet-diff-base-bar {
@@ -23516,12 +23518,34 @@ var FLEET_CSS = `
 /* Diff V7: Single-row toolbar, PR badge, Staged/Unstaged tree, Sticky headers, Context Expander, Minimap */
 .dsh-fleet-diff-toolbar--single-row {
   flex-wrap: nowrap;
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 2px 0;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
+}
+
+.dsh-fleet-diff-toolbar--single-row > * {
+  flex-shrink: 0;
 }
 
 .dsh-fleet-diff-toolbar--single-row::-webkit-scrollbar {
   display: none;
+}
+
+.dsh-fleet-diff-tree-file .dsh-fleet-diff-tree-act {
+  display: none;
+}
+
+.dsh-fleet-diff-tree-file:hover .dsh-fleet-diff-tree-act,
+.dsh-fleet-diff-tree-file:focus-within .dsh-fleet-diff-tree-act {
+  display: inline-flex;
+}
+
+.dsh-fleet-diff-tree-file:hover .dsh-fleet-diff-statbar,
+.dsh-fleet-diff-tree-file:focus-within .dsh-fleet-diff-statbar {
+  display: none !important;
 }
 
 .dsh-fleet-diff-pr-badge {
@@ -25641,12 +25665,22 @@ function extractRuntimeBadge(pane, metricsProp = null) {
   const modeColor = RUNTIME_MODE_COLORS[modeKey] || "var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))";
   return { mode, profile, model, effort, label, raw: src.raw || label, modeColor };
 }
+var RAW_CLI_TITLE_RE = /^(?:agy|antigravity(?:-cli)?|claude(?:-code)?|codex(?:-cli)?|pi|opencode)\s+-{1,2}[a-z0-9]/i;
 function extractSwarmSummary(pane, metricsProp = null) {
   const src = (metricsProp && typeof metricsProp === "object" ? metricsProp.swarm : null) || (pane?.swarm && typeof pane.swarm === "object" ? pane.swarm : null) || (pane?.metrics?.swarm && typeof pane.metrics.swarm === "object" ? pane.metrics.swarm : null) || null;
   if (!src)
     return null;
-  const workers = Array.isArray(src.workers) ? src.workers.filter(Boolean) : [];
-  const title = typeof src.title === "string" && src.title.trim() ? src.title.trim() : null;
+  let workers = Array.isArray(src.workers) ? src.workers.filter(Boolean) : [];
+  if (workers.length === 0 && src.tasks && !Array.isArray(src.tasks) && typeof src.tasks === "object") {
+    const defaultStatus = src.active === false ? "done" : "working";
+    workers = Object.entries(src.tasks).map(([name, task]) => ({
+      name,
+      status: defaultStatus,
+      task: typeof task === "string" ? task : ""
+    }));
+  }
+  const goalTitle = src.goal && typeof src.goal === "object" ? typeof src.goal.title === "string" && src.goal.title.trim() ? src.goal.title.trim() : typeof src.goal.line === "string" && src.goal.line.trim() ? src.goal.line.trim() : null : typeof src.goal === "string" && src.goal.trim() ? src.goal.trim() : null;
+  const title = goalTitle || (typeof src.title === "string" && src.title.trim() ? src.title.trim() : null);
   const state = typeof src.state === "string" && src.state.trim() ? src.state.trim() : null;
   const posts = finite2(src.posts) ? src.posts : finite2(src.postCount) ? src.postCount : null;
   const activeWorkers = workers.filter((w) => w.state === "working" || w.status === "working").length;
@@ -25674,10 +25708,18 @@ function paneDisplayTitle(pane) {
     pane.id
   ];
   for (const c of candidates) {
-    if (typeof c === "string" && c.trim())
+    if (typeof c === "string" && c.trim() && !RAW_CLI_TITLE_RE.test(c.trim()))
       return c.trim();
   }
-  return "未命名会话";
+  if (typeof pane.cwd === "string" && pane.cwd.trim()) {
+    const base = pane.cwd.trim().replace(/[/\\]+$/, "").split(/[/\\]/).pop();
+    const kind = pane.agent?.kind;
+    if (base && kind)
+      return `${base} · ${kind}`;
+    if (base)
+      return base;
+  }
+  return pane.title || pane.id || "未命名会话";
 }
 function paneWorkBrief(pane) {
   if (!pane)
@@ -37307,7 +37349,8 @@ var RUNTIME_PROFILES = new Set([
   "opencode"
 ]);
 var MODEL_NAME_RE = /(?:gemini|claude|gpt|o[134](?:\b|-)|codex|sonnet|opus|haiku|deepseek|qwen|llama|mistral|grok|kimi|glm|minimax|command-r|nova|titan|anthropic\/|openai\/|google\/)/i;
-var RUNTIME_IGNORED_SEGMENT_RE = /^(?:\d+(?:\.\d+)?%\s*(?:ctx|context)?|(?:ctx|context)\s*\d+(?:\.\d+)?%|\?\s+for\s+shortcuts|esc\s+to\s+cancel|(?:ctrl|alt|shift)\+[a-z0-9]+(?:\s+.*)?|enter\s+to\s+.*)$/i;
+var RUNTIME_IGNORED_SEGMENT_RE = /^(?:\d+(?:\.\d+)?%\s*(?:ctx|context)?|(?:ctx|context)\s*\d+(?:\.\d+)?%|\d+\s+subagents?(?:\(s\))?|\?\s+for\s+shortcuts|esc\s+to\s+cancel|(?:ctrl|alt|shift)\+[a-z0-9]+(?:\s+.*)?|enter\s+to\s+.*)$/i;
+var EPHEMERAL_AGENT_BAR_RE = /^[●○◌◉•▸▶\u2800-\u28ff\s]*Agent\([^)]+\)\s+.+(?:·\s*(?:\d+[hms]\s*)+|\d+(?:\.\d+)?s)$/i;
 var CJK_RE = /[\u4e00-\u9fff]/;
 function normalizeLine(rawLine) {
   if (!rawLine)
@@ -37329,21 +37372,30 @@ function cleanInlineChrome(text) {
   return String(text ?? "").replace(/\s*\(ctrl\+o\s+to\s+(?:expand|collapse)\)/gi, "").replace(/\s*\(shift\+tab\s+to\s+[^)]+\)/gi, "").trim();
 }
 function stripRuntimeChromeHints(trimmed) {
-  let s = trimmed.replace(/^[▸▶•●○◌◉┃│\s]+/, "").replace(/\((?:shift\+tab|ctrl\+[a-z]|alt\+[a-z])\s+to\s+[^)]+\)/gi, "  ");
+  let s = trimmed.replace(/^[▸▶⏵•●○◌◉┃│\s]+/, "").replace(/\((?:shift\+tab|ctrl\+[a-z]|alt\+[a-z])\s+to\s+[^)]+\)/gi, "  ");
   s = s.replace(/^(?:esc\s+to\s+cancel|\?\s+for\s+shortcuts|shift\+tab\s+to\s+\S+(?:\s+\S+)?|ctrl\+[a-z]\s+to\s+\S+(?:\s+\S+)?)(?:\s{2,}|\s*[·•|]\s*)/i, "");
   s = s.replace(/(?:\s{2,}|\s*[·•|]\s*)(?:esc\s+to\s+cancel|\?\s+for\s+shortcuts|shift\+tab\s+to\s+\S+(?:\s+\S+)?|ctrl\+[a-z]\s+to\s+\S+(?:\s+\S+)?|alt\+[a-z]\s+\S+(?:\s+\S+)?)$/i, "");
   return s.trim();
 }
 function parseRuntimeFooterLine(trimmed) {
-  if (!trimmed || trimmed.length > 160)
+  if (!trimmed || trimmed.length > 420)
     return null;
   if (/^[-*+]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed))
     return null;
   if (/^\s*[●○◌◉•▸▶\u2800-\u28ff\s]*Swarm\(/i.test(trimmed))
     return null;
   const cleaned = stripRuntimeChromeHints(trimmed);
-  if (!cleaned)
+  if (!cleaned || cleaned.length > 180)
     return null;
+  if (/^[▸▶⏵]{1,2}\s+/.test(trimmed) && RUNTIME_MODES.has(cleaned.toLowerCase())) {
+    return {
+      mode: RUNTIME_MODES.get(cleaned.toLowerCase()),
+      profile: null,
+      model: null,
+      effort: null,
+      raw: trimmed
+    };
+  }
   const hasDotSep = /[·•|]/.test(cleaned);
   if (!hasDotSep && !/\s{2,}/.test(cleaned))
     return null;
@@ -37550,6 +37602,8 @@ function extractRuntimeFooter(ansiText) {
 }
 function isNoiseChromeLine(trimmed) {
   if (TERMINAL_CHROME_RE.test(trimmed))
+    return true;
+  if (EPHEMERAL_AGENT_BAR_RE.test(trimmed))
     return true;
   if (parseRuntimeFooterLine(trimmed) !== null)
     return true;
@@ -37894,7 +37948,8 @@ function normalizeSwarmState(rawState, activeFlag, workers) {
 function normalizeSwarmData(swarm) {
   if (!swarm || typeof swarm !== "object")
     return null;
-  const title = String(swarm.goal || swarm.title || swarm.name || "").trim();
+  const goalText = swarm.goal && typeof swarm.goal === "object" ? String(swarm.goal.title || swarm.goal.line || swarm.goal.name || "").trim() : String(swarm.goal || "").trim();
+  const title = goalText || String(swarm.title || swarm.name || "").trim();
   const posts = Number.isFinite(swarm.posts) ? swarm.posts : Number.isFinite(swarm.postCount) ? swarm.postCount : null;
   const workerMap = new Map;
   const addWorker = (name, status, task = "", model = null) => {
@@ -37902,20 +37957,21 @@ function normalizeSwarmData(swarm) {
     if (!cleanName)
       return;
     const nextStatus = normalizeWorkerStatus(status);
+    const cleanTask = String(task || "").trim().replace(/^"([^"]*)"?$/, "$1");
     const prev = workerMap.get(cleanName);
     if (!prev) {
       workerMap.set(cleanName, {
         name: cleanName,
         status: nextStatus,
-        task: String(task || "").trim(),
+        task: cleanTask,
         model: model ? String(model) : null
       });
     } else {
       if (nextStatus === "working" || prev.status === "waiting" && nextStatus !== "waiting") {
         prev.status = nextStatus;
       }
-      if (!prev.task && task)
-        prev.task = String(task).trim();
+      if (!prev.task && cleanTask)
+        prev.task = cleanTask;
       if (!prev.model && model)
         prev.model = String(model);
     }
@@ -37937,6 +37993,16 @@ function normalizeSwarmData(swarm) {
       addWorker(owner, t.status || t.state, t.title || t.description || t.summary || t.goal);
     }
   }
+  if (swarm.tasks && !Array.isArray(swarm.tasks) && typeof swarm.tasks === "object") {
+    const defaultTaskStatus = swarm.active === false ? "done" : "working";
+    for (const [workerName, desc] of Object.entries(swarm.tasks)) {
+      if (typeof desc === "string") {
+        addWorker(workerName, defaultTaskStatus, desc);
+      } else if (desc && typeof desc === "object") {
+        addWorker(workerName, desc.status || desc.state || defaultTaskStatus, desc.title || desc.description || desc.summary || "");
+      }
+    }
+  }
   const rawThreads = Array.isArray(swarm.threads) ? swarm.threads : [];
   const threads = [];
   for (const th of rawThreads) {
@@ -37944,7 +38010,7 @@ function normalizeSwarmData(swarm) {
       continue;
     const thTitle = String(th.title || th.topic || th.name || th.id || "").trim();
     const thGoal = String(th.goal || th.description || th.summary || "").trim();
-    const thStatus = normalizeWorkerStatus(th.status || th.state);
+    const thStatus = normalizeWorkerStatus(th.status || th.state || (swarm.active === true ? "working" : null));
     const owner = th.owner || th.worker || th.assignee || th.agent;
     if (owner)
       addWorker(owner, th.status || th.state, thTitle || thGoal);
@@ -37956,12 +38022,18 @@ function normalizeSwarmData(swarm) {
           addWorker(tw.name || tw.id, tw.status || th.status, tw.task || thTitle);
       }
     }
+    if (Array.isArray(th.tasks)) {
+      for (const taskWorker of th.tasks) {
+        if (typeof taskWorker === "string")
+          addWorker(taskWorker, th.status || th.state || (swarm.active === true ? "working" : "waiting"), thTitle || thGoal);
+      }
+    }
     if (thTitle || thGoal) {
       threads.push({
         title: thTitle || thGoal,
         goal: thTitle && thGoal && thGoal !== thTitle ? thGoal : "",
         status: thStatus,
-        owner: owner ? String(owner) : null
+        owner: owner ? String(owner) : Array.isArray(th.tasks) && th.tasks.length > 0 ? String(th.tasks[0]) : null
       });
     }
   }
@@ -38716,15 +38788,21 @@ function ComposerDock({
   const context = metrics?.context ?? null;
   const mergedRuntime = import_react11.useMemo(() => mergeRuntimeInfo(runtimeInfo, metrics?.runtime ?? pane?.runtime ?? null), [runtimeInfo, metrics?.runtime, pane?.runtime]);
   const mergedSwarm = import_react11.useMemo(() => {
+    const liveNorm = normalizeSwarmData(swarmInfo);
     if (metrics?.swarm) {
       const base = normalizeSwarmData(metrics.swarm);
       if (base) {
-        if (swarmInfo?.posts && base.posts === null)
-          base.posts = swarmInfo.posts;
+        if (liveNorm?.posts !== null && liveNorm?.posts !== undefined) {
+          base.posts = base.posts === null ? liveNorm.posts : Math.max(base.posts, liveNorm.posts);
+        }
+        if (swarmInfo?.state && liveNorm) {
+          base.state = liveNorm.state;
+          base.stateLabel = liveNorm.stateLabel;
+        }
         return base;
       }
     }
-    return normalizeSwarmData(swarmInfo);
+    return liveNorm;
   }, [metrics?.swarm, swarmInfo]);
   const hasActivity = Boolean(activity && ((activity.turns ?? 0) > 0 || (activity.steps ?? 0) > 0 || (activity.toolCalls ?? 0) > 0 || (activity.decodeTokPerSec ?? 0) > 0));
   const hasUsage = Boolean(usage && (usage.totalTokens ?? 0) > 0);
@@ -49320,7 +49398,22 @@ function Stage({
   }, [screenData?.ok, screenData?.text]);
   const screenFooter = import_react18.useMemo(() => extractRuntimeFooter(screenData?.ansi || screenData?.text || ""), [screenData?.ansi, screenData?.text]);
   const runtimeInfo = import_react18.useMemo(() => mergeRuntimeInfo(screenFooter.runtime, metrics?.runtime ?? pane?.runtime ?? null), [screenFooter.runtime, metrics?.runtime, pane?.runtime]);
-  const swarmInfo = import_react18.useMemo(() => metrics?.swarm || screenFooter.swarm || pane?.swarm || null, [metrics?.swarm, screenFooter.swarm, pane?.swarm]);
+  const swarmInfo = import_react18.useMemo(() => {
+    const base = metrics?.swarm || pane?.swarm || null;
+    const live = screenFooter.swarm || null;
+    if (!base)
+      return live;
+    if (!live)
+      return base;
+    const basePosts = Number.isFinite(base.posts) ? base.posts : Number.isFinite(base.postCount) ? base.postCount : null;
+    const livePosts = Number.isFinite(live.posts) ? live.posts : null;
+    const posts = basePosts !== null && livePosts !== null ? Math.max(basePosts, livePosts) : livePosts ?? basePosts;
+    return {
+      ...base,
+      ...live.state ? { state: live.state } : {},
+      ...posts !== null ? { posts } : {}
+    };
+  }, [metrics?.swarm, screenFooter.swarm, pane?.swarm]);
   const liveActivity = screenFooter.liveActivity;
   const handleOpenDiffFile = import_react18.useCallback((target) => {
     const file = typeof target === "string" ? target : target?.file;
@@ -55405,7 +55498,7 @@ function FleetView({
       setFramesLoading(false);
     }
   }, [transport, selectedPane]);
-  const screenNeeded = Boolean(selectedPane && (activeTab === "screen" || selectedPane.status === "blocked" || framesData?.source === "screen"));
+  const screenNeeded = Boolean(selectedPane && (activeTab === "screen" || selectedPane.status === "blocked" || framesData?.source === "screen" || selectedPane.agent !== null && selectedPane.status !== "offline"));
   const refreshScreen = import_react21.useCallback(async () => {
     if (!selectedPane)
       return;
@@ -56810,14 +56903,17 @@ function FleetPaneView({
     if (!pane)
       return;
     const shouldPoll = activeTab === "screen" || pane.status === "blocked" || framesData?.source === "screen";
-    if (!shouldPoll)
+    if (!shouldPoll) {
+      if (pane.agent !== null && pane.status !== "offline")
+        refreshScreen();
       return;
+    }
     refreshScreen();
     const timer = setInterval(() => {
       refreshScreen();
     }, 3000);
     return () => clearInterval(timer);
-  }, [pane?.id, pane?.status, activeTab, framesData?.source, refreshScreen]);
+  }, [pane?.id, pane?.revision, pane?.status, Boolean(pane?.agent), activeTab, framesData?.source, refreshScreen]);
   const handleLoadEarlier = import_react23.useCallback(async () => {
     if (!pane || !framesData?.cursor?.start || framesLoading)
       return;

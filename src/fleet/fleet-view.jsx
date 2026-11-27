@@ -1197,12 +1197,14 @@ export function FleetView({
     }
   }, [transport, selectedPane])
 
-  // Visible-only /screen fetch: when Live Screen tab is active, pane is blocked, or transcript falls back to live screen digest.
+  // Visible-only /screen fetch: also fetch once for selected live agent panes so V7 fixed Runtime Dock
+  // (`auto/plan · Orchestrator · Gemini 4 Neon · xhigh`) & live Swarm post counts populate immediately on 对话 tab.
   const screenNeeded = Boolean(
     selectedPane && (
       activeTab === 'screen'
       || selectedPane.status === 'blocked'
       || framesData?.source === 'screen'
+      || (selectedPane.agent !== null && selectedPane.status !== 'offline')
     ),
   )
 

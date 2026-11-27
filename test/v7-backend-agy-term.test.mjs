@@ -21,6 +21,7 @@ import {
   cleanPromptTitle,
   extractSessionTitle,
   extractTaskBrief,
+  isGenericTitle,
 } from '../lib/fleet/session-brief.js'
 import { DEFAULT_COALESCE_MS, TerminalBridge } from '../lib/fleet/terminal-bridge.js'
 import { inspectFileContext, inspectGit, runGitAction } from '../lib/fleet/git-inspector.js'
@@ -406,6 +407,11 @@ describe('V7 agy & multi-agent transcript overhaul', () => {
     const cleaned = cleanAgyUserInput('<SYSTEM_MESSAGE>ping</SYSTEM_MESSAGE>')
     assert.deepEqual(cleaned, { text: '', summaries: [] })
 
+    const harnessSys = cleanAgyUserInput(
+      'The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\nReminder: work efficiently.\n</SYSTEM_MESSAGE>',
+    )
+    assert.deepEqual(harnessSys, { text: '', summaries: [] })
+
     const truncated = cleanAgyUserInput('Fix bug\n<ADDITIONAL_METADATA>unclosed truncated tail...')
     assert.equal(truncated.text, 'Fix bug')
 
@@ -642,6 +648,11 @@ describe('V7 session-brief.js: aggressive prompt unwrapping & PaneNameStore', ()
     assert.equal(engine.getCachedBrief('w1:p7').sessionTitle, 'V7 后端主控台')
     const renamed = await engine.refreshPane(pane)
     assert.equal(renamed.sessionTitle, 'V7 后端主控台')
+
+    // Raw agent CLI invocation flags are treated as generic so real transcript titles win
+    assert.equal(isGenericTitle('agy --conversation=104bba11-fedb-4073-a636-a2a56b3d484c'), true)
+    assert.equal(isGenericTitle('agy --dangerously-skip-permissions'), true)
+    assert.equal(isGenericTitle('claude --resume abc123'), true)
 
     // Custom title beats explicit pane.label in extractSessionTitle
     assert.equal(

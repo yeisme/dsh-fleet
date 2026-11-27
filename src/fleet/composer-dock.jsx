@@ -175,14 +175,21 @@ export function ComposerDock({
   )
 
   const mergedSwarm = useMemo(() => {
+    const liveNorm = normalizeSwarmData(swarmInfo)
     if (metrics?.swarm) {
       const base = normalizeSwarmData(metrics.swarm)
       if (base) {
-        if (swarmInfo?.posts && base.posts === null) base.posts = swarmInfo.posts
+        if (liveNorm?.posts !== null && liveNorm?.posts !== undefined) {
+          base.posts = base.posts === null ? liveNorm.posts : Math.max(base.posts, liveNorm.posts)
+        }
+        if (swarmInfo?.state && liveNorm) {
+          base.state = liveNorm.state
+          base.stateLabel = liveNorm.stateLabel
+        }
         return base
       }
     }
-    return normalizeSwarmData(swarmInfo)
+    return liveNorm
   }, [metrics?.swarm, swarmInfo])
 
   const hasActivity = Boolean(

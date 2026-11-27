@@ -151,11 +151,14 @@ export function FleetPaneView({
   useEffect(() => {
     if (!pane) return undefined
     const shouldPoll = activeTab === 'screen' || pane.status === 'blocked' || framesData?.source === 'screen'
-    if (!shouldPoll) return undefined
+    if (!shouldPoll) {
+      if (pane.agent !== null && pane.status !== 'offline') void refreshScreen()
+      return undefined
+    }
     void refreshScreen()
     const timer = setInterval(() => { void refreshScreen() }, 3000)
     return () => clearInterval(timer)
-  }, [pane?.id, pane?.status, activeTab, framesData?.source, refreshScreen])
+  }, [pane?.id, pane?.revision, pane?.status, Boolean(pane?.agent), activeTab, framesData?.source, refreshScreen])
 
   const handleLoadEarlier = useCallback(async () => {
     if (!pane || !framesData?.cursor?.start || framesLoading) return
