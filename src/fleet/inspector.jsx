@@ -4,6 +4,7 @@
  */
 import { useEffect, useState } from 'react'
 import { formatElapsed } from '../../lib/fleet/attention.js'
+import { IconCheck, IconClose } from './icons.jsx'
 
 const AGENT_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/
 
@@ -15,10 +16,10 @@ const GATE_LABELS = {
   stale: '已过期（代码已变更）',
 }
 
-const STEP_ICONS = {
-  passed: '✓',
-  failed: '✕',
-  skipped: '–',
+function renderStepIcon(status) {
+  if (status === 'passed') return <IconCheck size={12} style={{ color: 'var(--fleet-c-success)' }} />
+  if (status === 'failed') return <IconClose size={12} style={{ color: 'var(--fleet-c-error)' }} />
+  return <span style={{ color: 'var(--fleet-text-3)' }}>·</span>
 }
 
 export function Inspector({ pane, now, onAct, onClose }) {
@@ -177,7 +178,10 @@ export function Inspector({ pane, now, onAct, onClose }) {
             {checks.steps.map((step, i) => (
               <div className="dsh-fleet-check-step" key={`${step.name}-${i}`}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <strong>{STEP_ICONS[step.status] ?? '·'} {step.name}</strong>
+                  <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    {renderStepIcon(step.status)}
+                    <span>{step.name}</span>
+                  </strong>
                   <span className="dsh-fleet-row-time dsh-fleet-num">{step.durationMs} ms</span>
                 </div>
                 {step.summary && (

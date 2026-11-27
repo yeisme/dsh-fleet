@@ -344,8 +344,8 @@ export function TopologyView({
             : 'minmax(190px, 0.9fr) minmax(280px, 1.6fr)',
           gap: 48,
           alignItems: 'start',
-          padding: '14px 12px',
-          borderRadius: 10,
+          padding: '16px 14px',
+          borderRadius: 12,
           border: '0.5px solid var(--fleet-border)',
           background: 'var(--fleet-bg-elev)',
           minHeight: 240,
@@ -617,17 +617,15 @@ function AgentTopologyCard({
         display: 'flex',
         flexDirection: 'column',
         gap: 5,
-        padding: '9px 11px',
-        borderRadius: 9,
+        padding: '10px 12px',
+        borderRadius: 10,
         border: selected
-          ? '1.5px solid var(--fleet-border-selected)'
-          : `1px solid color-mix(in srgb, ${ringColor} 42%, var(--fleet-border))`,
-        boxShadow: status === 'working' || status === 'blocked'
-          ? `0 0 0 2px color-mix(in srgb, ${ringColor} 14%, transparent)`
-          : 'none',
+          ? '1px solid var(--fleet-border-selected)'
+          : `0.5px solid color-mix(in srgb, ${ringColor} 36%, var(--fleet-border))`,
+        boxShadow: 'none',
         background: selected
-          ? 'color-mix(in srgb, var(--fleet-accent) 9%, var(--fleet-card))'
-          : 'var(--fleet-card)',
+          ? 'color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg))'
+          : 'var(--fleet-bg)',
         color: 'var(--fleet-text)',
         cursor: 'pointer',
         opacity: dimmed ? 0.35 : 1,

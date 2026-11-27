@@ -1,17 +1,34 @@
 /**
  * Center Stage of the Fleet Control Room:
- *  - Transcript / Live Screen / Checks tabs
- *  - All 5 contract frame kinds (session, text, collapsible reasoning, work rows, final) + Load earlier
- *  - Live Screen ANSI SGR renderer + whitelisted plus-chord key bar
- *  - Blocked Approval Fast-Path with expectRevision (refreshes & warns on 409 screen-changed, NEVER auto-retries)
- *  - Writable prompt bar when writable && status !== 'blocked'; ZERO textarea/input when read-only/offline
- *  - Confirm-guarded restart / close, interrupt, and Handoff bar
+ *  - DSH-native borderless underline tabs (`对话`, `交互 TUI`, `变更 Diff`, `门禁`)
+ *  - De-boxed editorial dialogue stream: bare assistant prose on `--fleet-bg`,
+ *    DSH right-aligned soft-blue user bubbles (`--dsw-specific-bubble`),
+ *    quiet borderless collapsible reasoning & tool steps
+ *  - Live Screen Interactive TUI with integrated toolbar (zero redundant bottom bar)
+ *  - Blocked Approval Fast-Path with strict expectRevision (refreshes & warns on 409, NEVER auto-retries)
+ *  - DSH-native SmartComposer when writable && status !== 'blocked'; ZERO textarea/input when read-only/offline
+ *  - Secondary actions (`转交`, `新会话继续`, `复制上下文`, `重启`, `关闭`) unified in header `更多` menu
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatElapsed } from '../../lib/fleet/attention.js'
-import { parseAnsi, spanToReactStyle, stripAnsi } from './ansi.js'
+import { stripAnsi } from './ansi.js'
 import { SmartComposer } from './composer.jsx'
 import { GitDiffView } from './diff-view.jsx'
+import {
+  IconAlert,
+  IconCheck,
+  IconChevronDown,
+  IconChevronRight,
+  IconClose,
+  IconCopy,
+  IconExpand,
+  IconExternal,
+  IconEye,
+  IconMore,
+  IconRefresh,
+  IconTerminal,
+  IconTransfer,
+} from './icons.jsx'
 import { InteractiveTui } from './interactive-tui.jsx'
 import { RichMarkdown, RichToolCard } from './rich-render.jsx'
 import { dotClassFor, statusLabelFor } from './roster.jsx'
@@ -37,22 +54,22 @@ const APPROVAL_KEYS = [
   { key: '3', label: '3' },
   { key: 'y', label: 'y' },
   { key: 'n', label: 'n' },
-  { key: 'enter', label: '↵ Enter' },
+  { key: 'enter', label: 'Enter' },
   { key: 'esc', label: 'Esc' },
 ]
 
 // Whitelisted plus-separated key chords (HARD RULE 3: always '+' never hyphen).
 const SCREEN_KEYBAR = [
-  { key: 'enter', label: '↵' },
+  { key: 'enter', label: 'Enter' },
   { key: 'esc', label: 'Esc' },
   { key: 'tab', label: 'Tab' },
-  { key: 'shift+tab', label: '⇧Tab' },
+  { key: 'shift+tab', label: 'Shift+Tab' },
   { key: 'up', label: '↑' },
   { key: 'down', label: '↓' },
   { key: 'left', label: '←' },
   { key: 'right', label: '→' },
   { key: 'space', label: 'Space' },
-  { key: 'backspace', label: '⌫' },
+  { key: 'backspace', label: 'Bksp' },
   { key: 'ctrl+c', label: 'Ctrl+C' },
   { key: 'ctrl+d', label: 'Ctrl+D' },
   { key: 'y', label: 'y' },
@@ -63,179 +80,7 @@ const SCREEN_KEYBAR = [
   { key: '4', label: '4' },
 ]
 
-/* --------------------------------------------------------- Lightweight safe Markdown renderer */
-
-function renderInline(text) {
-  const tokens = []
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g
-  let last = 0
-  let m
-  let k = 0
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) tokens.push(text.slice(last, m.index))
-    const seg = m[0]
-    if (seg.startsWith('`')) {
-      tokens.push(<code key={k++}>{seg.slice(1, -1)}</code>)
-    } else if (seg.startsWith('**')) {
-      tokens.push(<strong key={k++}>{seg.slice(2, -2)}</strong>)
-    } else if (seg.startsWith('[')) {
-      const split = seg.indexOf('](')
-      const label = seg.slice(1, split)
-      const href = seg.slice(split + 2, -1)
-      tokens.push(
-        <a key={k++} href={href} target="_blank" rel="noreferrer noopener">
-          {label}
-        </a>,
-      )
-    }
-    last = re.lastIndex
-  }
-  if (last < text.length) tokens.push(text.slice(last))
-  return tokens
-}
-
-function MarkdownBlock({ text }) {
-  const blocks = useMemo(() => {
-    const lines = String(text ?? '').split('\n')
-    const out = []
-    let i = 0
-    while (i < lines.length) {
-      const line = lines[i]
-      if (line.startsWith('```')) {
-        const lang = line.slice(3).trim()
-        const codeLines = []
-        i += 1
-        while (i < lines.length && !lines[i].startsWith('```')) {
-          codeLines.push(lines[i])
-          i += 1
-        }
-        i += 1
-        out.push({ type: 'code', lang, content: codeLines.join('\n') })
-        continue
-      }
-      if (/^#{1,3}\s+/.test(line)) {
-        const level = line.match(/^#+/)[0].length
-        out.push({ type: 'heading', level, content: line.replace(/^#{1,3}\s+/, '') })
-        i += 1
-        continue
-      }
-      if (line.startsWith('> ')) {
-        const quoteLines = []
-        while (i < lines.length && lines[i].startsWith('> ')) {
-          quoteLines.push(lines[i].slice(2))
-          i += 1
-        }
-        out.push({ type: 'quote', content: quoteLines.join('\n') })
-        continue
-      }
-      if (line.includes('|') && i + 1 < lines.length && /^\|?[\s:-]+\|/.test(lines[i + 1])) {
-        const splitRow = (r) => r.replace(/^\||\|$/g, '').split('|').map((c) => c.trim())
-        const header = splitRow(line)
-        i += 2
-        const rows = []
-        while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
-          rows.push(splitRow(lines[i]))
-          i += 1
-        }
-        out.push({ type: 'table', header, rows })
-        continue
-      }
-      if (/^[-*]\s+/.test(line)) {
-        const items = []
-        while (i < lines.length && /^[-*]\s+/.test(lines[i])) {
-          items.push(lines[i].replace(/^[-*]\s+/, ''))
-          i += 1
-        }
-        out.push({ type: 'ul', items })
-        continue
-      }
-      if (/^\d+\.\s+/.test(line)) {
-        const items = []
-        while (i < lines.length && /^\d+\.\s+/.test(lines[i])) {
-          items.push(lines[i].replace(/^\d+\.\s+/, ''))
-          i += 1
-        }
-        out.push({ type: 'ol', items })
-        continue
-      }
-      if (line.trim() === '') {
-        i += 1
-        continue
-      }
-      const para = []
-      while (
-        i < lines.length
-        && lines[i].trim() !== ''
-        && !lines[i].startsWith('```')
-        && !/^#{1,3}\s+/.test(lines[i])
-        && !lines[i].startsWith('> ')
-        && !/^[-*]\s+/.test(lines[i])
-        && !/^\d+\.\s+/.test(lines[i])
-      ) {
-        para.push(lines[i])
-        i += 1
-      }
-      out.push({ type: 'p', content: para.join('\n') })
-    }
-    return out
-  }, [text])
-
-  return (
-    <div className="dsh-fleet-md">
-      {blocks.map((b, idx) => {
-        if (b.type === 'code') {
-          return (
-            <pre key={idx} data-lang={b.lang || undefined}>
-              <code>{b.content}</code>
-            </pre>
-          )
-        }
-        if (b.type === 'heading') {
-          const Tag = b.level === 1 ? 'h1' : (b.level === 2 ? 'h2' : 'h3')
-          return <Tag key={idx}>{renderInline(b.content)}</Tag>
-        }
-        if (b.type === 'quote') {
-          return <blockquote key={idx}>{renderInline(b.content)}</blockquote>
-        }
-        if (b.type === 'table') {
-          return (
-            <table key={idx}>
-              <thead>
-                <tr>
-                  {b.header.map((h, hi) => <th key={hi}>{renderInline(h)}</th>)}
-                </tr>
-              </thead>
-              <tbody>
-                {b.rows.map((r, ri) => (
-                  <tr key={ri}>
-                    {r.map((c, ci) => <td key={ci}>{renderInline(c)}</td>)}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )
-        }
-        if (b.type === 'ul') {
-          return (
-            <ul key={idx}>
-              {b.items.map((item, ii) => <li key={ii}>{renderInline(item)}</li>)}
-            </ul>
-          )
-        }
-        if (b.type === 'ol') {
-          return (
-            <ol key={idx}>
-              {b.items.map((item, ii) => <li key={ii}>{renderInline(item)}</li>)}
-            </ol>
-          )
-        }
-        return <p key={idx}>{renderInline(b.content)}</p>
-      })}
-    </div>
-  )
-}
-
-/* ------------------------------------------------------------------- Frame rendering */
+/* ------------------------------------------------------------------- Frame rendering (DSH Editorial Style) */
 
 function FrameItem({ frame, now }) {
   if (frame.kind === 'session') {
@@ -243,20 +88,31 @@ function FrameItem({ frame, now }) {
       <div className="dsh-fleet-frame-session">
         <span>session {frame.sessionId}</span>
         <span>·</span>
-        <span>{frame.cwd}</span>
+        <span className="dsh-fleet-frame-session-cwd">{frame.cwd}</span>
       </div>
     )
   }
   if (frame.kind === 'text') {
     const isUser = frame.role === 'user'
-    return (
-      <article className={`dsh-fleet-frame-text ${isUser ? 'dsh-fleet-frame-text--user' : ''}`}>
-        <div className="dsh-fleet-frame-role">
-          <span>{isUser ? '你' : (frame.role === 'system' ? '系统' : 'Agent')}</span>
+    if (isUser) {
+      return (
+        <div className="dsh-fleet-user-turn">
+          <div className="dsh-fleet-user-bubble">
+            <RichMarkdown text={frame.text} />
+          </div>
           {typeof frame.at === 'number' && (
-            <span className="dsh-fleet-num">{formatElapsed(now - frame.at)} 前</span>
+            <span className="dsh-fleet-turn-time dsh-fleet-num">
+              {formatElapsed(now - frame.at)} 前
+            </span>
           )}
         </div>
+      )
+    }
+    return (
+      <article className="dsh-fleet-frame-prose">
+        {frame.role === 'system' && (
+          <div className="dsh-fleet-prose-tag">系统消息</div>
+        )}
         <RichMarkdown text={frame.text} />
       </article>
     )
@@ -264,8 +120,11 @@ function FrameItem({ frame, now }) {
   if (frame.kind === 'reasoning') {
     return (
       <details className="dsh-fleet-frame-reasoning">
-        <summary>思考过程</summary>
-        <div style={{ marginTop: 6 }}>
+        <summary>
+          <IconChevronRight size={12} className="dsh-fleet-reasoning-chev" />
+          <span>思考过程</span>
+        </summary>
+        <div className="dsh-fleet-reasoning-body">
           <RichMarkdown text={frame.text} />
         </div>
       </details>
@@ -277,10 +136,10 @@ function FrameItem({ frame, now }) {
   if (frame.kind === 'final') {
     return (
       <div className="dsh-fleet-frame-final">
-        <div className="dsh-fleet-frame-role" style={{ marginBottom: 4 }}>
-          <span style={{ color: 'var(--fleet-c-success)' }}>回合完成 · {frame.reason}</span>
+        <div className="dsh-fleet-final-meta">
+          <span>已完成</span>
           {typeof frame.ms === 'number' && (
-            <span className="dsh-fleet-num">{formatElapsed(frame.ms)}</span>
+            <span className="dsh-fleet-num">，用时 {formatElapsed(frame.ms)}</span>
           )}
         </div>
         <RichMarkdown text={frame.text} />
@@ -288,23 +147,6 @@ function FrameItem({ frame, now }) {
     )
   }
   return null
-}
-
-/* ------------------------------------------------------------------- ANSI Screen view */
-
-function AnsiScreen({ text, wrap = false }) {
-  const lines = useMemo(() => parseAnsi(text), [text])
-  return (
-    <pre className={`dsh-fleet-screen-pre ${wrap ? 'dsh-fleet-screen-pre--wrap' : ''}`}>
-      {lines.map((spans, li) => (
-        <div key={li}>
-          {spans.length === 0 ? '\u00a0' : spans.map((span, si) => (
-            <span key={si} style={spanToReactStyle(span.style)}>{span.text}</span>
-          ))}
-        </div>
-      ))}
-    </pre>
-  )
 }
 
 /* ------------------------------------------------------------------- Handoff context formatter */
@@ -354,44 +196,34 @@ export function formatAgentHandoffMessage(pane, frames) {
     : joined
 }
 
-/* ------------------------------------------------------------------- Live Screen Structured Digest */
+/* ------------------------------------------------------------------- Live Screen Structured Digest (De-boxed) */
 
 function LiveScreenDigest({ blocks, onSwitchToScreen }) {
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <div
-        className="dsh-fleet-digest-banner"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-          flexWrap: 'wrap',
-          padding: '6px 10px',
-          borderRadius: 8,
-          border: '0.5px solid var(--fleet-border)',
-          background: 'var(--fleet-bg-subtle)',
-          fontSize: 11,
-          color: 'var(--fleet-text-2)',
-        }}
-      >
-        <span>基于实时屏幕结构化解析 · 切到「交互 TUI」可直接操作</span>
+    <div className="dsh-fleet-digest-stream">
+      <div className="dsh-fleet-digest-bar">
+        <span>实时屏幕解析</span>
         <button
           type="button"
-          className="dsh-fleet-btn dsh-fleet-btn--sm"
+          className="dsh-fleet-digest-link"
           onClick={onSwitchToScreen}
         >
-          切到交互 TUI
+          <IconTerminal size={12} />
+          <span>切到交互 TUI</span>
         </button>
       </div>
 
       {blocks.map((block, idx) => {
         if (block.kind === 'thought') {
+          const hasDetail = Boolean(block.body && block.body !== block.title)
           return (
-            <details key={idx} className="dsh-fleet-digest-thought dsh-fleet-frame-reasoning">
-              <summary>{block.title || '思考过程'}</summary>
-              {block.body && block.body !== block.title && (
-                <div style={{ marginTop: 6 }}>
+            <details key={idx} className="dsh-fleet-frame-reasoning">
+              <summary>
+                <IconChevronRight size={12} className="dsh-fleet-reasoning-chev" />
+                <span>{block.title || '思考过程'}</span>
+              </summary>
+              {hasDetail && (
+                <div className="dsh-fleet-reasoning-body">
                   <RichMarkdown text={block.body} />
                 </div>
               )}
@@ -400,61 +232,31 @@ function LiveScreenDigest({ blocks, onSwitchToScreen }) {
         }
         if (block.kind === 'tool') {
           return (
-            <div
-              key={idx}
-              className="dsh-fleet-digest-tool"
-              style={{
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: 8,
-                padding: '6px 10px',
-                borderRadius: 8,
-                border: '0.5px solid var(--fleet-border)',
-                background: 'var(--fleet-bg-elev)',
-                fontSize: 12,
-              }}
-            >
-              <span
-                className="dsh-fleet-pill"
-                style={{
-                  fontFamily: 'var(--fleet-mono)',
-                  fontSize: 10,
-                  fontWeight: 590,
-                  color: 'var(--fleet-accent)',
-                  borderColor: 'color-mix(in srgb, var(--fleet-accent) 36%, transparent)',
-                  flexShrink: 0,
-                }}
-              >
-                {block.title || 'Tool'}
-              </span>
-              <span
-                style={{
-                  fontFamily: 'var(--fleet-mono)',
-                  fontSize: 11.5,
-                  color: 'var(--fleet-text)',
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                  minWidth: 0,
-                  flex: '1 1 auto',
-                }}
-              >
-                {block.body}
-              </span>
+            <div key={idx} className="dsh-fleet-digest-tool">
+              <span className="dsh-fleet-dot dsh-fleet-dot--done" style={{ marginTop: 6 }} />
+              <span className="dsh-fleet-digest-tool-verb">{block.title || 'Tool'}</span>
+              <span className="dsh-fleet-digest-tool-body">{block.body}</span>
+            </div>
+          )
+        }
+        if (block.kind === 'meta') {
+          return (
+            <div key={idx} className="dsh-fleet-digest-meta">
+              {block.body}
             </div>
           )
         }
         if (block.kind === 'prompt') {
           return (
-            <article key={idx} className="dsh-fleet-digest-card dsh-fleet-frame-text dsh-fleet-frame-text--user">
-              <div className="dsh-fleet-frame-role">
-                <span>❯ {block.title || '输入'}</span>
+            <div key={idx} className="dsh-fleet-user-turn">
+              <div className="dsh-fleet-user-bubble">
+                <RichMarkdown text={block.body} />
               </div>
-              <RichMarkdown text={block.body} />
-            </article>
+            </div>
           )
         }
         return (
-          <article key={idx} className="dsh-fleet-digest-card dsh-fleet-frame-text">
+          <article key={idx} className="dsh-fleet-frame-prose">
             <RichMarkdown text={block.body} />
           </article>
         )
@@ -686,6 +488,11 @@ export function Stage({
     return parseScreenDigest(screenData.text)
   }, [screenData?.ok, screenData?.text])
 
+  const showComposer = activeTab !== 'screen' && pane.writable && pane.status !== 'blocked'
+  const showReadonlyBar = activeTab !== 'screen' && !pane.writable
+  const showHandoffDrawer = Boolean(pane.agent && handoffOpen)
+  const showFooter = showComposer || showReadonlyBar || showHandoffDrawer
+
   return (
     <main
       className={`dsh-fleet-stage ${compact ? 'dsh-fleet-stage--compact' : ''}`}
@@ -730,106 +537,136 @@ export function Stage({
               中断
             </button>
           )}
-          {compact ? (
-            <>
-              <div className="dsh-fleet-more-wrap" ref={moreRef}>
-                <button
-                  type="button"
-                  className={`dsh-fleet-btn dsh-fleet-btn--sm ${moreOpen ? 'dsh-fleet-btn--active' : ''}`}
-                  aria-haspopup="menu"
-                  aria-expanded={moreOpen}
-                  onClick={() => setMoreOpen((v) => !v)}
-                >
-                  更多 ▾
-                </button>
-                {moreOpen && (
-                  <div className="dsh-fleet-more-menu" role="menu">
-                    {pane.writable && (
-                      <>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="dsh-fleet-btn dsh-fleet-btn--sm"
-                          disabled={sending}
-                          onClick={() => {
-                            setMoreOpen(false)
-                            setPendingConfirm('restart')
-                          }}
-                        >
-                          重启
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger"
-                          disabled={sending}
-                          onClick={() => {
-                            setMoreOpen(false)
-                            setPendingConfirm('close')
-                          }}
-                        >
-                          关闭
-                        </button>
-                      </>
+
+          {/* Unified Overflow Menu (`更多`): houses Handoff, Continue, Copy Context, Restart, Close */}
+          <div className="dsh-fleet-more-wrap" ref={moreRef}>
+            <button
+              type="button"
+              className={`dsh-fleet-ghost-btn ${moreOpen ? 'dsh-fleet-ghost-btn--active' : ''}`}
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              aria-label="更多操作"
+              title="更多操作"
+              onClick={() => setMoreOpen((v) => !v)}
+            >
+              {compact ? (
+                <IconMore size={14} />
+              ) : (
+                <>
+                  <span>更多</span>
+                  <IconChevronDown size={11} />
+                </>
+              )}
+            </button>
+            {moreOpen && (
+              <div className="dsh-fleet-more-menu" role="menu">
+                {pane.agent && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dsh-fleet-more-item"
+                      onClick={() => {
+                        setMoreOpen(false)
+                        handleToggleHandoff()
+                      }}
+                    >
+                      <span className="dsh-fleet-more-item-lead">
+                        <IconTransfer size={13} />
+                        <span>{handoffOpen ? '收起转交面板' : '转交给 Agent / Bot'}</span>
+                      </span>
+                    </button>
+                    {typeof onHandoffContinue === 'function' && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="dsh-fleet-more-item"
+                        onClick={() => {
+                          setMoreOpen(false)
+                          onHandoffContinue(pane, framesData?.frames ?? [])
+                        }}
+                      >
+                        <span className="dsh-fleet-more-item-lead">
+                          <IconExternal size={13} />
+                          <span>在新会话中继续</span>
+                        </span>
+                      </button>
                     )}
                     <button
                       type="button"
                       role="menuitem"
-                      className="dsh-fleet-btn dsh-fleet-btn--sm"
+                      className="dsh-fleet-more-item"
                       onClick={() => {
                         setMoreOpen(false)
                         void handleCopyContext()
                       }}
                     >
-                      {copied ? '已复制 ✓' : '复制上下文'}
+                      <span className="dsh-fleet-more-item-lead">
+                        {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
+                        <span>{copied ? '已复制上下文' : '复制上下文'}</span>
+                      </span>
                     </button>
-                  </div>
+                  </>
+                )}
+                {pane.agent && pane.writable && <div className="dsh-fleet-more-sep" />}
+                {pane.writable && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dsh-fleet-more-item"
+                      disabled={sending}
+                      onClick={() => {
+                        setMoreOpen(false)
+                        setPendingConfirm('restart')
+                      }}
+                    >
+                      <span className="dsh-fleet-more-item-lead">
+                        <IconRefresh size={13} />
+                        <span>重启面板</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="dsh-fleet-more-item dsh-fleet-more-item--danger"
+                      disabled={sending}
+                      onClick={() => {
+                        setMoreOpen(false)
+                        setPendingConfirm('close')
+                      }}
+                    >
+                      <span className="dsh-fleet-more-item-lead">
+                        <IconClose size={13} />
+                        <span>关闭面板</span>
+                      </span>
+                    </button>
+                  </>
                 )}
               </div>
-              {typeof onOpenMain === 'function' && (
-                <button
-                  type="button"
-                  className="dsh-fleet-btn dsh-fleet-btn--sm"
-                  title="在全屏指挥部打开"
-                  aria-label="在全屏指挥部打开"
-                  onClick={() => onOpenMain(pane.id)}
-                >
-                  ⤢
-                </button>
-              )}
-            </>
-          ) : (
-            <>
-              {pane.writable && (
-                <>
-                  <button
-                    type="button"
-                    className="dsh-fleet-btn dsh-fleet-btn--sm"
-                    disabled={sending}
-                    onClick={() => setPendingConfirm('restart')}
-                  >
-                    重启
-                  </button>
-                  <button
-                    type="button"
-                    className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger"
-                    disabled={sending}
-                    onClick={() => setPendingConfirm('close')}
-                  >
-                    关闭
-                  </button>
-                </>
-              )}
-              {typeof onToggleInspector === 'function' && (
-                <button
-                  type="button"
-                  className={`dsh-fleet-btn dsh-fleet-btn--sm ${inspectorOpen ? 'dsh-fleet-btn--active' : ''}`}
-                  onClick={onToggleInspector}
-                >
-                  详情
-                </button>
-              )}
-            </>
+            )}
+          </div>
+
+          {compact && typeof onOpenMain === 'function' && (
+            <button
+              type="button"
+              className="dsh-fleet-ghost-btn"
+              title="在全屏指挥部打开"
+              aria-label="在全屏指挥部打开"
+              onClick={() => onOpenMain(pane.id)}
+            >
+              <IconExpand size={13} />
+            </button>
+          )}
+
+          {!compact && typeof onToggleInspector === 'function' && (
+            <button
+              type="button"
+              className={`dsh-fleet-ghost-btn ${inspectorOpen ? 'dsh-fleet-ghost-btn--active' : ''}`}
+              onClick={onToggleInspector}
+            >
+              详情
+            </button>
           )}
         </div>
       </header>
@@ -879,7 +716,7 @@ export function Stage({
         </div>
       )}
 
-      {/* Tabs */}
+      {/* DSH-Native Borderless Underline Tabs */}
       <nav className="dsh-fleet-tabs" role="tablist">
         <button
           type="button"
@@ -915,7 +752,7 @@ export function Stage({
           className={`dsh-fleet-tab ${activeTab === 'checks' ? 'dsh-fleet-tab--active' : ''}`}
           onClick={() => onTabChange('checks')}
         >
-          门禁
+          <span>门禁</span>
           {checks.gate !== 'none' && (
             <span className={`dsh-fleet-pill dsh-fleet-pill--${checks.gate}`}>{checks.gate}</span>
           )}
@@ -926,18 +763,22 @@ export function Stage({
       {pane.status === 'blocked' && (
         <section className="dsh-fleet-approval" aria-label="审批快速通道">
           <div className="dsh-fleet-approval-head">
-            <span>⚠️ 等待你的审批或回答</span>
+            <span className="dsh-fleet-approval-title">
+              <IconAlert size={14} />
+              <span>等待你的审批或回答</span>
+            </span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               {typeof screenData?.revision === 'number' && (
                 <span className="dsh-fleet-row-time dsh-fleet-num">rev #{screenData.revision}</span>
               )}
               <button
                 type="button"
-                className="dsh-fleet-btn dsh-fleet-btn--sm"
+                className="dsh-fleet-ghost-btn"
                 onClick={onRefreshScreen}
                 disabled={screenLoading}
               >
-                刷新屏幕
+                <IconRefresh size={12} />
+                <span>刷新</span>
               </button>
             </div>
           </div>
@@ -984,7 +825,8 @@ export function Stage({
               </form>
             </>
           ) : (
-            <div className="dsh-fleet-readonly-notice">
+            <div className="dsh-fleet-readonly-caption">
+              <IconEye size={13} />
               <span>{WRITABLE_REASON_TEXT[pane.writableReason] ?? '当前面板只读'}</span>
             </div>
           )}
@@ -994,9 +836,9 @@ export function Stage({
       {/* Tab Content */}
       <div className="dsh-fleet-stage-scroll">
         {activeTab === 'transcript' && (
-          <>
+          <div className="dsh-fleet-dialogue">
             {framesData?.hasEarlier && (
-              <div style={{ display: 'flex', justifyContent: 'center' }}>
+              <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: 4 }}>
                 <button
                   type="button"
                   className="dsh-fleet-btn dsh-fleet-btn--sm"
@@ -1009,8 +851,8 @@ export function Stage({
             )}
 
             {framesData?.partial && (
-              <div className="dsh-fleet-readonly-notice">
-                <span>会话文件较大，仅展示尾部窗口。</span>
+              <div className="dsh-fleet-digest-meta">
+                会话文件较大，仅展示尾部窗口
               </div>
             )}
 
@@ -1047,11 +889,11 @@ export function Stage({
             )}
 
             {(framesData?.unknownFrames ?? 0) > 0 && (
-              <div style={{ fontSize: 11, color: 'var(--fleet-text-3)', textAlign: 'center' }} className="dsh-fleet-num">
+              <div className="dsh-fleet-digest-meta dsh-fleet-num" style={{ textAlign: 'center' }}>
                 已跳过 {framesData.unknownFrames} 条未识别条目
               </div>
             )}
-          </>
+          </div>
         )}
 
         {activeTab === 'screen' && (
@@ -1059,23 +901,12 @@ export function Stage({
             <InteractiveTui
               pane={pane}
               screenData={screenData}
+              keysOpen={keysOpen || pane.status === 'blocked'}
+              onToggleKeys={pane.writable ? () => setKeysOpen((v) => !v) : null}
               onStatusHint={(hint) => {
                 if (hint?.kind === 'error') setActionNotice({ kind: 'error', text: hint.text })
               }}
             />
-
-            {pane.writable && (
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                <button
-                  type="button"
-                  className={`dsh-fleet-btn dsh-fleet-btn--sm ${(keysOpen || pane.status === 'blocked') ? 'dsh-fleet-btn--active' : ''}`}
-                  aria-expanded={keysOpen || pane.status === 'blocked'}
-                  onClick={() => setKeysOpen((v) => !v)}
-                >
-                  ⌨ 快捷按键条
-                </button>
-              </div>
-            )}
 
             {pane.writable && (pane.status === 'blocked' || keysOpen) && (
               <div className="dsh-fleet-keybar" aria-label="终端按键条">
@@ -1135,203 +966,101 @@ export function Stage({
         )}
       </div>
 
-      {/* Footer: Slim 32px TUI footer on 'screen' tab; SmartComposer on other tabs when writable; ZERO textarea/input when read-only/offline */}
-      <footer className="dsh-fleet-footer">
-        {activeTab === 'screen' ? (
-          <div
-            className="dsh-fleet-tui-slim-foot"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              minHeight: 32,
-            }}
-          >
-            <span style={{ fontSize: 11, color: 'var(--fleet-text-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {pane.writable
-                ? '交互 TUI 直接接收键盘输入'
-                : `⧉ ${WRITABLE_REASON_TEXT[pane.writableReason] ?? '当前面板只读'}`}
-            </span>
-            {pane.agent && (
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+      {/* Footer: Floating DSH-Native SmartComposer (zero extra TUI bar, zero 转交/接着问 buttons, zero inputs on read-only) */}
+      {showFooter && (
+        <footer className={`dsh-fleet-footer ${showComposer ? 'dsh-fleet-footer--composer' : ''}`}>
+          {showHandoffDrawer && (
+            <form className="dsh-fleet-handoff-composer" onSubmit={handleSubmitHandoff}>
+              <div className="dsh-fleet-handoff-composer-head">
+                <label className="dsh-fleet-handoff-label">
+                  <span>目标 Agent / Bot</span>
+                  <select
+                    className="dsh-fleet-select"
+                    value={handoffTargetId}
+                    onChange={(e) => setHandoffTargetId(e.target.value)}
+                    disabled={handoffTargets.length === 0 || handoffSending}
+                    aria-label="选择交接目标 Agent 或 Bot"
+                  >
+                    {handoffTargets.length === 0 ? (
+                      <option value="">暂无其他可写 Agent / Bot</option>
+                    ) : (
+                      handoffTargets.map((target) => {
+                        const tag = target.agent?.name ? `@${target.agent.name}` : (target.title || target.id)
+                        const suffix = target.id.startsWith('bot:') ? ' [Bot]' : ''
+                        const blockedSuffix = target.status === 'blocked' ? ' (等待审批)' : ''
+                        return (
+                          <option key={target.id} value={target.id}>
+                            {tag} · {target.agent?.kind ?? 'agent'}{suffix}{blockedSuffix}
+                          </option>
+                        )
+                      })
+                    )}
+                  </select>
+                </label>
                 <button
                   type="button"
-                  className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
-                  onClick={handleToggleHandoff}
-                  aria-expanded={handoffOpen}
+                  className="dsh-fleet-ghost-btn"
+                  onClick={() => setHandoffOpen(false)}
                 >
-                  ⇄ 转交
-                </button>
-                <button
-                  type="button"
-                  className="dsh-fleet-btn dsh-fleet-btn--sm"
-                  title="开一个新会话，带上这条线程的最近 20 条"
-                  onClick={() => onHandoffContinue?.(pane, framesData?.frames ?? [])}
-                >
-                  ↗ 接着问
+                  收起
                 </button>
               </div>
-            )}
-          </div>
-        ) : (
-          <>
-            {pane.writable && pane.status !== 'blocked' && (
-              <SmartComposer
-                pane={pane}
-                panes={panes}
-                framesData={framesData}
-                onSend={handleSendPromptText}
-                onToggleHandoff={pane.agent ? handleToggleHandoff : undefined}
-                onContinue={pane.agent ? () => onHandoffContinue?.(pane, framesData?.frames ?? []) : undefined}
-                sending={sending}
-                compact={compact}
-                handoffOpen={handoffOpen}
-              />
-            )}
-
-            {pane.writable && pane.status === 'blocked' && pane.agent && (
-              <div className="dsh-fleet-prompt-tools">
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <button
-                    type="button"
-                    className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
-                    onClick={handleToggleHandoff}
-                    aria-expanded={handoffOpen}
-                  >
-                    ⇄ 转交
-                  </button>
-                  <button
-                    type="button"
-                    className="dsh-fleet-btn dsh-fleet-btn--sm"
-                    title="开一个新会话，带上这条线程的最近 20 条"
-                    onClick={() => onHandoffContinue?.(pane, framesData?.frames ?? [])}
-                  >
-                    ↗ 接着问
-                  </button>
+              {handoffTargets.length === 0 ? (
+                <div className="dsh-fleet-readonly-caption">
+                  <span>当前没有其他可写的 Agent / Bot。可在左侧切换安全锁为「全部可写」，或点击「+ 接入 Bot」。</span>
                 </div>
-                {!compact && (
-                  <button
-                    type="button"
-                    className="dsh-fleet-btn dsh-fleet-btn--sm"
-                    onClick={handleCopyContext}
-                  >
-                    {copied ? '已复制 ✓' : '复制上下文'}
-                  </button>
-                )}
-              </div>
-            )}
-
-            {!pane.writable && (
-              <>
-                <div className="dsh-fleet-readonly-notice">
-                  <span>⧉ {WRITABLE_REASON_TEXT[pane.writableReason] ?? '该面板只读，不提供输入框'}</span>
-                </div>
-                {pane.agent && (
-                  <div className="dsh-fleet-prompt-tools">
+              ) : (
+                <>
+                  <textarea
+                    className="dsh-fleet-handoff-textarea"
+                    value={handoffText}
+                    onChange={(e) => setHandoffText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                        e.preventDefault()
+                        void handleSubmitHandoff()
+                      }
+                    }}
+                    rows={4}
+                    disabled={handoffSending}
+                    aria-label="交接消息内容"
+                  />
+                  <div className="dsh-fleet-handoff-composer-foot">
+                    <span style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>
+                      ⌘↵ 发送交接 · 长度 {handoffText.length} 字符
+                    </span>
                     <button
-                      type="button"
-                      className="dsh-fleet-btn dsh-fleet-btn--sm"
-                      title="开一个新会话，带上这条线程的最近 20 条"
-                      onClick={() => onHandoffContinue?.(pane, framesData?.frames ?? [])}
+                      type="submit"
+                      className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
+                      disabled={handoffSending || !handoffTargetId || !handoffText.trim()}
                     >
-                      ↗ 接着问
-                    </button>
-                    <button
-                      type="button"
-                      className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
-                      onClick={handleToggleHandoff}
-                      aria-expanded={handoffOpen}
-                    >
-                      ⇄ 转交
-                    </button>
-                    <button
-                      type="button"
-                      className="dsh-fleet-btn dsh-fleet-btn--sm"
-                      onClick={handleCopyContext}
-                    >
-                      {copied ? '已复制 ✓' : '复制上下文'}
+                      {handoffSending ? '发送中…' : '发送交接'}
                     </button>
                   </div>
-                )}
-              </>
-            )}
-          </>
-        )}
+                </>
+              )}
+            </form>
+          )}
 
-        {pane.agent && handoffOpen && (
-          <form className="dsh-fleet-handoff-composer" onSubmit={handleSubmitHandoff}>
-            <div className="dsh-fleet-handoff-composer-head">
-              <label className="dsh-fleet-handoff-label">
-                <span>目标 Agent / Bot</span>
-                <select
-                  className="dsh-fleet-select"
-                  value={handoffTargetId}
-                  onChange={(e) => setHandoffTargetId(e.target.value)}
-                  disabled={handoffTargets.length === 0 || handoffSending}
-                  aria-label="选择交接目标 Agent 或 Bot"
-                >
-                  {handoffTargets.length === 0 ? (
-                    <option value="">暂无其他可写 Agent / Bot</option>
-                  ) : (
-                    handoffTargets.map((target) => {
-                      const tag = target.agent?.name ? `@${target.agent.name}` : (target.title || target.id)
-                      const suffix = target.id.startsWith('bot:') ? ' [Bot]' : ''
-                      const blockedSuffix = target.status === 'blocked' ? ' (等待审批)' : ''
-                      return (
-                        <option key={target.id} value={target.id}>
-                          {tag} · {target.agent?.kind ?? 'agent'}{suffix}{blockedSuffix}
-                        </option>
-                      )
-                    })
-                  )}
-                </select>
-              </label>
-              <button
-                type="button"
-                className="dsh-fleet-btn dsh-fleet-btn--sm"
-                onClick={() => setHandoffOpen(false)}
-              >
-                收起
-              </button>
+          {showComposer && (
+            <SmartComposer
+              pane={pane}
+              panes={panes}
+              framesData={framesData}
+              onSend={handleSendPromptText}
+              sending={sending}
+              compact={compact}
+            />
+          )}
+
+          {showReadonlyBar && (
+            <div className="dsh-fleet-readonly-caption">
+              <IconEye size={13} />
+              <span>{WRITABLE_REASON_TEXT[pane.writableReason] ?? '该面板只读，不提供输入框'}</span>
             </div>
-            {handoffTargets.length === 0 ? (
-              <div className="dsh-fleet-readonly-notice">
-                <span>当前没有其他可写的 Agent / Bot。可在左侧切换安全锁为「全部可写」，或点击「+ 接入 Bot」。</span>
-              </div>
-            ) : (
-              <>
-                <textarea
-                  className="dsh-fleet-handoff-textarea"
-                  value={handoffText}
-                  onChange={(e) => setHandoffText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                      e.preventDefault()
-                      void handleSubmitHandoff()
-                    }
-                  }}
-                  rows={5}
-                  disabled={handoffSending}
-                  aria-label="交接消息内容"
-                />
-                <div className="dsh-fleet-handoff-composer-foot">
-                  <span style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>
-                    ⌘↵ 发送交接 · 长度 {handoffText.length} 字符
-                  </span>
-                  <button
-                    type="submit"
-                    className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
-                    disabled={handoffSending || !handoffTargetId || !handoffText.trim()}
-                  >
-                    {handoffSending ? '发送中…' : '发送交接'}
-                  </button>
-                </div>
-              </>
-            )}
-          </form>
-        )}
-      </footer>
+          )}
+        </footer>
+      )}
     </main>
   )
 }

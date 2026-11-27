@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isStalled, isUnread, sortByAttention } from '../../lib/fleet/attention.js'
+import { IconEye } from './icons.jsx'
 import { Stage, formatHandoffContext } from './stage.jsx'
 import { useFleetStore } from './store-client.js'
 import { ensureFleetStyles } from './styles.js'
@@ -66,7 +67,8 @@ export function FleetPaneTitle({ paneId }) {
   return (
     <span className="dsh-fleet-tab-title" data-dsh-fleet-tab-title="">
       <span className={`dsh-fleet-dot ${statusDotClass(pane, seen, Date.now())}`} />
-      <span>{isReadOnly ? `⧉ ${clipTitle(label, 16)}` : clipTitle(label, 18)}</span>
+      {isReadOnly && <IconEye size={11} style={{ color: 'var(--fleet-text-3)' }} />}
+      <span>{clipTitle(label, isReadOnly ? 16 : 18)}</span>
     </span>
   )
 }

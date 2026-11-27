@@ -8,6 +8,7 @@ import {
   rebaseTimestamps,
 } from '../src/fleet/transport.js'
 import { parseAnsi, spanToReactStyle, stripAnsi } from '../src/fleet/ansi.js'
+import { parseScreenDigest } from '../src/fleet/screen-digest.js'
 
 describe('ansi.js SGR parser', () => {
   it('parses standard, bright, bold, dim, italic, underline, inverse, and reset SGR codes', () => {
@@ -401,5 +402,36 @@ describe('FixtureTransport', () => {
     assert.equal(offlineRes.ok, false)
     assert.equal(offlineRes.status, 503)
     assert.equal(offlineRes.reason, 'herdr-offline')
+  })
+})
+
+describe('parseScreenDigest V4 editorial coalescing & chrome filtering', () => {
+  it('coalesces consecutive prose paragraphs, filters TUI footer chrome, and separates prompt/meta/thought/tool blocks', () => {
+    const screen = [
+      '第一段说明文本。',
+      '',
+      '第二段补充说明文本。',
+      '────────────────────',
+      '> /plan 优化对话流去框化',
+      '▸ 📎 1 image(s) (201 KB) (ctrl+o to expand)',
+      '▸ Thought for 15s, 638 tokens',
+      '• Edited 2 files (stage.jsx, styles.js) (ctrl+o to expand)',
+      '已完成全部改造。',
+      'esc to cancel',
+      '? for shortcuts',
+    ].join('\n')
+
+    const blocks = parseScreenDigest(screen)
+    assert.deepEqual(
+      blocks.map((b) => b.kind),
+      ['text', 'prompt', 'meta', 'thought', 'tool', 'text'],
+    )
+    assert.equal(blocks[0].body, '第一段说明文本。\n\n第二段补充说明文本。')
+    assert.equal(blocks[1].body, '/plan 优化对话流去框化')
+    assert.equal(blocks[2].body, '1 image(s) (201 KB)')
+    assert.equal(blocks[3].title, 'Thought for 15s, 638 tokens')
+    assert.equal(blocks[4].title, 'Edited')
+    assert.equal(blocks[4].body, '2 files (stage.jsx, styles.js)')
+    assert.equal(blocks[5].body, '已完成全部改造。')
   })
 })

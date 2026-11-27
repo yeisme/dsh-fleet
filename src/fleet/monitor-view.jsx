@@ -811,9 +811,9 @@ export function MonitorView({
                     gridTemplateColumns: 'minmax(150px, 210px) minmax(0, 1fr) auto',
                     alignItems: 'center',
                     gap: 10,
-                    padding: '6px 8px',
-                    borderRadius: 6,
-                    border: '0.5px solid var(--fleet-border)',
+                    padding: '7px 10px',
+                    borderRadius: 8,
+                    border: 'none',
                     background: status === 'blocked'
                       ? 'color-mix(in srgb, var(--fleet-c-blocked) 6%, var(--fleet-bg-elev))'
                       : 'var(--fleet-bg-elev)',
@@ -966,10 +966,10 @@ export function MonitorView({
                     alignItems: 'center',
                     gap: 8,
                     width: '100%',
-                    padding: '6px 8px',
-                    borderRadius: 6,
-                    border: '0.5px solid var(--fleet-border)',
-                    background: 'var(--fleet-bg-elev)',
+                    padding: '7px 10px',
+                    borderRadius: 8,
+                    border: 'none',
+                    background: 'transparent',
                     color: 'var(--fleet-text)',
                     textAlign: 'left',
                     fontSize: 12,
@@ -1028,31 +1028,31 @@ const cardStyle = {
   display: 'flex',
   flexDirection: 'column',
   gap: 5,
-  padding: '10px 12px',
-  borderRadius: 10,
+  padding: '12px 14px',
+  borderRadius: 12,
   border: '0.5px solid var(--fleet-border)',
-  background: 'var(--fleet-card)',
+  background: 'var(--fleet-bg)',
   minWidth: 0,
 }
 
 const cardLabelStyle = {
-  fontSize: 11,
-  fontWeight: 540,
+  fontSize: 11.5,
+  fontWeight: 500,
   color: 'var(--fleet-text-3)',
   letterSpacing: '0.01em',
 }
 
 const cardValueStyle = {
-  fontSize: 22,
-  fontWeight: 620,
+  fontSize: 24,
+  fontWeight: 600,
   lineHeight: 1.15,
   letterSpacing: '-0.02em',
   color: 'var(--fleet-text)',
 }
 
 const cardSubStyle = {
-  fontSize: 11,
-  color: 'var(--fleet-text-2)',
+  fontSize: 11.5,
+  color: 'var(--fleet-text-3)',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
@@ -1062,10 +1062,10 @@ const panelStyle = {
   display: 'flex',
   flexDirection: 'column',
   gap: 10,
-  padding: '12px 14px',
-  borderRadius: 10,
+  padding: '14px 16px',
+  borderRadius: 12,
   border: '0.5px solid var(--fleet-border)',
-  background: 'var(--fleet-card)',
+  background: 'var(--fleet-bg)',
 }
 
 const panelHeadStyle = {

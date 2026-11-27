@@ -9,6 +9,7 @@ import {
   formatElapsed,
   sortByAttention,
 } from '../../lib/fleet/attention.js'
+import { IconCheck, IconCopy } from './icons.jsx'
 import { Inspector } from './inspector.jsx'
 import { MonitorView } from './monitor-view.jsx'
 import { POLICY_OPTIONS, Roster } from './roster.jsx'
@@ -244,7 +245,8 @@ function BotConnectDrawer({ baseUrl, onClose, onRegister }) {
           <div className="dsh-fleet-bot-snippet-head">
             <span>HTTP 注册与心跳示例（curl）</span>
             <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={handleCopySnippet}>
-              {copiedCurl ? '已复制 ✓' : '复制 curl'}
+              {copiedCurl ? <IconCheck size={12} /> : <IconCopy size={12} />}
+              <span>{copiedCurl ? '已复制' : '复制 curl'}</span>
             </button>
           </div>
           <pre className="dsh-fleet-bot-pre">{curlSnippet}</pre>
@@ -737,7 +739,7 @@ export function FleetView({
       <header className="dsh-fleet-topbar">
         <div className="dsh-fleet-topbar-left">
           <span className="dsh-fleet-brand">Agent 舰队</span>
-          <nav className="dsh-fleet-tabs" role="tablist" aria-label="舰队视图切换" style={{ padding: '2px', margin: 0 }}>
+          <nav className="dsh-fleet-tabs dsh-fleet-tabs--topbar" role="tablist" aria-label="舰队视图切换">
             <button
               type="button"
               role="tab"

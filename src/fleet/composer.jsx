@@ -1,10 +1,24 @@
 /**
- * Modern T3 Code / Alma-grade SmartComposer with removable context chips,
- * auto-growing borderless textarea (1..6 rows), and real-time `@` fuzzy autocomplete
- * across Context (`@diff`, `@checks`, `@context`), Workspace Files (`/plugin/fleet/files`),
- * and Fleet Agents & Bots (`@<name>`).
+ * DSH-native SmartComposer matching DSH's `InputBar` design language 1:1:
+ *  - Elevated rounded panel (`--dsw-radius-panel`, `--dsw-specific-input-major`, `--dsw-elevation-soft`)
+ *  - Auto-growing borderless textarea (1..6 rows, Enter to send, Shift+Enter newline, Cmd/Ctrl+Enter also sends)
+ *  - Bottom-left: minimal circular `@` trigger button + quiet agent kind label
+ *  - Bottom-right: DSH circular info-blue `↑` send button (`--dsw-alias-button-info-fill`)
+ *  - Real-time `@` fuzzy autocomplete across Context (`@diff`, `@checks`, `@context`),
+ *    Workspace Files (`/plugin/fleet/files`), and Fleet Agents & Bots (`@<name>`)
+ *  - Zero secondary action clutter (`转交` / `接着问` live cleanly in Stage's `更多` menu)
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  IconArrowUp,
+  IconAt,
+  IconCheck,
+  IconClose,
+  IconContext,
+  IconDiff,
+  IconFile,
+  IconSpinner,
+} from './icons.jsx'
 import { dotClassFor } from './roster.jsx'
 
 const CONTEXT_MENTION_ITEMS = [
@@ -14,7 +28,6 @@ const CONTEXT_MENTION_ITEMS = [
     kind: 'diff',
     label: '@diff',
     title: '当前未提交 Diff 摘要',
-    icon: '±',
   },
   {
     id: 'ctx:checks',
@@ -22,7 +35,6 @@ const CONTEXT_MENTION_ITEMS = [
     kind: 'checks',
     label: '@checks',
     title: '最近门禁状态与失败日志',
-    icon: '✓',
   },
   {
     id: 'ctx:context',
@@ -30,7 +42,6 @@ const CONTEXT_MENTION_ITEMS = [
     kind: 'context',
     label: '@context',
     title: '本面板最近对话摘要',
-    icon: '≡',
   },
 ]
 
@@ -38,6 +49,13 @@ const GROUP_LABELS = {
   context: '上下文',
   files: '工作区文件',
   agents: '舰队 Agents & Bots',
+}
+
+function renderItemIcon(kind) {
+  if (kind === 'diff') return <IconDiff size={13} />
+  if (kind === 'checks') return <IconCheck size={13} />
+  if (kind === 'context') return <IconContext size={13} />
+  return <IconFile size={13} />
 }
 
 /**
@@ -66,7 +84,6 @@ function fuzzyMatch(query, ...fields) {
   if (!q) return true
   const haystack = fields.filter(Boolean).join(' ').toLowerCase()
   if (haystack.includes(q)) return true
-  // Subsequence fuzzy match
   let qi = 0
   for (let i = 0; i < haystack.length && qi < q.length; i++) {
     if (haystack[i] === q[qi]) qi += 1
@@ -189,11 +206,8 @@ export function SmartComposer({
   panes = [],
   framesData,
   onSend,
-  onToggleHandoff,
-  onContinue,
   sending = false,
   compact = false,
-  handoffOpen = false,
   baseUrl = '',
 }) {
   const [text, setText] = useState('')
@@ -217,13 +231,14 @@ export function SmartComposer({
     setFileItems([])
   }, [paneId])
 
-  // Auto-grow textarea height between 1 and 6 rows (ZERO native resize handle)
+  // Auto-grow textarea height smoothly between 1 and 6 rows
   useEffect(() => {
     const el = textareaRef.current
     if (!el) return
     el.style.height = 'auto'
-    const maxHeight = compact ? 116 : 144
-    const nextHeight = Math.max(24, Math.min(el.scrollHeight, maxHeight))
+    const maxHeight = compact ? 120 : 156
+    const minHeight = compact ? 28 : 34
+    const nextHeight = Math.max(minHeight, Math.min(el.scrollHeight, maxHeight))
     el.style.height = `${nextHeight}px`
   }, [text, compact])
 
@@ -271,7 +286,6 @@ export function SmartComposer({
               modified: Boolean(f.modified),
               label: `@${f.path}`,
               title: f.path,
-              icon: '📄',
             })),
           )
         }
@@ -294,7 +308,6 @@ export function SmartComposer({
 
     const q = mentionQuery
     const ctxMatches = CONTEXT_MENTION_ITEMS.filter((item) => fuzzyMatch(q, item.label, item.title))
-
     const fileMatches = fileItems.filter((item) => fuzzyMatch(q, item.path, item.label))
 
     const agentMatches = (panes ?? [])
@@ -415,6 +428,9 @@ export function SmartComposer({
   }
 
   function handleKeyDown(e) {
+    const composing = Boolean(e.isComposing || e.nativeEvent?.isComposing || e.keyCode === 229)
+    if (composing) return
+
     if (mentionOpen && flatItems.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
@@ -426,12 +442,7 @@ export function SmartComposer({
         setActiveIndex((idx) => (idx - 1 + flatItems.length) % flatItems.length)
         return
       }
-      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) {
-        e.preventDefault()
-        handleSelectMention(flatItems[activeIndex])
-        return
-      }
-      if (e.key === 'Tab') {
+      if ((e.key === 'Enter' && !e.metaKey && !e.ctrlKey) || e.key === 'Tab') {
         e.preventDefault()
         handleSelectMention(flatItems[activeIndex])
         return
@@ -450,28 +461,24 @@ export function SmartComposer({
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault()
       void handleSubmit()
+      return
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+      e.preventDefault()
+      void handleSubmit()
     }
   }
 
   const canSend = !busy && (text.trim().length > 0 || chips.length > 0)
+  const agentTag = pane?.agent?.kind || null
   const nowTs = Date.now()
   let flatIdx = -1
 
   return (
     <form
       ref={containerRef}
-      className="dsh-fleet-smart-composer"
+      className={`dsh-fleet-smart-composer ${compact ? 'dsh-fleet-smart-composer--compact' : ''}`}
       onSubmit={handleSubmit}
-      style={{
-        position: 'relative',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 6,
-        padding: compact ? '8px 10px' : '10px 12px',
-        borderRadius: 12,
-        border: '0.5px solid var(--fleet-border-strong)',
-        background: 'var(--fleet-card)',
-      }}
     >
       {/* Real-time `@` Fuzzy Autocomplete Popover */}
       {mentionOpen && (
@@ -479,37 +486,15 @@ export function SmartComposer({
           className="dsh-fleet-mention-menu"
           role="listbox"
           aria-label="引用补全菜单"
-          style={{
-            position: 'absolute',
-            left: 0,
-            right: 0,
-            bottom: 'calc(100% + 6px)',
-            zIndex: 30,
-            maxHeight: 260,
-            overflowY: 'auto',
-            borderRadius: 10,
-            border: '0.5px solid var(--fleet-border-strong)',
-            background: 'var(--fleet-card)',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.16)',
-            padding: 6,
-          }}
         >
           {groupedSections.length === 0 ? (
-            <div style={{ padding: '8px 10px', fontSize: 11, color: 'var(--fleet-text-3)' }}>
+            <div className="dsh-fleet-mention-empty">
               {filesLoading ? '正在搜索工作区文件…' : `未找到匹配 "@${mentionQuery}" 的上下文、文件或 Agent`}
             </div>
           ) : (
             groupedSections.map((sec) => (
-              <div key={sec.key} className="dsh-fleet-mention-group" style={{ marginBottom: 4 }}>
-                <div
-                  style={{
-                    padding: '3px 8px',
-                    fontSize: 10,
-                    fontWeight: 590,
-                    color: 'var(--fleet-text-3)',
-                    letterSpacing: '0.02em',
-                  }}
-                >
+              <div key={sec.key} className="dsh-fleet-mention-section">
+                <div className="dsh-fleet-mention-group">
                   {sec.label}
                   {sec.key === 'files' && filesLoading ? ' · 搜索中…' : ''}
                 </div>
@@ -529,64 +514,20 @@ export function SmartComposer({
                         e.preventDefault()
                         handleSelectMention(item)
                       }}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        width: '100%',
-                        padding: '5px 8px',
-                        borderRadius: 6,
-                        border: 'none',
-                        background: isActive
-                          ? 'color-mix(in srgb, var(--fleet-accent) 14%, transparent)'
-                          : 'transparent',
-                        color: 'var(--fleet-text)',
-                        fontSize: 12,
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
                     >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }}>
+                      <span className="dsh-fleet-mention-item-lead">
                         {item.kind === 'agent' ? (
                           <span className={dotClassFor(item.paneObj, nowTs)} />
                         ) : (
-                          <span style={{ fontSize: 11, color: 'var(--fleet-text-3)', flexShrink: 0 }}>{item.icon}</span>
+                          <span className="dsh-fleet-mention-icon">{renderItemIcon(item.kind)}</span>
                         )}
-                        <span
-                          style={{
-                            fontFamily: item.kind === 'file' ? 'var(--fleet-mono)' : 'inherit',
-                            fontWeight: 540,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
+                        <span className={`dsh-fleet-mention-label ${item.kind === 'file' ? 'dsh-fleet-mention-label--mono' : ''}`}>
                           {item.label}
                         </span>
                       </span>
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 5,
-                          fontSize: 11,
-                          color: 'var(--fleet-text-3)',
-                          flexShrink: 0,
-                        }}
-                      >
+                      <span className="dsh-fleet-mention-meta">
                         {item.kind === 'file' && item.modified && (
-                          <span
-                            className="dsh-fleet-pill"
-                            style={{
-                              fontSize: 10,
-                              padding: '0 5px',
-                              color: 'var(--fleet-c-blocked)',
-                              borderColor: 'color-mix(in srgb, var(--fleet-c-blocked) 42%, transparent)',
-                            }}
-                          >
-                            已修改
-                          </span>
+                          <span className="dsh-fleet-pill dsh-fleet-pill--stale">已修改</span>
                         )}
                         {item.kind !== 'file' && (
                           <span>{item.isBot ? `${item.title} · Bot` : item.title}</span>
@@ -603,142 +544,75 @@ export function SmartComposer({
 
       {/* Removable Context Chip Strip */}
       {chips.length > 0 && (
-        <div
-          className="dsh-fleet-composer-chips"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 5,
-          }}
-        >
+        <div className="dsh-fleet-composer-chips">
           {chips.map((chip) => (
             <span
               key={chip.id}
-              className="dsh-fleet-composer-chip-tag"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                padding: '2px 7px',
-                borderRadius: 999,
-                border: '0.5px solid color-mix(in srgb, var(--fleet-accent) 36%, var(--fleet-border))',
-                background: 'color-mix(in srgb, var(--fleet-accent) 10%, var(--fleet-bg-subtle))',
-                color: 'var(--fleet-text)',
-                fontSize: 11,
-                fontFamily: chip.kind === 'file' ? 'var(--fleet-mono)' : 'inherit',
-                maxWidth: '100%',
-              }}
+              className={`dsh-fleet-composer-chip-tag ${chip.kind === 'file' ? 'dsh-fleet-composer-chip-tag--mono' : ''}`}
             >
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {chip.label}
-              </span>
+              <span className="dsh-fleet-composer-chip-icon">{renderItemIcon(chip.kind)}</span>
+              <span className="dsh-fleet-composer-chip-text">{chip.label}</span>
               {chip.modified && (
-                <span style={{ color: 'var(--fleet-c-blocked)', fontSize: 10, fontWeight: 600 }}>M</span>
+                <span className="dsh-fleet-composer-chip-mod">M</span>
               )}
               <button
                 type="button"
                 aria-label={`移除 ${chip.label}`}
                 onClick={() => handleRemoveChip(chip.id)}
-                style={{
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--fleet-text-3)',
-                  cursor: 'pointer',
-                  padding: '0 2px',
-                  fontSize: 12,
-                  lineHeight: 1,
-                }}
               >
-                ×
+                <IconClose size={11} />
               </button>
             </span>
           ))}
         </div>
       )}
 
-      {/* Auto-growing Borderless Textarea (1..6 rows, resize: none) */}
+      {/* Auto-growing Borderless Textarea (1:1 DSH InputBar rhythm) */}
       <textarea
         ref={textareaRef}
+        className="dsh-fleet-composer-textarea"
         value={text}
         onChange={handleChange}
         onKeyDown={handleKeyDown}
         onClick={(e) => updateMentionFromInput(e.target.value, e.target.selectionStart ?? e.target.value.length)}
-        placeholder="输入指令，输入 @ 引用 Diff、门禁、文件或 Agent… (⌘↵ 发送)"
+        placeholder="发消息或输入 @ 引用 Diff、文件、Agent…"
         rows={1}
         disabled={busy}
         aria-label="向 Agent 发送指令"
-        style={{
-          width: '100%',
-          resize: 'none',
-          border: 'none',
-          outline: 'none',
-          background: 'transparent',
-          color: 'var(--fleet-text)',
-          fontFamily: 'inherit',
-          fontSize: 13,
-          lineHeight: 1.48,
-          padding: 0,
-          margin: 0,
-          minHeight: 24,
-          maxHeight: compact ? 116 : 144,
-          overflowY: 'auto',
-        }}
       />
 
-      {/* Single Clean Action Row */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-          paddingTop: 2,
-        }}
-      >
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+      {/* DSH Native Bottom Toolbar: Circular `@` Left + Circular Blue `↑` Right */}
+      <div className="dsh-fleet-composer-bar">
+        <div className="dsh-fleet-composer-left">
           <button
             type="button"
-            className={`dsh-fleet-btn dsh-fleet-btn--sm ${mentionOpen ? 'dsh-fleet-btn--active' : ''}`}
+            className={`dsh-fleet-composer-circle-btn ${mentionOpen ? 'dsh-fleet-composer-circle-btn--active' : ''}`}
             disabled={busy}
             onClick={handleTriggerAtButton}
             title="引用 @diff / @checks / 文件 / Agent"
+            aria-label="引用上下文、文件或 Agent"
           >
-            @ 引用
+            <IconAt size={14} />
           </button>
-          {pane?.agent && typeof onToggleHandoff === 'function' && (
-            <button
-              type="button"
-              className={`dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? 'dsh-fleet-btn--active' : ''}`}
-              onClick={onToggleHandoff}
-              aria-expanded={handoffOpen}
-            >
-              ⇄ 转交
-            </button>
-          )}
-          {pane?.agent && typeof onContinue === 'function' && (
-            <button
-              type="button"
-              className="dsh-fleet-btn dsh-fleet-btn--sm"
-              title="开一个新会话，带上这条线程的最近 20 条"
-              onClick={onContinue}
-            >
-              ↗ 接着问
-            </button>
+          {agentTag && (
+            <span className="dsh-fleet-composer-meta">{agentTag}</span>
           )}
         </div>
 
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          {!compact && (
-            <span style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>⌘↵</span>
-          )}
+        <div className="dsh-fleet-composer-right">
           <button
             type="submit"
-            className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
+            className="dsh-fleet-send-circle"
             disabled={!canSend}
-            style={{ borderRadius: 999, padding: '3px 12px' }}
+            data-sending={busy ? '' : undefined}
+            aria-label={busy ? '发送中' : '发送消息'}
+            title="发送 (Enter / ⌘↵)"
           >
-            {busy ? '发送中…' : '发送'}
+            {busy ? (
+              <IconSpinner size={14} className="dsh-fleet-spin" />
+            ) : (
+              <IconArrowUp size={15} />
+            )}
           </button>
         </div>
       </div>

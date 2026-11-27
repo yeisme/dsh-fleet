@@ -3,10 +3,11 @@
  * - `RichMarkdown({ text })`: zero-dependency safe Markdown renderer with headings (#-####),
  *   lists, blockquotes, inline code/bold/italic/strike, safe http/https-only links, tables,
  *   fenced code blocks with language badge + 1-click Copy button, and automatic diff highlighting.
- * - `RichToolCard({ frame })`: collapsible structured tool execution card with verb badges,
- *   summary, token count, tabular duration, and per-row outcome indicators.
+ * - `RichToolCard({ frame })`: quiet DSH-style inline collapsible tool step group with 6px status
+ *   dots, subtle verb pills, tabular duration/tokens, and borderless indented detail rows.
  */
 import { useMemo, useState } from 'react'
+import { IconCheck, IconChevronDown, IconChevronRight, IconCopy } from './icons.jsx'
 
 /**
  * Sanitize a Markdown link URL. Only `http:` and `https:` URLs are permitted.
@@ -60,7 +61,6 @@ function renderInline(text) {
           </a>,
         )
       } else {
-        // Unsafe protocol (e.g. javascript:, data:) rendered strictly as inert text
         tokens.push(<span key={k++}>{label}</span>)
       }
     }
@@ -191,58 +191,20 @@ function CodeBlock({ lang, content }) {
   }
 
   return (
-    <div
-      style={{
-        margin: '6px 0',
-        borderRadius: 8,
-        border: '0.5px solid var(--fleet-border)',
-        background: 'var(--fleet-bg)',
-        overflow: 'hidden',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-          padding: '4px 9px',
-          borderBottom: '0.5px solid var(--fleet-border)',
-          background: 'var(--fleet-bg-subtle)',
-          fontSize: 11,
-        }}
-      >
-        <span
-          style={{
-            fontFamily: 'var(--fleet-mono)',
-            color: 'var(--fleet-text-3)',
-            textTransform: 'lowercase',
-          }}
-        >
-          {lang || 'text'}
-        </span>
+    <div className="dsh-fleet-codeblock">
+      <div className="dsh-fleet-codeblock-head">
+        <span className="dsh-fleet-codeblock-lang">{lang || 'text'}</span>
         <button
           type="button"
-          className="dsh-fleet-btn dsh-fleet-btn--sm"
+          className="dsh-fleet-ghost-btn"
           onClick={() => void handleCopy()}
         >
-          {copied ? '已复制 ✓' : '复制'}
+          {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+          <span>{copied ? '已复制' : '复制'}</span>
         </button>
       </div>
 
-      <pre
-        style={{
-          margin: 0,
-          padding: isDiff ? '6px 0' : '8px 10px',
-          border: 'none',
-          borderRadius: 0,
-          background: 'transparent',
-          overflowX: 'auto',
-          fontFamily: 'var(--fleet-mono)',
-          fontSize: 12,
-          lineHeight: 1.48,
-        }}
-      >
+      <pre className={isDiff ? 'dsh-fleet-codeblock-pre dsh-fleet-codeblock-pre--diff' : 'dsh-fleet-codeblock-pre'}>
         {isDiff ? (
           <code>
             {content.split('\n').map((line, idx) => {
@@ -250,11 +212,11 @@ function CodeBlock({ lang, content }) {
               const isAdd = line.startsWith('+') && !line.startsWith('+++')
               const isDel = line.startsWith('-') && !line.startsWith('---')
               const bg = isHunk
-                ? 'color-mix(in srgb, var(--fleet-accent) 9%, transparent)'
+                ? 'color-mix(in srgb, var(--fleet-accent) 8%, transparent)'
                 : isAdd
-                  ? 'color-mix(in srgb, var(--fleet-c-success) 14%, transparent)'
+                  ? 'color-mix(in srgb, var(--fleet-c-success) 13%, transparent)'
                   : isDel
-                    ? 'color-mix(in srgb, var(--fleet-c-error) 14%, transparent)'
+                    ? 'color-mix(in srgb, var(--fleet-c-error) 13%, transparent)'
                     : 'transparent'
               const color = isAdd
                 ? 'var(--fleet-c-success)'
@@ -297,22 +259,17 @@ export function RichMarkdown({ text }) {
         }
         if (b.type === 'heading') {
           const Tag = b.level === 1 ? 'h1' : (b.level === 2 ? 'h2' : (b.level === 3 ? 'h3' : 'h4'))
-          const fontSize = b.level === 1 ? 15 : (b.level === 2 ? 14 : 13)
-          return (
-            <Tag key={idx} style={{ fontSize, fontWeight: 590, margin: '8px 0 4px' }}>
-              {renderInline(b.content)}
-            </Tag>
-          )
+          return <Tag key={idx}>{renderInline(b.content)}</Tag>
         }
         if (b.type === 'hr') {
-          return <hr key={idx} style={{ border: 'none', borderTop: '0.5px solid var(--fleet-border)', margin: '8px 0' }} />
+          return <hr key={idx} className="dsh-fleet-md-hr" />
         }
         if (b.type === 'quote') {
           return <blockquote key={idx}>{renderInline(b.content)}</blockquote>
         }
         if (b.type === 'table') {
           return (
-            <div key={idx} style={{ overflowX: 'auto', margin: '6px 0' }}>
+            <div key={idx} style={{ overflowX: 'auto', margin: '8px 0' }}>
               <table>
                 <thead>
                   <tr>
@@ -350,55 +307,28 @@ export function RichMarkdown({ text }) {
   )
 }
 
-/* ------------------------------------------------------------------- RichToolCard */
+/* ------------------------------------------------------------------- RichToolCard (DSH Quiet Timeline) */
 
 function classifyVerb(rawVerb) {
   const v = String(rawVerb || '').trim().toLowerCase()
   if (/^(read|view|cat|open|ls|list|stat|inspect)/.test(v)) {
-    return {
-      label: 'Read',
-      color: 'var(--fleet-accent)',
-      bg: 'color-mix(in srgb, var(--fleet-accent) 10%, transparent)',
-      border: 'color-mix(in srgb, var(--fleet-accent) 34%, transparent)',
-    }
+    return { label: 'Read', color: 'var(--fleet-accent)' }
   }
   if (/^(edit|write|patch|apply|create|update|delete|rm|mv|replace)/.test(v)) {
-    return {
-      label: 'Edit',
-      color: 'var(--fleet-c-blocked)',
-      bg: 'color-mix(in srgb, var(--fleet-c-blocked) 10%, transparent)',
-      border: 'color-mix(in srgb, var(--fleet-c-blocked) 36%, transparent)',
-    }
+    return { label: 'Edit', color: 'var(--fleet-c-blocked)' }
   }
   if (/^(bash|exec|run|shell|cmd|sh|test|build|npm|bun|node|git)/.test(v)) {
-    return {
-      label: 'Bash',
-      color: 'var(--fleet-text)',
-      bg: 'var(--fleet-bg-subtle)',
-      border: 'var(--fleet-border-strong)',
-    }
+    return { label: 'Bash', color: 'var(--fleet-text-2)' }
   }
   if (/^(search|grep|rg|find|glob|web|fetch)/.test(v)) {
-    return {
-      label: 'Search',
-      color: 'var(--fleet-c-working)',
-      bg: 'color-mix(in srgb, var(--fleet-c-working) 10%, transparent)',
-      border: 'color-mix(in srgb, var(--fleet-c-working) 34%, transparent)',
-    }
+    return { label: 'Search', color: 'var(--fleet-c-working)' }
   }
   if (/^(swarm|agent|handoff|spawn|delegate|message|board|bot)/.test(v)) {
-    return {
-      label: 'Swarm',
-      color: 'var(--fleet-c-success)',
-      bg: 'color-mix(in srgb, var(--fleet-c-success) 10%, transparent)',
-      border: 'color-mix(in srgb, var(--fleet-c-success) 36%, transparent)',
-    }
+    return { label: 'Swarm', color: 'var(--fleet-c-success)' }
   }
   return {
     label: rawVerb ? String(rawVerb) : 'Tool',
     color: 'var(--fleet-text-2)',
-    bg: 'var(--fleet-bg-subtle)',
-    border: 'var(--fleet-border)',
   }
 }
 
@@ -442,13 +372,11 @@ export function RichToolCard({ frame, defaultOpen = false }) {
     return any ? sum : null
   }, [frame?.ms, frame?.durationMs, rows])
 
-  const overallColor = hasError
-    ? 'var(--fleet-c-error)'
+  const dotClass = hasError
+    ? 'dsh-fleet-dot dsh-fleet-dot--unknown'
     : hasRunning
-      ? 'var(--fleet-c-working)'
-      : 'var(--fleet-c-success)'
-
-  const overallSymbol = hasError ? '✕' : (hasRunning ? '●' : '✓')
+      ? 'dsh-fleet-dot dsh-fleet-dot--working'
+      : 'dsh-fleet-dot dsh-fleet-dot--done'
 
   return (
     <div className="dsh-fleet-frame-work">
@@ -457,64 +385,27 @@ export function RichToolCard({ frame, defaultOpen = false }) {
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className="dsh-fleet-work-head"
-        style={{
-          width: '100%',
-          background: 'transparent',
-          border: 'none',
-          borderBottom: open && rows.length > 0 ? '0.5px solid var(--fleet-border)' : 'none',
-          color: 'var(--fleet-text)',
-          cursor: 'pointer',
-          textAlign: 'left',
-          gap: 8,
-        }}
       >
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, flex: '1 1 auto' }}>
-          <span style={{ color: 'var(--fleet-text-3)', fontSize: 10, width: 10, flexShrink: 0 }}>
-            {open ? '▾' : '▸'}
+        <span className="dsh-fleet-work-head-main">
+          <span className="dsh-fleet-work-chev">
+            {open ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
           </span>
-          <span style={{ color: overallColor, fontSize: 11, fontWeight: 600, flexShrink: 0 }}>
-            {overallSymbol}
-          </span>
+          <span className={dotClass} />
           {badges.slice(0, 3).map((b) => (
             <span
               key={b.label}
-              style={{
-                padding: '1px 5px',
-                borderRadius: 4,
-                border: `0.5px solid ${b.border}`,
-                background: b.bg,
-                color: b.color,
-                fontFamily: 'var(--fleet-mono)',
-                fontSize: 10,
-                fontWeight: 560,
-                flexShrink: 0,
-              }}
+              className="dsh-fleet-work-tag"
+              style={{ color: b.color }}
             >
               {b.label}
             </span>
           ))}
-          {badges.length > 3 && (
-            <span style={{ fontSize: 10, color: 'var(--fleet-text-3)', flexShrink: 0 }}>
-              +{badges.length - 3}
-            </span>
-          )}
-          <span
-            style={{
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              fontWeight: 540,
-            }}
-            title={frame?.summary || '工具执行'}
-          >
+          <span className="dsh-fleet-work-summary" title={frame?.summary || '工具执行'}>
             {frame?.summary || '工具执行'}
           </span>
         </span>
 
-        <span
-          className="dsh-fleet-row-time dsh-fleet-num"
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexShrink: 0 }}
-        >
+        <span className="dsh-fleet-row-time dsh-fleet-num dsh-fleet-work-stats">
           {rows.length > 0 && <span>{rows.length} 步</span>}
           {typeof frame?.tokens === 'number' && (
             <span>{frame.tokens.toLocaleString()} tok</span>
@@ -526,49 +417,24 @@ export function RichToolCard({ frame, defaultOpen = false }) {
       </button>
 
       {open && rows.length > 0 && (
-        <div>
+        <div className="dsh-fleet-work-list">
           {rows.map((row, idx) => {
             const info = classifyVerb(row?.verb)
             const isOk = row?.outcome === 'ok'
             const isErr = row?.outcome === 'error'
-            const outcomeColor = isOk
-              ? 'var(--fleet-c-success)'
+            const rowDot = isOk
+              ? 'dsh-fleet-dot dsh-fleet-dot--done'
               : isErr
-                ? 'var(--fleet-c-error)'
-                : 'var(--fleet-c-working)'
-            const outcomeText = isOk ? '✓ ok' : (isErr ? '✕ err' : '● …')
+                ? 'dsh-fleet-dot dsh-fleet-dot--unknown'
+                : 'dsh-fleet-dot dsh-fleet-dot--working'
             return (
-              <div
-                key={idx}
-                className="dsh-fleet-work-row"
-                style={{ gridTemplateColumns: '68px minmax(0, 1fr) 54px 56px' }}
-              >
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    padding: '1px 5px',
-                    borderRadius: 4,
-                    border: `0.5px solid ${info.border}`,
-                    background: info.bg,
-                    color: info.color,
-                    fontFamily: 'var(--fleet-mono)',
-                    fontSize: 10,
-                    fontWeight: 560,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                  title={row?.verb}
-                >
-                  {row?.verb || info.label}
+              <div key={idx} className="dsh-fleet-work-row">
+                <span className="dsh-fleet-work-verb" style={{ color: info.color }} title={row?.verb}>
+                  <span className={rowDot} />
+                  <span>{row?.verb || info.label}</span>
                 </span>
                 <span className="dsh-fleet-work-obj" title={row?.object || ''}>
                   {row?.object || '—'}
-                </span>
-                <span style={{ fontSize: 11, color: outcomeColor, fontFamily: 'var(--fleet-mono)' }}>
-                  {outcomeText}
                 </span>
                 <span className="dsh-fleet-row-time dsh-fleet-num" style={{ textAlign: 'right' }}>
                   {formatDurationMs(row?.ms)}

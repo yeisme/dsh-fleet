@@ -3,10 +3,12 @@
  * - Streams <80ms ANSI updates over SSE (`/plugin/fleet/terminal/stream`) with graceful Fixture fallback.
  * - Full keyboard passthrough when focused and `pane.writable` (using `+`-separated key chords only).
  * - Mouse wheel scrollback (`/plugin/fleet/terminal/scroll`) and debounced ResizeObserver metrics (`/plugin/fleet/terminal/resize`).
+ * - Quiet DSH-native toolbar integrating status, keyboard-bar toggle, and wrap toggle with zero emojis.
  * - Never logs typed text, pasted text, or keystrokes.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { parseAnsi, spanToReactStyle } from './ansi.js'
+import { IconEye, IconKeyboard, IconWrap } from './icons.jsx'
 
 const SPECIAL_KEY_CHORDS = {
   Enter: 'enter',
@@ -51,7 +53,6 @@ export function mapKeyEventToPayload(e, selectedText = '') {
   const key = e.key
   if (!key || MODIFIER_ONLY_KEYS.has(key)) return null
 
-  // Preserve macOS Cmd+C (copy when selection is non-empty), Cmd+V (triggers onPaste), and host shortcuts.
   if (e.metaKey && !e.ctrlKey && !e.altKey) {
     if (key.toLowerCase() === 'c' && selectedText.length > 0) {
       return { type: 'copy' }
@@ -60,27 +61,22 @@ export function mapKeyEventToPayload(e, selectedText = '') {
   }
   if (e.metaKey) return null
 
-  // Ctrl+A .. Ctrl+Z -> `ctrl+a` .. `ctrl+z`
   if (e.ctrlKey && !e.altKey && /^[a-zA-Z]$/.test(key)) {
     return { type: 'keys', keys: [`ctrl+${key.toLowerCase()}`] }
   }
 
-  // Tab / Shift+Tab
   if (key === 'Tab' && !e.ctrlKey && !e.altKey) {
     return { type: 'keys', keys: [e.shiftKey ? 'shift+tab' : 'tab'] }
   }
 
-  // Whitelisted special navigation / control keys
   if (!e.ctrlKey && !e.altKey && Object.prototype.hasOwnProperty.call(SPECIAL_KEY_CHORDS, key)) {
     return { type: 'keys', keys: [SPECIAL_KEY_CHORDS[key]] }
   }
 
-  // Space key
   if (key === ' ' && !e.ctrlKey && !e.altKey) {
     return { type: 'keys', keys: ['space'] }
   }
 
-  // Printable single character
   if (key.length === 1 && !e.ctrlKey && !e.altKey) {
     return { type: 'text', text: key }
   }
@@ -124,6 +120,8 @@ export function InteractiveTui({
   screenData = null,
   isFixture = false,
   onStatusHint = null,
+  keysOpen = false,
+  onToggleKeys = null,
 }) {
   const [liveScreen, setLiveScreen] = useState(null)
   const [streamMode, setStreamMode] = useState(() => (isFixture ? 'fixture' : 'connecting'))
@@ -144,7 +142,6 @@ export function InteractiveTui({
   const paneId = pane?.id ?? ''
   const writable = Boolean(pane?.writable)
 
-  // Reset per-pane transient state when switching panes
   useEffect(() => {
     setLiveScreen(null)
     hasLiveFrameRef.current = false
@@ -152,7 +149,6 @@ export function InteractiveTui({
     setStreamMode(isFixture ? 'fixture' : 'connecting')
   }, [paneId, isFixture])
 
-  // Live SSE screen stream (`/plugin/fleet/terminal/stream?pane=...`) with Fixture fallback
   useEffect(() => {
     if (!paneId) return undefined
     const EventSourceCtor = globalThis.EventSource
@@ -218,7 +214,6 @@ export function InteractiveTui({
     ? effectiveScreen.rows
     : measuredDims.rows
 
-  // ResizeObserver: compute real cols x rows from monospace character metrics and debounce POST resize
   useEffect(() => {
     const el = surfaceRef.current
     if (!el || !paneId) return undefined
@@ -277,7 +272,6 @@ export function InteractiveTui({
     }
   }, [paneId, baseUrl, writable, isFixture, streamMode])
 
-  // Cleanup wheel throttle timer on unmount
   useEffect(() => () => clearTimeout(wheelTimerRef.current), [])
 
   const sendInput = useCallback(async (payload) => {
@@ -351,11 +345,11 @@ export function InteractiveTui({
     [effectiveScreen?.text],
   )
 
-  const modeDotColor = streamMode === 'live'
-    ? 'var(--fleet-c-success)'
+  const modeDotClass = streamMode === 'live'
+    ? 'dsh-fleet-dot dsh-fleet-dot--done'
     : streamMode === 'reconnecting'
-      ? 'var(--fleet-c-blocked)'
-      : 'var(--fleet-c-idle)'
+      ? 'dsh-fleet-dot dsh-fleet-dot--blocked'
+      : 'dsh-fleet-dot dsh-fleet-dot--idle'
 
   const modeLabel = streamMode === 'live'
     ? 'live'
@@ -363,78 +357,57 @@ export function InteractiveTui({
       ? 'reconnecting'
       : 'fixture'
 
-  const focusHint = !writable
+  const focusHintText = !writable
     ? '只读终端'
     : focused
-      ? '⌨ 键盘已接管'
-      : '点击终端直接键盘交互'
+      ? '键盘已接管'
+      : '点击终端交互'
 
   return (
     <div className="dsh-fleet-screen-wrap" style={{ position: 'relative' }}>
-      {/* Compact status bar */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-          flexWrap: 'wrap',
-          padding: '4px 8px',
-          borderRadius: 8,
-          border: '0.5px solid var(--fleet-border)',
-          background: 'var(--fleet-bg-elev)',
-          fontSize: 11,
-          color: 'var(--fleet-text-2)',
-        }}
-      >
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-          <span
-            className="dsh-fleet-pill"
-            style={{
-              gap: 5,
-              borderColor: streamMode === 'live'
-                ? 'color-mix(in srgb, var(--fleet-c-success) 42%, transparent)'
-                : undefined,
-            }}
-          >
-            <span
-              style={{
-                width: 6,
-                height: 6,
-                borderRadius: '50%',
-                background: modeDotColor,
-                display: 'inline-block',
-              }}
-            />
+      {/* Quiet DSH-native status strip (no boxy card wrapper) */}
+      <div className="dsh-fleet-tui-bar">
+        <div className="dsh-fleet-tui-bar-left">
+          <span className="dsh-fleet-tui-status">
+            <span className={modeDotClass} />
             <span>{modeLabel}</span>
           </span>
-          <span className="dsh-fleet-num" style={{ fontFamily: 'var(--fleet-mono)', color: 'var(--fleet-text-3)' }}>
+          <span className="dsh-fleet-num dsh-fleet-tui-dim">
             {displayCols}×{displayRows}
           </span>
           {typeof effectiveScreen?.revision === 'number' && (
-            <span className="dsh-fleet-num" style={{ color: 'var(--fleet-text-3)' }}>
+            <span className="dsh-fleet-num dsh-fleet-tui-dim">
               #{effectiveScreen.revision}
             </span>
           )}
         </div>
 
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <span
-            style={{
-              fontSize: 11,
-              fontWeight: focused && writable ? 560 : 400,
-              color: focused && writable ? 'var(--fleet-accent)' : 'var(--fleet-text-3)',
-            }}
-          >
-            {focusHint}
+        <div className="dsh-fleet-tui-bar-right">
+          <span className={`dsh-fleet-tui-focus ${focused && writable ? 'dsh-fleet-tui-focus--active' : ''}`}>
+            {!writable ? <IconEye size={12} /> : <IconKeyboard size={12} />}
+            <span>{focusHintText}</span>
           </span>
+          {writable && typeof onToggleKeys === 'function' && (
+            <button
+              type="button"
+              className={`dsh-fleet-ghost-btn ${keysOpen ? 'dsh-fleet-ghost-btn--active' : ''}`}
+              aria-expanded={keysOpen}
+              onClick={onToggleKeys}
+              title="展开或收起快捷按键条"
+            >
+              <IconKeyboard size={12} />
+              <span>按键</span>
+            </button>
+          )}
           <button
             type="button"
-            className={`dsh-fleet-btn dsh-fleet-btn--sm ${wrap ? 'dsh-fleet-btn--active' : ''}`}
+            className={`dsh-fleet-ghost-btn ${wrap ? 'dsh-fleet-ghost-btn--active' : ''}`}
             aria-pressed={wrap}
             onClick={() => setWrap((v) => !v)}
+            title="切换自动换行"
           >
-            自动换行
+            <IconWrap size={12} />
+            <span>换行</span>
           </button>
         </div>
       </div>
@@ -444,26 +417,16 @@ export function InteractiveTui({
         ref={surfaceRef}
         tabIndex={0}
         role="application"
-        aria-label={`终端 ${pane?.title || paneId || '未命名'}，${focusHint}`}
+        aria-label={`终端 ${pane?.title || paneId || '未命名'}，${focusHintText}`}
         aria-roledescription="interactive terminal"
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         onKeyDown={handleKeyDown}
         onPaste={handlePaste}
         onWheel={handleWheel}
-        className={`dsh-fleet-screen-pre ${wrap ? 'dsh-fleet-screen-pre--wrap' : ''}`}
-        style={{
-          position: 'relative',
-          outline: 'none',
-          cursor: writable ? 'text' : 'default',
-          borderColor: focused ? 'var(--fleet-accent)' : 'var(--fleet-border-strong)',
-          boxShadow: focused
-            ? '0 0 0 2px color-mix(in srgb, var(--fleet-accent) 28%, transparent)'
-            : 'none',
-          transition: 'border-color 120ms ease-out, box-shadow 120ms ease-out',
-        }}
+        className={`dsh-fleet-screen-pre ${wrap ? 'dsh-fleet-screen-pre--wrap' : ''} ${focused ? 'dsh-fleet-screen-pre--focused' : ''}`}
+        style={{ cursor: writable ? 'text' : 'default' }}
       >
-        {/* Hidden 10-char monospace probe for accurate cols x rows measurement */}
         <span
           ref={measureRef}
           aria-hidden="true"

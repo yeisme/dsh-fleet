@@ -11,6 +11,7 @@ import {
   isUnread,
   sortByAttention,
 } from '../../lib/fleet/attention.js'
+import { IconLock, IconUnlock } from './icons.jsx'
 
 export const POLICY_OPTIONS = [
   { value: 'all', label: '全部可写' },
@@ -288,7 +289,8 @@ export function Roster({
         </div>
         <div className="dsh-fleet-policy-row">
           <span className="dsh-fleet-policy-label" title={`policy.write = ${policyWrite}`}>
-            {policyWrite === 'read-only' ? '🔒' : '🔓'} 安全锁
+            {policyWrite === 'read-only' ? <IconLock size={12} /> : <IconUnlock size={12} />}
+            <span>安全锁</span>
           </span>
           <select
             className={`dsh-fleet-select dsh-fleet-policy-select dsh-fleet-policy-select--${policyWrite}`}

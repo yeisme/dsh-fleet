@@ -7,6 +7,7 @@
  *   optional 1-click Agent Code Review trigger.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { IconCheck, IconCopy, IconGitBranch, IconRefresh } from './icons.jsx'
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/
 const WORD_TOKEN_RE = /[A-Za-z0-9_$]+|\s+|[^\sA-Za-z0-9_$]/g
@@ -817,16 +818,14 @@ export function GitDiffView({ pane, baseUrl = '', fixtureDiff = null, onRequestR
           justifyContent: 'space-between',
           gap: 8,
           flexWrap: 'wrap',
-          padding: '6px 10px',
-          borderRadius: 8,
-          border: '0.5px solid var(--fleet-border)',
-          background: 'var(--fleet-bg-elev)',
+          padding: '2px 0 4px',
         }}
       >
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
           {gitData?.isGit && (
             <span className="dsh-fleet-pill" style={{ fontFamily: 'var(--fleet-mono)', color: 'var(--fleet-text)' }}>
-              ⎇ {gitData.branch || 'HEAD'}
+              <IconGitBranch size={12} />
+              <span>{gitData.branch || 'HEAD'}</span>
             </span>
           )}
           {gitData?.isGit && (
@@ -933,11 +932,12 @@ export function GitDiffView({ pane, baseUrl = '', fixtureDiff = null, onRequestR
 
           <button
             type="button"
-            className="dsh-fleet-btn dsh-fleet-btn--sm"
+            className="dsh-fleet-ghost-btn"
             disabled={loading}
             onClick={() => void loadGit()}
           >
-            {loading ? '刷新中…' : '刷新 Diff'}
+            <IconRefresh size={12} />
+            <span>{loading ? '刷新中…' : '刷新'}</span>
           </button>
         </div>
       </div>
@@ -987,11 +987,11 @@ export function GitDiffView({ pane, baseUrl = '', fixtureDiff = null, onRequestR
             style={{
               display: 'flex',
               flexDirection: 'column',
-              gap: 4,
-              padding: 6,
-              borderRadius: 8,
+              gap: 6,
+              padding: 8,
+              borderRadius: 10,
               border: '0.5px solid var(--fleet-border)',
-              background: 'var(--fleet-bg-elev)',
+              background: 'var(--fleet-bg)',
             }}
           >
             {/* Compact file filter input */}
@@ -1172,9 +1172,9 @@ export function GitDiffView({ pane, baseUrl = '', fixtureDiff = null, onRequestR
                 <section
                   key={file.path}
                   style={{
-                    borderRadius: 8,
+                    borderRadius: 10,
                     border: '0.5px solid var(--fleet-border)',
-                    background: 'var(--fleet-bg-elev)',
+                    background: 'var(--fleet-bg)',
                     overflow: 'hidden',
                   }}
                 >
@@ -1186,8 +1186,8 @@ export function GitDiffView({ pane, baseUrl = '', fixtureDiff = null, onRequestR
                       gap: 8,
                       padding: '6px 10px',
                       borderBottom: '0.5px solid var(--fleet-border)',
-                      background: 'var(--fleet-bg-subtle)',
-                      fontSize: 11,
+                      background: 'var(--fleet-bg-elev)',
+                      fontSize: 11.5,
                     }}
                   >
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
@@ -1231,11 +1231,12 @@ export function GitDiffView({ pane, baseUrl = '', fixtureDiff = null, onRequestR
                       </span>
                       <button
                         type="button"
-                        className="dsh-fleet-btn dsh-fleet-btn--sm"
+                        className="dsh-fleet-ghost-btn"
                         onClick={() => handleCopyPath(file.path)}
                         title={`复制路径 ${file.path}`}
                       >
-                        {isCopied ? '已复制' : '复制路径'}
+                        {isCopied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                        <span>{isCopied ? '已复制' : '复制'}</span>
                       </button>
                     </span>
                   </div>
