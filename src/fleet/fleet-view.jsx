@@ -540,8 +540,14 @@ export function FleetView({
     }
   }, [transport, selectedPane])
 
-  // Visible-only /screen fetch: ONLY when Live Screen tab is active OR pane is blocked.
-  const screenNeeded = Boolean(selectedPane && (activeTab === 'screen' || selectedPane.status === 'blocked'))
+  // Visible-only /screen fetch: when Live Screen tab is active, pane is blocked, or transcript falls back to live screen digest.
+  const screenNeeded = Boolean(
+    selectedPane && (
+      activeTab === 'screen'
+      || selectedPane.status === 'blocked'
+      || framesData?.source === 'screen'
+    ),
+  )
 
   const refreshScreen = useCallback(async () => {
     if (!selectedPane) return

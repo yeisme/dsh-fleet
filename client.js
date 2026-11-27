@@ -15006,7 +15006,7 @@ function FleetView({
       setFramesLoading(false);
     }
   }, [transport, selectedPane]);
-  const screenNeeded = Boolean(selectedPane && (activeTab === "screen" || selectedPane.status === "blocked"));
+  const screenNeeded = Boolean(selectedPane && (activeTab === "screen" || selectedPane.status === "blocked" || framesData?.source === "screen"));
   const refreshScreen = import_react13.useCallback(async () => {
     if (!selectedPane)
       return;
