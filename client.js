@@ -23635,10 +23635,29 @@ function registerFleet(ctx) {
   const openRightPane = (scope, paneId) => {
     if (!paneId)
       return;
+    const addr = fleetPaneAddress(paneId);
+    const sr = scope?.sidebarRight ?? sidebarRightService;
+    if (typeof sr?.openResource !== "function")
+      return;
+    const layout = scope?.layout ?? layoutService;
+    const tryOpen = () => {
+      try {
+        sr.openResource(addr, { revealIfOpened: true });
+      } catch {}
+    };
     try {
-      const sr = scope?.sidebarRight ?? sidebarRightService;
-      sr?.openResource?.(fleetPaneAddress(paneId), { revealIfOpened: true });
-    } catch {}
+      if (typeof layout?.getSelectedPanel === "function" && layout.getSelectedPanel() === FLEET_PANEL_KEY) {
+        layout.selectPanel?.(null);
+        setTimeout(tryOpen, 60);
+        return;
+      }
+      sr.openResource(addr, { revealIfOpened: true });
+    } catch {
+      try {
+        layout?.selectPanel?.(null);
+        setTimeout(tryOpen, 60);
+      } catch {}
+    }
   };
   const handoffContinue = (scope) => async (pane, contextText) => {
     try {
