@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isStalled, isUnread, sortByAttention } from '../../lib/fleet/attention.js'
 import { IconEye } from './icons.jsx'
+import { paneDisplayTitle } from './hover-card.jsx'
 import { Stage, formatHandoffContext } from './stage.jsx'
 import { useFleetStore } from './store-client.js'
 import { ensureFleetStyles } from './styles.js'
@@ -61,7 +62,7 @@ export function FleetPaneTitle({ paneId }) {
   useEffect(() => { ensureFleetStyles() }, [])
   const { state, seen } = useFleetStore()
   const pane = useMemo(() => (state?.panes ?? []).find((p) => p.id === paneId) ?? null, [state, paneId])
-  const label = pane ? (pane.agent?.name || pane.agent?.display || pane.title || pane.id) : (paneId || 'Agent 面板')
+  const label = pane ? paneDisplayTitle(pane) : (paneId || 'Agent 面板')
   const isReadOnly = pane ? pane.writable === false : false
 
   return (
@@ -73,7 +74,14 @@ export function FleetPaneTitle({ paneId }) {
   )
 }
 
-export function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
+export function FleetPaneView({
+  paneId,
+  onOpenMain,
+  onOpenPane,
+  onHandoffContinue,
+  onOpenOfficialTerminal = null,
+  onOpenSshTerminal = null,
+}) {
   useEffect(() => { ensureFleetStyles() }, [])
   const { state, seen, store } = useFleetStore()
   const transport = store.transport
@@ -262,6 +270,8 @@ export function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinu
         onToggleInspector={null}
         compact={true}
         onOpenMain={onOpenMain}
+        onOpenOfficialTerminal={onOpenOfficialTerminal}
+        onOpenSshTerminal={onOpenSshTerminal}
         transport={transport}
         baseUrl={(transport?.baseUrl || '').replace(/\/plugin\/fleet\/?$/, '')}
       />

@@ -1,5 +1,6 @@
 /**
- * Pure JS helpers for V5 SmartComposer, ComposerDock, and Adaptive TUI Engine.
+ * Pure JS helpers for SmartComposer (V5 + V6 DSH MenuView / PopupSelectView / RiskConfirmation),
+ * ComposerDock, Adaptive TUI Engine, and xterm.js v6 ANSI / key chord normalization.
  * ZERO React imports — safe to import directly from `node --test` and browser bundles.
  */
 import { stripAnsi } from './ansi.js'
@@ -11,6 +12,11 @@ const FLEET_SLASH_COMMANDS = Object.freeze([
   { id: 'fleet:handoff', cmd: 'handoff', name: 'handoff', group: 'fleet', label: '/handoff', description: '打开 Agent / Bot 转交面板' },
   { id: 'fleet:interrupt', cmd: 'interrupt', name: 'interrupt', group: 'fleet', label: '/interrupt', description: '中断当前正在执行的任务' },
   { id: 'fleet:compact', cmd: 'compact', name: 'compact', group: 'fleet', label: '/compact', description: '压缩当前会话上下文' },
+])
+
+const V6_EXTRA_FLEET_SLASH_COMMANDS = Object.freeze([
+  { id: 'fleet:gate', cmd: 'gate', name: 'gate', group: 'fleet', label: '/gate', description: '运行门禁或注入约束预设', hasPopup: true },
+  { id: 'fleet:ssh', cmd: 'ssh', name: 'ssh', group: 'fleet', label: '/ssh', description: '打开远程主机 SSH 交互终端', hasPopup: true },
 ])
 
 const NATIVE_SLASH_COMMANDS_BY_KIND = Object.freeze({
@@ -45,6 +51,137 @@ const NATIVE_SLASH_COMMANDS_BY_KIND = Object.freeze({
   ]),
 })
 
+/**
+ * Parameterized slash commands that open the DSH-style secondary PopupSelectView card.
+ */
+export const SLASH_POPUP_COMMANDS = Object.freeze({
+  handoff: Object.freeze({
+    cmd: 'handoff',
+    title: '转交给 Agent / Bot',
+    placeholder: '搜索目标 Agent、Session 或 Bot…',
+    emptyText: '暂无其他可写的 Agent 或 Bot',
+    noResultsText: '未找到匹配的 Agent 或 Bot',
+    searchMode: 'substring',
+  }),
+  gate: Object.freeze({
+    cmd: 'gate',
+    title: '门禁流水线与工程约束',
+    placeholder: '搜索门禁动作或约束提示词预设…',
+    emptyText: '暂无可用门禁项',
+    noResultsText: '未找到匹配的门禁或约束预设',
+    searchMode: 'substring',
+  }),
+  ssh: Object.freeze({
+    cmd: 'ssh',
+    title: '打开交互式终端 / SSH',
+    placeholder: '搜索远程主机标签、地址或本机 Shell…',
+    emptyText: '暂无可用终端主机',
+    noResultsText: '未找到匹配的终端主机',
+    searchMode: 'substring',
+  }),
+  diff: Object.freeze({
+    cmd: 'diff',
+    title: '选择 Diff 对比基准',
+    placeholder: '搜索对比基准（Working / Staged / HEAD~1 / Main）…',
+    emptyText: '暂无可用对比基准',
+    noResultsText: '未找到匹配的对比基准',
+    searchMode: 'substring',
+  }),
+})
+
+export const DEFAULT_GUARDRAIL_PRESETS = Object.freeze([
+  {
+    id: 'test-first',
+    title: '测试先行',
+    category: 'quality',
+    description: '改动必须附带单测验证并通过全量回归',
+    promptSnippet: '【工程约束·测试先行】所有逻辑改动必须补充或更新对应自动化单测，并在交付前运行完整测试套件确保 100% 通过。',
+  },
+  {
+    id: 'minimal-diff',
+    title: '最小变更边界',
+    category: 'scope',
+    description: '严禁顺手重构无关文件，保持 Diff 精炼聚焦',
+    promptSnippet: '【工程约束·最小变更】严格限定修改范围在任务指定文件内，严禁改动无关模块或做非必要格式化。',
+  },
+  {
+    id: 'security-hygiene',
+    title: '零敏感信息泄露',
+    category: 'security',
+    description: '禁止硬编码密钥、个人绝对路径与内网地址',
+    promptSnippet: '【工程约束·安全红线】严禁在代码、注释或测试中写入任何密钥、Token、个人主目录绝对路径或私有内网地址。',
+  },
+  {
+    id: 'strict-contract',
+    title: '契约向后兼容',
+    category: 'contract',
+    description: '保留既有 API/Props/导出签名不破坏现有调用方',
+    promptSnippet: '【工程约束·契约兼容】新增字段或参数必须保持可选并提供合理默认值，不得破坏现有 API 契约与既有测试。',
+  },
+  {
+    id: 'no-destructive-git',
+    title: '禁止破坏性 Git 操作',
+    category: 'safety',
+    description: '严禁 force push、reset --hard 或跳过 hook',
+    promptSnippet: '【工程约束·Git 安全】严禁执行 git push --force、git reset --hard 或跳过 pre-commit 校验钩子。',
+  },
+  {
+    id: 'ui-dsh-standards',
+    title: 'DSH 视觉与主题规范',
+    category: 'ui',
+    description: '双主题 CSS 令牌、零 UI Emoji、标准键盘和弦',
+    promptSnippet: '【工程约束·DSH UI 规范】遵循 DSH 浅色/暗色语义令牌，零 UI Emoji，所有键盘和弦统一使用加号分隔（如 ctrl+c）。',
+  },
+])
+
+const DESTRUCTIVE_COMMANDS = Object.freeze({
+  interrupt: Object.freeze({
+    cmd: 'interrupt',
+    severity: 'high',
+    title: '确认中断当前 Agent 执行？',
+    description: '将向当前运行中的 Agent 立即发送中断信号，正在进行的工具调用或回复生成会被终止。',
+    acknowledgeLabel: '我了解中断可能导致当前步骤停在中间状态',
+    confirmLabel: '确认中断',
+    cancelLabel: '取消',
+  }),
+  discard: Object.freeze({
+    cmd: 'discard',
+    severity: 'high',
+    title: '确认丢弃工作区未提交更改？',
+    description: '将永久丢弃目标文件尚未提交的本地修改，该操作不可通过 Git 恢复。',
+    acknowledgeLabel: '我已确认不再需要这些未提交更改',
+    confirmLabel: '确认丢弃',
+    cancelLabel: '取消',
+  }),
+  close: Object.freeze({
+    cmd: 'close',
+    severity: 'high',
+    title: '确认关闭当前面板？',
+    description: '将终止该面板内进程并关闭面板，未保存的终端状态将丢失。',
+    acknowledgeLabel: '我确认要关闭该终端面板',
+    confirmLabel: '确认关闭',
+    cancelLabel: '取消',
+  }),
+  restart: Object.freeze({
+    cmd: 'restart',
+    severity: 'medium',
+    title: '确认重启当前面板？',
+    description: '将重新拉起面板进程；若当前仍有任务在执行，建议先确认其进度。',
+    acknowledgeLabel: '我确认需要重启该面板',
+    confirmLabel: '确认重启',
+    cancelLabel: '取消',
+  }),
+  clear: Object.freeze({
+    cmd: 'clear',
+    severity: 'medium',
+    title: '确认清空当前会话上下文？',
+    description: '将向 Agent 发送 /clear 以重置当前会话上下文窗口。',
+    acknowledgeLabel: '我确认要清空当前对话上下文',
+    confirmLabel: '确认清空',
+    cancelLabel: '取消',
+  }),
+})
+
 const PASTE_FOLD_MIN_LINES = 8
 const PASTE_FOLD_MIN_CHARS = 600
 
@@ -74,7 +211,7 @@ export function detectSlashTrigger(value, cursor) {
 }
 
 /**
- * Return grouped `{ fleet, native }` slash commands for a given agent kind.
+ * Return grouped `{ fleet, native }` slash commands for a given agent kind (V5 compatible).
  *
  * @param {string | null | undefined} agentKind
  * @returns {{ fleet: Array<object>, native: Array<object> }}
@@ -90,6 +227,29 @@ export function getSlashCommands(agentKind) {
     fleet: FLEET_SLASH_COMMANDS.map((item) => ({ ...item })),
     native: NATIVE_SLASH_COMMANDS_BY_KIND[key].map((item) => ({ ...item })),
   }
+}
+
+/**
+ * Return extended V6 `{ fleet, native }` slash commands including `/gate` and `/ssh`
+ * with `hasPopup` and `destructive` metadata for the DSH MenuView + PopupSelectView UI.
+ */
+export function getV6SlashCommands(agentKind) {
+  const base = getSlashCommands(agentKind)
+  const fleet = [
+    ...base.fleet.slice(0, 3),
+    ...V6_EXTRA_FLEET_SLASH_COMMANDS.map((item) => ({ ...item })),
+    ...base.fleet.slice(3),
+  ].map((item) => ({
+    ...item,
+    hasPopup: Boolean(item.hasPopup || Object.prototype.hasOwnProperty.call(SLASH_POPUP_COMMANDS, item.cmd)),
+    destructive: isDestructiveCommand(item.cmd) !== null,
+  }))
+  const native = base.native.map((item) => ({
+    ...item,
+    hasPopup: false,
+    destructive: isDestructiveCommand(item.cmd) !== null,
+  }))
+  return { fleet, native }
 }
 
 /**
@@ -125,6 +285,35 @@ export function filterSlashCommands(agentKind, query = '') {
     fleet: fleet.filter((item) => fuzzyMatchFields(q, item.cmd, item.label, item.description)),
     native: native.filter((item) => fuzzyMatchFields(q, item.cmd, item.label, item.description)),
   }
+}
+
+/**
+ * Filter extended V6 grouped slash commands by a query string.
+ */
+export function filterV6SlashCommands(agentKind, query = '') {
+  const { fleet, native } = getV6SlashCommands(agentKind)
+  const q = String(query ?? '').trim().toLowerCase()
+  if (!q) return { fleet, native }
+  return {
+    fleet: fleet.filter((item) => fuzzyMatchFields(q, item.cmd, item.label, item.description)),
+    native: native.filter((item) => fuzzyMatchFields(q, item.cmd, item.label, item.description)),
+  }
+}
+
+/**
+ * Return RiskConfirmation metadata for destructive slash commands (`/interrupt`, `/discard`, etc.),
+ * or `null` for safe commands.
+ *
+ * @param {string | { cmd?: string, name?: string } | null | undefined} cmd
+ */
+export function isDestructiveCommand(cmd) {
+  const raw = typeof cmd === 'object' && cmd !== null
+    ? (cmd.cmd ?? cmd.name ?? '')
+    : (cmd ?? '')
+  const normalized = String(raw).trim().replace(/^\/+/, '').toLowerCase()
+  if (!normalized) return null
+  if (!Object.prototype.hasOwnProperty.call(DESTRUCTIVE_COMMANDS, normalized)) return null
+  return { ...DESTRUCTIVE_COMMANDS[normalized] }
 }
 
 /**
@@ -231,6 +420,644 @@ export function rankMentionFiles(files, query = '') {
 
   ranked.sort((a, b) => (b.score - a.score) || a.path.localeCompare(b.path))
   return ranked
+}
+
+/* ------------------------------------------------------------------------- V6 DSH MenuView Drill-Down Helpers */
+
+function buildFileTreeChildren(files) {
+  if (!Array.isArray(files) || files.length === 0) return []
+
+  const rootNode = { dirs: new Map(), files: [] }
+
+  for (const raw of files) {
+    const rawPath = typeof raw === 'string' ? raw : raw?.path
+    if (typeof rawPath !== 'string') continue
+    const cleanPath = rawPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    if (!cleanPath) continue
+    const modified = typeof raw === 'object' && raw !== null ? Boolean(raw.modified) : false
+    const segments = cleanPath.split('/').filter(Boolean)
+    if (segments.length === 0) continue
+
+    let cursor = rootNode
+    for (let i = 0; i < segments.length - 1; i += 1) {
+      const seg = segments[i]
+      if (!cursor.dirs.has(seg)) {
+        cursor.dirs.set(seg, {
+          name: seg,
+          path: segments.slice(0, i + 1).join('/'),
+          dirs: new Map(),
+          files: [],
+          modifiedCount: 0,
+          totalFiles: 0,
+        })
+      }
+      const nextDir = cursor.dirs.get(seg)
+      nextDir.totalFiles += 1
+      if (modified) nextDir.modifiedCount += 1
+      cursor = nextDir
+    }
+    const fileName = segments[segments.length - 1]
+    cursor.files.push({
+      path: cleanPath,
+      dir: segments.slice(0, -1).join('/'),
+      name: fileName,
+      modified,
+    })
+  }
+
+  function serializeNode(node, sectionLabel) {
+    const dirItems = [...node.dirs.values()]
+      .sort((a, b) => (b.modifiedCount - a.modifiedCount) || a.name.localeCompare(b.name))
+      .map((dir) => ({
+        id: `folder:${dir.path}`,
+        kind: 'folder',
+        path: dir.path,
+        name: dir.name,
+        label: dir.name,
+        alias: `${dir.path}/`,
+        description: dir.modifiedCount > 0
+          ? `${dir.totalFiles} 文件 · ${dir.modifiedCount} 已改`
+          : `${dir.totalFiles} 文件`,
+        modified: dir.modifiedCount > 0,
+        drill: true,
+        section: sectionLabel,
+        children: serializeNode(dir, `${dir.path}/`),
+      }))
+
+    const fileItems = [...node.files]
+      .sort((a, b) => Number(b.modified) - Number(a.modified) || a.name.localeCompare(b.name))
+      .map((file) => ({
+        id: `file:${file.path}`,
+        kind: 'file',
+        path: file.path,
+        dir: file.dir,
+        name: file.name,
+        label: file.name,
+        alias: file.dir ? `${file.dir}/` : '',
+        description: file.modified ? '已修改' : (file.dir || '根目录'),
+        modified: file.modified,
+        drill: false,
+        section: sectionLabel,
+      }))
+
+    return [...dirItems, ...fileItems]
+  }
+
+  return serializeNode(rootNode, '工作区文件')
+}
+
+/**
+ * Build hierarchical drillable `@` items for the DSH official MenuView pattern.
+ *
+ * Each item adheres to:
+ * `{ id, kind, label, alias, description, drill: boolean, section, children? }`
+ *
+ * @param {{
+ *   files?: Array<string | { path: string, modified?: boolean }>,
+ *   panes?: Array<object>,
+ *   worktrees?: Array<object>,
+ *   presets?: Array<object>,
+ *   commits?: Array<object>,
+ *   currentPaneId?: string,
+ * }} [params]
+ */
+export function buildMentionDrillRoot({
+  files = [],
+  panes = [],
+  worktrees = [],
+  presets = [],
+  commits = [],
+  currentPaneId = '',
+} = {}) {
+  const root = []
+
+  // 1. Context items (including drillable Git commits, Worktrees, and Checks/CI)
+  root.push({
+    id: 'ctx:diff',
+    kind: 'diff',
+    label: '工作区 Diff',
+    alias: '@diff',
+    description: '当前未提交 Diff 摘要',
+    drill: false,
+    section: '上下文',
+  })
+
+  const commitChildren = Array.isArray(commits)
+    ? commits.slice(0, 12).map((c, idx) => {
+      const sha = String(c?.sha || c?.hash || '').trim()
+      const shortSha = sha ? sha.slice(0, 7) : `HEAD~${idx}`
+      const subject = String(c?.subject || c?.message || '提交记录')
+      return {
+        id: `commit:${sha || idx}`,
+        kind: 'commit',
+        sha: sha || shortSha,
+        label: shortSha,
+        alias: c?.author ? String(c.author) : '',
+        description: subject,
+        drill: false,
+        section: '最近提交',
+      }
+    })
+    : []
+
+  root.push({
+    id: 'ctx:git',
+    kind: 'git',
+    label: 'Git 状态与提交',
+    alias: '@git',
+    description: commitChildren.length > 0 ? `分支与最近 ${commitChildren.length} 次提交` : '当前分支、提交与状态',
+    drill: commitChildren.length > 0,
+    section: '上下文',
+    ...(commitChildren.length > 0 ? { children: commitChildren } : {}),
+  })
+
+  const wtChildren = Array.isArray(worktrees)
+    ? worktrees.slice(0, 20).map((wt, idx) => {
+      const pathStr = String(wt?.path || '')
+      const base = pathStr.split('/').filter(Boolean).pop() || `worktree-${idx + 1}`
+      const branch = wt?.branch || (wt?.bare ? 'bare' : 'detached')
+      const head = wt?.head ? String(wt.head).slice(0, 7) : ''
+      return {
+        id: `worktree:${pathStr || idx}`,
+        kind: 'worktree',
+        path: pathStr,
+        branch,
+        head,
+        worktrees: [wt],
+        label: branch,
+        alias: head ? `@${head}` : base,
+        description: pathStr || base,
+        drill: false,
+        section: 'Git Worktrees',
+      }
+    })
+    : []
+
+  root.push({
+    id: 'ctx:worktree',
+    kind: 'worktree',
+    label: 'Worktrees',
+    alias: '@worktree',
+    description: wtChildren.length > 0 ? `${wtChildren.length} 个工作树` : '仓库全部 Worktree 状态',
+    drill: wtChildren.length > 0,
+    section: '上下文',
+    ...(wtChildren.length > 0 ? { children: wtChildren } : {}),
+  })
+
+  root.push({
+    id: 'ctx:checks',
+    kind: 'checks',
+    label: '门禁与 CI',
+    alias: '@checks',
+    description: '本地门禁结果与 GitHub CI 状态',
+    drill: true,
+    section: '上下文',
+    children: [
+      {
+        id: 'ctx:checks',
+        kind: 'checks',
+        label: '本地门禁结果',
+        alias: '@checks',
+        description: '门禁步骤耗时与失败摘录',
+        drill: false,
+        section: '门禁与 CI',
+      },
+      {
+        id: 'ctx:ci',
+        kind: 'ci',
+        label: 'GitHub Actions / PR',
+        alias: '@ci',
+        description: '当前分支远程 CI 与 PR Checks',
+        drill: false,
+        section: '门禁与 CI',
+      },
+    ],
+  })
+
+  root.push({
+    id: 'ctx:context',
+    kind: 'context',
+    label: '最近对话上下文',
+    alias: '@context',
+    description: '当前会话最近对话摘要',
+    drill: false,
+    section: '上下文',
+  })
+
+  // 2. Guardrail Presets drillable branch
+  if (Array.isArray(presets) && presets.length > 0) {
+    const presetChildren = presets.map((p) => {
+      const pid = String(p?.id || p?.title || '')
+      return {
+        id: `preset:${pid}`,
+        kind: 'preset',
+        presetId: pid,
+        label: String(p?.title || p?.label || pid),
+        alias: pid,
+        description: String(p?.description || ''),
+        promptSnippet: String(p?.promptSnippet || p?.prompt || p?.description || ''),
+        category: String(p?.category || 'guardrail'),
+        drill: false,
+        section: '约束预设',
+      }
+    })
+    root.push({
+      id: 'group:presets',
+      kind: 'guardrail-group',
+      containerOnly: true,
+      label: '工程约束预设',
+      alias: '@rules',
+      description: `${presetChildren.length} 套可注入约束`,
+      drill: true,
+      section: '约束与门禁',
+      children: presetChildren,
+    })
+  }
+
+  // 3. Workspace Folders & Files (hierarchical drillable tree)
+  const fileTreeItems = buildFileTreeChildren(files)
+  for (const item of fileTreeItems) {
+    root.push(item)
+  }
+
+  // 4. Fleet Agents & Bots (with real V6 sessionTitle + drill into Diff / Screen / Summary)
+  if (Array.isArray(panes)) {
+    for (const p of panes) {
+      if (!p || !p.id || p.id === currentPaneId || p.agent === null) continue
+      const displayTitle = String(p.sessionTitle || p.agent?.name || p.agent?.display || p.title || p.id)
+      const shortHandle = p.agent?.name
+        ? `@${p.agent.name}`
+        : (p.agent?.kind ? String(p.agent.kind) : 'agent')
+      const desc = String(p.taskBrief || p.summary || p.status || '')
+      const isBot = Boolean(p.isBot || String(p.id).startsWith('bot:'))
+      const isRemote = Boolean(p.isRemote || String(p.id).startsWith('m:'))
+      const agentKind = String(p.agent?.kind || 'agent')
+
+      root.push({
+        id: `agent:${p.id}`,
+        kind: 'agent',
+        paneId: p.id,
+        paneObj: p,
+        agentKind,
+        status: p.status,
+        summary: p.taskBrief || p.summary || '',
+        isBot,
+        isRemote,
+        label: displayTitle,
+        alias: shortHandle,
+        description: isBot && desc ? `Bot · ${desc}` : (desc || (isBot ? '外部 Bot' : agentKind)),
+        drill: true,
+        section: '舰队 Agents & Bots',
+        children: [
+          {
+            id: `agent-view:${p.id}:summary`,
+            kind: 'agent-view',
+            view: 'summary',
+            paneId: p.id,
+            paneObj: p,
+            agentKind,
+            status: p.status,
+            isBot,
+            isRemote,
+            label: '引用任务摘要',
+            alias: '@summary',
+            description: desc || '附加该 Agent 最新工作进展',
+            content: desc,
+            drill: false,
+            section: displayTitle,
+          },
+          {
+            id: `agent-view:${p.id}:diff`,
+            kind: 'agent-view',
+            view: 'diff',
+            paneId: p.id,
+            paneObj: p,
+            agentKind,
+            status: p.status,
+            isBot,
+            isRemote,
+            label: '引用工作区 Diff',
+            alias: '@diff',
+            description: '附加该 Agent 当前未提交变更',
+            drill: false,
+            section: displayTitle,
+          },
+          {
+            id: `agent-view:${p.id}:screen`,
+            kind: 'agent-view',
+            view: 'screen',
+            paneId: p.id,
+            paneObj: p,
+            agentKind,
+            status: p.status,
+            isBot,
+            isRemote,
+            label: '引用实时终端输出',
+            alias: '@screen',
+            description: '附加该 Agent 最近屏幕摘要',
+            drill: false,
+            section: displayTitle,
+          },
+        ],
+      })
+    }
+  }
+
+  return root
+}
+
+function collectFlattenedSearchableItems(items, out = [], seen = new Set()) {
+  if (!Array.isArray(items)) return out
+  for (const item of items) {
+    if (!item) continue
+    if (!seen.has(item.id)) {
+      seen.add(item.id)
+      out.push(item)
+    }
+    if (Array.isArray(item.children) && item.children.length > 0) {
+      // For deep file search and preset search, include leaf files, folders, presets, worktrees, commits
+      if (item.kind === 'folder' || item.kind === 'guardrail-group' || item.kind === 'worktree' || item.kind === 'git' || item.kind === 'checks') {
+        collectFlattenedSearchableItems(item.children, out, seen)
+      }
+    }
+  }
+  return out
+}
+
+function scoreMentionCandidate(item, query) {
+  const q = String(query ?? '').trim().toLowerCase()
+  if (!q) return 0
+  const label = String(item.label ?? '').toLowerCase()
+  const alias = String(item.alias ?? '').toLowerCase()
+  const path = String(item.path ?? '').toLowerCase()
+  const desc = String(item.description ?? '').toLowerCase()
+  const modBoost = item.modified ? 1000 : 0
+
+  if (label === q || alias === q || alias === `@${q}`) return modBoost + 600
+  if (label.startsWith(q) || alias.startsWith(q) || alias.startsWith(`@${q}`)) return modBoost + 450
+  if (path && path.startsWith(q)) return modBoost + 340
+  if (label.includes(q) || alias.includes(q)) return modBoost + 240
+  if (path && path.includes(q)) return modBoost + 180
+  if (desc.includes(q)) return modBoost + 120
+  const fuzzy = scoreFuzzySubsequence(`${label} ${alias} ${path} ${desc}`, q)
+  return fuzzy >= 0 ? modBoost + fuzzy : -1
+}
+
+/**
+ * Resolve active breadcrumb trail and filtered visible items for `@` MenuView.
+ *
+ * @param {Array<object>} rootItems
+ * @param {Array<string | { value: string }>} [crumbs]
+ * @param {string} [query]
+ * @returns {{
+ *   crumbs: Array<{ label: string, value: string, current: boolean }>,
+ *   items: Array<object>,
+ *   activeNode: object | null,
+ * }}
+ */
+export function resolveMentionCrumbView(rootItems, crumbs = [], query = '') {
+  const safeRoot = Array.isArray(rootItems) ? rootItems : []
+  const crumbIds = Array.isArray(crumbs)
+    ? crumbs.map((c) => (typeof c === 'string' ? c : c?.value)).filter(Boolean)
+    : []
+
+  let currentList = safeRoot
+  let activeNode = null
+  const resolvedSteps = []
+
+  for (const crumbId of crumbIds) {
+    const found = currentList.find((item) => item?.id === crumbId)
+    if (!found || !Array.isArray(found.children)) break
+    activeNode = found
+    resolvedSteps.push({
+      label: found.label,
+      value: found.id,
+      current: false,
+    })
+    currentList = found.children
+  }
+
+  const trail = resolvedSteps.length > 0
+    ? [
+      { label: '全部', value: '', current: false },
+      ...resolvedSteps.map((step, idx) => ({
+        ...step,
+        current: idx === resolvedSteps.length - 1,
+      })),
+    ]
+    : []
+
+  const q = String(query ?? '').trim()
+  if (!q) {
+    return {
+      crumbs: trail,
+      items: currentList,
+      activeNode,
+    }
+  }
+
+  // When searching at root, search across root items + flattened nested files/presets/worktrees
+  // so typing `@composer` immediately surfaces `src/fleet/composer.jsx` without forcing manual drill.
+  const searchPool = resolvedSteps.length === 0
+    ? collectFlattenedSearchableItems(safeRoot)
+    : collectFlattenedSearchableItems(currentList)
+
+  const scored = []
+  for (const item of searchPool) {
+    if (item.containerOnly) continue
+    const score = scoreMentionCandidate(item, q)
+    if (score >= 0) {
+      scored.push({ item, score })
+    }
+  }
+
+  // Preserve section grouping order while ranking best matches first within files/matches
+  scored.sort((a, b) => (b.score - a.score) || String(a.item.label || '').localeCompare(String(b.item.label || '')))
+  return {
+    crumbs: trail,
+    items: scored.map((entry) => entry.item),
+    activeNode,
+  }
+}
+
+/* ------------------------------------------------------------------------- V6 DSH PopupSelectView Helpers */
+
+function normalizeOptionGroup(group) {
+  if (!group) return undefined
+  if (typeof group === 'string') return { name: group, label: group }
+  if (typeof group === 'object' && typeof group.name === 'string') {
+    return { name: group.name, label: String(group.label ?? group.name) }
+  }
+  return undefined
+}
+
+/**
+ * Group PopupSelectView options by caller-owned group name in first-occurrence order
+ * without sorting groups or rows (1:1 port of DSH `option-groups.ts`).
+ *
+ * @param {Array<object>} options
+ * @returns {Array<{ group: { name: string, label: string } | undefined, rows: Array<object> }>}
+ */
+export function groupPopupOptions(options) {
+  if (!Array.isArray(options) || options.length === 0) return []
+  const groups = new Map()
+  for (const option of options) {
+    if (!option) continue
+    const normGroup = normalizeOptionGroup(option.group)
+    const key = normGroup?.name
+    const existing = groups.get(key)
+    if (existing !== undefined) {
+      existing.rows.push(option)
+    } else {
+      groups.set(key, { group: normGroup, rows: [option] })
+    }
+  }
+  return [...groups.values()]
+}
+
+/**
+ * Filter PopupSelectView options using substring or fuzzy-label mode while preserving
+ * stable group ordering (1:1 port of DSH `popup.ts` `filterOptions`).
+ *
+ * @param {Array<object>} options
+ * @param {string} [search]
+ * @param {'substring' | 'fuzzy-label'} [mode]
+ * @returns {Array<object>}
+ */
+export function filterPopupOptions(options, search = '', mode = 'substring') {
+  if (!Array.isArray(options) || options.length === 0) return []
+  const groups = groupPopupOptions(options)
+  const hasNamedGroup = groups.some((g) => g.group !== undefined)
+  const ordered = hasNamedGroup ? groups.flatMap((g) => g.rows) : [...options]
+  const query = String(search ?? '').trim().toLowerCase()
+  if (query === '') return ordered
+
+  if (mode === 'fuzzy-label') {
+    return groups.flatMap((group) => {
+      const scored = []
+      for (const option of group.rows) {
+        const label = String(option.label ?? '').toLowerCase()
+        if (label.includes(query)) {
+          scored.push({ option, score: label.startsWith(query) ? 500 : 300 })
+        } else {
+          const fuzzy = scoreFuzzySubsequence(label, query)
+          if (fuzzy >= 0) scored.push({ option, score: fuzzy })
+        }
+      }
+      scored.sort((a, b) => b.score - a.score)
+      return scored.map((entry) => entry.option)
+    })
+  }
+
+  return ordered.filter((o) => {
+    const label = String(o.label ?? '').toLowerCase()
+    const detail = String(o.detail ?? '').toLowerCase()
+    const badge = String(o.badge ?? '').toLowerCase()
+    return label.includes(query) || detail.includes(query) || badge.includes(query)
+  })
+}
+
+/* ------------------------------------------------------------------------- V6 xterm.js Pure Helpers */
+
+/**
+ * Normalize ANSI screen text for xterm.js writing:
+ * converts lone LF (`\n`) to CRLF (`\r\n`) while avoiding double `\r\r\n` and preserving all ANSI sequences.
+ *
+ * @param {string | null | undefined} raw
+ * @returns {string}
+ */
+export function normalizeAnsiForXterm(raw) {
+  if (typeof raw !== 'string' || raw.length === 0) return ''
+  return raw.replace(/\r?\n/g, '\r\n')
+}
+
+/**
+ * Parse an X11 OSC color specification (`rgb:rrrr/gggg/bbbb` or `#rgb`/`#rrggbb`/`#rrrrggggbbbb`)
+ * into a 6-digit hex color string (1:1 port of DSH `terminal-theme.ts` `oscColor`).
+ *
+ * @param {string} value
+ * @returns {string | undefined}
+ */
+export function parseOscColor(value) {
+  if (typeof value !== 'string') return undefined
+  const rgb = /^rgb:([\da-f]{1,4})\/([\da-f]{1,4})\/([\da-f]{1,4})$/iu.exec(value)
+  let channels
+  if (rgb !== null) {
+    channels = rgb.slice(1)
+    if (!channels.every((channel) => channel.length === channels[0].length)) return undefined
+  } else {
+    if (!/^#(?:[\da-f]{3}){1,4}$/iu.test(value)) return undefined
+    const width = (value.length - 1) / 3
+    channels = [value.slice(1, width + 1), value.slice(width + 1, 2 * width + 1), value.slice(2 * width + 1)]
+  }
+  return `#${channels.map((channel) => {
+    const n = rgb === null
+      ? Number.parseInt(channel.padEnd(2, '0').slice(0, 2), 16)
+      : Math.round((Number.parseInt(channel, 16) * 255) / (16 ** channel.length - 1))
+    return n.toString(16).padStart(2, '0')
+  }).join('')}`
+}
+
+const XTERM_ESCAPE_TO_CHORD = Object.freeze({
+  '\r': 'enter',
+  '\x7f': 'backspace',
+  '\x08': 'backspace',
+  '\t': 'tab',
+  '\x1b[Z': 'shift+tab',
+  '\x1b': 'esc',
+  '\x1b[A': 'up',
+  '\x1bOA': 'up',
+  '\x1b[B': 'down',
+  '\x1bOB': 'down',
+  '\x1b[C': 'right',
+  '\x1bOC': 'right',
+  '\x1b[D': 'left',
+  '\x1bOD': 'left',
+  '\x1b[H': 'home',
+  '\x1bOH': 'home',
+  '\x1b[1~': 'home',
+  '\x1b[F': 'end',
+  '\x1bOF': 'end',
+  '\x1b[4~': 'end',
+  '\x1b[5~': 'pageup',
+  '\x1b[6~': 'pagedown',
+  '\x1b[3~': 'delete',
+  ' ': 'space',
+})
+
+const XTERM_FOCUS_REPORTS = new Set(['\x1b[I', '\x1b[O'])
+
+/**
+ * Translate raw xterm.js `onData(data)` payloads into Herdr terminal payloads.
+ * Strictly emits `+`-separated key chords (`ctrl+c`, `shift+tab`, etc.) — NEVER hyphenated!
+ * Drops xterm focus reports (`\x1b[I`, `\x1b[O`) and protocol replies so Herdr is never polluted.
+ *
+ * @param {string} data
+ * @returns {{ type: 'keys', keys: string[] } | { type: 'text', text: string } | null}
+ */
+export function mapXtermDataToHerdrPayload(data) {
+  if (typeof data !== 'string' || data.length === 0) return null
+  if (XTERM_FOCUS_REPORTS.has(data)) return null
+
+  if (Object.prototype.hasOwnProperty.call(XTERM_ESCAPE_TO_CHORD, data)) {
+    return { type: 'keys', keys: [XTERM_ESCAPE_TO_CHORD[data]] }
+  }
+
+  // Single ASCII control character Ctrl+A (0x01) .. Ctrl+Z (0x1a)
+  if (data.length === 1) {
+    const code = data.charCodeAt(0)
+    if (code >= 1 && code <= 26) {
+      const letter = String.fromCharCode(96 + code)
+      return { type: 'keys', keys: [`ctrl+${letter}`] }
+    }
+  }
+
+  // Ignore xterm mouse / DA / OSC replies that are not user text
+  if (data.startsWith('\x1b[') || data.startsWith('\x1b]')) {
+    return null
+  }
+
+  return { type: 'text', text: data.replace(/\r\n?/g, '\n') }
 }
 
 /**
@@ -409,9 +1236,24 @@ async function formatWorktreeChip(paneId, baseUrl, fetchImpl, preloaded) {
   return lines.join('\n')
 }
 
+async function formatAgentScreenExcerpt(paneId, baseUrl, fetchImpl) {
+  const fetchFn = fetchImpl ?? globalThis.fetch
+  if (typeof fetchFn !== 'function' || !paneId) return ''
+  try {
+    const res = await fetchFn(`${baseUrl}/plugin/fleet/screen?pane=${encodeURIComponent(paneId)}`)
+    const json = await res.json().catch(() => null)
+    if (!res.ok || !json?.ok || typeof json.text !== 'string') return ''
+    const plain = stripAnsi(json.text).trim()
+    const lines = plain.split('\n').slice(-24)
+    return lines.join('\n').slice(0, 2000)
+  } catch {
+    return ''
+  }
+}
+
 /**
- * Expand attached context chips (`file`, `agent`, `diff`, `checks`, `context`, `git`, `worktree`, `paste`)
- * and user text into the final prompt payload.
+ * Expand attached context chips (`file`, `folder`, `agent`, `agent-view`, `diff`, `checks`, `ci`,
+ * `context`, `git`, `commit`, `worktree`, `preset`, `comment`, `paste`) and user text into the final prompt payload.
  */
 export async function buildExpandedPrompt(text, chips, opts = {}) {
   const {
@@ -427,17 +1269,25 @@ export async function buildExpandedPrompt(text, chips, opts = {}) {
   if (!Array.isArray(chips) || chips.length === 0) return trimmed
 
   const prefixBlocks = []
-  const fileChips = chips.filter((c) => c?.kind === 'file')
+  const fileChips = chips.filter((c) => c?.kind === 'file' || c?.kind === 'folder')
   const agentChips = chips.filter((c) => c?.kind === 'agent')
+  const agentViewChips = chips.filter((c) => c?.kind === 'agent-view')
+  const presetChips = chips.filter((c) => c?.kind === 'preset' || c?.kind === 'guardrail')
+  const commitChips = chips.filter((c) => c?.kind === 'commit')
+  const commentChips = chips.filter((c) => c?.kind === 'comment')
   const pasteChips = chips.filter((c) => c?.kind === 'paste')
   const ctxChips = chips.filter(
-    (c) => c?.kind === 'diff' || c?.kind === 'checks' || c?.kind === 'context' || c?.kind === 'git' || c?.kind === 'worktree',
+    (c) => c?.kind === 'diff' || c?.kind === 'checks' || c?.kind === 'ci' || c?.kind === 'context' || c?.kind === 'git' || c?.kind === 'worktree',
   )
 
   if (fileChips.length > 0) {
     const lines = ['<attached_files>']
     for (const fc of fileChips) {
-      lines.push(`- ${fc.path}${fc.modified ? ' (modified)' : ''}`)
+      if (fc.kind === 'folder') {
+        lines.push(`- ${fc.path}/ (directory)`)
+      } else {
+        lines.push(`- ${fc.path}${fc.modified ? ' (modified)' : ''}`)
+      }
     }
     lines.push('</attached_files>')
     prefixBlocks.push(lines.join('\n'))
@@ -452,9 +1302,20 @@ export async function buildExpandedPrompt(text, chips, opts = {}) {
       prefixBlocks.push(await formatWorktreeChip(pane?.id, baseUrl, fetchImpl, cc.worktrees ?? worktreesData))
     } else if (cc.kind === 'checks') {
       prefixBlocks.push(formatChecksContext(pane))
+    } else if (cc.kind === 'ci') {
+      prefixBlocks.push('<ci>请结合当前分支的 GitHub Actions / PR Checks 运行状态与失败日志进行分析。</ci>')
     } else if (cc.kind === 'context') {
       prefixBlocks.push(formatRecentContext(pane, framesData))
     }
+  }
+
+  if (commitChips.length > 0) {
+    const lines = ['<referenced_commits>']
+    for (const cm of commitChips) {
+      lines.push(`- ${cm.sha || cm.label}${cm.description ? `: ${cm.description}` : ''}`)
+    }
+    lines.push('</referenced_commits>')
+    prefixBlocks.push(lines.join('\n'))
   }
 
   if (agentChips.length > 0) {
@@ -464,6 +1325,32 @@ export async function buildExpandedPrompt(text, chips, opts = {}) {
     }
     lines.push('</mentioned_agents>')
     prefixBlocks.push(lines.join('\n'))
+  }
+
+  for (const av of agentViewChips) {
+    if (av.view === 'diff') {
+      prefixBlocks.push(await formatDiffChip(av.paneId, baseUrl, fetchImpl, null))
+    } else if (av.view === 'screen') {
+      const excerpt = await formatAgentScreenExcerpt(av.paneId, baseUrl, fetchImpl)
+      prefixBlocks.push(`<agent_screen pane="${av.paneId}">\n${excerpt || av.description || '（无可用屏幕输出）'}\n</agent_screen>`)
+    } else {
+      prefixBlocks.push(`<agent_summary pane="${av.paneId}">${av.content || av.description || '暂无摘要'}</agent_summary>`)
+    }
+  }
+
+  if (presetChips.length > 0) {
+    const lines = ['<engineering_guardrails>']
+    for (const pr of presetChips) {
+      lines.push(`- ${pr.promptSnippet || pr.description || pr.label}`)
+    }
+    lines.push('</engineering_guardrails>')
+    prefixBlocks.push(lines.join('\n'))
+  }
+
+  for (const cm of commentChips) {
+    const loc = cm.line ? `${cm.file || 'file'}:${cm.line}` : (cm.file || 'diff')
+    const codeLine = cm.code ? `\n代码行: ${cm.code}` : ''
+    prefixBlocks.push(`<review_comment location="${loc}">${codeLine}\n批注: ${cm.comment || cm.text || ''}\n</review_comment>`)
   }
 
   for (const pc of pasteChips) {
@@ -550,17 +1437,6 @@ export function measureDisplayCols(text) {
 
 /**
  * Compute smooth monospace font scaling metrics so `cols` fits `containerWidth` with zero horizontal clipping.
- *
- * @param {{
- *   containerWidth: number,
- *   containerHeight?: number,
- *   cols: number,
- *   rows?: number,
- *   charAspect?: number,
- *   minFont?: number,
- *   maxFont?: number,
- * }} params
- * @returns {{ fontSize: number, lineHeight: number, scale: number, cols: number, rows: number, clipped: boolean }}
  */
 export function computeAutoFitMetrics({
   containerWidth,
@@ -591,7 +1467,6 @@ export function computeAutoFitMetrics({
   }
 
   const idealFont = safeW / (safeCols * safeAspect)
-  // Round down to 0.1px so width never rounds past containerWidth
   const floored = Math.floor(idealFont * 10) / 10
   const fontSize = Math.max(safeMin, Math.min(safeMax, floored))
   const requiredWidth = fontSize * safeAspect * safeCols
@@ -616,9 +1491,6 @@ export function computeAutoFitMetrics({
 
 /**
  * Compact human-readable token formatter (`1.4M`, `250K`, `820`).
- *
- * @param {number} n
- * @returns {string}
  */
 export function formatTokensCompact(n) {
   if (!Number.isFinite(n) || n <= 0) return '0'
@@ -641,9 +1513,6 @@ export function formatTokensCompact(n) {
 
 /**
  * Compact human-readable duration formatter (`420ms`, `1.5s`, `12s`, `2m 15s`, `1h 5m`).
- *
- * @param {number} ms
- * @returns {string}
  */
 export function formatDurationCompact(ms) {
   if (!Number.isFinite(ms) || ms <= 0) return '0ms'

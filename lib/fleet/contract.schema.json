@@ -306,6 +306,192 @@
             "null"
           ],
           "maxLength": 255
+        },
+        "sessionTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "taskBrief": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "worktree": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "dirtyCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "recentActions": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/RecentAction"
+          }
+        }
+      }
+    },
+    "RecentAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "label"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "at": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "LayoutRect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "LayoutPane": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "paneId",
+        "focused",
+        "rect"
+      ],
+      "properties": {
+        "paneId": {
+          "$ref": "#/$defs/Id"
+        },
+        "focused": {
+          "type": "boolean"
+        },
+        "rect": {
+          "$ref": "#/$defs/LayoutRect"
+        }
+      }
+    },
+    "LayoutSplit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "direction",
+        "ratio",
+        "rect"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "direction": {
+          "enum": [
+            "horizontal",
+            "vertical"
+          ]
+        },
+        "ratio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "rect": {
+          "$ref": "#/$defs/LayoutRect"
+        }
+      }
+    },
+    "LayoutSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspaceId",
+        "tabId",
+        "area",
+        "zoomed",
+        "focusedPaneId",
+        "panes",
+        "splits"
+      ],
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "tabId": {
+          "$ref": "#/$defs/Id"
+        },
+        "area": {
+          "$ref": "#/$defs/LayoutRect"
+        },
+        "zoomed": {
+          "type": "boolean"
+        },
+        "focusedPaneId": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Id"
+            }
+          ]
+        },
+        "panes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LayoutPane"
+          }
+        },
+        "splits": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LayoutSplit"
+          }
         }
       }
     },
@@ -443,6 +629,12 @@
         },
         "counts": {
           "$ref": "#/$defs/Counts"
+        },
+        "layouts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LayoutSnapshot"
+          }
         }
       }
     },

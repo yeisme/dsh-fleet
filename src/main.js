@@ -74,6 +74,7 @@ function waitForAbort(signal) {
 
 function registerFleet(ctx) {
   const jumpBus = createSignalBus()
+  const sshLaunchBus = createSignalBus()
   let pendingSelectedPaneId = null
   let layoutService = null
   let sidebarRightService = null
@@ -166,6 +167,53 @@ function registerFleet(ctx) {
     }
   }
 
+  const openOfficialTerminal = (scope, pane = null) => {
+    const sr = sidebarRightService ?? safeProp(scope, 'sidebarRight')
+    if (!sr || (typeof sr.openTabIn !== 'function' && typeof sr.openTab !== 'function')) return
+    const layout = layoutService ?? safeProp(scope, 'layout')
+    const sessions = sessionsService ?? safeProp(scope, 'sessions')
+    const resolveSessionId = () => {
+      try {
+        const direct = (typeof sessions?.getActiveId === 'function' ? sessions.getActiveId() : null)
+          ?? safeProp(sessions, 'activeId')
+          ?? safeProp(sessions, 'currentId')
+          ?? (typeof sessions?.getCurrent === 'function' ? sessions.getCurrent()?.id : null)
+          ?? safeProp(pane, 'sessionId')
+          ?? null
+        return typeof direct === 'string' && direct.length > 0 ? direct : null
+      } catch {
+        return null
+      }
+    }
+    const invoke = () => {
+      try {
+        const sid = resolveSessionId()
+        if (sid && typeof sr.openTabIn === 'function') {
+          sr.openTabIn(sid, 'terminal')
+          return
+        }
+        if (typeof sr.openTab === 'function') {
+          sr.openTab('terminal')
+        }
+      } catch { /* defensively guarded so unavailable host terminal API never throws */ }
+    }
+    try {
+      if (typeof layout?.getSelectedPanel === 'function' && layout.getSelectedPanel() === FLEET_PANEL_KEY) {
+        layout.selectPanel?.(null)
+        setTimeout(invoke, 80)
+        return
+      }
+      invoke()
+    } catch { /* ignore */ }
+  }
+
+  const openSshTerminal = (scope, machine) => {
+    const label = typeof machine === 'string' ? machine : machine?.label
+    if (!label) return
+    openMainFleet(scope)
+    sshLaunchBus.trigger({ label, machine: typeof machine === 'object' ? machine : { label } })
+  }
+
   const handoffContinue = (scope) => async (pane, contextText) => {
     try {
       const sessions = sessionsService ?? safeProp(scope, 'sessions')
@@ -191,8 +239,10 @@ function registerFleet(ctx) {
   ctx.inject(['slots'], (scope) => {
     function FleetMainPanel() {
       const [jump, setJump] = useState(() => jumpBus.current())
+      const [sshLaunch, setSshLaunch] = useState(() => sshLaunchBus.current())
       const [demoMode, setDemoMode] = useState(false)
       useEffect(() => jumpBus.subscribe(setJump), [])
+      useEffect(() => sshLaunchBus.subscribe(setSshLaunch), [])
       const initialSelectedId = jump.payload || pendingSelectedPaneId
       return React.createElement(
         FleetErrorBoundary,
@@ -201,8 +251,11 @@ function registerFleet(ctx) {
           initialMode: demoMode ? 'busy' : 'live',
           initialSelectedId,
           jumpSignal: jump.seq,
+          sshLaunch,
           onHandoffContinue: handoffContinue(scope),
           onPinToRightPane: (paneId) => openRightPane(scope, paneId),
+          onOpenOfficialTerminal: (pane) => openOfficialTerminal(scope, pane),
+          onOpenSshTerminal: (machine) => openSshTerminal(scope, machine),
         }),
       )
     }
@@ -262,6 +315,7 @@ function registerFleet(ctx) {
           form,
           transport: getSharedFleetStore().transport,
           onOpenFleet: () => openMainFleet(scope),
+          onOpenSshTerminal: (machine) => openSshTerminal(scope, machine),
         }),
       )
     }
@@ -341,6 +395,8 @@ function registerFleet(ctx) {
           onOpenMain: (id) => openMainFleet(scope, id),
           onOpenPane: (id) => openRightPane(scope, id),
           onHandoffContinue: handoffContinue(scope),
+          onOpenOfficialTerminal: (pane) => openOfficialTerminal(scope, pane),
+          onOpenSshTerminal: (machine) => openSshTerminal(scope, machine),
         }),
       )
     }

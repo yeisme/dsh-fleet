@@ -1,101 +1,214 @@
 /**
- * DSH-native SmartComposer V5 matching DSH's `InputBar` design language 1:1:
- *  - Elevated rounded panel (`--dsw-radius-panel`, `--dsw-specific-input-major`, `--dsw-elevation-soft`)
- *  - Auto-growing borderless textarea (1..6 rows, Enter to send, Shift+Enter newline, Cmd/Ctrl+Enter also sends)
- *  - `/` slash command palette (Fleet instant controls + Agent-kind native commands)
- *  - Upgraded `@` mention autocomplete (`@diff`, `@git`, `@worktree`, `@checks`, `@context`,
- *    ranked workspace files with dimmed dir + bold filename + modified dot, and `AgentGlyph` fleet agents/bots)
- *  - DSH 2-step `Backspace` chip deletion (1st press arms last chip, 2nd press deletes)
- *  - Smart Paste Folding (`>= 8` lines or `>= 600` chars -> expandable/removable `paste` chip)
- *  - Working-state circular `<IconStop />` interrupt button beside circular Send button
- *  - Zero secondary action clutter (NO `转交` / `接着问` buttons in composer)
+ * DSH-native SmartComposer V6 — 1:1 DSH Official `MenuView` + `PopupSelectView` + `RiskConfirmation`:
+ *  - Full-width bottom-anchored `@` & `/` overlays (`left: 0; right: 0; bottom: calc(100% + 4px); max-height: 400px`)
+ *    with dynamic top-collision `maxHeight` clamping and `data-overflow-below` bottom fade mask.
+ *  - Breadcrumb header (`crumbs`) + `Tab` / `▸` drill-down for folders (`src/fleet/...`), Agents (real `sessionTitle`
+ *    + drill into Summary / Diff / Screen), Worktrees, Git Commits, and Guardrail Presets / CI.
+ *  - Exact DSH 34px row geometry: `[14px Icon] [Name] [Alias] ...right-aligned... [Description] [Tab ▸]`,
+ *    combobox focus retention (`onMouseDown` + `preventDefault`), shared single highlight via `onMouseMove`
+ *    (never `mouseenter`), and breathing skeleton rows (`32%` / `48%`) during async file/worktree fetch.
+ *  - Secondary `PopupSelectView` card for parameterized slash commands (`/handoff`, `/gate`, `/ssh`, `/diff`)
+ *    with auto-focused search input, sticky group headers, and `Escape`/`Shift+Tab` back to composer.
+ *  - DSH `RiskConfirmation` modal before executing destructive commands (`/interrupt`, `/discard`, `/clear`, etc.)
+ *    requiring explicit acknowledge checkbox before confirmation.
+ *  - Optional `externalInsert` prop for injecting Diff inline line comments or Guardrails constraints cleanly.
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   buildExpandedPrompt,
+  buildMentionDrillRoot,
+  DEFAULT_GUARDRAIL_PRESETS,
   detectMentionTrigger,
   detectSlashTrigger,
-  filterSlashCommands,
-  fuzzyMatchFields,
-  rankMentionFiles,
+  filterPopupOptions,
+  filterV6SlashCommands,
+  groupPopupOptions,
+  isDestructiveCommand,
+  resolveMentionCrumbView,
   shouldFoldPaste,
+  SLASH_POPUP_COMMANDS,
   summarizePaste,
 } from './composer-helpers.js'
 import {
   AgentGlyph,
+  IconActivity,
+  IconAlert,
   IconArrowUp,
   IconAt,
   IconCheck,
+  IconChevronRight,
   IconClose,
+  IconCommand,
   IconContext,
   IconDiff,
   IconFile,
+  IconFolder,
   IconGitCommit,
+  IconHistory,
+  IconServer,
+  IconShield,
   IconSlash,
   IconSpinner,
   IconStop,
+  IconTerminal,
   IconWorktree,
 } from './icons.jsx'
 import { dotClassFor } from './roster.jsx'
 
 export { buildExpandedPrompt, detectMentionTrigger, detectSlashTrigger }
 
-const CONTEXT_MENTION_ITEMS = [
-  {
-    id: 'ctx:diff',
-    group: 'context',
-    kind: 'diff',
-    label: '@diff',
-    title: '当前未提交 Diff 摘要',
-  },
-  {
-    id: 'ctx:git',
-    group: 'context',
-    kind: 'git',
-    label: '@git',
-    title: '当前分支、最近提交与变更状态',
-  },
-  {
-    id: 'ctx:worktree',
-    group: 'context',
-    kind: 'worktree',
-    label: '@worktree',
-    title: '仓库全部 Worktree 状态',
-  },
-  {
-    id: 'ctx:checks',
-    group: 'context',
-    kind: 'checks',
-    label: '@checks',
-    title: '最近门禁状态与失败日志',
-  },
-  {
-    id: 'ctx:context',
-    group: 'context',
-    kind: 'context',
-    label: '@context',
-    title: '本面板最近对话摘要',
-  },
-]
-
-const GROUP_LABELS = {
-  context: '上下文',
-  files: '工作区文件',
-  agents: '舰队 Agents & Bots',
-}
+const MENU_MAX_HEIGHT = 400
+const POPUP_MAX_HEIGHT = 320
+const TOP_MARGIN = 84
 
 const SLASH_GROUP_LABELS = {
   fleet: '舰队控制',
   native: 'Agent 指令',
 }
 
-function renderItemIcon(kind) {
-  if (kind === 'diff') return <IconDiff size={13} />
-  if (kind === 'git') return <IconGitCommit size={13} />
-  if (kind === 'worktree') return <IconWorktree size={13} />
-  if (kind === 'checks') return <IconCheck size={13} />
-  if (kind === 'context' || kind === 'paste') return <IconContext size={13} />
-  return <IconFile size={13} />
+function renderItemIcon(kind, size = 14) {
+  if (kind === 'diff') return <IconDiff size={size} />
+  if (kind === 'git' || kind === 'commit') return <IconGitCommit size={size} />
+  if (kind === 'worktree') return <IconWorktree size={size} />
+  if (kind === 'checks') return <IconCheck size={size} />
+  if (kind === 'ci') return <IconActivity size={size} />
+  if (kind === 'folder') return <IconFolder size={size} />
+  if (kind === 'preset' || kind === 'guardrail' || kind === 'guardrail-group') return <IconShield size={size} />
+  if (kind === 'agent-view') return <IconHistory size={size} />
+  if (kind === 'ssh' || kind === 'machine') return <IconServer size={size} />
+  if (kind === 'terminal') return <IconTerminal size={size} />
+  if (kind === 'comment') return <IconContext size={size} />
+  if (kind === 'context' || kind === 'paste') return <IconContext size={size} />
+  return <IconFile size={size} />
+}
+
+/**
+ * Compute dynamic max-height for a bottom-anchored overlay above the composer card
+ * so it never collides with the top navigation/header bar (1:1 DSH `useAnchoredMaxHeight`).
+ */
+function useAnchoredOverlayMaxHeight(anchorRef, designMax, active, depKey) {
+  const [maxHeight, setMaxHeight] = useState(designMax)
+
+  useLayoutEffect(() => {
+    if (!active) return undefined
+    const recompute = () => {
+      const anchor = anchorRef.current
+      if (!anchor || typeof anchor.getBoundingClientRect !== 'function') {
+        setMaxHeight(designMax)
+        return
+      }
+      const rect = anchor.getBoundingClientRect()
+      const available = Math.floor(rect.top - TOP_MARGIN - 4)
+      if (!Number.isFinite(available) || available <= 0) {
+        setMaxHeight(Math.min(designMax, 180))
+      } else {
+        setMaxHeight(Math.max(120, Math.min(designMax, available)))
+      }
+    }
+    recompute()
+    const win = globalThis.window
+    win?.addEventListener?.('resize', recompute)
+    return () => { win?.removeEventListener?.('resize', recompute) }
+  }, [anchorRef, designMax, active, depKey])
+
+  return maxHeight
+}
+
+/**
+ * Reusable DSH-style RiskConfirmation modal for destructive operations.
+ */
+export function RiskConfirmationModal({
+  open,
+  title,
+  description,
+  acknowledgeLabel,
+  confirmLabel = '确认执行',
+  cancelLabel = '取消',
+  acknowledged,
+  onAcknowledgedChange,
+  onCancel,
+  onConfirm,
+}) {
+  const cancelBtnRef = useRef(null)
+
+  useEffect(() => {
+    if (!open) return undefined
+    const doc = globalThis.document
+    if (!doc) return undefined
+    const onKeyDown = (ev) => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault()
+        ev.stopPropagation()
+        onCancel?.()
+      }
+    }
+    doc.addEventListener('keydown', onKeyDown, true)
+    return () => doc.removeEventListener('keydown', onKeyDown, true)
+  }, [open, onCancel])
+
+  if (!open) return null
+
+  return (
+    <div
+      className="dsh-fleet-risk-backdrop"
+      role="presentation"
+      onMouseDown={(ev) => {
+        if (ev.target === ev.currentTarget) {
+          ev.preventDefault()
+          onCancel?.()
+        }
+      }}
+    >
+      <div
+        className="dsh-fleet-risk-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={title || '高危操作确认'}
+      >
+        <div className="dsh-fleet-risk-head">
+          <span className="dsh-fleet-risk-title">
+            <IconAlert size={15} />
+            <span>{title}</span>
+          </span>
+          <button
+            type="button"
+            className="dsh-fleet-ghost-btn"
+            onClick={() => onCancel?.()}
+            aria-label="关闭确认框"
+          >
+            <IconClose size={13} />
+          </button>
+        </div>
+        {description && <p className="dsh-fleet-risk-desc">{description}</p>}
+        <label className="dsh-fleet-risk-ack">
+          <input
+            type="checkbox"
+            checked={Boolean(acknowledged)}
+            onChange={(ev) => onAcknowledgedChange?.(ev.target.checked)}
+          />
+          <span>{acknowledgeLabel || '我已了解此操作的影响并确认继续'}</span>
+        </label>
+        <div className="dsh-fleet-risk-actions">
+          <button
+            ref={cancelBtnRef}
+            type="button"
+            className="dsh-fleet-btn dsh-fleet-btn--sm"
+            onClick={() => onCancel?.()}
+          >
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger"
+            disabled={!acknowledged}
+            onClick={() => onConfirm?.()}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 export function SmartComposer({
@@ -108,20 +221,44 @@ export function SmartComposer({
   sending = false,
   compact = false,
   baseUrl = '',
+  machines = [],
+  guardrailPresets = null,
+  onOpenSshTerminal = null,
+  onSelectDiffBase = null,
+  onRunGate = null,
+  onHandoff = null,
+  externalInsert = null,
 }) {
   const [text, setText] = useState('')
   const [chips, setChips] = useState([])
   const [armedChipIndex, setArmedChipIndex] = useState(null)
   const [expandedPasteId, setExpandedPasteId] = useState(null)
   const [mentionTrigger, setMentionTrigger] = useState(null) // { start, end, query }
+  const [mentionCrumbs, setMentionCrumbs] = useState([]) // Array<string> of drilled item ids
   const [slashTrigger, setSlashTrigger] = useState(null) // { start, end, query }
   const [activeIndex, setActiveIndex] = useState(0)
+  const [hasOverflowBelow, setHasOverflowBelow] = useState(false)
+
+  // Async workspace data for `@` MenuView
   const [rawFiles, setRawFiles] = useState([])
+  const [rawWorktrees, setRawWorktrees] = useState([])
+  const [rawCommits, setRawCommits] = useState([])
+  const [fetchedPresets, setFetchedPresets] = useState(null)
   const [filesLoading, setFilesLoading] = useState(false)
+
+  // Secondary DSH `PopupSelectView` card state
+  const [popupState, setPopupState] = useState(null) // { cmd, spec, search, active, options }
+  // DSH `RiskConfirmation` modal state
+  const [riskState, setRiskState] = useState(null) // { confirmation, acknowledged, onProceed }
+
   const [submitting, setSubmitting] = useState(false)
   const textareaRef = useRef(null)
   const containerRef = useRef(null)
+  const menuViewportRef = useRef(null)
+  const popupCardRef = useRef(null)
+  const popupSearchRef = useRef(null)
   const pasteSeqRef = useRef(1)
+  const lastExternalIdRef = useRef(null)
 
   const paneId = pane?.id ?? ''
   const agentKind = pane?.agent?.kind ?? null
@@ -129,16 +266,66 @@ export function SmartComposer({
   const isBotPane = typeof paneId === 'string' && paneId.startsWith('bot:')
   const busy = Boolean(sending || submitting)
 
+  const effectivePresets = useMemo(() => {
+    if (Array.isArray(guardrailPresets) && guardrailPresets.length > 0) return guardrailPresets
+    if (Array.isArray(fetchedPresets) && fetchedPresets.length > 0) return fetchedPresets
+    return DEFAULT_GUARDRAIL_PRESETS
+  }, [guardrailPresets, fetchedPresets])
+
   // Reset ephemeral state and chips when switching panes
   useEffect(() => {
     setChips([])
     setArmedChipIndex(null)
     setExpandedPasteId(null)
     setMentionTrigger(null)
+    setMentionCrumbs([])
     setSlashTrigger(null)
+    setPopupState(null)
+    setRiskState(null)
     setActiveIndex(0)
     setRawFiles([])
+    setRawWorktrees([])
+    setRawCommits([])
   }, [paneId])
+
+  // Handle `externalInsert` prop (Diff inline line comments or Guardrails「注入约束」)
+  useEffect(() => {
+    if (!externalInsert || typeof externalInsert !== 'object') return
+    const key = externalInsert.id ?? externalInsert
+    if (key === lastExternalIdRef.current) return
+    lastExternalIdRef.current = key
+
+    const incomingChips = []
+    if (externalInsert.chip && typeof externalInsert.chip === 'object') {
+      incomingChips.push(externalInsert.chip)
+    }
+    if (Array.isArray(externalInsert.chips)) {
+      for (const ch of externalInsert.chips) {
+        if (ch && typeof ch === 'object') incomingChips.push(ch)
+      }
+    }
+    if (incomingChips.length > 0) {
+      setChips((prev) => {
+        const next = [...prev]
+        for (const ch of incomingChips) {
+          const cid = ch.id || `ext:${Date.now()}:${pasteSeqRef.current++}`
+          if (!next.some((existing) => existing.id === cid)) {
+            next.push({ ...ch, id: cid })
+          }
+        }
+        return next
+      })
+    }
+    if (typeof externalInsert.text === 'string' && externalInsert.text.trim()) {
+      const snippet = externalInsert.text.trim()
+      setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${snippet}` : snippet))
+    }
+    if (externalInsert.focus !== false) {
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus()
+      })
+    }
+  }, [externalInsert])
 
   // Auto-grow textarea height smoothly between 1 and 6 rows
   useEffect(() => {
@@ -151,26 +338,45 @@ export function SmartComposer({
     el.style.height = `${nextHeight}px`
   }, [text, compact])
 
-  const slashOpen = slashTrigger !== null
-  const mentionOpen = !slashOpen && mentionTrigger !== null
-  const popoverOpen = slashOpen || mentionOpen
+  const popupOpen = popupState !== null
+  const slashOpen = !popupOpen && slashTrigger !== null
+  const mentionOpen = !popupOpen && !slashOpen && mentionTrigger !== null
+  const menuOpen = slashOpen || mentionOpen
 
-  // Close mention/slash popover on outside click
+  const menuMaxHeight = useAnchoredOverlayMaxHeight(containerRef, MENU_MAX_HEIGHT, menuOpen, `${text.length}:${mentionCrumbs.length}:${chips.length}`)
+  const popupMaxHeight = useAnchoredOverlayMaxHeight(containerRef, POPUP_MAX_HEIGHT, popupOpen, `${popupState?.cmd || ''}:${chips.length}`)
+
+  // Dismiss menu or popup on outside pointerdown (capture phase matching DSH MenuView / PopupSelectView)
   useEffect(() => {
-    if (!popoverOpen) return undefined
+    if (!menuOpen && !popupOpen) return undefined
     const doc = globalThis.document
     if (!doc) return undefined
-    const onPointerDown = (e) => {
-      if (containerRef.current && !containerRef.current.contains(e.target)) {
-        setMentionTrigger(null)
-        setSlashTrigger(null)
+    const onPointerDown = (ev) => {
+      if (riskState !== null) return
+      const target = ev.target
+      if (popupOpen) {
+        if (popupCardRef.current && popupCardRef.current.contains(target)) return
+        setPopupState(null)
+        return
       }
+      if (containerRef.current && containerRef.current.contains(target)) return
+      setMentionTrigger(null)
+      setMentionCrumbs([])
+      setSlashTrigger(null)
     }
-    doc.addEventListener('pointerdown', onPointerDown)
-    return () => doc.removeEventListener('pointerdown', onPointerDown)
-  }, [popoverOpen])
+    doc.addEventListener('pointerdown', onPointerDown, true)
+    return () => doc.removeEventListener('pointerdown', onPointerDown, true)
+  }, [menuOpen, popupOpen, riskState])
 
-  // Debounced workspace files fetch when mention menu is open
+  // Focus popup search input when PopupSelectView opens
+  useEffect(() => {
+    if (!popupOpen || riskState !== null) return
+    requestAnimationFrame(() => {
+      popupSearchRef.current?.focus()
+    })
+  }, [popupOpen, riskState])
+
+  // Debounced workspace files + worktrees + git commits + guardrails fetch when `@` menu is open
   const mentionQuery = mentionTrigger?.query ?? ''
 
   useEffect(() => {
@@ -181,23 +387,25 @@ export function SmartComposer({
       return undefined
     }
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const signalOpt = controller ? { signal: controller.signal } : undefined
     setFilesLoading(true)
+
     const timer = setTimeout(async () => {
       try {
-        const url = `${baseUrl}/plugin/fleet/files?pane=${encodeURIComponent(paneId)}&q=${encodeURIComponent(mentionQuery)}`
-        const res = await fetchFn(url, controller ? { signal: controller.signal } : undefined)
+        const filesUrl = `${baseUrl}/plugin/fleet/files?pane=${encodeURIComponent(paneId)}&q=${encodeURIComponent(mentionQuery)}`
+        const res = await fetchFn(filesUrl, signalOpt)
         const json = await res.json().catch(() => null)
-        if (!res.ok || !json?.ok || !Array.isArray(json.files)) {
-          setRawFiles([])
-        } else {
+        if (res.ok && json?.ok && Array.isArray(json.files)) {
           setRawFiles(json.files)
+        } else {
+          setRawFiles([])
         }
       } catch {
         setRawFiles([])
       } finally {
         setFilesLoading(false)
       }
-    }, 110)
+    }, 100)
 
     return () => {
       clearTimeout(timer)
@@ -205,11 +413,48 @@ export function SmartComposer({
     }
   }, [mentionOpen, mentionQuery, paneId, baseUrl])
 
-  // Build grouped slash candidates (deduplicate native commands already covered by fleet group)
+  // Load worktrees, recent commits, and guardrail presets once per `@` menu open
+  useEffect(() => {
+    if (!mentionOpen || !paneId) return undefined
+    const fetchFn = globalThis.fetch
+    if (typeof fetchFn !== 'function') return undefined
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const signalOpt = controller ? { signal: controller.signal } : undefined
+
+    void (async () => {
+      try {
+        const [wtRes, gitRes, grRes] = await Promise.all([
+          fetchFn(`${baseUrl}/plugin/fleet/worktrees?pane=${encodeURIComponent(paneId)}`, signalOpt).catch(() => null),
+          fetchFn(`${baseUrl}/plugin/fleet/git?pane=${encodeURIComponent(paneId)}`, signalOpt).catch(() => null),
+          !guardrailPresets
+            ? fetchFn(`${baseUrl}/plugin/fleet/guardrails?pane=${encodeURIComponent(paneId)}`, signalOpt).catch(() => null)
+            : Promise.resolve(null),
+        ])
+        if (wtRes?.ok) {
+          const wtJson = await wtRes.json().catch(() => null)
+          if (wtJson?.ok && Array.isArray(wtJson.worktrees)) setRawWorktrees(wtJson.worktrees)
+        }
+        if (gitRes?.ok) {
+          const gitJson = await gitRes.json().catch(() => null)
+          if (gitJson?.ok && Array.isArray(gitJson.commits)) setRawCommits(gitJson.commits)
+        }
+        if (grRes?.ok) {
+          const grJson = await grRes.json().catch(() => null)
+          if (grJson?.ok && Array.isArray(grJson.presets) && grJson.presets.length > 0) {
+            setFetchedPresets(grJson.presets)
+          }
+        }
+      } catch { /* ignore transient workspace metadata errors */ }
+    })()
+
+    return () => { controller?.abort() }
+  }, [mentionOpen, paneId, baseUrl, guardrailPresets])
+
+  // Build grouped V6 slash candidates
   const slashQuery = slashTrigger?.query ?? ''
   const { slashFlatItems, slashSections } = useMemo(() => {
     if (!slashOpen) return { slashFlatItems: [], slashSections: [] }
-    const { fleet, native } = filterSlashCommands(agentKind, slashQuery)
+    const { fleet, native } = filterV6SlashCommands(agentKind, slashQuery)
     const fleetCmds = new Set(fleet.map((item) => item.cmd))
     const uniqueNative = native.filter((item) => !fleetCmds.has(item.cmd))
     const sections = []
@@ -222,58 +467,25 @@ export function SmartComposer({
     return { slashFlatItems: flat, slashSections: sections }
   }, [slashOpen, agentKind, slashQuery])
 
-  // Build grouped mention candidates
-  const { mentionFlatItems, mentionSections } = useMemo(() => {
-    if (!mentionOpen) return { mentionFlatItems: [], mentionSections: [] }
+  // Build hierarchical drillable `@` tree and resolve active breadcrumb view
+  const mentionRoot = useMemo(() => {
+    if (!mentionOpen) return []
+    return buildMentionDrillRoot({
+      files: rawFiles,
+      panes,
+      worktrees: rawWorktrees,
+      presets: effectivePresets,
+      commits: rawCommits,
+      currentPaneId: paneId,
+    })
+  }, [mentionOpen, rawFiles, panes, rawWorktrees, effectivePresets, rawCommits, paneId])
 
-    const q = mentionQuery
-    const ctxMatches = CONTEXT_MENTION_ITEMS.filter((item) => fuzzyMatchFields(q, item.label, item.title))
-    const rankedFiles = rankMentionFiles(rawFiles, q).slice(0, 12).map((rf) => ({
-      id: `file:${rf.path}`,
-      group: 'files',
-      kind: 'file',
-      path: rf.path,
-      dir: rf.dir,
-      name: rf.name,
-      modified: rf.modified,
-      label: `@${rf.path}`,
-      title: rf.path,
-    }))
+  const mentionCrumbView = useMemo(() => {
+    if (!mentionOpen) return { crumbs: [], items: [], activeNode: null }
+    return resolveMentionCrumbView(mentionRoot, mentionCrumbs, mentionQuery)
+  }, [mentionOpen, mentionRoot, mentionCrumbs, mentionQuery])
 
-    const agentMatches = (panes ?? [])
-      .filter((p) => p && p.id !== paneId && p.agent !== null)
-      .map((p) => {
-        const name = p.agent?.name || p.agent?.display || p.title || p.id
-        return {
-          id: `agent:${p.id}`,
-          group: 'agents',
-          kind: 'agent',
-          paneId: p.id,
-          paneObj: p,
-          agentKind: p.agent?.kind || 'agent',
-          status: p.status,
-          summary: p.summary || '',
-          label: `@${name}`,
-          title: p.agent?.kind || 'agent',
-          isBot: p.id.startsWith('bot:'),
-          isRemote: Boolean(p.isRemote || p.id.startsWith('m:')),
-        }
-      })
-      .filter((item) => fuzzyMatchFields(q, item.label, item.title, item.paneId))
-
-    const sections = []
-    if (ctxMatches.length > 0) sections.push({ key: 'context', label: GROUP_LABELS.context, items: ctxMatches })
-    if (rankedFiles.length > 0) sections.push({ key: 'files', label: GROUP_LABELS.files, items: rankedFiles })
-    if (agentMatches.length > 0) sections.push({ key: 'agents', label: GROUP_LABELS.agents, items: agentMatches })
-
-    const flat = []
-    for (const sec of sections) {
-      for (const item of sec.items) flat.push(item)
-    }
-    return { mentionFlatItems: flat, mentionSections: sections }
-  }, [mentionOpen, mentionQuery, rawFiles, panes, paneId])
-
-  const activeFlatItems = slashOpen ? slashFlatItems : mentionFlatItems
+  const activeFlatItems = slashOpen ? slashFlatItems : mentionCrumbView.items
 
   useEffect(() => {
     if (activeFlatItems.length === 0) {
@@ -283,18 +495,75 @@ export function SmartComposer({
     }
   }, [activeFlatItems.length, activeIndex])
 
+  // Update bottom overflow fade mask (`data-overflow-below`)
+  const updateOverflowHint = useCallback(() => {
+    const vp = menuViewportRef.current
+    setHasOverflowBelow(Boolean(vp && vp.scrollTop + vp.clientHeight < vp.scrollHeight - 1))
+  }, [])
+
+  useLayoutEffect(() => {
+    if (menuOpen) updateOverflowHint()
+  }, [menuOpen, activeFlatItems, menuMaxHeight, mentionCrumbs, updateOverflowHint])
+
+  // Keep keyboard-highlighted option scrolled into view (combobox pattern)
+  useEffect(() => {
+    if (!menuOpen || activeFlatItems.length === 0) return
+    const id = `dsh-fleet-menu-opt-${activeIndex}`
+    globalThis.document?.getElementById(id)?.scrollIntoView?.({ block: 'nearest' })
+  }, [menuOpen, activeIndex, activeFlatItems.length])
+
+  // Filtered + grouped PopupSelectView rows
+  const popupRows = useMemo(() => {
+    if (!popupState) return []
+    return filterPopupOptions(popupState.options, popupState.search, popupState.spec?.searchMode || 'substring')
+  }, [popupState])
+
+  const popupGroups = useMemo(() => groupPopupOptions(popupRows), [popupRows])
+
+  useEffect(() => {
+    if (!popupOpen) return
+    popupCardRef.current?.querySelector?.('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' })
+  }, [popupOpen, popupState?.active, popupRows.length])
+
+  function focusCursor(pos) {
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (el) {
+        el.focus()
+        if (typeof pos === 'number') {
+          try { el.setSelectionRange(pos, pos) } catch { /* ignore */ }
+        }
+      }
+    })
+  }
+
+  function clearTriggerText(trigger) {
+    if (!trigger) return
+    const before = text.slice(0, trigger.start)
+    const after = text.slice(trigger.end)
+    const nextText = `${before}${after}`.replace(/^\s+/, (m) => (before === '' ? '' : m))
+    const nextCursor = Math.min(before.length, nextText.length)
+    setText(nextText)
+    return nextCursor
+  }
+
   function updateTriggersFromInput(nextVal, cursorPos) {
     const nextSlash = detectSlashTrigger(nextVal, cursorPos)
     if (nextSlash) {
       setSlashTrigger(nextSlash)
       setMentionTrigger(null)
+      setMentionCrumbs([])
       setActiveIndex(0)
       return
     }
     setSlashTrigger(null)
     const nextMention = detectMentionTrigger(nextVal, cursorPos)
     setMentionTrigger(nextMention)
-    if (nextMention) setActiveIndex(0)
+    if (!nextMention) {
+      setMentionCrumbs([])
+    } else {
+      setActiveIndex(0)
+    }
   }
 
   function handleChange(e) {
@@ -304,32 +573,190 @@ export function SmartComposer({
     updateTriggersFromInput(nextVal, e.target.selectionStart ?? nextVal.length)
   }
 
-  function focusCursor(pos) {
-    requestAnimationFrame(() => {
-      const el = textareaRef.current
-      if (el) {
-        el.focus()
-        try { el.setSelectionRange(pos, pos) } catch { /* ignore */ }
-      }
+  function buildPopupOptionsForCommand(cmd) {
+    if (cmd === 'handoff') {
+      const peers = (panes ?? []).filter((p) => p && p.id !== paneId && p.agent !== null && p.writable)
+      return peers.map((p) => {
+        const isBot = Boolean(p.isBot || String(p.id).startsWith('bot:'))
+        const isRem = Boolean(p.isRemote || String(p.id).startsWith('m:'))
+        const group = isBot
+          ? { name: 'bots', label: '外部 Bots' }
+          : isRem
+            ? { name: 'remote', label: '远程 Agents' }
+            : { name: 'local', label: '本机 Agents' }
+        return {
+          id: `handoff:${p.id}`,
+          label: p.sessionTitle || p.agent?.name || p.title || p.id,
+          badge: p.agent?.kind || 'agent',
+          detail: p.taskBrief || p.summary || p.status || '',
+          group,
+          paneId: p.id,
+          paneObj: p,
+        }
+      })
+    }
+
+    if (cmd === 'gate') {
+      const actionGroup = { name: 'actions', label: '门禁操作' }
+      const presetGroup = { name: 'presets', label: '注入工程约束预设' }
+      return [
+        {
+          id: 'gate:run-local',
+          label: '运行本地质量门禁流水线',
+          badge: 'GATE',
+          detail: '执行构建与测试门禁并记录结果',
+          group: actionGroup,
+          action: 'run-gate',
+        },
+        {
+          id: 'gate:audit-diff',
+          label: '静态 Diff 护栏体检',
+          badge: 'AUDIT',
+          detail: '检查密钥泄露、个人路径与受保护文件',
+          group: actionGroup,
+          action: 'audit-diff',
+        },
+        {
+          id: 'gate:open-panel',
+          label: '打开三层门禁与 CI/CD 面板',
+          badge: 'CI/CD',
+          detail: '查看 GitHub Actions、PR Checks 与约束管理',
+          group: actionGroup,
+          action: 'open-checks',
+        },
+        ...effectivePresets.map((p) => ({
+          id: `gate:preset:${p.id}`,
+          label: p.title || p.id,
+          badge: p.category || 'RULE',
+          detail: p.description || '',
+          group: presetGroup,
+          action: 'inject-preset',
+          preset: p,
+        })),
+      ]
+    }
+
+    if (cmd === 'ssh') {
+      const remoteGroup = { name: 'remote', label: '远程 SSH 主机' }
+      const localGroup = { name: 'local', label: '本机交互终端' }
+      const hostRows = (machines ?? []).map((m) => ({
+        id: `ssh:host:${m.label}`,
+        label: m.label,
+        badge: m.readOnly ? '只读' : 'SSH',
+        detail: m.target || m.hostName || '远程 Herdr 主机',
+        group: remoteGroup,
+        mode: 'ssh-shell',
+        machine: m,
+      }))
+      return [
+        ...hostRows,
+        {
+          id: 'ssh:local-shell',
+          label: '本机交互 Shell (PTY)',
+          badge: 'LOCAL',
+          detail: pane?.cwd || '在当前工作目录打开本地 Shell',
+          group: localGroup,
+          mode: 'pty-shell',
+          machine: null,
+        },
+      ]
+    }
+
+    if (cmd === 'diff') {
+      const baseGroup = { name: 'bases', label: 'GitLens 对比基准' }
+      return [
+        { id: 'diff:working', label: '工作区未提交变更', badge: 'WORKING', detail: '对比工作区与暂存区/HEAD', group: baseGroup, base: 'working', active: true },
+        { id: 'diff:staged', label: '已暂存变更 (Staged)', badge: 'INDEX', detail: '仅查看 git add 已暂存的改动', group: baseGroup, base: 'staged' },
+        { id: 'diff:head1', label: '对比上一提交 (HEAD~1)', badge: 'HEAD~1', detail: '查看最近一次提交引入的变更', group: baseGroup, base: 'head1' },
+        { id: 'diff:main', label: '对比主分支 (main)', badge: 'MAIN', detail: '对比当前分支与主分支的完整差异', group: baseGroup, base: 'main' },
+      ]
+    }
+
+    return []
+  }
+
+  function openPopupForCommand(cmd, trigger) {
+    const spec = SLASH_POPUP_COMMANDS[cmd]
+    if (!spec) return
+    clearTriggerText(trigger)
+    setSlashTrigger(null)
+    setMentionTrigger(null)
+    setMentionCrumbs([])
+    const options = buildPopupOptionsForCommand(cmd)
+    const activeIdx = Math.max(0, options.findIndex((o) => o.active === true))
+    setPopupState({
+      cmd,
+      spec,
+      search: '',
+      active: activeIdx,
+      options,
     })
   }
 
-  function handleSelectSlash(item) {
-    if (!item) return
-    const trigger = slashTrigger
-    setSlashTrigger(null)
-    setArmedChipIndex(null)
+  function settlePopupOption(option) {
+    if (!option || !popupState) return
+    const cmd = popupState.cmd
+    setPopupState(null)
 
-    if (item.group === 'fleet') {
-      let nextText = text
-      let nextCursor = 0
-      if (trigger) {
-        const before = text.slice(0, trigger.start)
-        const after = text.slice(trigger.end)
-        nextText = `${before}${after}`.replace(/^\s+/, (m) => (before === '' ? '' : m))
-        nextCursor = Math.min(before.length, nextText.length)
+    if (cmd === 'handoff') {
+      if (typeof onHandoff === 'function') {
+        onHandoff(option.paneId, option.paneObj)
+      } else if (typeof onFleetCommand === 'function') {
+        onFleetCommand('handoff', { targetPaneId: option.paneId, option })
       }
-      setText(nextText)
+      focusCursor()
+      return
+    }
+
+    if (cmd === 'gate') {
+      if (option.action === 'inject-preset' && option.preset) {
+        const p = option.preset
+        const chip = {
+          id: `preset:${p.id}`,
+          kind: 'preset',
+          presetId: p.id,
+          label: `约束 · ${p.title || p.id}`,
+          description: p.description || '',
+          promptSnippet: p.promptSnippet || p.description || '',
+        }
+        setChips((prev) => (prev.some((c) => c.id === chip.id) ? prev : [...prev, chip]))
+        focusCursor()
+        return
+      }
+      if (option.action === 'run-gate' && typeof onRunGate === 'function') {
+        onRunGate('run')
+      } else if (option.action === 'audit-diff' && typeof onRunGate === 'function') {
+        onRunGate('audit')
+      } else if (typeof onFleetCommand === 'function') {
+        onFleetCommand('checks', { action: option.action })
+      }
+      focusCursor()
+      return
+    }
+
+    if (cmd === 'ssh') {
+      if (typeof onOpenSshTerminal === 'function') {
+        onOpenSshTerminal(option.machine, option.mode)
+      } else if (typeof onFleetCommand === 'function') {
+        onFleetCommand('tui', { mode: option.mode, machine: option.machine })
+      }
+      focusCursor()
+      return
+    }
+
+    if (cmd === 'diff') {
+      if (typeof onSelectDiffBase === 'function') {
+        onSelectDiffBase(option.base)
+      } else if (typeof onFleetCommand === 'function') {
+        onFleetCommand('diff', { base: option.base })
+      }
+      focusCursor()
+    }
+  }
+
+  function executeSlashDirect(item, trigger) {
+    if (item.group === 'fleet') {
+      const nextCursor = clearTriggerText(trigger) ?? 0
       if (typeof onFleetCommand === 'function') {
         onFleetCommand(item.cmd, item)
       } else if (item.cmd === 'interrupt' && typeof onInterrupt === 'function') {
@@ -360,19 +787,98 @@ export function SmartComposer({
     }
   }
 
-  function handleSelectMention(item) {
+  function handleSelectSlash(item) {
     if (!item) return
+    const trigger = slashTrigger
+    setSlashTrigger(null)
     setArmedChipIndex(null)
-    setChips((prev) => (prev.some((c) => c.id === item.id) ? prev : [...prev, item]))
+
+    // 1. Destructive command -> DSH RiskConfirmation modal first
+    const risk = isDestructiveCommand(item.cmd)
+    if (risk) {
+      setRiskState({
+        confirmation: risk,
+        acknowledged: false,
+        onProceed: () => {
+          setRiskState(null)
+          executeSlashDirect(item, trigger)
+        },
+      })
+      return
+    }
+
+    // 2. Parameterized slash command -> DSH PopupSelectView card
+    if (item.group === 'fleet' && Object.prototype.hasOwnProperty.call(SLASH_POPUP_COMMANDS, item.cmd)) {
+      openPopupForCommand(item.cmd, trigger)
+      return
+    }
+
+    executeSlashDirect(item, trigger)
+  }
+
+  function handleDrillMention(item) {
+    if (!item || !item.drill) return
+    setMentionCrumbs((prev) => [...prev, item.id])
+    setActiveIndex(0)
+    // Clear only the query after `@` so user can immediately filter inside the drilled level
+    if (mentionTrigger && mentionTrigger.query.length > 0) {
+      const before = text.slice(0, mentionTrigger.start + 1)
+      const after = text.slice(mentionTrigger.end)
+      const nextText = `${before}${after}`
+      const nextCursor = mentionTrigger.start + 1
+      setText(nextText)
+      setMentionTrigger({ start: mentionTrigger.start, end: nextCursor, query: '' })
+      focusCursor(nextCursor)
+    }
+  }
+
+  function handleCrumbClick(crumbIndex) {
+    // crumbIndex 0 is '全部' (root)
+    if (crumbIndex <= 0) {
+      setMentionCrumbs([])
+    } else {
+      setMentionCrumbs((prev) => prev.slice(0, crumbIndex))
+    }
+    setActiveIndex(0)
+  }
+
+  function handleSelectMention(item, pickMode = 'select') {
+    if (!item) return
+    if (pickMode === 'drill' || item.containerOnly) {
+      if (item.drill) handleDrillMention(item)
+      return
+    }
+
+    setArmedChipIndex(null)
+
+    const chipLabel = item.kind === 'file'
+      ? `@${item.path}`
+      : item.kind === 'folder'
+        ? `@${item.path}/`
+        : item.kind === 'agent'
+          ? `@${item.label}`
+          : item.kind === 'agent-view'
+            ? `${item.section || 'Agent'} · ${item.label}`
+            : item.kind === 'preset'
+              ? `约束 · ${item.label}`
+              : item.kind === 'commit'
+                ? `@${item.label}`
+                : (item.alias || item.label)
+
+    const chip = {
+      ...item,
+      label: chipLabel,
+    }
+    setChips((prev) => (prev.some((c) => c.id === chip.id) ? prev : [...prev, chip]))
 
     // Eagerly enrich `@worktree` chip count when backend is reachable
-    if (item.kind === 'worktree' && paneId && typeof globalThis.fetch === 'function') {
+    if (item.kind === 'worktree' && !Array.isArray(item.worktrees) && paneId && typeof globalThis.fetch === 'function') {
       void globalThis.fetch(`${baseUrl}/plugin/fleet/worktrees?pane=${encodeURIComponent(paneId)}`)
         .then((res) => (res.ok ? res.json().catch(() => null) : null))
         .then((json) => {
           if (!json?.ok || !Array.isArray(json.worktrees)) return
           setChips((prev) => prev.map((c) => (
-            c.id === item.id
+            c.id === chip.id
               ? { ...c, worktrees: json.worktrees, label: `@worktree (${json.worktrees.length})` }
               : c
           )))
@@ -381,14 +887,13 @@ export function SmartComposer({
     }
 
     if (mentionTrigger) {
-      const before = text.slice(0, mentionTrigger.start)
-      const after = text.slice(mentionTrigger.end)
-      const nextText = `${before}${after}`.replace(/^\s+/, (m) => (before === '' ? '' : m))
-      setText(nextText)
+      const nextCursor = clearTriggerText(mentionTrigger)
       setMentionTrigger(null)
-      focusCursor(Math.min(before.length, nextText.length))
+      setMentionCrumbs([])
+      focusCursor(nextCursor)
     } else {
       setMentionTrigger(null)
+      setMentionCrumbs([])
       textareaRef.current?.focus()
     }
   }
@@ -439,6 +944,7 @@ export function SmartComposer({
   function handleTriggerAtButton() {
     const el = textareaRef.current
     if (!el) return
+    setPopupState(null)
     setArmedChipIndex(null)
     const start = el.selectionStart ?? text.length
     const end = el.selectionEnd ?? text.length
@@ -454,6 +960,7 @@ export function SmartComposer({
   function handleTriggerSlashButton() {
     const el = textareaRef.current
     if (!el) return
+    setPopupState(null)
     setArmedChipIndex(null)
     if (slashOpen) {
       setSlashTrigger(null)
@@ -485,7 +992,9 @@ export function SmartComposer({
     if (!hasContent) return
     setSubmitting(true)
     setMentionTrigger(null)
+    setMentionCrumbs([])
     setSlashTrigger(null)
+    setPopupState(null)
     setArmedChipIndex(null)
     setExpandedPasteId(null)
     try {
@@ -501,40 +1010,99 @@ export function SmartComposer({
     }
   }
 
+  function handlePopupKeyDown(ev) {
+    if (!popupState) return
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault()
+      if (popupRows.length === 0) return
+      setPopupState((prev) => (prev ? { ...prev, active: (prev.active + 1) % popupRows.length } : null))
+      return
+    }
+    if (ev.key === 'ArrowUp') {
+      ev.preventDefault()
+      if (popupRows.length === 0) return
+      setPopupState((prev) => (prev ? { ...prev, active: (prev.active - 1 + popupRows.length) % popupRows.length } : null))
+      return
+    }
+    if (ev.key === 'Enter') {
+      ev.preventDefault()
+      const picked = popupRows[popupState.active]
+      if (picked) settlePopupOption(picked)
+      return
+    }
+    if (ev.key === 'Tab') {
+      if (!ev.shiftKey && popupRows.length === 0) return
+      ev.preventDefault()
+      if (ev.shiftKey) {
+        setPopupState(null)
+        focusCursor()
+      } else {
+        const picked = popupRows[popupState.active]
+        if (picked) settlePopupOption(picked)
+      }
+      return
+    }
+    if (ev.key === 'Escape') {
+      ev.preventDefault()
+      setPopupState(null)
+      focusCursor()
+    }
+  }
+
   function handleKeyDown(e) {
     const composing = Boolean(e.isComposing || e.nativeEvent?.isComposing || e.keyCode === 229)
     if (composing) return
 
-    // Popover keyboard navigation (`/` slash or `@` mention)
-    if (popoverOpen && activeFlatItems.length > 0) {
-      if (e.key === 'ArrowDown') {
+    // DSH MenuView keyboard navigation (`/` slash or `@` mention)
+    if (menuOpen) {
+      if (e.key === 'ArrowDown' && activeFlatItems.length > 0) {
         e.preventDefault()
         setActiveIndex((idx) => (idx + 1) % activeFlatItems.length)
         return
       }
-      if (e.key === 'ArrowUp') {
+      if (e.key === 'ArrowUp' && activeFlatItems.length > 0) {
         e.preventDefault()
         setActiveIndex((idx) => (idx - 1 + activeFlatItems.length) % activeFlatItems.length)
         return
       }
-      if ((e.key === 'Enter' && !e.metaKey && !e.ctrlKey) || e.key === 'Tab') {
+      if (e.key === 'Tab' && !e.shiftKey && activeFlatItems.length > 0) {
+        e.preventDefault()
+        const picked = activeFlatItems[activeIndex]
+        if (slashOpen) {
+          handleSelectSlash(picked)
+        } else if (picked?.drill) {
+          handleDrillMention(picked)
+        } else {
+          handleSelectMention(picked, 'select')
+        }
+        return
+      }
+      if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && activeFlatItems.length > 0) {
         e.preventDefault()
         const picked = activeFlatItems[activeIndex]
         if (slashOpen) handleSelectSlash(picked)
-        else handleSelectMention(picked)
+        else handleSelectMention(picked, 'select')
+        return
+      }
+      // Reverse drill with Backspace when `@` query is empty and user is inside a crumb
+      if (
+        e.key === 'Backspace'
+        && mentionOpen
+        && mentionCrumbs.length > 0
+        && mentionQuery === ''
+      ) {
+        e.preventDefault()
+        setMentionCrumbs((prev) => prev.slice(0, -1))
+        setActiveIndex(0)
         return
       }
       if (e.key === 'Escape') {
         e.preventDefault()
         setMentionTrigger(null)
+        setMentionCrumbs([])
         setSlashTrigger(null)
         return
       }
-    } else if (popoverOpen && e.key === 'Escape') {
-      e.preventDefault()
-      setMentionTrigger(null)
-      setSlashTrigger(null)
-      return
     }
 
     // DSH 2-step Backspace chip deletion when caret is at offset 0
@@ -583,146 +1151,353 @@ export function SmartComposer({
   const showInterruptBtn = pane?.status === 'working' && typeof onInterrupt === 'function'
   const expandedPasteChip = expandedPasteId ? chips.find((c) => c.id === expandedPasteId && c.kind === 'paste') : null
   const nowTs = Date.now()
-  let flatIdx = -1
+  const activeOptionId = menuOpen && activeFlatItems.length > 0 ? `dsh-fleet-menu-opt-${activeIndex}` : undefined
+
+  let slashFlatIdx = -1
+  let popupOptionIdx = 0
 
   return (
     <form
       ref={containerRef}
+      data-composer-card=""
       className={`dsh-fleet-smart-composer ${compact ? 'dsh-fleet-smart-composer--compact' : ''}`}
       onSubmit={handleSubmit}
     >
-      {/* `/` Slash Command Palette Popover */}
+      {/* 1:1 DSH Official `MenuView` Overlay for `/` Slash Commands */}
       {slashOpen && (
         <div
-          className="dsh-fleet-mention-menu dsh-fleet-slash-menu"
-          role="listbox"
-          aria-label="斜杠命令菜单"
+          className="dsh-fleet-menu-surface dsh-fleet-mention-menu dsh-fleet-slash-menu"
+          style={{ maxHeight: menuMaxHeight }}
+          data-trigger-menu=""
+          data-overflow-below={hasOverflowBelow ? '' : undefined}
         >
-          {slashSections.length === 0 ? (
-            <div className="dsh-fleet-mention-empty">
-              未找到匹配 &quot;/{slashQuery}&quot; 的命令
-            </div>
-          ) : (
-            slashSections.map((sec) => (
-              <div key={sec.key} className="dsh-fleet-mention-section">
-                <div className="dsh-fleet-mention-group">{sec.label}</div>
-                {sec.items.map((item) => {
-                  flatIdx += 1
-                  const itemIndex = flatIdx
-                  const isActive = itemIndex === activeIndex
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="option"
-                      aria-selected={isActive}
-                      className={`dsh-fleet-mention-item ${isActive ? 'dsh-fleet-mention-item--active' : ''}`}
-                      onMouseEnter={() => setActiveIndex(itemIndex)}
-                      onMouseDown={(e) => {
-                        e.preventDefault()
-                        handleSelectSlash(item)
-                      }}
-                    >
-                      <span className="dsh-fleet-mention-item-lead">
-                        <span className="dsh-fleet-mention-icon">
-                          <IconSlash size={12} />
+          <div
+            ref={menuViewportRef}
+            className="dsh-fleet-menu-viewport"
+            role="listbox"
+            aria-label="斜杠命令菜单"
+            aria-activedescendant={activeOptionId}
+            onScroll={updateOverflowHint}
+          >
+            {slashSections.length === 0 ? (
+              <div className="dsh-fleet-mention-empty">
+                未找到匹配 &quot;/{slashQuery}&quot; 的命令
+              </div>
+            ) : (
+              slashSections.map((sec) => (
+                <Fragment key={sec.key}>
+                  <div className="dsh-fleet-menu-section-title" role="presentation">{sec.label}</div>
+                  {sec.items.map((item) => {
+                    slashFlatIdx += 1
+                    const itemIndex = slashFlatIdx
+                    const isActive = itemIndex === activeIndex
+                    return (
+                      <button
+                        key={item.id}
+                        id={`dsh-fleet-menu-opt-${itemIndex}`}
+                        type="button"
+                        role="option"
+                        aria-selected={isActive}
+                        className={`dsh-fleet-menu-item ${isActive ? 'dsh-fleet-menu-item--active' : ''}`}
+                        onMouseDown={(ev) => {
+                          ev.preventDefault()
+                          handleSelectSlash(item)
+                        }}
+                        onMouseMove={isActive ? undefined : () => setActiveIndex(itemIndex)}
+                      >
+                        <span className="dsh-fleet-menu-item-icon" aria-hidden="true">
+                          {item.destructive ? (
+                            <IconAlert size={14} />
+                          ) : item.hasPopup ? (
+                            <IconCommand size={14} />
+                          ) : (
+                            <IconSlash size={14} />
+                          )}
                         </span>
-                        <span className="dsh-fleet-mention-label dsh-fleet-mention-label--mono">
+                        <span className="dsh-fleet-menu-item-name dsh-fleet-mention-label--mono">
                           {item.label}
                         </span>
-                      </span>
-                      <span className="dsh-fleet-mention-meta">
-                        <span>{item.description}</span>
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-            ))
-          )}
+                        {item.hasPopup && (
+                          <span className="dsh-fleet-menu-item-alias">选择器</span>
+                        )}
+                        <span className="dsh-fleet-menu-item-desc">{item.description}</span>
+                        {item.hasPopup && (
+                          <span className="dsh-fleet-menu-trailing" aria-hidden="true">
+                            <span className="dsh-fleet-menu-drill-text">打开</span>
+                            <kbd className="dsh-fleet-menu-drill-key">Enter</kbd>
+                            <span className="dsh-fleet-menu-drill">
+                              <IconChevronRight size={12} />
+                            </span>
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
+                </Fragment>
+              ))
+            )}
+          </div>
         </div>
       )}
 
-      {/* Real-time `@` Fuzzy Autocomplete Popover */}
+      {/* 1:1 DSH Official `MenuView` Overlay for `@` Mentions with Breadcrumb Drill-Down */}
       {mentionOpen && (
         <div
-          className="dsh-fleet-mention-menu"
-          role="listbox"
-          aria-label="引用补全菜单"
+          className="dsh-fleet-menu-surface dsh-fleet-mention-menu"
+          style={{ maxHeight: menuMaxHeight }}
+          data-trigger-menu=""
+          data-overflow-below={hasOverflowBelow ? '' : undefined}
         >
-          {mentionSections.length === 0 ? (
-            <div className="dsh-fleet-mention-empty">
-              {filesLoading ? '正在搜索工作区文件…' : `未找到匹配 "@${mentionQuery}" 的上下文、文件或 Agent`}
-            </div>
-          ) : (
-            mentionSections.map((sec) => (
-              <div key={sec.key} className="dsh-fleet-mention-section">
-                <div className="dsh-fleet-mention-group">
-                  {sec.label}
-                  {sec.key === 'files' && filesLoading ? ' · 搜索中…' : ''}
+          {/* Pinned Breadcrumb Header outside scrolling viewport */}
+          {mentionCrumbView.crumbs.length > 0 && (
+            <nav className="dsh-fleet-menu-crumbs" aria-label="引用层级路径">
+              {mentionCrumbView.crumbs.map((crumb, idx) => (
+                <Fragment key={`${idx}-${crumb.value}`}>
+                  {idx > 0 && (
+                    <span className="dsh-fleet-menu-crumb-sep" aria-hidden="true">
+                      <IconChevronRight size={11} />
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className={`dsh-fleet-menu-crumb ${crumb.current ? 'dsh-fleet-menu-crumb--current' : ''}`}
+                    aria-current={crumb.current ? 'location' : undefined}
+                    disabled={crumb.current}
+                    onMouseDown={(ev) => {
+                      ev.preventDefault()
+                      handleCrumbClick(idx)
+                    }}
+                  >
+                    {crumb.label}
+                  </button>
+                </Fragment>
+              ))}
+            </nav>
+          )}
+
+          <div
+            ref={menuViewportRef}
+            className="dsh-fleet-menu-viewport"
+            role="listbox"
+            aria-label="引用补全菜单"
+            aria-activedescendant={activeOptionId}
+            onScroll={updateOverflowHint}
+          >
+            {filesLoading && mentionCrumbView.items.length === 0 ? (
+              <div role="status" aria-label="正在加载工作区引用">
+                <div className="dsh-fleet-menu-skeleton-row">
+                  <span className="dsh-fleet-menu-skeleton-bar" style={{ width: '32%' }} />
                 </div>
-                {sec.items.map((item) => {
-                  flatIdx += 1
-                  const itemIndex = flatIdx
-                  const isActive = itemIndex === activeIndex
+                <div className="dsh-fleet-menu-skeleton-row">
+                  <span className="dsh-fleet-menu-skeleton-bar" style={{ width: '48%' }} />
+                </div>
+              </div>
+            ) : mentionCrumbView.items.length === 0 ? (
+              <div className="dsh-fleet-mention-empty">
+                未找到匹配 &quot;@{mentionQuery}&quot; 的上下文、文件或 Agent
+              </div>
+            ) : (
+              <>
+                {mentionCrumbView.items.map((item, idx) => {
+                  const isActive = idx === activeIndex
+                  const prevSection = idx > 0 ? mentionCrumbView.items[idx - 1]?.section : undefined
+                  const showSection = Boolean(item.section && item.section !== prevSection)
+                  const showAlias = Boolean(item.alias && item.alias.toLowerCase() !== String(item.label || '').toLowerCase())
+
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="option"
-                      aria-selected={isActive}
-                      className={`dsh-fleet-mention-item ${isActive ? 'dsh-fleet-mention-item--active' : ''}`}
-                      onMouseEnter={() => setActiveIndex(itemIndex)}
-                      onMouseDown={(e) => {
-                        e.preventDefault()
-                        handleSelectMention(item)
-                      }}
-                    >
-                      <span className="dsh-fleet-mention-item-lead">
-                        {item.kind === 'agent' ? (
-                          <>
+                    <Fragment key={item.id}>
+                      {showSection && (
+                        <div className="dsh-fleet-menu-section-title" role="presentation">
+                          {item.section}
+                        </div>
+                      )}
+                      <button
+                        id={`dsh-fleet-menu-opt-${idx}`}
+                        type="button"
+                        role="option"
+                        aria-selected={isActive}
+                        className={`dsh-fleet-menu-item ${isActive ? 'dsh-fleet-menu-item--active' : ''}`}
+                        onMouseDown={(ev) => {
+                          ev.preventDefault()
+                          handleSelectMention(item, 'select')
+                        }}
+                        onMouseMove={isActive ? undefined : () => setActiveIndex(idx)}
+                      >
+                        <span className="dsh-fleet-menu-item-icon" aria-hidden="true">
+                          {item.kind === 'agent' ? (
                             <AgentGlyph
                               kind={item.agentKind}
                               isBot={item.isBot}
                               isRemote={item.isRemote}
                               size={14}
                             />
-                            <span className={dotClassFor(item.paneObj, nowTs)} />
-                          </>
-                        ) : (
-                          <span className="dsh-fleet-mention-icon">{renderItemIcon(item.kind)}</span>
+                          ) : (
+                            renderItemIcon(item.kind, 14)
+                          )}
+                        </span>
+
+                        {item.kind === 'agent' && item.paneObj && (
+                          <span className={dotClassFor(item.paneObj, nowTs)} />
                         )}
 
-                        {item.kind === 'file' ? (
-                          <span className="dsh-fleet-mention-label dsh-fleet-mention-label--mono">
-                            {item.dir && (
-                              <span className="dsh-fleet-mention-file-dir">{item.dir}/</span>
-                            )}
-                            <span className="dsh-fleet-mention-file-name">{item.name}</span>
-                          </span>
-                        ) : (
-                          <span className="dsh-fleet-mention-label">{item.label}</span>
+                        <span className={`dsh-fleet-menu-item-name ${item.kind === 'file' || item.kind === 'folder' || item.kind === 'commit' ? 'dsh-fleet-mention-label--mono' : ''}`}>
+                          {item.label}
+                        </span>
+
+                        {showAlias && (
+                          <span className="dsh-fleet-menu-item-alias">{item.alias}</span>
                         )}
-                      </span>
-                      <span className="dsh-fleet-mention-meta">
-                        {item.kind === 'file' && item.modified && (
+
+                        {item.modified && (
                           <span
                             className="dsh-fleet-mention-mod-dot"
                             title="工作区已修改"
                             aria-label="已修改"
                           />
                         )}
-                        {item.kind !== 'file' && (
-                          <span>{item.isBot ? `${item.title} · Bot` : item.title}</span>
+
+                        {item.description && (
+                          <span className="dsh-fleet-menu-item-desc">{item.description}</span>
                         )}
-                      </span>
-                    </button>
+
+                        {item.drill && (
+                          <span className="dsh-fleet-menu-trailing">
+                            <span className="dsh-fleet-menu-drill-text" aria-hidden="true">下钻</span>
+                            <kbd className="dsh-fleet-menu-drill-key" aria-hidden="true">Tab</kbd>
+                            <span
+                              role="button"
+                              aria-label={`进入 ${item.label}`}
+                              className="dsh-fleet-menu-drill"
+                              onMouseDown={(ev) => {
+                                ev.preventDefault()
+                                ev.stopPropagation()
+                                handleSelectMention(item, 'drill')
+                              }}
+                            >
+                              <IconChevronRight size={12} />
+                            </span>
+                          </span>
+                        )}
+                      </button>
+                    </Fragment>
                   )
                 })}
-              </div>
-            ))
+
+                {filesLoading && (
+                  <div role="status" aria-label="正在加载更多文件">
+                    <div className="dsh-fleet-menu-skeleton-row">
+                      <span className="dsh-fleet-menu-skeleton-bar" style={{ width: '32%' }} />
+                    </div>
+                    <div className="dsh-fleet-menu-skeleton-row">
+                      <span className="dsh-fleet-menu-skeleton-bar" style={{ width: '48%' }} />
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 1:1 DSH Official Secondary `PopupSelectView` Card (`/handoff`, `/gate`, `/ssh`, `/diff`) */}
+      {popupOpen && popupState && (
+        <div
+          ref={popupCardRef}
+          className="dsh-fleet-popup-card"
+          style={{ maxHeight: popupMaxHeight }}
+          aria-label={`/${popupState.cmd} 选择面板`}
+          onKeyDown={handlePopupKeyDown}
+        >
+          <input
+            ref={popupSearchRef}
+            className="dsh-fleet-popup-search"
+            type="text"
+            placeholder={popupState.spec?.placeholder || '搜索选项…'}
+            aria-label={`筛选 /${popupState.cmd} 选项`}
+            value={popupState.search}
+            onChange={(ev) => {
+              const nextSearch = ev.currentTarget.value
+              setPopupState((prev) => (prev ? { ...prev, search: nextSearch, active: 0 } : null))
+            }}
+          />
+
+          {popupRows.length === 0 ? (
+            <div className="dsh-fleet-popup-status">
+              {popupState.options.length === 0
+                ? (popupState.spec?.emptyText || '暂无可选项')
+                : (popupState.spec?.noResultsText || '无匹配结果')}
+            </div>
+          ) : (
+            <div
+              className="dsh-fleet-popup-viewport"
+              role="listbox"
+              aria-label={popupState.spec?.title || popupState.cmd}
+            >
+              {popupGroups.map(({ group, rows }) => (
+                <div key={group?.name || 'ungrouped'} className="dsh-fleet-popup-group">
+                  {group && (
+                    <div className="dsh-fleet-popup-group-label" role="presentation">
+                      {group.label}
+                    </div>
+                  )}
+                  {rows.map((option) => {
+                    const rowIndex = popupOptionIdx++
+                    const isActive = rowIndex === popupState.active
+                    return (
+                      <div
+                        key={option.id}
+                        role="option"
+                        aria-selected={isActive}
+                        className={`dsh-fleet-popup-row ${isActive ? 'dsh-fleet-popup-row--active' : ''}`}
+                        onClick={() => settlePopupOption(option)}
+                        onMouseMove={isActive ? undefined : () => {
+                          setPopupState((prev) => (prev ? { ...prev, active: rowIndex } : null))
+                        }}
+                      >
+                        <span className="dsh-fleet-popup-label">
+                          <span className="dsh-fleet-popup-label-text">{option.label}</span>
+                          {option.badge && (
+                            <sup className="dsh-fleet-popup-badge">{option.badge}</sup>
+                          )}
+                        </span>
+                        {option.detail && (
+                          <span className="dsh-fleet-popup-detail">{option.detail}</span>
+                        )}
+                        {option.active === true && (
+                          <span className="dsh-fleet-popup-check" aria-hidden="true">
+                            <IconCheck size={13} />
+                          </span>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              ))}
+            </div>
           )}
         </div>
+      )}
+
+      {/* 1:1 DSH Official `RiskConfirmation` Modal */}
+      {riskState && (
+        <RiskConfirmationModal
+          open
+          title={riskState.confirmation.title}
+          description={riskState.confirmation.description}
+          acknowledgeLabel={riskState.confirmation.acknowledgeLabel}
+          confirmLabel={riskState.confirmation.confirmLabel}
+          cancelLabel={riskState.confirmation.cancelLabel}
+          acknowledged={riskState.acknowledged}
+          onAcknowledgedChange={(val) => setRiskState((prev) => (prev ? { ...prev, acknowledged: val } : null))}
+          onCancel={() => {
+            setRiskState(null)
+            focusCursor()
+          }}
+          onConfirm={() => {
+            if (!riskState.acknowledged) return
+            riskState.onProceed?.()
+          }}
+        />
       )}
 
       {/* Removable Context & Folded Paste Chip Strip */}
@@ -737,16 +1512,16 @@ export function SmartComposer({
                 data-armed={isArmed ? 'true' : undefined}
                 className={[
                   'dsh-fleet-composer-chip-tag',
-                  chip.kind === 'file' ? 'dsh-fleet-composer-chip-tag--mono' : '',
+                  chip.kind === 'file' || chip.kind === 'folder' || chip.kind === 'commit' ? 'dsh-fleet-composer-chip-tag--mono' : '',
                   isPaste ? 'dsh-fleet-composer-chip-tag--paste' : '',
                   isArmed ? 'dsh-fleet-composer-chip-tag--armed' : '',
                 ].filter(Boolean).join(' ')}
               >
                 <span className="dsh-fleet-composer-chip-icon">
-                  {chip.kind === 'agent' ? (
+                  {chip.kind === 'agent' || chip.kind === 'agent-view' ? (
                     <AgentGlyph kind={chip.agentKind} isBot={chip.isBot} isRemote={chip.isRemote} size={12} />
                   ) : (
-                    renderItemIcon(chip.kind)
+                    renderItemIcon(chip.kind, 12)
                   )}
                 </span>
                 {isPaste ? (
@@ -809,9 +1584,13 @@ export function SmartComposer({
         </div>
       )}
 
-      {/* Auto-growing Borderless Textarea (1:1 DSH InputBar rhythm) */}
+      {/* Auto-growing Borderless Textarea (1:1 DSH InputBar Combobox) */}
       <textarea
         ref={textareaRef}
+        role="combobox"
+        aria-expanded={menuOpen}
+        aria-autocomplete="list"
+        aria-activedescendant={activeOptionId}
         className="dsh-fleet-composer-textarea"
         value={text}
         onChange={handleChange}
@@ -821,7 +1600,7 @@ export function SmartComposer({
           setArmedChipIndex(null)
           updateTriggersFromInput(e.target.value, e.target.selectionStart ?? e.target.value.length)
         }}
-        placeholder="发消息，输入 / 执行命令，或输入 @ 引用 Diff、Git、文件、Agent…"
+        placeholder="发消息，输入 / 执行命令，或输入 @ 下钻引用文件、Agent、约束…"
         rows={1}
         disabled={busy}
         aria-label="向 Agent 发送指令"
@@ -832,10 +1611,10 @@ export function SmartComposer({
         <div className="dsh-fleet-composer-left">
           <button
             type="button"
-            className={`dsh-fleet-composer-circle-btn ${slashOpen ? 'dsh-fleet-composer-circle-btn--active' : ''}`}
+            className={`dsh-fleet-composer-circle-btn ${slashOpen || popupOpen ? 'dsh-fleet-composer-circle-btn--active' : ''}`}
             disabled={busy}
             onClick={handleTriggerSlashButton}
-            title="斜杠命令 (/diff /tui /checks /plan …)"
+            title="斜杠命令 (/diff /gate /ssh /handoff /tui …)"
             aria-label="打开斜杠命令菜单"
           >
             <IconSlash size={14} />
@@ -845,7 +1624,7 @@ export function SmartComposer({
             className={`dsh-fleet-composer-circle-btn ${mentionOpen ? 'dsh-fleet-composer-circle-btn--active' : ''}`}
             disabled={busy}
             onClick={handleTriggerAtButton}
-            title="引用 @diff / @git / @worktree / @checks / 文件 / Agent"
+            title="引用 @diff / @git / @worktree / 目录 / Agent / 约束预设（Tab 下钻）"
             aria-label="引用上下文、文件或 Agent"
           >
             <IconAt size={14} />
@@ -864,7 +1643,17 @@ export function SmartComposer({
               type="button"
               className="dsh-fleet-stop-circle"
               disabled={busy}
-              onClick={() => onInterrupt()}
+              onClick={() => {
+                const risk = isDestructiveCommand('interrupt')
+                setRiskState({
+                  confirmation: risk,
+                  acknowledged: false,
+                  onProceed: () => {
+                    setRiskState(null)
+                    onInterrupt()
+                  },
+                })
+              }}
               aria-label="中断当前任务"
               title="中断当前执行 (/interrupt)"
             >

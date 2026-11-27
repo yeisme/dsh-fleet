@@ -11,7 +11,18 @@ import {
   isUnread,
   sortByAttention,
 } from '../../lib/fleet/attention.js'
-import { AgentGlyph, IconLock, IconServer, IconUnlock } from './icons.jsx'
+import {
+  AgentGlyph,
+  IconChevronDown,
+  IconChevronRight,
+  IconFolder,
+  IconGitBranch,
+  IconLock,
+  IconServer,
+  IconUnlock,
+  IconWorktree,
+} from './icons.jsx'
+import { WithTaskHover, paneDisplayTitle, paneWorkBrief } from './hover-card.jsx'
 
 export const POLICY_OPTIONS = [
   { value: 'all', label: '全部可写' },
@@ -70,8 +81,18 @@ export function statusLabelFor(pane, now, seen) {
   return '未识别'
 }
 
-function PaneRow({ pane, selected, now, seen, onSelect }) {
-  const title = pane.title || pane.agent?.display || pane.id
+function PaneRow({
+  pane,
+  selected,
+  now,
+  seen,
+  onSelect,
+  onPinRight = null,
+  onOpenTerminal = null,
+  onContextMenu = null,
+}) {
+  const title = paneDisplayTitle(pane)
+  const brief = paneWorkBrief(pane)
   const elapsed = formatElapsed(now - pane.stateSince)
   const gate = pane.checks?.gate
   const label = statusLabelFor(pane, now, seen)
@@ -85,59 +106,81 @@ function PaneRow({ pane, selected, now, seen, onSelect }) {
   ].filter(Boolean).join(' ')
 
   return (
-    <button
-      type="button"
-      className={rowClass}
-      onClick={() => onSelect(pane.id)}
-      aria-current={selected ? 'true' : undefined}
-      data-fleet-pane-id={pane.id}
+    <WithTaskHover
+      pane={pane}
+      now={now}
+      onSelect={onSelect}
+      onPinRight={onPinRight}
+      onOpenTerminal={onOpenTerminal}
+      placement="right"
     >
-      <div className="dsh-fleet-row-top">
-        <span className={dotClassFor(pane, now)} title={label} aria-label={label} />
-        {pane.agent !== null && (
-          <AgentGlyph
-            kind={pane.agent?.kind}
-            isBot={isBot}
-            isRemote={isRemote}
-            size={14}
-          />
+      <button
+        type="button"
+        className={rowClass}
+        onClick={() => onSelect(pane.id)}
+        onContextMenu={(e) => onContextMenu?.(e, pane)}
+        aria-current={selected ? 'true' : undefined}
+        data-fleet-pane-id={pane.id}
+      >
+        <div className="dsh-fleet-row-top">
+          <span className={dotClassFor(pane, now)} title={label} aria-label={label} />
+          {pane.agent !== null && (
+            <AgentGlyph
+              kind={pane.agent?.kind}
+              isBot={isBot}
+              isRemote={isRemote}
+              size={14}
+            />
+          )}
+          <span className="dsh-fleet-row-title" title={title}>{title}</span>
+          <span className="dsh-fleet-row-time dsh-fleet-num">{elapsed}</span>
+        </div>
+        <div className="dsh-fleet-row-meta">
+          {pane.agent && (
+            <span className="dsh-fleet-pill">{pane.agent.kind}</span>
+          )}
+          {isBot && (
+            <span className="dsh-fleet-pill dsh-fleet-pill--bot">Bot</span>
+          )}
+          {isRemote && (
+            <span className="dsh-fleet-pill dsh-fleet-pill--remote" title={`远程主机 ${machineKey}`}>
+              <IconServer size={10} />
+              <span>{machineKey}</span>
+            </span>
+          )}
+          {pane.branch && (
+            <span className="dsh-fleet-pill" title={`分支 ${pane.branch}`}>
+              <IconGitBranch size={9} />
+              <span>{pane.branch}</span>
+            </span>
+          )}
+          {pane.worktree && (
+            <span className="dsh-fleet-pill" title={`工作树 ${pane.worktree}`}>
+              <IconWorktree size={9} />
+              <span>{pane.worktree}</span>
+            </span>
+          )}
+          {pane.agent?.name && (
+            <span>@{pane.agent.name}</span>
+          )}
+          <span>{pane.workspaceLabel}</span>
+          {gate && gate !== 'none' && (
+            <span className={`dsh-fleet-pill dsh-fleet-pill--${gate}`}>
+              {GATE_LABELS[gate] ?? gate}
+            </span>
+          )}
+          {!pane.writable && (
+            <span className="dsh-fleet-row-readonly" title={pane.writableReason ?? 'readonly'}>
+              <IconLock size={10} />
+              <span>只读</span>
+            </span>
+          )}
+        </div>
+        {brief && (
+          <div className="dsh-fleet-row-summary" title={brief}>{brief}</div>
         )}
-        <span className="dsh-fleet-row-title" title={title}>{title}</span>
-        <span className="dsh-fleet-row-time dsh-fleet-num">{elapsed}</span>
-      </div>
-      <div className="dsh-fleet-row-meta">
-        {pane.agent && (
-          <span className="dsh-fleet-pill">{pane.agent.kind}</span>
-        )}
-        {isBot && (
-          <span className="dsh-fleet-pill dsh-fleet-pill--bot">Bot</span>
-        )}
-        {isRemote && (
-          <span className="dsh-fleet-pill dsh-fleet-pill--remote" title={`远程主机 ${machineKey}`}>
-            <IconServer size={10} />
-            <span>{machineKey}</span>
-          </span>
-        )}
-        {pane.agent?.name && (
-          <span>@{pane.agent.name}</span>
-        )}
-        <span>{pane.workspaceLabel}</span>
-        {gate && gate !== 'none' && (
-          <span className={`dsh-fleet-pill dsh-fleet-pill--${gate}`}>
-            {GATE_LABELS[gate] ?? gate}
-          </span>
-        )}
-        {!pane.writable && (
-          <span className="dsh-fleet-row-readonly" title={pane.writableReason ?? 'readonly'}>
-            <IconLock size={10} />
-            <span>只读</span>
-          </span>
-        )}
-      </div>
-      {pane.summary && (
-        <div className="dsh-fleet-row-summary" title={pane.summary}>{pane.summary}</div>
-      )}
-    </button>
+      </button>
+    </WithTaskHover>
   )
 }
 
@@ -153,7 +196,11 @@ export function Roster({
   policyUpdating = false,
   onOpenBotDrawer,
   onOpenSpawnDrawer,
+  onPinRight = null,
+  onOpenTerminal = null,
+  onContextMenu = null,
 }) {
+  const [viewMode, setViewMode] = useState('attention') // 'attention' | 'tree'
   const [search, setSearch] = useState('')
   const [workspaceId, setWorkspaceId] = useState('all')
   const [sourceFilter, setSourceFilter] = useState('all')
@@ -161,10 +208,20 @@ export function Roster({
   const [onlyNeedsMe, setOnlyNeedsMe] = useState(false)
   const [idleExpanded, setIdleExpanded] = useState(false)
   const [shellsExpanded, setShellsExpanded] = useState(false)
+  const [collapsedTreeKeys, setCollapsedTreeKeys] = useState(() => new Set())
 
   const panes = state?.panes ?? []
   const workspaces = state?.workspaces ?? []
   const policyWrite = state?.policy?.write ?? 'read-only'
+
+  const toggleTreeKey = (key) => {
+    setCollapsedTreeKeys((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
 
   const machinePills = useMemo(() => {
     const map = new Map()
@@ -201,7 +258,7 @@ export function Roster({
     return { all: herdr + bots, herdr, bots }
   }, [panes])
 
-  const { groups, shells } = useMemo(() => {
+  const { groups, shells, filteredSorted } = useMemo(() => {
     const query = search.trim().toLowerCase()
     const filtered = panes.filter((pane) => {
       if (sourceFilter === 'bots' && !isBotPane(pane)) return false
@@ -211,8 +268,12 @@ export function Roster({
       if (query) {
         const hay = [
           pane.id,
+          pane.sessionTitle,
           pane.title,
+          pane.taskBrief,
           pane.cwd,
+          pane.branch,
+          pane.worktree,
           pane.workspaceLabel,
           pane.summary,
           pane.machine,
@@ -251,6 +312,10 @@ export function Roster({
       else bucket.idle.push(pane)
     }
 
+    const visibleForTree = onlyNeedsMe
+      ? sorted.filter((p) => p.agent !== null && attentionGroup(p, { now, seen }) <= ATTENTION_GROUPS.stalled)
+      : sorted
+
     return {
       groups: [
         { key: 'blocked', label: '等你处理', items: bucket.blocked, collapsible: false },
@@ -261,8 +326,48 @@ export function Roster({
         { key: 'idle', label: '空闲 / 已读', items: bucket.idle, collapsible: true },
       ],
       shells: bucket.shells,
+      filteredSorted: visibleForTree,
     }
   }, [panes, sourceFilter, effectiveMachineFilter, workspaceId, search, onlyNeedsMe, now, seen])
+
+  // Tree hierarchy: Host -> Workspace/Worktree -> Tab -> Pane
+  const treeHosts = useMemo(() => {
+    const hosts = new Map()
+    for (const pane of filteredSorted) {
+      const hostKey = machineKeyOf(pane)
+      const hostLabel = hostKey === 'local' ? (state?.machine?.label || '本机') : hostKey
+      if (!hosts.has(hostKey)) {
+        hosts.set(hostKey, { key: hostKey, label: hostLabel, isRemote: hostKey !== 'local', workspaces: new Map(), paneCount: 0 })
+      }
+      const hostNode = hosts.get(hostKey)
+      hostNode.paneCount += 1
+
+      const wsKey = `${pane.workspaceId || 'default'}::${pane.worktree || ''}`
+      const wsLabel = pane.worktree
+        ? `${pane.workspaceLabel || pane.workspaceId} · ${pane.worktree}`
+        : (pane.workspaceLabel || pane.workspaceId || '默认工作区')
+      if (!hostNode.workspaces.has(wsKey)) {
+        hostNode.workspaces.set(wsKey, { key: `${hostKey}/${wsKey}`, label: wsLabel, worktree: pane.worktree || null, branch: pane.branch || null, tabs: new Map(), paneCount: 0 })
+      }
+      const wsNode = hostNode.workspaces.get(wsKey)
+      wsNode.paneCount += 1
+
+      const tabKey = pane.tabId || 'main'
+      if (!wsNode.tabs.has(tabKey)) {
+        wsNode.tabs.set(tabKey, { key: `${wsNode.key}/${tabKey}`, label: pane.tabLabel || tabKey, panes: [] })
+      }
+      wsNode.tabs.get(tabKey).panes.push(pane)
+    }
+    return [...hosts.values()]
+      .sort((a, b) => (a.key === 'local' ? -1 : b.key === 'local' ? 1 : a.key.localeCompare(b.key)))
+      .map((h) => ({
+        ...h,
+        workspaces: [...h.workspaces.values()].map((w) => ({
+          ...w,
+          tabs: [...w.tabs.values()],
+        })),
+      }))
+  }, [filteredSorted, state?.machine?.label])
 
   const selectedInIdle = groups.find((g) => g.key === 'idle')?.items.some((p) => p.id === selectedId) ?? false
   const showIdle = idleExpanded || selectedInIdle || search.trim().length > 0
@@ -270,6 +375,31 @@ export function Roster({
   return (
     <aside className="dsh-fleet-roster" aria-label="Agent 名册">
       <div className="dsh-fleet-roster-controls">
+        <div className="dsh-fleet-roster-mode-bar">
+          <div className="dsh-fleet-segmented dsh-fleet-roster-segmented" role="tablist" aria-label="名册视图模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'attention'}
+              className={`dsh-fleet-segmented-btn ${viewMode === 'attention' ? 'dsh-fleet-segmented-btn--active' : ''}`}
+              onClick={() => setViewMode('attention')}
+            >
+              注意力
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'tree'}
+              className={`dsh-fleet-segmented-btn ${viewMode === 'tree' ? 'dsh-fleet-segmented-btn--active' : ''}`}
+              onClick={() => setViewMode('tree')}
+            >
+              结构树
+            </button>
+          </div>
+          <span className="dsh-fleet-row-time dsh-fleet-num">
+            {state?.counts?.agents ?? 0} 个 Agent
+          </span>
+        </div>
         <div className="dsh-fleet-roster-head">
           <input
             ref={searchInputRef}
@@ -385,61 +515,140 @@ export function Roster({
       </div>
 
       <div className="dsh-fleet-roster-list">
-        {groups.map((group) => {
-          if (group.items.length === 0) return null
-          if (group.collapsible) {
-            return (
-              <div className="dsh-fleet-group" key={group.key}>
-                <button
-                  type="button"
-                  className="dsh-fleet-group-toggle"
-                  onClick={() => setIdleExpanded((v) => !v)}
-                  aria-expanded={showIdle}
-                >
-                  <span>{showIdle ? '▾' : '▸'} {group.label}</span>
-                  <span className="dsh-fleet-num">{group.items.length}</span>
-                </button>
-                {showIdle && group.items.map((pane) => (
-                  <PaneRow
-                    key={pane.id}
-                    pane={pane}
-                    selected={pane.id === selectedId}
-                    now={now}
-                    seen={seen}
-                    onSelect={onSelect}
-                  />
-                ))}
-              </div>
-            )
-          }
-          return (
-            <div className="dsh-fleet-group" key={group.key}>
-              <div className="dsh-fleet-group-header">
-                <span>{group.label}</span>
-                <span className="dsh-fleet-num">{group.items.length}</span>
-              </div>
-              {group.items.map((pane) => (
-                <PaneRow
-                  key={pane.id}
-                  pane={pane}
-                  selected={pane.id === selectedId}
-                  now={now}
-                  seen={seen}
-                  onSelect={onSelect}
-                />
-              ))}
+        {viewMode === 'tree' ? (
+          treeHosts.length === 0 ? (
+            <div className="dsh-fleet-empty">
+              <span>{onlyNeedsMe ? '当前没有需要你处理的 Agent' : '没有匹配的 Agent'}</span>
+            </div>
+          ) : (
+            <div className="dsh-fleet-roster-tree">
+              {treeHosts.map((host) => {
+                const hostCollapsed = collapsedTreeKeys.has(`h:${host.key}`)
+                return (
+                  <div key={host.key} className="dsh-fleet-roster-tree-host">
+                    <button
+                      type="button"
+                      className="dsh-fleet-roster-tree-toggle dsh-fleet-roster-tree-toggle--host"
+                      onClick={() => toggleTreeKey(`h:${host.key}`)}
+                      aria-expanded={!hostCollapsed}
+                    >
+                      <span className="dsh-fleet-roster-tree-lead">
+                        {hostCollapsed ? <IconChevronRight size={11} /> : <IconChevronDown size={11} />}
+                        <IconServer size={12} />
+                        <strong>{host.label}</strong>
+                      </span>
+                      <span className="dsh-fleet-num">{host.paneCount}</span>
+                    </button>
+                    {!hostCollapsed && host.workspaces.map((ws) => {
+                      const wsCollapsed = collapsedTreeKeys.has(`w:${ws.key}`)
+                      return (
+                        <div key={ws.key} className="dsh-fleet-roster-tree-ws">
+                          <button
+                            type="button"
+                            className="dsh-fleet-roster-tree-toggle dsh-fleet-roster-tree-toggle--ws"
+                            onClick={() => toggleTreeKey(`w:${ws.key}`)}
+                            aria-expanded={!wsCollapsed}
+                          >
+                            <span className="dsh-fleet-roster-tree-lead">
+                              {wsCollapsed ? <IconChevronRight size={11} /> : <IconChevronDown size={11} />}
+                              {ws.worktree ? <IconWorktree size={11} /> : <IconFolder size={11} />}
+                              <span>{ws.label}</span>
+                            </span>
+                            <span className="dsh-fleet-num">{ws.paneCount}</span>
+                          </button>
+                          {!wsCollapsed && ws.tabs.map((tab) => (
+                            <div key={tab.key} className="dsh-fleet-roster-tree-tab">
+                              {ws.tabs.length > 1 && (
+                                <div className="dsh-fleet-roster-tree-tab-label">{tab.label}</div>
+                              )}
+                              {tab.panes.map((pane) => (
+                                <PaneRow
+                                  key={pane.id}
+                                  pane={pane}
+                                  selected={pane.id === selectedId}
+                                  now={now}
+                                  seen={seen}
+                                  onSelect={onSelect}
+                                  onPinRight={onPinRight}
+                                  onOpenTerminal={onOpenTerminal}
+                                  onContextMenu={onContextMenu}
+                                />
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )
+              })}
             </div>
           )
-        })}
+        ) : (
+          <>
+            {groups.map((group) => {
+              if (group.items.length === 0) return null
+              if (group.collapsible) {
+                return (
+                  <div className="dsh-fleet-group" key={group.key}>
+                    <button
+                      type="button"
+                      className="dsh-fleet-group-toggle"
+                      onClick={() => setIdleExpanded((v) => !v)}
+                      aria-expanded={showIdle}
+                    >
+                      <span>{showIdle ? '▾' : '▸'} {group.label}</span>
+                      <span className="dsh-fleet-num">{group.items.length}</span>
+                    </button>
+                    {showIdle && group.items.map((pane) => (
+                      <PaneRow
+                        key={pane.id}
+                        pane={pane}
+                        selected={pane.id === selectedId}
+                        now={now}
+                        seen={seen}
+                        onSelect={onSelect}
+                        onPinRight={onPinRight}
+                        onOpenTerminal={onOpenTerminal}
+                        onContextMenu={onContextMenu}
+                      />
+                    ))}
+                  </div>
+                )
+              }
+              return (
+                <div className="dsh-fleet-group" key={group.key}>
+                  <div className="dsh-fleet-group-header">
+                    <span>{group.label}</span>
+                    <span className="dsh-fleet-num">{group.items.length}</span>
+                  </div>
+                  {group.items.map((pane) => (
+                    <PaneRow
+                      key={pane.id}
+                      pane={pane}
+                      selected={pane.id === selectedId}
+                      now={now}
+                      seen={seen}
+                      onSelect={onSelect}
+                      onPinRight={onPinRight}
+                      onOpenTerminal={onOpenTerminal}
+                      onContextMenu={onContextMenu}
+                    />
+                  ))}
+                </div>
+              )
+            })}
 
-        {groups.every((g) => g.items.length === 0) && (
-          <div className="dsh-fleet-empty">
-            <span>{onlyNeedsMe ? '当前没有需要你处理的 Agent' : '没有匹配的 Agent'}</span>
-          </div>
+            {groups.every((g) => g.items.length === 0) && (
+              <div className="dsh-fleet-empty">
+                <span>{onlyNeedsMe ? '当前没有需要你处理的 Agent' : '没有匹配的 Agent'}</span>
+              </div>
+            )}
+          </>
         )}
       </div>
 
-      {shells.length > 0 && (
+      {viewMode === 'attention' && shells.length > 0 && (
         <div className="dsh-fleet-shells-footer">
           <button
             type="button"
@@ -458,6 +667,9 @@ export function Roster({
               now={now}
               seen={seen}
               onSelect={onSelect}
+              onPinRight={onPinRight}
+              onOpenTerminal={onOpenTerminal}
+              onContextMenu={onContextMenu}
             />
           ))}
         </div>

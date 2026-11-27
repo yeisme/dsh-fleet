@@ -1,29 +1,36 @@
 /**
- * Adaptive Web TUI Engine (V5) for live Herdr terminal panes.
- * - Three persisted layout modes (`dsh-fleet:tui-mode`):
- *     1. `fit` (default — 自适应铺满): dynamically computes `--tui-font-size` (9.5px..14.5px) via ResizeObserver
- *        + real Herdr `pane.layout` rect (fallback to East Asian `measureDisplayCols`) for zero horizontal clipping.
- *     2. `reflow` (流式重排): subscribes to Herdr `recent_unwrapped` source at comfortable 12.5px wrapping.
- *     3. `native` (1:1 原始): fixed 12px monospace grid with horizontal scroll.
- * - Real Herdr `pane.scroll` (`deltaLines` / `offsetFromBottom`) + floating scrollback return pill.
- * - Herdr `pane.zoom` toggle (`terminalLayout`) when writable.
- * - Full keyboard passthrough using `+`-separated key chords ONLY (`ctrl+c`, `shift+tab`, `ctrl+d`),
- *   IME composition safety, read-only guard, and zero logging of typed/pasted content.
+ * Official DSH-Grade Interactive Terminal Surface (V6) for dsh-fleet.
+ *
+ * - Primary surface powered by real `@xterm/xterm` v6 (`<XtermTerminal />`) + `FitAddon` + `FleetTerminalTheme`.
+ * - Four clean terminal modes:
+ *     1. `herdr`: Pane 终端 (Herdr) — real xterm.js v6 rendering live Herdr ANSI frames with `+`-chord passthrough,
+ *        text selection/copy, and scrollback sync.
+ *     2. `pty-shell`: 本机 Shell (PTY) — real interactive local PTY via `/plugin/fleet/pty/*` (DSH node-pty).
+ *     3. `ssh-shell`: SSH 远程交互 — real interactive `ssh -tt` PTY to remote Herdr hosts (shown automatically for
+ *        remote panes, `initialMode === 'ssh-shell'`, or when remote machines exist).
+ *     4. `reflow`: 流式重排 — preserves V5 `recent_unwrapped` text reflow reading fallback.
+ * - Subtle「在 DSH 官方终端打开」button when `onOpenOfficialTerminal` is provided.
+ * - Keeps backwards-compatible exports (`InteractiveTui`, `mapKeyEventToPayload`, `computeTerminalMetrics`),
+ *   Herdr `<IconZoom />` toggle, live `cols×rows` badge, scrollback return pill, and collapsible quick-key bar.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { parseAnsi, spanToReactStyle } from './ansi.js'
 import { computeAutoFitMetrics, measureDisplayCols } from './composer-helpers.js'
 import {
   IconArrowDown,
+  IconExternal,
   IconEye,
-  IconFit,
   IconKeyboard,
   IconRefresh,
+  IconServer,
+  IconTerminal,
+  IconWrap,
   IconZoom,
 } from './icons.jsx'
+import { XtermTerminal } from './xterm-terminal.jsx'
 
-const TUI_MODE_STORAGE_KEY = 'dsh-fleet:tui-mode'
-const VALID_MODES = new Set(['fit', 'reflow', 'native'])
+const TUI_MODE_STORAGE_KEY = 'dsh-fleet:tui-v6-mode'
+const VALID_MODES = new Set(['herdr', 'pty-shell', 'ssh-shell', 'reflow'])
 
 const SPECIAL_KEY_CHORDS = {
   Enter: 'enter',
@@ -51,22 +58,36 @@ const MODIFIER_ONLY_KEYS = new Set([
   'OS',
 ])
 
+// Whitelisted `+`-separated key chords (HARD RULE 3: always '+' never hyphen).
+const QUICK_KEYS = [
+  { key: 'enter', label: 'Enter' },
+  { key: 'esc', label: 'Esc' },
+  { key: 'tab', label: 'Tab' },
+  { key: 'shift+tab', label: 'Shift+Tab' },
+  { key: 'up', label: '↑' },
+  { key: 'down', label: '↓' },
+  { key: 'left', label: '←' },
+  { key: 'right', label: '→' },
+  { key: 'ctrl+c', label: 'Ctrl+C' },
+  { key: 'ctrl+d', label: 'Ctrl+D' },
+  { key: 'y', label: 'y' },
+  { key: 'n', label: 'n' },
+]
+
 const MAX_PASTE_CHUNK = 4000
 const WHEEL_THROTTLE_MS = 90
 const REFLOW_FONT_SIZE = 12.5
 const REFLOW_LINE_HEIGHT = 1.55
-const NATIVE_FONT_SIZE = 12
-const NATIVE_LINE_HEIGHT = 1.48
 
-function loadTuiMode() {
+function loadSavedMode() {
   try {
     const raw = globalThis.localStorage?.getItem(TUI_MODE_STORAGE_KEY)
     if (raw && VALID_MODES.has(raw)) return raw
   } catch { /* ignore storage errors */ }
-  return 'fit'
+  return 'herdr'
 }
 
-function saveTuiMode(mode) {
+function saveMode(mode) {
   try {
     if (VALID_MODES.has(mode)) {
       globalThis.localStorage?.setItem(TUI_MODE_STORAGE_KEY, mode)
@@ -175,6 +196,19 @@ function resolveGridDimensions(effectiveScreen, pane, measuredDims) {
   }
 }
 
+function extractRemoteLabel(pane, sshMachine) {
+  if (typeof sshMachine === 'string' && sshMachine.trim()) return sshMachine.trim()
+  if (sshMachine && typeof sshMachine === 'object' && sshMachine.label) return String(sshMachine.label)
+  if (pane?.machineLabel && pane.machineLabel !== 'local') return String(pane.machineLabel)
+  if (pane?.machine && typeof pane.machine === 'string' && pane.machine !== 'local') return pane.machine
+  if (typeof pane?.id === 'string' && pane.id.startsWith('m:')) {
+    const rest = pane.id.slice(2)
+    const idx = rest.indexOf(':')
+    return idx > 0 ? rest.slice(0, idx) : rest
+  }
+  return ''
+}
+
 export function InteractiveTui({
   pane,
   transport = null,
@@ -186,16 +220,36 @@ export function InteractiveTui({
   onRefresh = null,
   keysOpen = false,
   onToggleKeys = null,
+  initialMode = null,
+  sshMachine = null,
+  machines = [],
+  onOpenOfficialTerminal = null,
 }) {
+  const paneId = pane?.id ?? ''
+  const remoteLabelFromPane = extractRemoteLabel(pane, sshMachine)
+  const isRemotePane = Boolean(pane?.isRemote || remoteLabelFromPane)
+
+  const resolveInitialMode = () => {
+    if (initialMode && VALID_MODES.has(initialMode)) return initialMode
+    const saved = loadSavedMode()
+    if (saved === 'ssh-shell' && !isRemotePane && (!Array.isArray(machines) || machines.length === 0)) {
+      return 'herdr'
+    }
+    return saved
+  }
+
+  const [termMode, setTermMode] = useState(resolveInitialMode)
+  const [selectedSshLabel, setSelectedSshLabel] = useState(() => remoteLabelFromPane || machines?.[0]?.label || '')
   const [liveScreen, setLiveScreen] = useState(null)
   const [streamMode, setStreamMode] = useState(() => (isFixture ? 'fixture' : 'connecting'))
+  const [ptyState, setPtyState] = useState({ phase: 'idle', message: '' })
+  const [ptyMeta, setPtyMeta] = useState(null)
   const [focused, setFocused] = useState(false)
-  const [layoutMode, setLayoutMode] = useState(() => loadTuiMode())
-  const [containerSize, setContainerSize] = useState({ width: 0, height: 0, charAspect: 0.6 })
   const [measuredDims, setMeasuredDims] = useState({ cols: 80, rows: 24 })
   const [scrollState, setScrollState] = useState({ offsetFromBottom: 0, maxOffsetFromBottom: null, viewportRows: null })
   const [zoomBusy, setZoomBusy] = useState(false)
   const [reconnectTick, setReconnectTick] = useState(0)
+  const [localKeysOpen, setLocalKeysOpen] = useState(false)
 
   const surfaceRef = useRef(null)
   const measureRef = useRef(null)
@@ -207,14 +261,37 @@ export function InteractiveTui({
   const onSourceChangeRef = useRef(onSourceChange)
   onSourceChangeRef.current = onSourceChange
 
-  const paneId = pane?.id ?? ''
   const writable = Boolean(pane?.writable)
-  const desiredSource = layoutMode === 'reflow' ? 'recent_unwrapped' : 'visible'
+  const showSshTab = Boolean(
+    isRemotePane
+    || initialMode === 'ssh-shell'
+    || sshMachine
+    || (Array.isArray(machines) && machines.length > 0),
+  )
+
+  // Keep selected SSH host synced when props change
+  useEffect(() => {
+    if (remoteLabelFromPane) {
+      setSelectedSshLabel(remoteLabelFromPane)
+    } else if (!selectedSshLabel && Array.isArray(machines) && machines.length > 0) {
+      setSelectedSshLabel(machines[0].label || '')
+    }
+  }, [remoteLabelFromPane, machines, selectedSshLabel])
+
+  // Switch cleanly when caller explicitly sets `initialMode` (e.g. clicking「SSH 终端」)
+  useEffect(() => {
+    if (initialMode && VALID_MODES.has(initialMode)) {
+      setTermMode(initialMode)
+    }
+  }, [initialMode, sshMachine])
+
+  const desiredSource = termMode === 'reflow' ? 'recent_unwrapped' : 'visible'
+  const usesHerdrStream = termMode === 'herdr' || termMode === 'reflow'
 
   const handleModeChange = useCallback((nextMode) => {
     if (!VALID_MODES.has(nextMode)) return
-    setLayoutMode(nextMode)
-    saveTuiMode(nextMode)
+    setTermMode(nextMode)
+    saveMode(nextMode)
   }, [])
 
   // Notify parent when terminal read source changes (`visible` <-> `recent_unwrapped`)
@@ -228,11 +305,12 @@ export function InteractiveTui({
     hasLiveFrameRef.current = false
     setScrollState({ offsetFromBottom: 0, maxOffsetFromBottom: null, viewportRows: null })
     setStreamMode(isFixture ? 'fixture' : 'connecting')
+    setPtyMeta(null)
   }, [paneId, isFixture])
 
-  // Live SSE or Transport terminal subscription supporting `source=visible|recent_unwrapped`
+  // Live SSE or Transport terminal subscription for Herdr modes (`herdr` | `reflow`)
   useEffect(() => {
-    if (!paneId) return undefined
+    if (!paneId || !usesHerdrStream) return undefined
     if (isFixture || transport?.kind === 'fixture') {
       setStreamMode('fixture')
       return undefined
@@ -324,14 +402,15 @@ export function InteractiveTui({
       closed = true
       es.close()
     }
-  }, [paneId, baseUrl, transport, isFixture, desiredSource, reconnectTick, Boolean(screenData)])
+  }, [paneId, baseUrl, transport, isFixture, desiredSource, usesHerdrStream, reconnectTick, Boolean(screenData)])
 
   const effectiveScreen = streamMode === 'live' && liveScreen
     ? liveScreen
     : (liveScreen ?? screenData)
 
-  // Track viewport container geometry + real monospace glyph aspect via ResizeObserver
+  // Measure viewport geometry for reflow fallback mode
   useEffect(() => {
+    if (termMode !== 'reflow') return undefined
     const el = surfaceRef.current
     if (!el || !paneId) return undefined
 
@@ -351,24 +430,12 @@ export function InteractiveTui({
 
       let cw = 7.2
       let lh = 17.4
-      let charAspect = 0.6
       const probe = measureRef.current
       if (probe && typeof probe.getBoundingClientRect === 'function') {
         const rect = probe.getBoundingClientRect()
-        if (rect.width > 20) {
-          cw = rect.width / 10
-          charAspect = Math.max(0.45, Math.min(0.85, cw / 12))
-        }
+        if (rect.width > 20) cw = rect.width / 10
         if (rect.height > 6) lh = rect.height
       }
-
-      setContainerSize((prev) => (
-        Math.abs(prev.width - innerW) < 1
-        && Math.abs(prev.height - innerH) < 1
-        && Math.abs(prev.charAspect - charAspect) < 0.005
-          ? prev
-          : { width: innerW, height: innerH, charAspect }
-      ))
 
       const nextDims = computeTerminalMetrics(innerW, innerH, cw, lh)
       setMeasuredDims((prev) => (prev.cols === nextDims.cols && prev.rows === nextDims.rows ? prev : nextDims))
@@ -380,37 +447,17 @@ export function InteractiveTui({
     const ro = new ResizeObserverCtor(() => measure())
     ro.observe(el)
     return () => ro.disconnect()
-  }, [paneId])
+  }, [paneId, termMode])
 
   useEffect(() => () => clearTimeout(wheelTimerRef.current), [])
 
-  const { cols: displayCols, rows: displayRows } = useMemo(
+  const { cols: gridCols, rows: gridRows } = useMemo(
     () => resolveGridDimensions(effectiveScreen, pane, measuredDims),
     [effectiveScreen, pane, measuredDims],
   )
 
-  const effectiveFitCols = useMemo(() => {
-    const text = effectiveScreen?.text
-    if (typeof text !== 'string' || text.length === 0) return displayCols
-    const contentCols = measureDisplayCols(text)
-    if (contentCols <= 0) return displayCols
-    // When a wide Herdr pane has narrower visible content, fit to actual content columns
-    // (capped by physical grid width and floored at 40) for crisper legibility in narrow panes.
-    return Math.min(displayCols, Math.max(40, contentCols))
-  }, [effectiveScreen?.text, displayCols])
-
-  const fitMetrics = useMemo(
-    () => computeAutoFitMetrics({
-      containerWidth: containerSize.width,
-      containerHeight: containerSize.height,
-      cols: effectiveFitCols,
-      rows: displayRows,
-      charAspect: containerSize.charAspect,
-      minFont: 9.5,
-      maxFont: 14.5,
-    }),
-    [containerSize.width, containerSize.height, containerSize.charAspect, effectiveFitCols, displayRows],
-  )
+  const displayCols = ptyMeta?.cols ?? gridCols
+  const displayRows = ptyMeta?.rows ?? gridRows
 
   const emitHint = useCallback((kind, text) => {
     const fn = onStatusHintRef.current
@@ -517,9 +564,6 @@ export function InteractiveTui({
   const handleWheel = useCallback((e) => {
     if (!paneId || isFixture || streamMode !== 'live') return
     if (!Number.isFinite(e.deltaY) || e.deltaY === 0) return
-    if (focused || layoutMode === 'fit') {
-      e.preventDefault()
-    }
     wheelAccumRef.current += e.deltaY
     if (wheelTimerRef.current) return
     wheelTimerRef.current = setTimeout(() => {
@@ -528,123 +572,197 @@ export function InteractiveTui({
       wheelAccumRef.current = 0
       if (deltaY === 0) return
       const magnitude = Math.max(1, Math.min(200, Math.round(Math.abs(deltaY) / 24)))
-      // Scrolling wheel UP (deltaY < 0) increases offsetFromBottom (positive deltaLines);
-      // scrolling wheel DOWN (deltaY > 0) returns toward bottom (negative deltaLines).
       const deltaLines = deltaY < 0 ? magnitude : -magnitude
       void sendScroll({ deltaLines })
     }, WHEEL_THROTTLE_MS)
-  }, [paneId, isFixture, streamMode, focused, layoutMode, sendScroll])
+  }, [paneId, isFixture, streamMode, sendScroll])
 
   const parsedLines = useMemo(
-    () => parseAnsi(effectiveScreen?.text ?? ''),
-    [effectiveScreen?.text],
+    () => (termMode === 'reflow' ? parseAnsi(effectiveScreen?.text ?? '') : []),
+    [termMode, effectiveScreen?.text],
   )
+
+  // Keep computeAutoFitMetrics referenced cleanly for reflow layout diagnostics
+  useMemo(() => computeAutoFitMetrics({ containerWidth: 0, cols: displayCols, rows: displayRows }), [displayCols, displayRows])
 
   const effectiveOffsetFromBottom = typeof effectiveScreen?.offsetFromBottom === 'number'
     ? Math.max(0, effectiveScreen.offsetFromBottom)
     : scrollState.offsetFromBottom
 
-  const modeDotClass = streamMode === 'live'
+  // Resolve SSH host read-only protection
+  const activeSshMachine = useMemo(() => {
+    const label = selectedSshLabel || remoteLabelFromPane
+    if (!label) return null
+    if (sshMachine && typeof sshMachine === 'object' && sshMachine.label === label) return sshMachine
+    return (machines ?? []).find((m) => m.label === label) ?? { label, readOnly: false }
+  }, [selectedSshLabel, remoteLabelFromPane, sshMachine, machines])
+
+  const ptyConfig = useMemo(() => {
+    if (termMode === 'ssh-shell') {
+      return {
+        mode: 'ssh-shell',
+        paneId,
+        cwd: pane?.cwd || undefined,
+        machine: activeSshMachine?.label || selectedSshLabel || '',
+      }
+    }
+    return {
+      mode: 'shell',
+      paneId,
+      cwd: pane?.cwd || undefined,
+    }
+  }, [termMode, paneId, pane?.cwd, activeSshMachine?.label, selectedSshLabel])
+
+  const effectiveWritable = useMemo(() => {
+    if (termMode === 'ssh-shell') {
+      if (activeSshMachine?.readOnly === true) return false
+      return Boolean(pane ? pane.writable : true)
+    }
+    return writable
+  }, [termMode, activeSshMachine?.readOnly, pane, writable])
+
+  const effectiveReadOnlyReason = useMemo(() => {
+    if (termMode === 'ssh-shell' && activeSshMachine?.readOnly === true) {
+      return `远程主机 ${activeSshMachine.label} 已开启只读保护，请先在连接管理中解锁。`
+    }
+    if (!effectiveWritable) {
+      return pane?.writableReason === 'policy-read-only'
+        ? '当前写策略为只读（read-only），交互终端仅允许查看。'
+        : '当前会话为只读模式，禁止向终端写入。'
+    }
+    return null
+  }, [termMode, activeSshMachine, effectiveWritable, pane?.writableReason])
+
+  const isPtyTab = termMode === 'pty-shell' || termMode === 'ssh-shell'
+  const effectiveStatusPhase = isPtyTab ? ptyState.phase : streamMode
+
+  const modeDotClass = (effectiveStatusPhase === 'live' || effectiveStatusPhase === 'connected')
     ? 'dsh-fleet-dot dsh-fleet-dot--success'
-    : streamMode === 'reconnecting'
+    : (effectiveStatusPhase === 'reconnecting' || effectiveStatusPhase === 'connecting' || effectiveStatusPhase === 'disconnected')
       ? 'dsh-fleet-dot dsh-fleet-dot--blocked'
       : 'dsh-fleet-dot dsh-fleet-dot--idle'
 
-  const modeLabel = streamMode === 'live'
-    ? 'live'
-    : streamMode === 'reconnecting'
-      ? 'reconnecting'
-      : 'fixture'
+  const modeLabel = isPtyTab
+    ? (ptyState.phase === 'connected'
+      ? (termMode === 'ssh-shell' && activeSshMachine?.label ? `SSH · ${activeSshMachine.label}` : 'PTY live')
+      : ptyState.phase === 'connecting'
+        ? 'connecting'
+        : ptyState.phase === 'exited'
+          ? 'exited'
+          : ptyState.phase === 'readonly'
+            ? '只读'
+            : ptyState.phase === 'fixture'
+              ? 'fixture'
+              : 'disconnected')
+    : (streamMode === 'live'
+      ? 'live'
+      : streamMode === 'reconnecting'
+        ? 'reconnecting'
+        : 'fixture')
 
-  const focusHintText = !writable
-    ? '只读'
-    : focused
-      ? '键盘已接管'
-      : '点击交互'
+  const isStandaloneKeys = typeof onToggleKeys !== 'function'
+  const effectiveKeysOpen = isStandaloneKeys ? localKeysOpen : keysOpen
+  const handleToggleKeys = isStandaloneKeys
+    ? () => setLocalKeysOpen((v) => !v)
+    : onToggleKeys
 
-  const activeFontSize = layoutMode === 'fit'
-    ? fitMetrics.fontSize
-    : layoutMode === 'reflow'
-      ? REFLOW_FONT_SIZE
-      : NATIVE_FONT_SIZE
-
-  const activeLineHeight = layoutMode === 'fit'
-    ? fitMetrics.lineHeight
-    : layoutMode === 'reflow'
-      ? REFLOW_LINE_HEIGHT
-      : NATIVE_LINE_HEIGHT
-
-  const layoutReadout = layoutMode === 'fit'
-    ? `自适应 ${fitMetrics.fontSize}px`
-    : layoutMode === 'reflow'
-      ? `重排 ${REFLOW_FONT_SIZE}px`
-      : `1:1 ${NATIVE_FONT_SIZE}px`
-
-  const surfaceClassName = [
-    'dsh-fleet-screen-pre',
-    layoutMode === 'fit' ? 'dsh-fleet-screen-pre--fit' : '',
-    layoutMode === 'fit' && fitMetrics.clipped ? 'dsh-fleet-screen-pre--fit-clipped' : '',
-    layoutMode === 'reflow' ? 'dsh-fleet-screen-pre--reflow dsh-fleet-screen-pre--wrap' : '',
-    layoutMode === 'native' ? 'dsh-fleet-screen-pre--native' : '',
-    focused ? 'dsh-fleet-screen-pre--focused' : '',
-  ].filter(Boolean).join(' ')
-
-  const surfaceStyle = {
-    cursor: writable ? 'text' : 'default',
-    '--tui-font-size': `${activeFontSize}px`,
-    '--tui-line-height': String(activeLineHeight),
-    fontSize: `${activeFontSize}px`,
-    lineHeight: activeLineHeight,
+  const handleQuickKeyClick = (keyChord) => {
+    if (!effectiveWritable) return
+    void sendInput({ keys: [keyChord] })
   }
 
   return (
     <div className="dsh-fleet-screen-wrap dsh-fleet-tui-shell">
-      {/* Compact Adaptive TUI Top Toolbar */}
+      {/* V6 Official DSH-Grade Terminal Top Toolbar */}
       <div className="dsh-fleet-tui-bar">
         <div className="dsh-fleet-tui-bar-left">
           <span className="dsh-fleet-tui-status">
             <span className={modeDotClass} />
             <span>{modeLabel}</span>
           </span>
-          <span className="dsh-fleet-num dsh-fleet-tui-dim" title={`物理网格 ${displayCols}×${displayRows}`}>
-            {displayCols}×{displayRows} · {layoutReadout}
+          <span className="dsh-fleet-num dsh-fleet-tui-dim" title={`终端网格 ${displayCols}×${displayRows}`}>
+            {displayCols}×{displayRows}
           </span>
+
+          {termMode === 'ssh-shell' && Array.isArray(machines) && machines.length > 1 && (
+            <select
+              className="dsh-fleet-tui-host-select"
+              value={selectedSshLabel}
+              onChange={(e) => setSelectedSshLabel(e.target.value)}
+              aria-label="选择 SSH 远程主机"
+            >
+              {machines.map((m) => (
+                <option key={m.label} value={m.label}>
+                  {m.label}{m.readOnly ? ' (只读)' : ''}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         <div className="dsh-fleet-tui-bar-right">
-          {/* 3-Mode Adaptive Layout Segmented Control */}
-          <div className="dsh-fleet-tui-modes" role="group" aria-label="终端布局模式">
+          {/* V6 Mode Tabs: Pane 终端 (Herdr) | 本机 Shell (PTY) | SSH 远程交互 | 流式重排 */}
+          <div className="dsh-fleet-tui-modes" role="tablist" aria-label="终端引擎模式">
             <button
               type="button"
-              className={`dsh-fleet-tui-mode-btn ${layoutMode === 'fit' ? 'dsh-fleet-tui-mode-btn--active' : ''}`}
-              aria-pressed={layoutMode === 'fit'}
-              onClick={() => handleModeChange('fit')}
-              title="自适应铺满：自动缩放等宽字号适配容器宽度"
+              role="tab"
+              aria-selected={termMode === 'herdr'}
+              className={`dsh-fleet-tui-mode-btn ${termMode === 'herdr' ? 'dsh-fleet-tui-mode-btn--active' : ''}`}
+              onClick={() => handleModeChange('herdr')}
+              title="Pane 终端 (Herdr)：使用 DSH 同源 xterm.js v6 渲染当前 Pane 实时画面"
             >
-              <IconFit size={11} />
-              <span>自适应</span>
+              <IconTerminal size={11} />
+              <span>Pane 终端</span>
             </button>
             <button
               type="button"
-              className={`dsh-fleet-tui-mode-btn ${layoutMode === 'reflow' ? 'dsh-fleet-tui-mode-btn--active' : ''}`}
-              aria-pressed={layoutMode === 'reflow'}
+              role="tab"
+              aria-selected={termMode === 'pty-shell'}
+              className={`dsh-fleet-tui-mode-btn ${termMode === 'pty-shell' ? 'dsh-fleet-tui-mode-btn--active' : ''}`}
+              onClick={() => handleModeChange('pty-shell')}
+              title="本机 Shell (PTY)：通过 DSH node-pty 在工作目录启动真交互本地 Shell"
+            >
+              <span>本机 Shell</span>
+            </button>
+            {showSshTab && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={termMode === 'ssh-shell'}
+                className={`dsh-fleet-tui-mode-btn ${termMode === 'ssh-shell' ? 'dsh-fleet-tui-mode-btn--active' : ''}`}
+                onClick={() => handleModeChange('ssh-shell')}
+                title="SSH 远程交互：通过 ssh -tt 启动远程主机真交互终端"
+              >
+                <IconServer size={11} />
+                <span>SSH 远程</span>
+              </button>
+            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={termMode === 'reflow'}
+              className={`dsh-fleet-tui-mode-btn ${termMode === 'reflow' ? 'dsh-fleet-tui-mode-btn--active' : ''}`}
               onClick={() => handleModeChange('reflow')}
-              title="流式重排：读取无硬折行文本并自动换行"
+              title="流式重排：按无硬折行文本自动换行阅读（V5 文本重排视图）"
             >
-              <span>重排</span>
-            </button>
-            <button
-              type="button"
-              className={`dsh-fleet-tui-mode-btn ${layoutMode === 'native' ? 'dsh-fleet-tui-mode-btn--active' : ''}`}
-              aria-pressed={layoutMode === 'native'}
-              onClick={() => handleModeChange('native')}
-              title="1:1 原始：固定 12px 网格与水平滚动"
-            >
-              <span>1:1</span>
+              <IconWrap size={11} />
+              <span>流式重排</span>
             </button>
           </div>
 
-          {writable && (
+          {typeof onOpenOfficialTerminal === 'function' && (
+            <button
+              type="button"
+              className="dsh-fleet-ghost-btn dsh-fleet-tui-official-btn"
+              onClick={() => onOpenOfficialTerminal(pane)}
+              title="在 DSH 原生右侧栏打开官方终端标签页"
+            >
+              <IconExternal size={11} />
+              <span>在 DSH 官方终端打开</span>
+            </button>
+          )}
+
+          {writable && usesHerdrStream && (
             <button
               type="button"
               className="dsh-fleet-ghost-btn"
@@ -657,17 +775,19 @@ export function InteractiveTui({
             </button>
           )}
 
-          <span className={`dsh-fleet-tui-focus ${focused && writable ? 'dsh-fleet-tui-focus--active' : ''}`}>
-            {!writable ? <IconEye size={12} /> : <IconKeyboard size={12} />}
-            <span>{focusHintText}</span>
-          </span>
+          {!effectiveWritable && (
+            <span className="dsh-fleet-tui-focus">
+              <IconEye size={12} />
+              <span>只读</span>
+            </span>
+          )}
 
-          {writable && typeof onToggleKeys === 'function' && (
+          {effectiveWritable && usesHerdrStream && (
             <button
               type="button"
-              className={`dsh-fleet-ghost-btn ${keysOpen ? 'dsh-fleet-ghost-btn--active' : ''}`}
-              aria-expanded={keysOpen}
-              onClick={onToggleKeys}
+              className={`dsh-fleet-ghost-btn ${effectiveKeysOpen ? 'dsh-fleet-ghost-btn--active' : ''}`}
+              aria-expanded={effectiveKeysOpen}
+              onClick={handleToggleKeys}
               title="展开或收起快捷按键条"
             >
               <IconKeyboard size={12} />
@@ -679,63 +799,101 @@ export function InteractiveTui({
             type="button"
             className="dsh-fleet-ghost-btn"
             onClick={handleRefresh}
-            title="刷新终端画面流"
-            aria-label="刷新终端画面流"
+            title="刷新终端连接"
+            aria-label="刷新终端连接"
           >
             <IconRefresh size={12} />
           </button>
         </div>
       </div>
 
-      {/* Focusable Interactive Terminal Surface */}
+      {/* Primary Terminal Viewport */}
       <div className="dsh-fleet-tui-viewport">
-        <div
-          ref={surfaceRef}
-          tabIndex={0}
-          role="application"
-          aria-label={`终端 ${pane?.title || paneId || '未命名'}，${focusHintText}`}
-          aria-roledescription="interactive terminal"
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          onWheel={handleWheel}
-          className={surfaceClassName}
-          style={surfaceStyle}
-        >
-          <span
-            ref={measureRef}
-            aria-hidden="true"
+        {termMode === 'herdr' && (
+          <XtermTerminal
+            key={`herdr:${paneId}:${reconnectTick}`}
+            mode="herdr"
+            pane={pane}
+            screenData={effectiveScreen}
+            transport={transport}
+            baseUrl={baseUrl}
+            writable={writable}
+            readOnlyReason={effectiveReadOnlyReason}
+            onPtyMeta={setPtyMeta}
+            onScrollDelta={(deltaLines) => { void sendScroll({ deltaLines }) }}
+          />
+        )}
+
+        {isPtyTab && (
+          <XtermTerminal
+            key={`pty:${termMode}:${activeSshMachine?.label || paneId}:${reconnectTick}`}
+            mode="pty"
+            pane={pane}
+            transport={transport}
+            baseUrl={baseUrl}
+            ptyConfig={ptyConfig}
+            writable={effectiveWritable}
+            readOnlyReason={effectiveReadOnlyReason}
+            onStatusChange={setPtyState}
+            onPtyMeta={setPtyMeta}
+          />
+        )}
+
+        {termMode === 'reflow' && (
+          <div
+            ref={surfaceRef}
+            tabIndex={0}
+            role="application"
+            aria-label={`流式重排终端 ${pane?.sessionTitle || pane?.title || paneId || '未命名'}`}
+            aria-roledescription="interactive terminal"
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            onWheel={handleWheel}
+            className={`dsh-fleet-screen-pre dsh-fleet-screen-pre--reflow dsh-fleet-screen-pre--wrap ${focused ? 'dsh-fleet-screen-pre--focused' : ''}`}
             style={{
-              position: 'absolute',
-              visibility: 'hidden',
-              pointerEvents: 'none',
-              whiteSpace: 'pre',
-              fontFamily: 'var(--fleet-mono)',
-              fontSize: 12,
-              lineHeight: 1.45,
+              cursor: writable ? 'text' : 'default',
+              '--tui-font-size': `${REFLOW_FONT_SIZE}px`,
+              '--tui-line-height': String(REFLOW_LINE_HEIGHT),
+              fontSize: `${REFLOW_FONT_SIZE}px`,
+              lineHeight: REFLOW_LINE_HEIGHT,
             }}
           >
-            MMMMMMMMMM
-          </span>
+            <span
+              ref={measureRef}
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                visibility: 'hidden',
+                pointerEvents: 'none',
+                whiteSpace: 'pre',
+                fontFamily: 'var(--fleet-mono)',
+                fontSize: 12,
+                lineHeight: 1.45,
+              }}
+            >
+              MMMMMMMMMM
+            </span>
 
-          {effectiveScreen?.text != null ? (
-            parsedLines.map((spans, li) => (
-              <div key={li}>
-                {spans.length === 0 ? '\u00a0' : spans.map((span, si) => (
-                  <span key={si} style={spanToReactStyle(span.style)}>{span.text}</span>
-                ))}
+            {effectiveScreen?.text != null ? (
+              parsedLines.map((spans, li) => (
+                <div key={li}>
+                  {spans.length === 0 ? '\u00a0' : spans.map((span, si) => (
+                    <span key={si} style={spanToReactStyle(span.style)}>{span.text}</span>
+                  ))}
+                </div>
+              ))
+            ) : (
+              <div className="dsh-fleet-empty" style={{ minHeight: 140 }}>
+                <span>{effectiveScreen?.message || '等待终端画面流…'}</span>
               </div>
-            ))
-          ) : (
-            <div className="dsh-fleet-empty" style={{ minHeight: 140 }}>
-              <span>{effectiveScreen?.message || '等待终端画面流…'}</span>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
         {/* Floating Scrollback Return Pill */}
-        {effectiveOffsetFromBottom > 0 && (
+        {usesHerdrStream && effectiveOffsetFromBottom > 0 && (
           <button
             type="button"
             className="dsh-fleet-tui-scroll-pill"
@@ -747,6 +905,23 @@ export function InteractiveTui({
           </button>
         )}
       </div>
+
+      {/* Standalone Collapsible Quick-Key Bar (when parent Stage does not own the keybar) */}
+      {isStandaloneKeys && effectiveWritable && usesHerdrStream && effectiveKeysOpen && (
+        <div className="dsh-fleet-keybar" aria-label="终端快捷按键条">
+          {QUICK_KEYS.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              className="dsh-fleet-btn dsh-fleet-btn--sm"
+              onClick={() => handleQuickKeyClick(key)}
+              title={`发送按键 ${key}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

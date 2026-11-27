@@ -544,6 +544,163 @@ export class LiveTransport {
     })
   }
 
+  async getSshConfig() {
+    return await this._json(`${this.baseUrl}/machines/ssh-config`)
+  }
+
+  async diagnoseMachine(label, opts = {}) {
+    const payload = typeof label === 'string' ? { label, ...(isPlainObject(opts) ? opts : {}) } : label
+    return await this._json(`${this.baseUrl}/machines/diagnose`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async ptyOpen(payload = {}) {
+    return await this._json(`${this.baseUrl}/pty/open`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  subscribePty(sessionId, onEvent, opts = {}) {
+    if (typeof this._EventSource !== 'function' || !sessionId) {
+      return () => {}
+    }
+    const url = `${this.baseUrl}/pty/stream?id=${encodeURIComponent(sessionId)}`
+    let closed = false
+    let es
+    try {
+      es = new this._EventSource(url)
+    } catch {
+      opts?.onError?.()
+      return () => {}
+    }
+    const dispatch = (eventType) => (event) => {
+      if (closed || !event?.data) return
+      try {
+        const parsed = JSON.parse(event.data)
+        onEvent?.(parsed && typeof parsed === 'object' ? { type: parsed.type ?? eventType, ...parsed } : { type: eventType, data: event.data })
+      } catch {
+        onEvent?.({ type: eventType, data: event.data })
+      }
+    }
+    es.onopen = () => { if (!closed) opts?.onOpen?.() }
+    es.onmessage = dispatch('output')
+    es.addEventListener?.('snapshot', dispatch('snapshot'))
+    es.addEventListener?.('output', dispatch('output'))
+    es.addEventListener?.('exit', dispatch('exit'))
+    es.onerror = (err) => { if (!closed) opts?.onError?.(err) }
+    return () => {
+      closed = true
+      try { es.close() } catch { /* ignore */ }
+    }
+  }
+
+  async ptyInput(sessionId, data) {
+    return await this._json(`${this.baseUrl}/pty/input`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: sessionId, sessionId, data }),
+    })
+  }
+
+  async ptyResize(sessionId, { cols, rows } = {}) {
+    return await this._json(`${this.baseUrl}/pty/resize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: sessionId, sessionId, cols, rows }),
+    })
+  }
+
+  async ptyClose(sessionId) {
+    return await this._json(`${this.baseUrl}/pty/close`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: sessionId, sessionId }),
+    })
+  }
+
+  async getGitDiff(paneId, { base, ignoreWhitespace } = {}) {
+    const params = new URLSearchParams({ pane: paneId })
+    if (base && base !== 'working') params.set('base', base)
+    if (ignoreWhitespace) params.set('ignoreWhitespace', '1')
+    return await this._json(`${this.baseUrl}/git?${params.toString()}`)
+  }
+
+  async getGitBlame(paneId, file) {
+    const params = new URLSearchParams({ pane: paneId, file })
+    return await this._json(`${this.baseUrl}/git/blame?${params.toString()}`)
+  }
+
+  async getGitHistory(paneId, { file, limit = 20 } = {}) {
+    const params = new URLSearchParams({ pane: paneId, limit: String(limit) })
+    if (file) params.set('file', file)
+    return await this._json(`${this.baseUrl}/git/history?${params.toString()}`)
+  }
+
+  async gitAction(paneId, { action, file, confirm = false } = {}) {
+    return await this._json(`${this.baseUrl}/git/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pane: paneId, action, file, ...(confirm ? { confirm: true } : {}) }),
+    })
+  }
+
+  async getGuardrails(paneId) {
+    const params = paneId ? `?${new URLSearchParams({ pane: paneId }).toString()}` : ''
+    return await this._json(`${this.baseUrl}/guardrails${params}`)
+  }
+
+  async saveGuardrails(payload = {}) {
+    return await this._json(`${this.baseUrl}/guardrails/save`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async auditGuardrails(payload = {}) {
+    return await this._json(`${this.baseUrl}/guardrails/audit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async runGate(paneId) {
+    return await this._json(`${this.baseUrl}/gate/run`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pane: paneId }),
+    })
+  }
+
+  async getCiCd(paneId) {
+    const params = new URLSearchParams({ pane: paneId })
+    return await this._json(`${this.baseUrl}/cicd?${params.toString()}`)
+  }
+
+  async getCiCdLogs(paneId, runId) {
+    const params = new URLSearchParams({ pane: paneId, runId: String(runId) })
+    return await this._json(`${this.baseUrl}/cicd/logs?${params.toString()}`)
+  }
+
+  async rerunCiCd(paneId, runId, { confirm = true } = {}) {
+    return await this._json(`${this.baseUrl}/cicd/rerun`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pane: paneId, runId: String(runId), confirm: confirm === true }),
+    })
+  }
+
+  async getCiCdTools({ refresh = false } = {}) {
+    const qs = refresh ? '?refresh=1' : ''
+    return await this._json(`${this.baseUrl}/cicd/tools${qs}`)
+  }
+
   subscribeTerminal(paneId, onFrame, opts = {}) {
     if (typeof this._EventSource !== 'function' || !paneId) {
       return () => {}
@@ -904,6 +1061,216 @@ export class FixtureTransport {
       return { ok: false, status: 404, reason: 'not-found', message: `未找到主机 ${String(key ?? '')}` }
     }
     return { ok: true, label: key, removed: true, machines: structuredClone(this._machines) }
+  }
+
+  async getSshConfig() {
+    return {
+      ok: true,
+      hosts: [
+        { label: 'dev-box', target: 'dev@dev-box.example', hostName: 'dev-box.example', user: 'dev', port: 22, alreadyManaged: this._machines.some((m) => m.label === 'dev-box') },
+      ],
+    }
+  }
+
+  async diagnoseMachine(label) {
+    const key = typeof label === 'string' ? label : label?.label
+    return {
+      ok: true,
+      label: key || 'demo',
+      target: `${key || 'demo'}.example`,
+      steps: [
+        { name: 'ssh-reach', ok: true, status: 'pass', latencyMs: 14, detail: 'TCP 22 reachable (fixture)' },
+        { name: 'ssh-auth', ok: true, status: 'pass', latencyMs: 22, detail: 'BatchMode auth verified (fixture)' },
+        { name: 'herdr-probe', ok: true, status: 'pass', latencyMs: 18, detail: 'herdr 0.9.5 detected (fixture)' },
+        { name: 'snapshot-read', ok: true, status: 'pass', latencyMs: 12, detail: 'session.snapshot OK (fixture)' },
+      ],
+    }
+  }
+
+  async ptyOpen(payload = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, error: 'policy-read-only', reason: 'policy-read-only', message: '只读策略下无法启动交互式 PTY 终端' }
+    }
+    const id = `pty-fixture-${this._seq++}`
+    return {
+      ok: true,
+      id,
+      sessionId: id,
+      mode: payload.mode || 'shell',
+      machine: payload.machine || null,
+      cols: payload.cols || 100,
+      rows: payload.rows || 30,
+      title: payload.machine ? `ssh ${payload.machine}` : 'fixture shell',
+    }
+  }
+
+  subscribePty(sessionId, onEvent, opts = {}) {
+    let closed = false
+    const timer = setTimeout(() => {
+      if (closed) return
+      opts?.onOpen?.()
+      onEvent?.({
+        type: 'snapshot',
+        sessionId,
+        data: '\u001b[36m[fixture PTY]\u001b[0m 演示模式交互终端已就绪。\r\n$ ',
+        cols: 100,
+        rows: 30,
+        alive: true,
+      })
+    }, 0)
+    return () => {
+      closed = true
+      clearTimeout(timer)
+    }
+  }
+
+  async ptyInput(sessionId, _data) {
+    return { ok: true, sessionId }
+  }
+
+  async ptyResize(sessionId, { cols = 100, rows = 30 } = {}) {
+    return { ok: true, sessionId, cols, rows }
+  }
+
+  async ptyClose(sessionId) {
+    return { ok: true, sessionId, closed: true }
+  }
+
+  async getGitDiff(paneId, { base = 'working', ignoreWhitespace = false } = {}) {
+    return {
+      ok: true,
+      paneId,
+      isGit: true,
+      branch: 'main',
+      ahead: 0,
+      behind: 0,
+      clean: true,
+      files: [],
+      diff: '',
+      truncated: false,
+      base,
+      ignoreWhitespace,
+    }
+  }
+
+  async getGitBlame(paneId, file) {
+    return { ok: true, paneId, file, lines: [] }
+  }
+
+  async getGitHistory(paneId, { file = null } = {}) {
+    return { ok: true, paneId, file, commits: [] }
+  }
+
+  async gitAction(paneId, { action, file, confirm = false } = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止执行 Git 写操作' }
+    }
+    if (action === 'discard' && confirm !== true) {
+      return { ok: false, status: 400, reason: 'confirm-required', message: 'discard 需要 confirm: true' }
+    }
+    return { ok: true, paneId, action, file }
+  }
+
+  async getGuardrails(paneId) {
+    const cfg = this._guardrails ?? {
+      enabledPresets: ['test-first', 'minimal-diff', 'security-hygiene', 'no-destructive-git'],
+      customRules: [],
+      protectedPaths: ['.github/workflows/', 'bun.lock'],
+      autoGateOnDone: false,
+    }
+    return {
+      ok: true,
+      paneId,
+      config: structuredClone(cfg),
+      selectedPresetIds: [...cfg.enabledPresets],
+      enabledPresets: [...cfg.enabledPresets],
+      customRules: structuredClone(cfg.customRules),
+      protectedPaths: [...cfg.protectedPaths],
+      autoGateOnDone: cfg.autoGateOnDone,
+      projectRules: { files: [] },
+      projectFiles: [],
+    }
+  }
+
+  async saveGuardrails(payload = {}) {
+    const prev = this._guardrails ?? {
+      enabledPresets: ['test-first', 'minimal-diff', 'security-hygiene', 'no-destructive-git'],
+      customRules: [],
+      protectedPaths: ['.github/workflows/', 'bun.lock'],
+      autoGateOnDone: false,
+    }
+    this._guardrails = {
+      ...prev,
+      ...(Array.isArray(payload.enabledPresets ?? payload.selectedPresetIds)
+        ? { enabledPresets: [...(payload.enabledPresets ?? payload.selectedPresetIds)] }
+        : {}),
+      ...(Array.isArray(payload.customRules) ? { customRules: [...payload.customRules] } : {}),
+      ...(Array.isArray(payload.protectedPaths) ? { protectedPaths: [...payload.protectedPaths] } : {}),
+      ...(typeof payload.autoGateOnDone === 'boolean' ? { autoGateOnDone: payload.autoGateOnDone } : {}),
+    }
+    return { ok: true, config: structuredClone(this._guardrails), ...structuredClone(this._guardrails) }
+  }
+
+  async auditGuardrails(payload = {}) {
+    return {
+      ok: true,
+      paneId: payload.pane ?? null,
+      passed: true,
+      score: 100,
+      verdict: 'pass',
+      stats: { files: 0, changedLines: 0, errors: 0, warnings: 0, infos: 0 },
+      findings: [],
+    }
+  }
+
+  async runGate(paneId) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止触发门禁' }
+    }
+    return { ok: true, paneId, started: true }
+  }
+
+  async getCiCd(paneId) {
+    return {
+      ok: true,
+      paneId,
+      provider: 'github',
+      cliAvailable: true,
+      authOk: true,
+      repo: 'demo/dsh-fleet',
+      branch: 'main',
+      workflows: [{ file: '.github/workflows/ci.yml', name: 'CI', triggers: ['push', 'pull_request'], jobs: ['test'] }],
+      pr: null,
+      runs: [],
+      error: null,
+    }
+  }
+
+  async getCiCdLogs(paneId, runId) {
+    return { ok: true, paneId, runId: String(runId), logs: '', truncated: false, error: null }
+  }
+
+  async rerunCiCd(paneId, runId, { confirm = false } = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止重跑 CI' }
+    }
+    if (confirm !== true) {
+      return { ok: false, status: 400, reason: 'confirm-required', message: 'rerun 需要 confirm: true' }
+    }
+    return { ok: true, paneId, runId: String(runId), message: `Triggered rerun for run ${runId}` }
+  }
+
+  async getCiCdTools() {
+    return {
+      ok: true,
+      checkedAt: this._now(),
+      cached: false,
+      tools: {
+        git: { installed: true, authOk: true, version: 'git version 2.45.0 (fixture)' },
+        gh: { installed: true, authOk: true, version: 'gh version 2.50.0 (fixture)' },
+        glab: { installed: false, authOk: false, version: null },
+      },
+    }
   }
 
   subscribeTerminal(paneId, onFrame, opts = {}) {

@@ -1,16 +1,17 @@
 /**
- * Mission Control Monitoring & Visualization view for Fleet Control Room (V5).
- * Integrates the zero-dependency DSH SVG chart suite (`./charts.jsx`):
- *   - FleetStatusDonut (interactive status filter)
- *   - ActivityAreaChart (60-minute 3-series smooth stacked area)
- *   - GateHealthStrip (pass/fail/running segmented bar + approval SLA)
- *   - TokenCacheBarChart (token consumption & cache hit leaders)
- *   - MachineLoadChart (multi-machine load & latency distribution)
- *   - FleetSwimlaneChart (60-minute interactive swimlane with AgentGlyph & machine tags)
- *   - Filterable Global Live Event Feed
+ * Mission Control Monitoring & 12-Chart Visualization Suite for Fleet Control Room (V6).
+ * Integrates all 12 zero-dependency DSH SVG charts (`./charts.jsx`):
+ *   V5 Core 6:
+ *     - FleetStatusDonut, ActivityAreaChart, GateHealthStrip,
+ *       TokenCacheBarChart, MachineLoadChart, FleetSwimlaneChart
+ *   V6 Advanced 6:
+ *     - TokenFlowSankey, AgentRadarChart, ActivityHeatmapChart,
+ *       ToolMixTreemap, LatencyHistogramChart, ContextPressureMatrix
  *
- * Smoothly derives fallback telemetry from `state.panes` whenever live `telemetry`
- * is loading or partial so the dashboard always renders clean visuals.
+ * Organized cleanly with a DSH section switcher:
+ *   总览 (6) | 效能炫技 (Sankey·雷达·热力·延迟) | 工具与水位 (树图·矩阵·Token) | 全量 12 图
+ * Swimlane, Token leader, and Live Event Feed rows display real `sessionTitle` & `taskBrief`
+ * and open `TaskHoverCard` via `WithTaskHover`.
  */
 import { useMemo, useState } from 'react'
 import {
@@ -20,13 +21,25 @@ import {
 } from '../../lib/fleet/attention.js'
 import {
   ActivityAreaChart,
+  ActivityHeatmapChart,
+  AgentRadarChart,
   CHART_COLORS,
+  ContextPressureMatrix,
   FleetStatusDonut,
   FleetSwimlaneChart,
   GateHealthStrip,
+  LatencyHistogramChart,
   MachineLoadChart,
   TokenCacheBarChart,
+  TokenFlowSankey,
+  ToolMixTreemap,
 } from './charts.jsx'
+import {
+  WithTaskHover,
+  paneDisplayTitle,
+  paneMachineKey,
+  paneWorkBrief,
+} from './hover-card.jsx'
 import {
   AgentGlyph,
   IconChart,
@@ -37,6 +50,13 @@ import {
 
 const WINDOW_MS_DEFAULT = 3_600_000
 const SERIES_BUCKETS = 30
+
+const MONITOR_SECTIONS = [
+  { key: 'overview', label: '总览 (6)' },
+  { key: 'efficiency', label: '效能炫技 (Sankey·雷达·热力·延迟)' },
+  { key: 'tools', label: '工具与水位 (树图·矩阵·Token)' },
+  { key: 'all', label: '全量 12 图' },
+]
 
 const STATUS_LABELS = {
   working: '运行中',
@@ -72,20 +92,8 @@ function isBotPane(pane) {
   return Boolean(pane && (pane.id?.startsWith('bot:') || pane.workspaceId === 'bots'))
 }
 
-function machineKeyFor(pane) {
-  if (!pane) return 'local'
-  if (typeof pane.machine === 'string' && pane.machine.trim() && pane.machine !== 'local') {
-    return pane.machine.trim()
-  }
-  if (typeof pane.id === 'string' && pane.id.startsWith('m:')) {
-    const parts = pane.id.split(':')
-    if (parts[1]) return parts[1]
-  }
-  return 'local'
-}
-
 function isRemotePane(pane) {
-  return Boolean(pane?.isRemote || machineKeyFor(pane) !== 'local')
+  return Boolean(pane?.isRemote || paneMachineKey(pane) !== 'local')
 }
 
 function effectiveStatus(pane, now) {
@@ -95,10 +103,6 @@ function effectiveStatus(pane, now) {
     return pane.status
   }
   return 'unknown'
-}
-
-function paneTitle(pane) {
-  return pane?.title || pane?.agent?.display || pane?.agent?.name || pane?.id || '未命名 Agent'
 }
 
 function clamp(v, lo, hi) {
@@ -259,7 +263,7 @@ function buildFallbackMachines(agentPanes, state, now) {
   })
 
   for (const pane of agentPanes) {
-    const mKey = machineKeyFor(pane)
+    const mKey = paneMachineKey(pane)
     if (!map.has(mKey)) {
       map.set(mKey, {
         label: mKey,
@@ -290,10 +294,12 @@ function buildFallbackUsageLeaders(agentPanes) {
     if (!usage || typeof usage !== 'object') continue
     leaders.push({
       paneId: pane.id,
-      label: paneTitle(pane),
+      sessionTitle: pane.sessionTitle || null,
+      label: paneDisplayTitle(pane),
       kind: pane.agent?.kind || null,
       isBot: isBotPane(pane),
       isRemote: isRemotePane(pane),
+      machine: paneMachineKey(pane),
       usage,
     })
   }
@@ -303,7 +309,8 @@ function buildFallbackUsageLeaders(agentPanes) {
 function buildFallbackEvents(agentPanes, now) {
   const events = []
   for (const pane of agentPanes) {
-    const title = paneTitle(pane)
+    const title = paneDisplayTitle(pane)
+    const brief = paneWorkBrief(pane)
     const ws = pane.workspaceLabel || 'default'
     const status = effectiveStatus(pane, now)
     const baseAt = finite(pane.stateSince) ? pane.stateSince : now
@@ -315,7 +322,7 @@ function buildFallbackEvents(agentPanes, now) {
         paneId: pane.id,
         title,
         workspaceLabel: ws,
-        message: pane.summary || '等待人工审批或输入确认',
+        message: brief || '等待人工审批或输入确认',
         at: baseAt,
       })
     } else if (status === 'stalled') {
@@ -336,7 +343,7 @@ function buildFallbackEvents(agentPanes, now) {
         paneId: pane.id,
         title,
         workspaceLabel: ws,
-        message: pane.summary || '已完成当前任务',
+        message: brief || '已完成当前任务',
         at: baseAt,
       })
     } else if (status === 'working') {
@@ -346,7 +353,7 @@ function buildFallbackEvents(agentPanes, now) {
         paneId: pane.id,
         title,
         workspaceLabel: ws,
-        message: pane.summary || '正在执行任务',
+        message: brief || '正在执行任务',
         at: finite(pane.outputAt) ? pane.outputAt : baseAt,
       })
     }
@@ -414,9 +421,9 @@ function normalizeEvents(rawEvents, agentPanes, paneById, now) {
         id: ev.id || `ev-${idx}-${ev.paneId || 'global'}-${ev.at || idx}`,
         type,
         paneId: ev.paneId || null,
-        title: ev.title || ev.label || (pane ? paneTitle(pane) : ev.paneId || '系统事件'),
+        title: (pane ? paneDisplayTitle(pane) : null) || ev.sessionTitle || ev.title || ev.label || ev.paneId || '系统事件',
         workspaceLabel: ev.workspaceLabel || pane?.workspaceLabel || '',
-        message: ev.message || ev.summary || ev.detail || EVENT_META[type]?.label || type,
+        message: ev.message || ev.summary || ev.detail || (pane ? paneWorkBrief(pane) : '') || EVENT_META[type]?.label || type,
         at: finite(ev.at) ? ev.at : (finite(ev.ts) ? ev.ts : now),
       }
     })
@@ -474,6 +481,31 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
   }
 
   const series = buildFallbackSeries(agentPanes, now, WINDOW_MS_DEFAULT)
+  const events = buildFallbackEvents(agentPanes, now)
+
+  // V6 fallback datasets (charts also handle partial data gracefully)
+  const heatmap24h = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    label: `${String(hour).padStart(2, '0')}:00`,
+    activeSamples: 0,
+    events: 0,
+    tokens: 0,
+  }))
+  const curHour = new Date(now).getHours()
+  heatmap24h[curHour].activeSamples += Math.max(working + blocked, agentPanes.length > 0 ? 1 : 0)
+  for (const ev of events) {
+    if (finite(ev.at)) {
+      const h = new Date(ev.at).getHours()
+      heatmap24h[h].events += 1
+    }
+  }
+  for (const pane of agentPanes) {
+    const ts = finite(pane.outputAt) ? pane.outputAt : (finite(pane.stateSince) ? pane.stateSince : now)
+    const h = new Date(ts).getHours()
+    heatmap24h[h].activeSamples += 1
+    const tot = pane.metrics?.usage?.totalTokens ?? pane.usage?.totalTokens ?? 0
+    if (finite(tot)) heatmap24h[h].tokens += tot
+  }
 
   return {
     ok: true,
@@ -513,7 +545,13 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
       paneId: pane.id,
       segments: buildFallbackSegments(pane, now, WINDOW_MS_DEFAULT),
     })),
-    events: buildFallbackEvents(agentPanes, now),
+    events,
+    heatmap24h,
+    sankeyFlows: null,
+    radarSeries: null,
+    toolMix: null,
+    latencyStats: null,
+    contextMatrix: null,
   }
 }
 
@@ -524,11 +562,18 @@ export function MonitorView({
   seen = {},
   onSelectPane,
   onPinPane,
+  onPinRight,
+  onOpenTerminal,
   onRefreshTelemetry,
+  initialSection = 'overview',
 }) {
+  const [section, setSection] = useState(initialSection)
   const [eventFilter, setEventFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState(null)
   const [machineFilter, setMachineFilter] = useState(null)
+  const [radarPaneId, setRadarPaneId] = useState(null)
+
+  const effectivePin = onPinRight || onPinPane
 
   const model = useMemo(() => {
     const panes = Array.isArray(state?.panes) ? state.panes : []
@@ -580,11 +625,12 @@ export function MonitorView({
           const pane = paneById.get(item.paneId || item.id)
           return {
             ...item,
-            label: item.label || item.title || (pane ? paneTitle(pane) : item.paneId),
+            sessionTitle: item.sessionTitle || pane?.sessionTitle || null,
+            label: (pane ? paneDisplayTitle(pane) : null) || item.sessionTitle || item.label || item.title || item.paneId,
             kind: item.agentKind || item.kind || pane?.agent?.kind || null,
             isBot: item.isBot ?? (pane ? isBotPane(pane) : false),
             isRemote: item.isRemote ?? (pane ? isRemotePane(pane) : false),
-            machine: item.machine || (pane ? machineKeyFor(pane) : 'local'),
+            machine: item.machine || (pane ? paneMachineKey(pane) : 'local'),
           }
         })
       : fallback.usageLeaders
@@ -613,11 +659,35 @@ export function MonitorView({
     const lanes = agentPanes.map((pane) => ({
       pane,
       status: effectiveStatus(pane, now),
-      machine: machineKeyFor(pane),
+      machine: paneMachineKey(pane),
       segments: normalizeSegments(laneMap.get(pane.id), pane, now, windowMs),
     }))
 
     const events = normalizeEvents(telemetry?.events, agentPanes, paneById, now)
+
+    // Enrich V6 radarSeries / contextMatrix labels with real sessionTitle
+    const rawRadar = telemetry?.radarSeries || null
+    const radarSeries = rawRadar && Array.isArray(rawRadar.agents)
+      ? {
+          ...rawRadar,
+          agents: rawRadar.agents.map((a) => {
+            const p = paneById.get(a.paneId)
+            return { ...a, label: p ? paneDisplayTitle(p) : (a.sessionTitle || a.label || a.paneId) }
+          }),
+        }
+      : null
+
+    const rawCtxMatrix = Array.isArray(telemetry?.contextMatrix) ? telemetry.contextMatrix : null
+    const contextMatrix = rawCtxMatrix
+      ? rawCtxMatrix.map((c) => {
+          const p = paneById.get(c.paneId)
+          return {
+            ...c,
+            sessionTitle: c.sessionTitle || (p ? paneDisplayTitle(p) : c.label),
+            label: p ? paneDisplayTitle(p) : (c.sessionTitle || c.label || c.paneId),
+          }
+        })
+      : null
 
     return {
       isLiveTelemetry,
@@ -635,6 +705,14 @@ export function MonitorView({
       remoteCount,
       lanes,
       events,
+      heatmap24h: Array.isArray(telemetry?.heatmap24h) && telemetry.heatmap24h.length > 0
+        ? telemetry.heatmap24h
+        : fallback.heatmap24h,
+      sankeyFlows: telemetry?.sankeyFlows || null,
+      radarSeries,
+      toolMix: telemetry?.toolMix || null,
+      latencyStats: telemetry?.latencyStats || null,
+      contextMatrix,
     }
   }, [state, telemetry, now, seen])
 
@@ -649,7 +727,7 @@ export function MonitorView({
   const filteredUsageLeaders = useMemo(() => {
     if (!machineFilter) return model.usageLeaders
     return model.usageLeaders.filter((item) => {
-      const m = item.machine || machineKeyFor(model.paneById.get(item.paneId))
+      const m = item.machine || paneMachineKey(model.paneById.get(item.paneId))
       return m === machineFilter
     })
   }, [model.usageLeaders, model.paneById, machineFilter])
@@ -659,7 +737,7 @@ export function MonitorView({
       if (eventFilter !== 'all' && eventCategory(ev) !== eventFilter) return false
       if (machineFilter && ev.paneId) {
         const pane = model.paneById.get(ev.paneId)
-        if (pane && machineKeyFor(pane) !== machineFilter) return false
+        if (pane && paneMachineKey(pane) !== machineFilter) return false
       }
       if (statusFilter && ev.paneId) {
         const pane = model.paneById.get(ev.paneId)
@@ -671,17 +749,30 @@ export function MonitorView({
 
   const hasFilters = Boolean(statusFilter || machineFilter)
 
+  const showHero = section === 'overview' || section === 'all'
+  const showSankey = section === 'overview' || section === 'efficiency' || section === 'all'
+  const showRadar = section === 'efficiency' || section === 'all'
+  const showHeatmap = section === 'efficiency' || section === 'all'
+  const showLatency = section === 'efficiency' || section === 'all'
+  const showTreemap = section === 'tools' || section === 'all'
+  const showContextMatrix = section === 'overview' || section === 'tools' || section === 'all'
+  const showTokenAndMachine = section === 'tools' || section === 'all'
+  const showGate = section === 'overview' || section === 'all'
+  const showSwimlane = section === 'overview' || section === 'all'
+  const showEvents = section === 'overview' || section === 'all'
+
   return (
     <div
       className="dsh-fleet-stage-scroll dsh-fleet-monitor"
       data-fleet-view="monitor"
-      style={{ gap: 14, padding: '14px 16px 24px' }}
+      data-monitor-section={section}
+      style={{ gap: 14, padding: '14px 16px 26px' }}
     >
       {/* Top header */}
       <div className="dsh-fleet-monitor-head" style={panelHeadStyle}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <IconChart size={15} style={{ color: CHART_COLORS.working }} />
-          <strong style={{ fontSize: 14, fontWeight: 600 }}>舰队监控中心</strong>
+          <strong style={{ fontSize: 14, fontWeight: 600 }}>舰队监控中心 · 12 图指挥舱</strong>
           <span className="dsh-fleet-pill">
             {model.isLiveTelemetry ? '实时遥测' : '状态推演'}
           </span>
@@ -742,233 +833,492 @@ export function MonitorView({
         </div>
       </div>
 
+      {/* DSH Section Bar for 12-Chart Mission Control */}
+      <nav
+        className="dsh-fleet-monitor-sections"
+        role="tablist"
+        aria-label="监控图表面板分组"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          flexWrap: 'wrap',
+          borderBottom: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+          paddingBottom: 8,
+        }}
+      >
+        {MONITOR_SECTIONS.map((tab) => {
+          const active = section === tab.key
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-monitor-tab={tab.key}
+              className={`dsh-fleet-monitor-section-pill${active ? ' dsh-fleet-monitor-section-pill--active' : ''}`}
+              onClick={() => setSection(tab.key)}
+              style={{
+                padding: '5px 11px',
+                borderRadius: 999,
+                border: active
+                  ? '0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 48%, transparent)'
+                  : '0.5px solid transparent',
+                background: active
+                  ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 11%, transparent)'
+                  : 'transparent',
+                color: active
+                  ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))'
+                  : CHART_COLORS.textSecondary,
+                fontSize: 12,
+                fontWeight: active ? 580 : 480,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                transition: 'background 120ms ease, color 120ms ease',
+              }}
+            >
+              {tab.label}
+            </button>
+          )
+        })}
+      </nav>
+
       {/* Row 1: Hero Analytics Grid — Status Donut + 60m Multi-Series Area */}
-      <section
-        aria-label="舰队状态分布与活跃趋势"
-        className="dsh-fleet-monitor-grid-hero"
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'minmax(275px, 1fr) minmax(340px, 1.65fr)',
-          gap: 12,
-        }}
-      >
-        <div className="dsh-fleet-monitor-card" style={panelStyle}>
-          <div style={panelHeadStyle}>
-            <strong style={cardTitleStyle}>状态分布</strong>
-            <span style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
-              点击扇区筛选泳道
-            </span>
+      {showHero && (
+        <section
+          aria-label="舰队状态分布与活跃趋势"
+          className="dsh-fleet-monitor-grid-hero"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(275px, 1fr) minmax(340px, 1.65fr)',
+            gap: 12,
+          }}
+        >
+          <div className="dsh-fleet-monitor-card" style={panelStyle}>
+            <div style={panelHeadStyle}>
+              <strong style={cardTitleStyle}>状态分布</strong>
+              <span style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                点击扇区筛选泳道
+              </span>
+            </div>
+            <FleetStatusDonut
+              statusCounts={model.statusCounts}
+              panes={model.agentPanes}
+              activeStatusFilter={statusFilter}
+              onSelectStatus={setStatusFilter}
+            />
           </div>
-          <FleetStatusDonut
-            statusCounts={model.statusCounts}
+
+          <div className="dsh-fleet-monitor-card" style={panelStyle}>
+            <div style={panelHeadStyle}>
+              <strong style={cardTitleStyle}>60 分钟活跃趋势（堆叠）</strong>
+              <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                运行 {model.statusCounts.working} · 待审 {model.statusCounts.blocked} · 完成 {model.statusCounts.done}
+              </span>
+            </div>
+            <ActivityAreaChart series={model.series} />
+          </div>
+        </section>
+      )}
+
+      {/* Row 2 (Overview): Sankey + Context Pressure Matrix Showcase */}
+      {section === 'overview' && (
+        <section
+          aria-label="Token 流向与上下文水位矩阵"
+          className="dsh-fleet-monitor-grid-split"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
+            gap: 12,
+          }}
+        >
+          <div className="dsh-fleet-monitor-card" style={panelStyle}>
+            <div style={panelHeadStyle}>
+              <strong style={cardTitleStyle}>Token 成本流向桑基图</strong>
+              <span style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                主机 → Agent → 缓存/输入/输出
+              </span>
+            </div>
+            <TokenFlowSankey
+              sankeyFlows={model.sankeyFlows}
+              panes={model.agentPanes}
+              usageLeaders={filteredUsageLeaders}
+              onSelectNode={(node) => {
+                if (node.col === 0 && node.key) {
+                  setMachineFilter((cur) => (cur === node.key ? null : node.key))
+                }
+              }}
+            />
+          </div>
+
+          <div className="dsh-fleet-monitor-card" style={panelStyle}>
+            <div style={panelHeadStyle}>
+              <strong style={cardTitleStyle}>上下文水位气泡矩阵</strong>
+              <span style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                轮次 × 上下文% · 80% 压缩预警线
+              </span>
+            </div>
+            <ContextPressureMatrix
+              contextMatrix={model.contextMatrix}
+              panes={model.agentPanes}
+              now={now}
+              onSelectPane={onSelectPane}
+              onPinRight={effectivePin}
+              onOpenTerminal={onOpenTerminal}
+            />
+          </div>
+        </section>
+      )}
+
+      {/* Efficiency Section / All 12: Sankey + 5-Axis Radar */}
+      {showSankey && showRadar && (
+        <section
+          aria-label="Token 成本桑基图与五维效能雷达"
+          className="dsh-fleet-monitor-grid-split"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(340px, 1.35fr) minmax(290px, 1fr)',
+            gap: 12,
+          }}
+        >
+          <div className="dsh-fleet-monitor-card" style={panelStyle}>
+            <div style={panelHeadStyle}>
+              <strong style={cardTitleStyle}>Token 成本流向桑基图</strong>
+              <span style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                悬停节点或流带高亮上下游路径
+              </span>
+            </div>
+            <TokenFlowSankey
+              sankeyFlows={model.sankeyFlows}
+              panes={model.agentPanes}
+              usageLeaders={filteredUsageLeaders}
+              onSelectNode={(node) => {
+                if (node.col === 0 && node.key) {
+                  setMachineFilter((cur) => (cur === node.key ? null : node.key))
+                }
+              }}
+            />
+          </div>
+
+          <div className="dsh-fleet-monitor-card" style={panelStyle}>
+            <div style={panelHeadStyle}>
+              <strong style={cardTitleStyle}>五维效能雷达罗盘</strong>
+              <span style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                Agent 个体 vs 舰队基线
+              </span>
+            </div>
+            <AgentRadarChart
+              radarSeries={model.radarSeries}
+              panes={model.agentPanes}
+              selectedPaneId={radarPaneId}
+              onSelectPane={(pid) => setRadarPaneId(pid)}
+            />
+          </div>
+        </section>
+      )}
+
+      {/* Efficiency Section / All 12: 24h Activity Heatmap + P50/P90/P99 Latency Histogram */}
+      {showHeatmap && showLatency && (
+        <section
+          aria-label="24 小时活跃热力矩阵与耗时分布"
+          className="dsh-fleet-monitor-grid-split"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))',
+            gap: 12,
+          }}
+        >
+          <div className="dsh-fleet-monitor-card" style={panelStyle}>
+            <div style={panelHeadStyle}>
+              <strong style={cardTitleStyle}>24 小时活跃热力矩阵</strong>
+              <span style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                昼夜节律 · 活跃/事件/Token 分位
+              </span>
+            </div>
+            <ActivityHeatmapChart
+              heatmap24h={model.heatmap24h}
+              panes={model.agentPanes}
+              events={model.events}
+              now={now}
+            />
+          </div>
+
+          <div className="dsh-fleet-monitor-card" style={panelStyle}>
+            <div style={panelHeadStyle}>
+              <strong style={cardTitleStyle}>LLM 与工具耗时分布 (P50 / P90 / P99)</strong>
+              <span style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                单步响应延迟直方图
+              </span>
+            </div>
+            <LatencyHistogramChart
+              latencyStats={model.latencyStats}
+              panes={model.agentPanes}
+            />
+          </div>
+        </section>
+      )}
+
+      {/* Tools & Context Section / All 12: Tool Mix Treemap + Context Pressure Matrix */}
+      {showTreemap && showContextMatrix && (
+        <section
+          aria-label="工具调用矩形树图与上下文水位矩阵"
+          className="dsh-fleet-monitor-grid-split"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))',
+            gap: 12,
+          }}
+        >
+          <div className="dsh-fleet-monitor-card" style={panelStyle}>
+            <div style={panelHeadStyle}>
+              <strong style={cardTitleStyle}>工具调用分布矩形树图 (Treemap)</strong>
+              <span style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                Read · Edit · Bash · Search · MCP · Other
+              </span>
+            </div>
+            <ToolMixTreemap
+              toolMix={model.toolMix}
+              panes={model.agentPanes}
+            />
+          </div>
+
+          <div className="dsh-fleet-monitor-card" style={panelStyle}>
+            <div style={panelHeadStyle}>
+              <strong style={cardTitleStyle}>上下文水位气泡矩阵</strong>
+              <span style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                点击气泡直达会话 · 80% 预警线
+              </span>
+            </div>
+            <ContextPressureMatrix
+              contextMatrix={model.contextMatrix}
+              panes={model.agentPanes}
+              now={now}
+              onSelectPane={onSelectPane}
+              onPinRight={effectivePin}
+              onOpenTerminal={onOpenTerminal}
+            />
+          </div>
+        </section>
+      )}
+
+      {/* Gate Health & Approval SLA Strip */}
+      {showGate && (
+        <section aria-label="门禁健康与审批 SLA" className="dsh-fleet-monitor-card" style={panelStyle}>
+          <GateHealthStrip gateStats={model.gateStats} />
+        </section>
+      )}
+
+      {/* Token/Cache Leaders + Multi-Machine Load Grid */}
+      {showTokenAndMachine && (
+        <section
+          aria-label="Token 缓存与多机负载"
+          className="dsh-fleet-monitor-grid-split"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+            gap: 12,
+          }}
+        >
+          <div className="dsh-fleet-monitor-card" style={panelStyle}>
+            <div style={panelHeadStyle}>
+              <strong style={cardTitleStyle}>Token 消耗与缓存命中率</strong>
+              <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                {filteredUsageLeaders.length} 个会话
+              </span>
+            </div>
+            <TokenCacheBarChart
+              usageLeaders={filteredUsageLeaders}
+              paneById={model.paneById}
+              now={now}
+              onSelectPane={onSelectPane}
+              onPinRight={effectivePin}
+              onOpenTerminal={onOpenTerminal}
+            />
+          </div>
+
+          <div className="dsh-fleet-monitor-card" style={panelStyle}>
+            <div style={panelHeadStyle}>
+              <strong style={cardTitleStyle}>多机负载与延迟</strong>
+              <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                {model.machines.length} 台主机 · 点击按主机筛选
+              </span>
+            </div>
+            <MachineLoadChart
+              machines={model.machines}
+              activeMachineFilter={machineFilter}
+              onSelectMachine={setMachineFilter}
+            />
+          </div>
+        </section>
+      )}
+
+      {/* 60-minute Interactive Swimlane Timeline */}
+      {showSwimlane && (
+        <section aria-label="60 分钟实时泳道时间轴" className="dsh-fleet-monitor-card" style={panelStyle}>
+          <div style={panelHeadStyle}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <strong style={cardTitleStyle}>60 分钟实时泳道时间轴</strong>
+              <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                {filteredLanes.length} / {model.lanes.length} 个 Agent
+              </span>
+            </div>
+          </div>
+
+          <FleetSwimlaneChart
+            lanes={filteredLanes}
             panes={model.agentPanes}
-            activeStatusFilter={statusFilter}
-            onSelectStatus={setStatusFilter}
-          />
-        </div>
-
-        <div className="dsh-fleet-monitor-card" style={panelStyle}>
-          <div style={panelHeadStyle}>
-            <strong style={cardTitleStyle}>60 分钟活跃趋势（堆叠）</strong>
-            <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
-              运行 {model.statusCounts.working} · 待审 {model.statusCounts.blocked} · 完成 {model.statusCounts.done}
-            </span>
-          </div>
-          <ActivityAreaChart series={model.series} />
-        </div>
-      </section>
-
-      {/* Row 2: Gate Health & Approval SLA Strip */}
-      <section aria-label="门禁健康与审批 SLA" className="dsh-fleet-monitor-card" style={panelStyle}>
-        <GateHealthStrip gateStats={model.gateStats} />
-      </section>
-
-      {/* Row 3: Token/Cache Leaders + Multi-Machine Load Grid */}
-      <section
-        aria-label="Token 缓存与多机负载"
-        className="dsh-fleet-monitor-grid-split"
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
-          gap: 12,
-        }}
-      >
-        <div className="dsh-fleet-monitor-card" style={panelStyle}>
-          <div style={panelHeadStyle}>
-            <strong style={cardTitleStyle}>Token 消耗与缓存命中率</strong>
-            <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
-              {filteredUsageLeaders.length} 个会话
-            </span>
-          </div>
-          <TokenCacheBarChart
-            usageLeaders={filteredUsageLeaders}
+            windowStart={model.windowStart}
+            windowMs={model.windowMs}
+            now={now}
             onSelectPane={onSelectPane}
+            onPinPane={effectivePin}
+            onOpenTerminal={onOpenTerminal}
           />
-        </div>
+        </section>
+      )}
 
-        <div className="dsh-fleet-monitor-card" style={panelStyle}>
+      {/* Global Live Event Feed */}
+      {showEvents && (
+        <section aria-label="全局实时事件流" className="dsh-fleet-monitor-card" style={panelStyle}>
           <div style={panelHeadStyle}>
-            <strong style={cardTitleStyle}>多机负载与延迟</strong>
-            <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
-              {model.machines.length} 台主机 · 点击按主机筛选
-            </span>
-          </div>
-          <MachineLoadChart
-            machines={model.machines}
-            activeMachineFilter={machineFilter}
-            onSelectMachine={setMachineFilter}
-          />
-        </div>
-      </section>
-
-      {/* Row 4: 60-minute Interactive Swimlane Timeline */}
-      <section aria-label="60 分钟实时泳道时间轴" className="dsh-fleet-monitor-card" style={panelStyle}>
-        <div style={panelHeadStyle}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <strong style={cardTitleStyle}>60 分钟实时泳道时间轴</strong>
-            <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
-              {filteredLanes.length} / {model.lanes.length} 个 Agent
-            </span>
-          </div>
-        </div>
-
-        <FleetSwimlaneChart
-          lanes={filteredLanes}
-          panes={model.agentPanes}
-          windowStart={model.windowStart}
-          windowMs={model.windowMs}
-          now={now}
-          onSelectPane={onSelectPane}
-          onPinPane={onPinPane}
-        />
-      </section>
-
-      {/* Row 5: Global Live Event Feed */}
-      <section aria-label="全局实时事件流" className="dsh-fleet-monitor-card" style={panelStyle}>
-        <div style={panelHeadStyle}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <strong style={cardTitleStyle}>全局实时事件流</strong>
-            <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
-              {filteredEvents.length} 条
-            </span>
-          </div>
-          <div className="dsh-fleet-source-pills" role="tablist" aria-label="事件类型过滤">
-            {EVENT_FILTERS.map((f) => (
-              <button
-                key={f.key}
-                type="button"
-                role="tab"
-                aria-selected={eventFilter === f.key}
-                className={`dsh-fleet-source-pill${eventFilter === f.key ? ' dsh-fleet-source-pill--active' : ''}`}
-                onClick={() => setEventFilter(f.key)}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {filteredEvents.length === 0 ? (
-          <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: 12, color: CHART_COLORS.textTertiary }}>
-            当前筛选条件下暂无事件记录
-          </div>
-        ) : (
-          <div
-            className="dsh-fleet-monitor-events"
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 3,
-              maxHeight: 260,
-              overflowY: 'auto',
-            }}
-          >
-            {filteredEvents.slice(0, 60).map((ev) => {
-              const meta = EVENT_META[ev.type] || {
-                label: ev.type,
-                color: CHART_COLORS.textSecondary,
-              }
-              const pane = ev.paneId ? model.paneById.get(ev.paneId) : null
-              const ago = formatElapsed(Math.max(0, now - (ev.at ?? now)))
-              const clickable = Boolean(ev.paneId && onSelectPane)
-              return (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <strong style={cardTitleStyle}>全局实时事件流</strong>
+              <span className="dsh-fleet-num" style={{ fontSize: 11, color: CHART_COLORS.textTertiary }}>
+                {filteredEvents.length} 条
+              </span>
+            </div>
+            <div className="dsh-fleet-source-pills" role="tablist" aria-label="事件类型过滤">
+              {EVENT_FILTERS.map((f) => (
                 <button
-                  key={ev.id}
+                  key={f.key}
                   type="button"
-                  className="dsh-fleet-monitor-event-row"
-                  disabled={!clickable}
-                  onClick={() => clickable && onSelectPane(ev.paneId)}
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '52px 72px minmax(110px, 165px) minmax(0, 1fr)',
-                    alignItems: 'center',
-                    gap: 8,
-                    width: '100%',
-                    padding: '6px 10px',
-                    borderRadius: 8,
-                    border: 'none',
-                    background: 'transparent',
-                    color: CHART_COLORS.textPrimary,
-                    textAlign: 'left',
-                    fontSize: 12,
-                    cursor: clickable ? 'pointer' : 'default',
-                  }}
+                  role="tab"
+                  aria-selected={eventFilter === f.key}
+                  className={`dsh-fleet-source-pill${eventFilter === f.key ? ' dsh-fleet-source-pill--active' : ''}`}
+                  onClick={() => setEventFilter(f.key)}
                 >
-                  <span
-                    className="dsh-fleet-num"
-                    style={{ fontSize: 11, color: CHART_COLORS.textTertiary, whiteSpace: 'nowrap' }}
-                  >
-                    {ago === '—' ? '刚刚' : `${ago}前`}
-                  </span>
-                  <span
-                    className="dsh-fleet-pill"
-                    style={{
-                      justifyContent: 'center',
-                      color: meta.color,
-                      borderColor: `color-mix(in srgb, ${meta.color} 40%, transparent)`,
-                    }}
-                  >
-                    {meta.label}
-                  </span>
-                  <span
-                    title={ev.title}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      minWidth: 0,
-                      fontWeight: 540,
-                    }}
-                  >
-                    {pane && (
-                      <AgentGlyph
-                        kind={pane.agent?.kind}
-                        isBot={isBotPane(pane)}
-                        isRemote={isRemotePane(pane)}
-                        size={13}
-                      />
-                    )}
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {ev.title}
-                    </span>
-                  </span>
-                  <span
-                    title={ev.message}
-                    style={{
-                      color: CHART_COLORS.textSecondary,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {ev.message}
-                  </span>
+                  {f.label}
                 </button>
-              )
-            })}
+              ))}
+            </div>
           </div>
-        )}
-      </section>
+
+          {filteredEvents.length === 0 ? (
+            <div style={{ padding: '18px 12px', textAlign: 'center', fontSize: 12, color: CHART_COLORS.textTertiary }}>
+              当前筛选条件下暂无事件记录
+            </div>
+          ) : (
+            <div
+              className="dsh-fleet-monitor-events"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 3,
+                maxHeight: 260,
+                overflowY: 'auto',
+              }}
+            >
+              {filteredEvents.slice(0, 60).map((ev) => {
+                const meta = EVENT_META[ev.type] || {
+                  label: ev.type,
+                  color: CHART_COLORS.textSecondary,
+                }
+                const pane = ev.paneId ? model.paneById.get(ev.paneId) : null
+                const ago = formatElapsed(Math.max(0, now - (ev.at ?? now)))
+                const clickable = Boolean(ev.paneId && onSelectPane)
+                const rowBtn = (
+                  <button
+                    type="button"
+                    className="dsh-fleet-monitor-event-row"
+                    disabled={!clickable}
+                    onClick={() => clickable && onSelectPane(ev.paneId)}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '52px 72px minmax(120px, 185px) minmax(0, 1fr)',
+                      alignItems: 'center',
+                      gap: 8,
+                      width: '100%',
+                      padding: '6px 10px',
+                      borderRadius: 8,
+                      border: 'none',
+                      background: 'transparent',
+                      color: CHART_COLORS.textPrimary,
+                      textAlign: 'left',
+                      fontSize: 12,
+                      cursor: clickable ? 'pointer' : 'default',
+                    }}
+                  >
+                    <span
+                      className="dsh-fleet-num"
+                      style={{ fontSize: 11, color: CHART_COLORS.textTertiary, whiteSpace: 'nowrap' }}
+                    >
+                      {ago === '—' ? '刚刚' : `${ago}前`}
+                    </span>
+                    <span
+                      className="dsh-fleet-pill"
+                      style={{
+                        justifyContent: 'center',
+                        color: meta.color,
+                        borderColor: `color-mix(in srgb, ${meta.color} 40%, transparent)`,
+                      }}
+                    >
+                      {meta.label}
+                    </span>
+                    <span
+                      title={ev.title}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        minWidth: 0,
+                        fontWeight: 560,
+                      }}
+                    >
+                      {pane && (
+                        <AgentGlyph
+                          kind={pane.agent?.kind}
+                          isBot={isBotPane(pane)}
+                          isRemote={isRemotePane(pane)}
+                          size={13}
+                        />
+                      )}
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {ev.title}
+                      </span>
+                    </span>
+                    <span
+                      title={ev.message}
+                      style={{
+                        color: CHART_COLORS.textSecondary,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {ev.message}
+                    </span>
+                  </button>
+                )
+                return pane ? (
+                  <WithTaskHover
+                    key={ev.id}
+                    pane={pane}
+                    now={now}
+                    onSelect={onSelectPane}
+                    onPinRight={effectivePin}
+                    onOpenTerminal={onOpenTerminal}
+                    placement="top"
+                  >
+                    {rowBtn}
+                  </WithTaskHover>
+                ) : (
+                  <div key={ev.id}>{rowBtn}</div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   )
 }

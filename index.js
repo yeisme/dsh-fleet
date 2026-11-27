@@ -28,6 +28,9 @@ import { installBotRoutes } from './lib/fleet/bots-http.js'
 import { installMachineRoutes } from './lib/fleet/machines-http.js'
 import { PaneMetricsEngine } from './lib/fleet/pane-metrics.js'
 import { TerminalBridge } from './lib/fleet/terminal-bridge.js'
+import { SessionBriefEngine } from './lib/fleet/session-brief.js'
+import { PtyBridge } from './lib/fleet/pty-bridge.js'
+import { GuardrailStore } from './lib/fleet/guardrails.js'
 import { inspectGit } from './lib/fleet/git-inspector.js'
 import { FleetTelemetry } from './lib/fleet/telemetry.js'
 import { installV2Routes } from './lib/fleet/v2-http.js'
@@ -837,6 +840,10 @@ export function apply(ctx) {
     const fleetRegistry = new ProviderRegistry()
     fleetRegistry.register(botProvider)
     const metricsEngine = new PaneMetricsEngine({ state: fleetState })
+    const sessionBriefEngine = new SessionBriefEngine({ state: fleetState })
+    const guardrailStore = new GuardrailStore({
+      configPath: join(homedir(), '.dsh', 'fleet', 'guardrails.json'),
+    })
     const machineRegistry = new MachineRegistry({
       configPath: join(homedir(), '.dsh', 'fleet', 'machines.json'),
     })
@@ -847,12 +854,27 @@ export function apply(ctx) {
       policy: () => ({ write: fleetStore.policy, dshPanes: fleetStore.dshPanes }),
       log: fleetLog,
     })
+    let subprocessService = null
+    try {
+      subprocessService = ctx.subprocess ?? null
+    } catch {
+      subprocessService = null
+    }
+    const ptyBridge = new PtyBridge({
+      subprocess: subprocessService,
+      resolveMachine: (label) => remoteManager?.getMachineInfo?.(label) ?? machineRegistry.get(label) ?? null,
+      store: fleetStore,
+      policy: () => ({ write: fleetStore.policy }),
+      logger: ctx.logger,
+    })
     const fleetService = new FleetService({
       client: fleetClient,
       state: fleetState,
       store: fleetStore,
       registry: fleetRegistry,
       resolveMachineClient: (label) => remoteManager.resolveMachineClient(label),
+      sessionBriefEngine,
+      guardrailStore,
       log: fleetLog,
     })
     const terminalBridge = new TerminalBridge({
@@ -871,7 +893,9 @@ export function apply(ctx) {
     installBotRoutes(ctx, { provider: botProvider })
     installV2Routes(ctx, {
       terminalBridge,
+      ptyBridge,
       gitInspector: inspectGit,
+      guardrailStore,
       telemetry: fleetTelemetry,
       service: fleetService,
       metricsEngine,
@@ -888,6 +912,7 @@ export function apply(ctx) {
         ctx.logger?.warn?.('fleet: remote manager start failed: %s', String(error?.name ?? 'Error'))
       })
       return () => {
+        void ptyBridge.closeAll()
         remoteManager.stopAll()
         fleetTelemetry.stop()
         terminalBridge.stop()

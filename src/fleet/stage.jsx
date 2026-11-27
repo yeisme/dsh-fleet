@@ -15,6 +15,8 @@ import { stripAnsi } from './ansi.js'
 import { ComposerDock, DockNoticeStrip } from './composer-dock.jsx'
 import { SmartComposer } from './composer.jsx'
 import { GitDiffView } from './diff-view.jsx'
+import { GatesPanel } from './gates-panel.jsx'
+import { paneDisplayTitle, paneWorkBrief } from './hover-card.jsx'
 import {
   AgentGlyph,
   IconAlert,
@@ -27,11 +29,13 @@ import {
   IconExpand,
   IconExternal,
   IconEye,
+  IconGitBranch,
   IconMore,
   IconRefresh,
   IconServer,
   IconTerminal,
   IconTransfer,
+  IconWorktree,
 } from './icons.jsx'
 import { InteractiveTui } from './interactive-tui.jsx'
 import { RichMarkdown, RichToolCard } from './rich-render.jsx'
@@ -60,28 +64,6 @@ const APPROVAL_KEYS = [
   { key: 'n', label: 'n' },
   { key: 'enter', label: 'Enter' },
   { key: 'esc', label: 'Esc' },
-]
-
-// Whitelisted plus-separated key chords (HARD RULE 3: always '+' never hyphen).
-const SCREEN_KEYBAR = [
-  { key: 'enter', label: 'Enter' },
-  { key: 'esc', label: 'Esc' },
-  { key: 'tab', label: 'Tab' },
-  { key: 'shift+tab', label: 'Shift+Tab' },
-  { key: 'up', label: '↑' },
-  { key: 'down', label: '↓' },
-  { key: 'left', label: '←' },
-  { key: 'right', label: '→' },
-  { key: 'space', label: 'Space' },
-  { key: 'backspace', label: 'Bksp' },
-  { key: 'ctrl+c', label: 'Ctrl+C' },
-  { key: 'ctrl+d', label: 'Ctrl+D' },
-  { key: 'y', label: 'y' },
-  { key: 'n', label: 'n' },
-  { key: '1', label: '1' },
-  { key: '2', label: '2' },
-  { key: '3', label: '3' },
-  { key: '4', label: '4' },
 ]
 
 /* ------------------------------------------------------------------- Frame rendering (DSH Editorial Style) */
@@ -213,7 +195,7 @@ function LiveScreenDigest({ blocks, onSwitchToScreen }) {
           onClick={onSwitchToScreen}
         >
           <IconTerminal size={12} />
-          <span>切到交互 TUI</span>
+          <span>切到交互终端</span>
         </button>
       </div>
 
@@ -294,7 +276,12 @@ export function Stage({
   transport = null,
   baseUrl = '',
   machines = [],
+  guardrailPresets = null,
   onOpenMachines = null,
+  onOpenOfficialTerminal = null,
+  onOpenSshTerminal = null,
+  terminalInitialMode = null,
+  sshMachine = null,
   onTerminalSourceChange = null,
 }) {
   const [answerText, setAnswerText] = useState('')
@@ -311,6 +298,10 @@ export function Stage({
   const [keysOpen, setKeysOpen] = useState(false)
   const [metrics, setMetrics] = useState(null)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const [diffFocusFile, setDiffFocusFile] = useState(null)
+  const [diffBase, setDiffBase] = useState(null)
+  const [externalInsert, setExternalInsert] = useState(null)
+  const insertSeqRef = useRef(1)
   const moreRef = useRef(null)
   const scrollRef = useRef(null)
   const stickToBottomRef = useRef(true)
@@ -330,6 +321,9 @@ export function Stage({
     setMoreOpen(false)
     setKeysOpen(false)
     setMetrics(null)
+    setDiffFocusFile(null)
+    setDiffBase(null)
+    setExternalInsert(null)
     stickToBottomRef.current = true
     setShowScrollBottom(false)
   }, [pane?.id])
@@ -500,7 +494,7 @@ export function Stage({
       onTabChange('diff')
     } else if (cmd === 'tui') {
       onTabChange('screen')
-    } else if (cmd === 'checks') {
+    } else if (cmd === 'checks' || cmd === 'gate') {
       onTabChange('checks')
     } else if (cmd === 'handoff') {
       if (pane.agent && pane.writable && pane.status !== 'offline') {
@@ -514,6 +508,115 @@ export function Stage({
       if (pane.writable && pane.status !== 'offline') {
         void handleSendPromptText('/compact')
       }
+    }
+  }
+
+  function handleStageNotice(notice) {
+    if (!notice || !notice.text) return
+    const tone = notice.tone || notice.kind || 'info'
+    setActionNotice({ kind: tone, tone, text: notice.text })
+  }
+
+  function handleInsertDiffComment(payload) {
+    if (!payload) return
+    const commentText = typeof payload === 'string'
+      ? payload
+      : [
+          `关于 \`${payload.file}:${payload.line}\` 的审查批注：`,
+          payload.code ? `> \`${String(payload.code).trim()}\`` : null,
+          payload.comment || '',
+        ].filter(Boolean).join('\n')
+    const chip = typeof payload === 'object' && payload.file
+      ? {
+          id: `comment:${payload.file}:${payload.line}:${insertSeqRef.current}`,
+          kind: 'comment',
+          label: `${payload.file}:${payload.line}`,
+          file: payload.file,
+          line: payload.line,
+          code: payload.code || '',
+          comment: payload.comment || '',
+        }
+      : null
+    setExternalInsert({
+      id: `ins-${insertSeqRef.current++}`,
+      ...(chip ? { chip } : {}),
+      text: commentText,
+      focus: true,
+    })
+    onTabChange('transcript')
+  }
+
+  function handleGatesSendPrompt(promptText) {
+    const clean = String(promptText ?? '').trim()
+    if (!clean) return
+    setExternalInsert({
+      id: `ins-${insertSeqRef.current++}`,
+      text: clean,
+      focus: true,
+    })
+    onTabChange('transcript')
+  }
+
+  function handleOpenDiffFile(target) {
+    const file = typeof target === 'string' ? target : target?.file
+    if (file) setDiffFocusFile(file)
+    onTabChange('diff')
+  }
+
+  function handleSelectDiffBase(base) {
+    if (typeof base === 'string' && base.trim()) {
+      setDiffBase(base.trim())
+    }
+    onTabChange('diff')
+  }
+
+  async function handleRunGate(targetPaneOrAction) {
+    const targetId = typeof targetPaneOrAction === 'object' && targetPaneOrAction?.id
+      ? targetPaneOrAction.id
+      : pane.id
+    if (typeof targetPaneOrAction === 'string' && targetPaneOrAction === 'audit') {
+      onTabChange('checks')
+      return { ok: true }
+    }
+    if (typeof transport?.runGate === 'function') {
+      const res = await transport.runGate(targetId)
+      if (res?.ok) {
+        handleStageNotice({ tone: 'success', text: '已触发本地质量门禁流水线' })
+      } else {
+        handleStageNotice({ tone: 'error', text: res?.message || '触发本地门禁失败' })
+      }
+      return res
+    }
+    if (typeof globalThis.fetch === 'function') {
+      try {
+        const res = await globalThis.fetch(`${originBase}/plugin/fleet/gate/run`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ pane: targetId }),
+        })
+        const json = await res.json().catch(() => null)
+        if (!res.ok || !json?.ok) {
+          handleStageNotice({ tone: 'error', text: json?.message || '触发本地门禁失败' })
+        } else {
+          handleStageNotice({ tone: 'success', text: '已触发本地质量门禁流水线' })
+        }
+        return json
+      } catch {
+        handleStageNotice({ tone: 'error', text: '无法连接本地门禁接口' })
+      }
+    }
+    return { ok: false }
+  }
+
+  function handleComposerHandoff(target) {
+    const targetId = typeof target === 'string' ? target : target?.id ?? target?.paneId ?? ''
+    if (targetId) {
+      setHandoffTargetId(targetId)
+      setHandoffText(formatAgentHandoffMessage(pane, framesData?.frames ?? []))
+      setHandoffOpen(true)
+    } else if (!handoffOpen) {
+      handleToggleHandoff()
     }
   }
 
@@ -622,6 +725,8 @@ export function Stage({
     [isRemotePane, machines, machineKey, pane.remoteTarget],
   )
 
+  const displayTitle = paneDisplayTitle(pane)
+  const displayBrief = paneWorkBrief(pane)
   const isOfflinePane = pane.status === 'offline'
   const canWritePane = Boolean(pane.writable && !isOfflinePane)
   const showComposer = activeTab !== 'screen' && canWritePane && pane.status !== 'blocked'
@@ -671,8 +776,8 @@ export function Stage({
               {pane.agent !== null && (
                 <AgentGlyph kind={pane.agent?.kind} isBot={isBot} isRemote={isRemotePane} size={14} />
               )}
-              <span className="dsh-fleet-stage-title-text" title={pane.title || pane.id}>
-                {pane.agent?.name || pane.agent?.display || pane.title || pane.id}
+              <span className="dsh-fleet-stage-title-text" title={displayTitle}>
+                {displayTitle}
               </span>
               {isRemotePane && (
                 <span className="dsh-fleet-pill dsh-fleet-pill--remote" title={`远程主机 ${machineKey}`}>
@@ -691,7 +796,7 @@ export function Stage({
                 {pane.agent !== null && (
                   <AgentGlyph kind={pane.agent?.kind} isBot={isBot} isRemote={isRemotePane} size={16} />
                 )}
-                <span className="dsh-fleet-stage-title-text" title={pane.title}>{pane.title || pane.id}</span>
+                <span className="dsh-fleet-stage-title-text" title={displayTitle}>{displayTitle}</span>
                 <span className="dsh-fleet-pill">{label}</span>
                 {isRemotePane && (
                   <span className="dsh-fleet-pill dsh-fleet-pill--remote" title={`远程主机 ${machineKey}`}>
@@ -699,10 +804,23 @@ export function Stage({
                     <span>{machineKey}</span>
                   </span>
                 )}
+                {pane.branch && (
+                  <span className="dsh-fleet-pill" title={`Git 分支 ${pane.branch}`}>
+                    <IconGitBranch size={10} />
+                    <span>{pane.branch}</span>
+                  </span>
+                )}
+                {pane.worktree && (
+                  <span className="dsh-fleet-pill" title={`Git Worktree ${pane.worktree}`}>
+                    <IconWorktree size={10} />
+                    <span>{pane.worktree}</span>
+                  </span>
+                )}
                 <span className="dsh-fleet-row-time dsh-fleet-num">{formatElapsed(now - pane.stateSince)}</span>
               </div>
               <div className="dsh-fleet-stage-sub">
                 {isRemotePane ? `${machineKey} · ` : ''}{pane.workspaceLabel} / {pane.tabLabel} · {pane.cwd}
+                {displayBrief ? ` · ${displayBrief}` : ''}
               </div>
             </>
           )}
@@ -901,7 +1019,7 @@ export function Stage({
           className={`dsh-fleet-tab ${activeTab === 'screen' ? 'dsh-fleet-tab--active' : ''}`}
           onClick={() => onTabChange('screen')}
         >
-          交互 TUI
+          交互终端
         </button>
         <button
           type="button"
@@ -1043,7 +1161,7 @@ export function Stage({
                       className="dsh-fleet-btn dsh-fleet-btn--primary"
                       onClick={() => onTabChange('screen')}
                     >
-                      切换到交互 TUI
+                      切换到交互终端
                     </button>
                   </div>
                 )
@@ -1076,8 +1194,12 @@ export function Stage({
                 baseUrl={originBase}
                 screenData={screenData}
                 isFixture={transport?.kind === 'fixture'}
-                keysOpen={keysOpen || pane.status === 'blocked'}
-                onToggleKeys={canWritePane ? () => setKeysOpen((v) => !v) : null}
+                machines={machines}
+                initialMode={terminalInitialMode}
+                sshMachine={sshMachine}
+                onOpenOfficialTerminal={onOpenOfficialTerminal}
+                keysOpen={pane.status === 'blocked'}
+                onToggleKeys={null}
                 onSourceChange={onTerminalSourceChange}
                 onRefresh={onRefreshScreen}
                 onStatusHint={(hint) => {
@@ -1090,66 +1212,34 @@ export function Stage({
                   }
                 }}
               />
-
-              {canWritePane && (pane.status === 'blocked' || keysOpen) && (
-                <div className="dsh-fleet-keybar" aria-label="终端按键条">
-                  {SCREEN_KEYBAR.map(({ key, label: btnLabel }) => (
-                    <button
-                      key={key}
-                      type="button"
-                      className="dsh-fleet-btn dsh-fleet-btn--sm"
-                      disabled={sending || !screenData?.ok}
-                      onClick={() => handleSendKey(key)}
-                      title={`发送按键 ${key}`}
-                    >
-                      {btnLabel}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
           )}
 
           {activeTab === 'diff' && (
             <GitDiffView
               pane={pane}
+              transport={transport}
               baseUrl={originBase}
+              writable={canWritePane}
+              focusFile={diffFocusFile}
+              initialBase={diffBase}
               onRequestReview={handleRequestDiffReview}
+              onInsertComment={handleInsertDiffComment}
+              onNotice={handleStageNotice}
             />
           )}
 
           {activeTab === 'checks' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <strong>门禁状态：{checks.gate}</strong>
-                {checks.durationMs !== null && (
-                  <span className="dsh-fleet-row-time dsh-fleet-num">总耗时 {formatElapsed(checks.durationMs)}</span>
-                )}
-              </div>
-              {checks.steps.length === 0 ? (
-                <div className="dsh-fleet-empty">
-                  <span>当前面板尚未运行门禁校验。</span>
-                </div>
-              ) : (
-                checks.steps.map((step, i) => (
-                  <div className="dsh-fleet-check-step" key={`${step.name}-${i}`}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <strong>{step.name} ({step.status})</strong>
-                      <span className="dsh-fleet-num">{step.durationMs} ms</span>
-                    </div>
-                    {step.summary && <span>{step.summary}</span>}
-                  </div>
-                ))
-              )}
-              {checks.failure && (
-                <div>
-                  <div style={{ color: 'var(--fleet-c-error)', fontWeight: 560, fontSize: 12 }}>
-                    失败：{checks.failure.step} — {checks.failure.reason}
-                  </div>
-                  <pre className="dsh-fleet-check-excerpt">{checks.failure.excerpt}</pre>
-                </div>
-              )}
-            </div>
+            <GatesPanel
+              pane={pane}
+              transport={transport}
+              baseUrl={originBase}
+              writable={canWritePane}
+              onRunGate={handleRunGate}
+              onSendPrompt={handleGatesSendPrompt}
+              onOpenDiff={handleOpenDiffFile}
+              onNotice={handleStageNotice}
+            />
           )}
         </div>
 
@@ -1268,9 +1358,16 @@ export function Stage({
               pane={pane}
               panes={panes}
               framesData={framesData}
+              machines={machines}
+              guardrailPresets={guardrailPresets}
               onSend={handleSendPromptText}
               onFleetCommand={handleFleetCommand}
               onInterrupt={() => { void dispatchAct({ verb: 'interrupt', pane: pane.id }) }}
+              onOpenSshTerminal={onOpenSshTerminal}
+              onSelectDiffBase={handleSelectDiffBase}
+              onRunGate={handleRunGate}
+              onHandoff={handleComposerHandoff}
+              externalInsert={externalInsert}
               sending={sending}
               compact={compact}
               baseUrl={originBase}

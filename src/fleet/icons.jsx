@@ -404,6 +404,107 @@ export function IconWifiOff({ size = 14, ...props }) {
   )
 }
 
+/* ------------------------------------------------------------------------- V6 Guardrails, GitLens, Structure & Palette Icons */
+
+export function IconShield({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M8 2.1L13 4.2v3.65c0 3.05-2.08 5.45-5 6.3-2.92-.85-5-3.25-5-6.3V4.2L8 2.1Z" />
+      <path d="M5.75 8.15L7.35 9.75L10.5 6.45" />
+    </Svg>
+  )
+}
+
+export function IconHistory({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M3 8a5 5 0 1 0 1.4-3.45L2.75 6.2" />
+      <path d="M2.75 3.35v2.85h2.85" />
+      <path d="M8 5.25V8.1l2 1.15" />
+    </Svg>
+  )
+}
+
+export function IconSplit({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.6" />
+      <path d="M8 2.75v10.5" />
+    </Svg>
+  )
+}
+
+export function IconCommand({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M5.25 5.25a1.65 1.65 0 1 1 1.65-1.65v8.8a1.65 1.65 0 1 1-1.65-1.65h5.5a1.65 1.65 0 1 1-1.65 1.65V3.6a1.65 1.65 0 1 1 1.65 1.65h-5.5Z" />
+    </Svg>
+  )
+}
+
+export function IconFolder({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M2.25 4.5a1.25 1.25 0 0 1 1.25-1.25h3l1.35 1.45h4.65a1.25 1.25 0 0 1 1.25 1.25v5.55a1.25 1.25 0 0 1-1.25 1.25H3.5a1.25 1.25 0 0 1-1.25-1.25V4.5Z" />
+    </Svg>
+  )
+}
+
+export function IconLayout({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <rect x="2.25" y="2.5" width="11.5" height="11" rx="1.6" />
+      <path d="M2.25 6.25h11.5" />
+      <path d="M7.25 6.25v7.25" />
+    </Svg>
+  )
+}
+
+export function IconActivity({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M2 8.25h2.4l1.6-4.25 2.55 8 1.7-3.75H14" />
+    </Svg>
+  )
+}
+
+export function IconMessage({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M3 3.25h10a1.25 1.25 0 0 1 1.25 1.25v6a1.25 1.25 0 0 1-1.25 1.25H6.6L3.5 13.75v-2H3A1.25 1.25 0 0 1 1.75 10.5v-6A1.25 1.25 0 0 1 3 3.25Z" />
+    </Svg>
+  )
+}
+
+export function IconPlay({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M4.5 3.25L12.5 8L4.5 12.75V3.25Z" />
+    </Svg>
+  )
+}
+
+export function IconTrash({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M2.75 4.5h10.5" />
+      <path d="M6 4.5V3.1a.85.85 0 0 1 .85-.85h2.3a.85.85 0 0 1 .85.85v1.4" />
+      <path d="M4.25 4.5l.6 8.1a1.1 1.1 0 0 0 1.1 1.05h4.1a1.1 1.1 0 0 0 1.1-1.05l.6-8.1" />
+      <path d="M6.75 7.25v4M9.25 7.25v4" />
+    </Svg>
+  )
+}
+
+export function IconLink({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <path d="M6.75 9.25L9.25 6.75" />
+      <path d="M5.7 11.45a2.65 2.65 0 0 1-3.75-3.75l1.65-1.65a2.65 2.65 0 0 1 3.75 0" />
+      <path d="M10.3 4.55a2.65 2.65 0 0 1 3.75 3.75l-1.65 1.65a2.65 2.65 0 0 1-3.75 0" />
+    </Svg>
+  )
+}
+
 /* ------------------------------------------------------------------------- Runtime Agent Glyph System */
 
 const AGENT_GLYPH_COLORS = {

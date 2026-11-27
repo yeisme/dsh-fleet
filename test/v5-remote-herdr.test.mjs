@@ -1112,13 +1112,13 @@ describe('machines-http: all /plugin/fleet/machines* routes & auth guards', () =
       },
     }
     installMachineRoutes(ctx, { manager })
-    assert.equal(registered.length, 6)
+    assert.equal(registered.length, Object.values(MACHINES_PATHS).length)
     assert.deepEqual(
       registered.map((r) => r.path).sort(),
       Object.values(MACHINES_PATHS).sort(),
     )
     assert.ok(registered.every((r) => r.kind === 'exact' && typeof r.handler === 'function'))
-    assert.equal(effects.length, 6)
+    assert.equal(effects.length, Object.values(MACHINES_PATHS).length)
 
     // 10. Fail-closed auth when neither connection nor authCheck is passed, plus v2-http connection.requestRejection
     const closedSrv = await bootMachinesHttp({ manager })
