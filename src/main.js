@@ -1,5 +1,5 @@
 /**
- * @local/dsh-threads — client entry. scripts/build.mjs bundles this file (plus the legacy prelude) into
+ * dsh-fleet — client entry. scripts/build.mjs bundles this file (plus the legacy prelude) into
  * ./client.js; the host loads that file, never this one.
  *
  * HARD RULES (adopted by the user 2026-11-27 from the S0 spike report; each has an automated guard):
@@ -13,11 +13,23 @@
  *     herdr-orchestrator's interrupt used (hard-rule-ignore). Guard: test/hard-rules.test.mjs.
  *
  * Composition: `legacy.apply(ctx, config)` runs completely unwrapped so its errors surface to the host
- * exactly as before. Fleet Control Room registrations run inside an isolated try/catch so a Fleet error
- * can never break legacy panes.
+ * exactly as before. Fleet Control Room registrations (Left Nav, Main Page, Composer Chips, Right Pane/Tab/Guide)
+ * run inside an isolated try/catch + React ErrorBoundary so a Fleet error can never break legacy panes or render blank.
  */
 import React, { useEffect, useState } from 'react'
+import { FleetComposerAlert, FleetComposerChip } from './fleet/composer-chip.jsx'
+import { FleetErrorBoundary } from './fleet/error-boundary.jsx'
 import { FleetView } from './fleet/fleet-view.jsx'
+import { FleetNavIcon } from './fleet/nav-icon.jsx'
+import {
+  FLEET_PANE_PREFIX,
+  FleetGuideCard,
+  FleetPaneTitle,
+  FleetPaneView,
+  fleetPaneAddress,
+  parseFleetPaneAddress,
+} from './fleet/pane-view.jsx'
+import { getSharedFleetStore } from './fleet/store-client.js'
 
 /* global createLegacyPlugin -- defined by the classic prelude that scripts/build.mjs inlines
    (src/legacy/threads-btw.classic.js + glue), not imported. */
@@ -25,17 +37,20 @@ const legacy = createLegacyPlugin()
 
 export const inject = legacy.inject
 
-const FLEET_TAB_ID = '@local/dsh-threads/fleet'
-const FLEET_ADDRESS = 'dsh-resource://fleet/control-room'
+const FLEET_PANEL_KEY = 'fleet'
+const FLEET_PANE_TAB_ID = '@local/dsh-threads/fleet-pane'
+const FLEET_GUIDE_TAB_ID = '@local/dsh-threads/fleet-guide'
 
-function createJumpBus() {
+function createSignalBus() {
   let seq = 0
+  let payload = null
   const listeners = new Set()
   return {
-    trigger() {
+    trigger(nextPayload = null) {
       seq += 1
+      payload = nextPayload
       for (const listener of listeners) {
-        try { listener(seq) } catch { /* isolate */ }
+        try { listener({ seq, payload }) } catch { /* isolate */ }
       }
     },
     subscribe(listener) {
@@ -43,17 +58,52 @@ function createJumpBus() {
       return () => { listeners.delete(listener) }
     },
     current() {
-      return seq
+      return { seq, payload }
     },
   }
 }
 
-function registerFleet(ctx) {
-  const jumpBus = createJumpBus()
+function waitForAbort(signal) {
+  if (!signal) return new Promise(() => {})
+  if (signal.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    signal.addEventListener('abort', resolve, { once: true })
+  })
+}
 
-  const openFleet = (scope) => {
+function registerFleet(ctx) {
+  const jumpBus = createSignalBus()
+  let pendingSelectedPaneId = null
+
+  const openMainFleet = (scope, paneId = null) => {
+    if (paneId) pendingSelectedPaneId = paneId
     try {
-      scope?.sidebarRight?.openResource?.(FLEET_ADDRESS, { revealIfOpened: true })
+      if (typeof scope?.layout?.selectPanel === 'function') {
+        scope.layout.selectPanel(FLEET_PANEL_KEY)
+        return
+      }
+      if (typeof scope?.sidebar?.selectPanel === 'function') {
+        scope.sidebar.selectPanel(FLEET_PANEL_KEY)
+        return
+      }
+      const doc = globalThis.document
+      const btn = doc?.querySelector?.('[data-panel-id="fleet"], button[aria-label="Agent 舰队"], button[title="Agent 舰队"]')
+      if (btn && typeof btn.click === 'function') {
+        btn.click()
+        return
+      }
+    } catch { /* fall through */ }
+    if (paneId) {
+      try {
+        scope?.sidebarRight?.openResource?.(fleetPaneAddress(paneId), { revealIfOpened: true })
+      } catch { /* ignore */ }
+    }
+  }
+
+  const openRightPane = (scope, paneId) => {
+    if (!paneId) return
+    try {
+      scope?.sidebarRight?.openResource?.(fleetPaneAddress(paneId), { revealIfOpened: true })
     } catch { /* ignore if sidebarRight unavailable */ }
   }
 
@@ -75,56 +125,170 @@ function registerFleet(ctx) {
     } catch { /* ignore */ }
   }
 
-  ctx.inject(['sidebarRightTabs', 'sidebarRight', 'slots'], (scope) => {
-    scope.effect(() => scope.sidebarRightTabs.register({
-      id: FLEET_TAB_ID,
-      kind: 'fleet',
-      patterns: ['dsh-resource://fleet/**'],
-      priority: 'extension',
-      canOpen: (addr) => typeof addr === 'string' && addr.startsWith('dsh-resource://fleet/'),
-      title: () => 'Fleet 控制室',
-      guide: [{
-        id: 'fleet-control-room',
-        order: 5,
-        title: () => 'Fleet 控制室',
-        description: () => '多 Agent 舰队面板：状态总览、审批快通、实时屏幕与门禁',
-        run: () => openFleet(scope),
-      }],
-    }), 'fleet: register tab definition')
+  /* 1. Left Navigation (`sidebar.panellist`) + Main Page (`main` key='fleet') */
+  ctx.inject(['slots'], (scope) => {
+    function FleetMainPanel() {
+      const [jump, setJump] = useState(() => jumpBus.current())
+      const [demoMode, setDemoMode] = useState(false)
+      useEffect(() => jumpBus.subscribe(setJump), [])
+      const initialSelectedId = jump.payload || pendingSelectedPaneId
+      return React.createElement(
+        FleetErrorBoundary,
+        { onFallbackDemo: () => setDemoMode(true) },
+        React.createElement(FleetView, {
+          initialMode: demoMode ? 'busy' : 'live',
+          initialSelectedId,
+          jumpSignal: jump.seq,
+          onHandoffContinue: handoffContinue(scope),
+          onPinToRightPane: (paneId) => openRightPane(scope, paneId),
+        }),
+      )
+    }
 
-    function FleetTabBody() {
-      const [jumpSignal, setJumpSignal] = useState(() => jumpBus.current())
-      useEffect(() => jumpBus.subscribe(setJumpSignal), [])
-      return React.createElement(FleetView, {
-        jumpSignal,
-        onHandoffContinue: handoffContinue(scope),
+    scope.effect(() => scope.slots.inject('main', () => scope.slots.register({
+      name: 'main',
+      key: FLEET_PANEL_KEY,
+    }, FleetMainPanel)), 'fleet: register main panel')
+
+    scope.effect(() => scope.slots.inject('sidebar.panellist', () => scope.slots.register({
+      name: 'sidebar.panellist',
+      id: FLEET_PANEL_KEY,
+      order: 25,
+      label: () => 'Agent 舰队',
+    }, FleetNavIcon)), 'fleet: register left nav icon')
+
+    /* 2. Composer Left Chip (`conversation.input.left`) & Right Alert (`conversation.input.right`) */
+    function ComposerLeftEntry(props) {
+      return React.createElement(FleetComposerChip, {
+        ...props,
+        onOpenMain: () => openMainFleet(scope),
+        onOpenPane: (paneId) => openRightPane(scope, paneId),
       })
     }
 
-    function FleetTabTitle() {
-      return React.createElement('span', { 'data-dsh-fleet-tab-title': '' }, 'Fleet 控制室')
+    function ComposerRightEntry(props) {
+      return React.createElement(FleetComposerAlert, {
+        ...props,
+        onJumpNext: () => {
+          openMainFleet(scope)
+          jumpBus.trigger()
+        },
+      })
+    }
+
+    scope.effect(() => scope.slots.inject('conversation.input.left', () => scope.slots.register({
+      name: 'conversation.input.left',
+      id: 'fleet-target',
+      order: 60,
+      label: () => 'Agent 舰队',
+    }, ComposerLeftEntry)), 'fleet: register composer left chip')
+
+    scope.effect(() => scope.slots.inject('conversation.input.right', () => scope.slots.register({
+      name: 'conversation.input.right',
+      id: 'fleet-alert',
+      order: 20,
+      label: () => 'Agent 舰队提醒',
+    }, ComposerRightEntry)), 'fleet: register composer right alert')
+  })
+
+  /* 3. Right Sidebar Resource Protocol (`dsh-resource://fleet/pane/<id>`) */
+  ctx.inject(['resources'], (scope) => {
+    scope.effect(() => scope.resources.register({
+      protocol: 'fleet',
+      async *open(address, { signal }) {
+        const paneId = parseFleetPaneAddress(address)
+        if (paneId === undefined) {
+          yield { ok: false, error: { code: 'invalid-address', message: '无效的 Agent 面板地址' } }
+          return
+        }
+        yield { ok: true, value: { paneId } }
+        await waitForAbort(signal)
+      },
+    }), 'fleet: register fleet resource protocol')
+  })
+
+  /* 4. Right Sidebar Pane (`sidebar.right.pane.tab`), Tab Title, and `+` Guide Entry */
+  ctx.inject(['sidebarRightTabs', 'sidebarRight', 'slots'], (scope) => {
+    scope.effect(() => scope.sidebarRightTabs.register({
+      id: FLEET_PANE_TAB_ID,
+      kind: 'fleet-pane',
+      patterns: [`${FLEET_PANE_PREFIX}**`],
+      priority: 'extension',
+      canOpen: (addr) => parseFleetPaneAddress(addr) !== undefined,
+      title: (addr) => {
+        const paneId = parseFleetPaneAddress(addr)
+        const panes = getSharedFleetStore().getSnapshot().state?.panes ?? []
+        const found = panes.find((p) => p.id === paneId)
+        return found?.agent?.name || found?.agent?.display || found?.title || paneId || 'Agent 面板'
+      },
+    }), 'fleet: register right pane tab type')
+
+    scope.effect(() => scope.sidebarRightTabs.register({
+      id: FLEET_GUIDE_TAB_ID,
+      kind: 'fleet-guide',
+      title: () => 'Agent 舰队',
+      guide: [{
+        id: 'fleet-agent-launchpad',
+        order: 5,
+        title: () => 'Agent 舰队',
+        description: () => '打开全宽指挥部，或钉选正在运行的 Agent/Bot 到右栏',
+      }],
+    }), 'fleet: register right guide entry')
+
+    function RightPaneBody({ useTabInfo }) {
+      const info = useTabInfo ? useTabInfo() : null
+      const paneId = parseFleetPaneAddress(info?.tab?.contentId)
+      return React.createElement(
+        FleetErrorBoundary,
+        null,
+        React.createElement(FleetPaneView, {
+          paneId: paneId ?? '',
+          onOpenMain: (id) => openMainFleet(scope, id),
+          onOpenPane: (id) => openRightPane(scope, id),
+          onHandoffContinue: handoffContinue(scope),
+        }),
+      )
+    }
+
+    function RightPaneTitle({ useTabInfo }) {
+      const info = useTabInfo ? useTabInfo() : null
+      const paneId = parseFleetPaneAddress(info?.tab?.contentId)
+      return React.createElement(FleetPaneTitle, { paneId: paneId ?? '' })
+    }
+
+    function RightGuideCard() {
+      return React.createElement(FleetGuideCard, {
+        onOpenMain: () => openMainFleet(scope),
+        onOpenPane: (paneId) => openRightPane(scope, paneId),
+      })
     }
 
     scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
       name: 'sidebar.right.pane.tab',
-      key: FLEET_TAB_ID,
-    }, FleetTabBody)), 'fleet: register tab body')
+      key: FLEET_PANE_TAB_ID,
+    }, RightPaneBody)), 'fleet: register right pane body')
 
     scope.effect(() => scope.slots.inject('sidebar.right.pane.tab.title', () => scope.slots.register({
       name: 'sidebar.right.pane.tab.title',
-      key: FLEET_TAB_ID,
-    }, FleetTabTitle)), 'fleet: register tab title')
+      key: FLEET_PANE_TAB_ID,
+    }, RightPaneTitle)), 'fleet: register right pane title')
+
+    scope.effect(() => scope.slots.inject('sidebar.right.tab.guide.entry', () => scope.slots.register({
+      name: 'sidebar.right.tab.guide.entry',
+      key: FLEET_GUIDE_TAB_ID,
+    }, RightGuideCard)), 'fleet: register right guide card')
   })
 
+  /* 5. `/fleet` Command & `⌘⌥A` Global Attention Jump Shortcut */
   ctx.inject(['commandUi', 'sidebarRight'], (scope) => {
     scope.effect(() => scope.commandUi.register({
       name: 'fleet',
-      label: () => 'Fleet 控制室',
-      description: () => '打开多 Agent 舰队控制室',
+      label: () => 'Agent 舰队',
+      description: () => '打开 Agent 舰队指挥部主页面',
       available: () => true,
       ui: {
         kind: 'action',
-        run: () => openFleet(scope),
+        run: () => openMainFleet(scope),
       },
     }), 'fleet: register /fleet command')
   })
@@ -144,7 +308,7 @@ function registerFleet(ctx) {
       }
       return shortcuts.register({
         id: 'fleet.attention',
-        label: () => 'Fleet：跳到下一个待处理 Agent',
+        label: () => 'Agent 舰队：跳到下一个待处理 Agent',
         aliases: ['fleet attention', 'next blocked agent'],
         defaults,
         regions: ['page', 'editable', 'terminal'],
@@ -152,7 +316,7 @@ function registerFleet(ctx) {
         resolve: () => ({
           status: 'handled',
           run: () => {
-            openFleet(scope)
+            openMainFleet(scope)
             jumpBus.trigger()
           },
         }),

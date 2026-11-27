@@ -351,12 +351,14 @@ function mergeFrames(existing, incoming, { prepend = false, reset = false } = {}
 export function FleetView({
   transport: externalTransport,
   initialMode = 'live',
+  initialSelectedId = null,
   onHandoffContinue,
+  onPinToRightPane,
   jumpSignal = 0,
 }) {
   const [mode, setMode] = useState(externalTransport ? 'custom' : initialMode)
   const [state, setState] = useState(null)
-  const [selectedId, setSelectedId] = useState(null)
+  const [selectedId, setSelectedId] = useState(initialSelectedId)
   const [activeTab, setActiveTab] = useState('transcript')
   const [inspectorOpen, setInspectorOpen] = useState(true)
   const [seen, setSeen] = useState(loadSeenMap)
@@ -737,6 +739,16 @@ export function FleetView({
         </div>
 
         <div className="dsh-fleet-topbar-right">
+          {selectedPane && typeof onPinToRightPane === 'function' && (
+            <button
+              type="button"
+              className="dsh-fleet-btn dsh-fleet-btn--sm"
+              onClick={() => onPinToRightPane(selectedPane.id)}
+              title="将当前选中的 Agent 钉到右栏 Pane，方便切回主对话对照查看"
+            >
+              钉到右栏 Pane
+            </button>
+          )}
           <button
             type="button"
             className="dsh-fleet-btn dsh-fleet-btn--sm"
