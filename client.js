@@ -23605,17 +23605,25 @@ function registerFleet(ctx) {
         conversationService = null;
     }, "fleet: bind conversation service");
   });
+  const safeProp = (obj, prop) => {
+    try {
+      return obj?.[prop] ?? null;
+    } catch {
+      return null;
+    }
+  };
   const openMainFleet = (scope, paneId = null) => {
     if (paneId)
       pendingSelectedPaneId = paneId;
     try {
-      const layout = scope?.layout ?? layoutService;
+      const layout = layoutService ?? safeProp(scope, "layout");
       if (typeof layout?.selectPanel === "function") {
         layout.selectPanel(FLEET_PANEL_KEY);
         return;
       }
-      if (typeof scope?.sidebar?.selectPanel === "function") {
-        scope.sidebar.selectPanel(FLEET_PANEL_KEY);
+      const sidebar = safeProp(scope, "sidebar");
+      if (typeof sidebar?.selectPanel === "function") {
+        sidebar.selectPanel(FLEET_PANEL_KEY);
         return;
       }
       const doc = globalThis.document;
@@ -23627,7 +23635,7 @@ function registerFleet(ctx) {
     } catch {}
     if (paneId) {
       try {
-        const sr = scope?.sidebarRight ?? sidebarRightService;
+        const sr = sidebarRightService ?? safeProp(scope, "sidebarRight");
         sr?.openResource?.(fleetPaneAddress(paneId), { revealIfOpened: true });
       } catch {}
     }
@@ -23636,10 +23644,10 @@ function registerFleet(ctx) {
     if (!paneId)
       return;
     const addr = fleetPaneAddress(paneId);
-    const sr = scope?.sidebarRight ?? sidebarRightService;
+    const sr = sidebarRightService ?? safeProp(scope, "sidebarRight");
     if (typeof sr?.openResource !== "function")
       return;
-    const layout = scope?.layout ?? layoutService;
+    const layout = layoutService ?? safeProp(scope, "layout");
     const tryOpen = () => {
       try {
         sr.openResource(addr, { revealIfOpened: true });
@@ -23648,22 +23656,22 @@ function registerFleet(ctx) {
     try {
       if (typeof layout?.getSelectedPanel === "function" && layout.getSelectedPanel() === FLEET_PANEL_KEY) {
         layout.selectPanel?.(null);
-        setTimeout(tryOpen, 60);
+        setTimeout(tryOpen, 80);
         return;
       }
       sr.openResource(addr, { revealIfOpened: true });
     } catch {
       try {
         layout?.selectPanel?.(null);
-        setTimeout(tryOpen, 60);
+        setTimeout(tryOpen, 80);
       } catch {}
     }
   };
   const handoffContinue = (scope) => async (pane, contextText) => {
     try {
-      const sessions = scope?.sessions ?? sessionsService;
-      const conversation = scope?.conversation ?? conversationService;
-      const sr = scope?.sidebarRight ?? sidebarRightService;
+      const sessions = sessionsService ?? safeProp(scope, "sessions");
+      const conversation = conversationService ?? safeProp(scope, "conversation");
+      const sr = sidebarRightService ?? safeProp(scope, "sidebarRight");
       const id = await sessions?.create?.({ cwd: pane.cwd });
       if (typeof id === "string" && id.length > 0) {
         if (conversation?.input?.for && sessions?.using) {
