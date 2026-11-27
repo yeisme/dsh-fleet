@@ -23,6 +23,10 @@ import { createBotCommand } from './lib/fleet/spawn.js'
 import { ProviderRegistry } from './lib/fleet/providers/registry.js'
 import { ExternalBotProvider } from './lib/fleet/providers/external-bots.js'
 import { installBotRoutes } from './lib/fleet/bots-http.js'
+import { TerminalBridge } from './lib/fleet/terminal-bridge.js'
+import { inspectGit } from './lib/fleet/git-inspector.js'
+import { FleetTelemetry } from './lib/fleet/telemetry.js'
+import { installV2Routes } from './lib/fleet/v2-http.js'
 import { installFleetRoutes } from './lib/http.js'
 
 export const name = 'threads'
@@ -835,8 +839,21 @@ export function apply(ctx) {
       registry: fleetRegistry,
       log: fleetLog,
     })
+    const terminalBridge = new TerminalBridge({
+      client: fleetClient,
+      state: fleetState,
+      store: fleetStore,
+      log: fleetLog,
+    })
+    const fleetTelemetry = new FleetTelemetry({ service: fleetService })
     installFleetRoutes(ctx, { service: fleetService })
     installBotRoutes(ctx, { provider: botProvider })
+    installV2Routes(ctx, {
+      terminalBridge,
+      gitInspector: inspectGit,
+      telemetry: fleetTelemetry,
+      service: fleetService,
+    })
     ctx.effect(() => ctx.commands.register(createBotCommand(fleetService)), 'fleet: /bot')
     ctx.effect(() => {
       void fleetRegistry.start().catch((error) => {
@@ -844,6 +861,8 @@ export function apply(ctx) {
       })
       void fleetService.start()
       return () => {
+        fleetTelemetry.stop()
+        terminalBridge.stop()
         fleetService.stop()
         botProvider.stop()
         void fleetRegistry.stop().catch(() => {})

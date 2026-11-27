@@ -2372,7 +2372,7 @@ __export(exports_main, {
   inject: () => inject
 });
 module.exports = __toCommonJS(exports_main);
-var import_react10 = __toESM(require("react"), 1);
+var import_react15 = __toESM(require("react"), 1);
 
 // src/fleet/composer-chip.jsx
 var import_react2 = require("react");
@@ -5438,6 +5438,14 @@ var FLEET_CSS = `
   padding: 4px 8px;
 }
 
+.dsh-fleet-page-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px;
+  background: var(--fleet-bg);
+}
+
 /* Compact 24px bottom keyboard hint strip */
 .dsh-fleet-hintbar {
   display: flex;
@@ -5804,7 +5812,7 @@ class FleetErrorBoundary extends BaseComponent {
 }
 
 // src/fleet/fleet-view.jsx
-var import_react7 = require("react");
+var import_react12 = require("react");
 
 // src/fleet/inspector.jsx
 var import_react4 = require("react");
@@ -6169,9 +6177,1128 @@ function Inspector({ pane, now, onAct, onClose }) {
   });
 }
 
-// src/fleet/roster.jsx
+// src/fleet/monitor-view.jsx
 var import_react5 = require("react");
 var jsx_runtime4 = require("react/jsx-runtime");
+var WINDOW_MS_DEFAULT = 3600000;
+var SPARKLINE_BUCKETS = 30;
+var STATUS_COLORS = {
+  working: "var(--fleet-c-working, #0a84ff)",
+  blocked: "var(--fleet-c-blocked, #ff9f0a)",
+  done: "var(--fleet-c-success, var(--dsw-alias-state-success-primary, #30d158))",
+  stalled: "var(--fleet-c-error, #ff453a)",
+  idle: "var(--fleet-c-idle, #8e8e93)",
+  unknown: "var(--fleet-c-idle, #8e8e93)"
+};
+var STATUS_LABELS = {
+  working: "运行中",
+  blocked: "待审批",
+  done: "已完成",
+  stalled: "停滞",
+  idle: "空闲",
+  unknown: "未识别"
+};
+var EVENT_FILTERS = [
+  { key: "all", label: "全部" },
+  { key: "approval", label: "审批" },
+  { key: "gate", label: "门禁" },
+  { key: "anomaly", label: "异常" }
+];
+var EVENT_META = {
+  blocked: { label: "审批触发", category: "approval", color: STATUS_COLORS.blocked },
+  "gate-passed": { label: "门禁通过", category: "gate", color: STATUS_COLORS.done },
+  "gate-failed": { label: "门禁失败", category: "gate", color: STATUS_COLORS.stalled },
+  "gate-running": { label: "门禁运行", category: "gate", color: STATUS_COLORS.working },
+  stalled: { label: "响应停滞", category: "anomaly", color: STATUS_COLORS.stalled },
+  error: { label: "异常告警", category: "anomaly", color: STATUS_COLORS.stalled },
+  done: { label: "任务完成", category: "status", color: STATUS_COLORS.done },
+  "status-change": { label: "状态跃迁", category: "status", color: STATUS_COLORS.working },
+  "bot-heartbeat": { label: "Bot 心跳", category: "status", color: "var(--fleet-accent, #0a84ff)" }
+};
+var finite2 = (v) => typeof v === "number" && Number.isFinite(v);
+function isBotPane(pane) {
+  return Boolean(pane && (pane.id?.startsWith("bot:") || pane.workspaceId === "bots"));
+}
+function isAcpPane(pane) {
+  return Boolean(pane && (pane.id?.startsWith("acp:") || pane.agent?.kind === "acp" || pane.agent?.session?.source?.startsWith?.("acp")));
+}
+function effectiveStatus(pane, now) {
+  if (!pane)
+    return "idle";
+  if (pane.status === "working" && isStalled(pane, now))
+    return "stalled";
+  if (pane.status === "blocked" || pane.status === "working" || pane.status === "done" || pane.status === "idle") {
+    return pane.status;
+  }
+  return "unknown";
+}
+function dotClassFor(status) {
+  if (status === "working")
+    return "dsh-fleet-dot dsh-fleet-dot--working";
+  if (status === "blocked")
+    return "dsh-fleet-dot dsh-fleet-dot--blocked";
+  if (status === "done")
+    return "dsh-fleet-dot dsh-fleet-dot--done";
+  if (status === "stalled")
+    return "dsh-fleet-dot dsh-fleet-dot--stalled";
+  if (status === "idle")
+    return "dsh-fleet-dot dsh-fleet-dot--idle";
+  return "dsh-fleet-dot dsh-fleet-dot--unknown";
+}
+function paneTitle(pane) {
+  return pane?.title || pane?.agent?.display || pane?.agent?.name || pane?.id || "未命名 Agent";
+}
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+function buildFallbackSegments(pane, now, windowMs) {
+  const windowStart = now - windowMs;
+  const status = effectiveStatus(pane, now);
+  const rawSince = finite2(pane?.stateSince) ? pane.stateSince : now - 300000;
+  const since = clamp(rawSince, windowStart, now);
+  const segments = [];
+  if (since > windowStart + 60000) {
+    if (status === "blocked" || status === "done" || status === "stalled") {
+      const workLeadMs = Math.min(since - windowStart, 12 * 60000);
+      const workStart = since - workLeadMs;
+      if (workStart > windowStart) {
+        segments.push({ status: "idle", from: windowStart, to: workStart });
+      }
+      segments.push({ status: "working", from: workStart, to: since });
+    } else if (status === "working") {
+      segments.push({ status: "idle", from: windowStart, to: since });
+    } else {
+      const prevDoneEnd = Math.min(since, windowStart + Math.floor((since - windowStart) * 0.65));
+      if (prevDoneEnd > windowStart + 120000 && (pane?.completionSeq ?? 0) > 0) {
+        segments.push({ status: "working", from: windowStart, to: prevDoneEnd });
+        segments.push({ status: "done", from: prevDoneEnd, to: since });
+      } else {
+        segments.push({ status: "idle", from: windowStart, to: since });
+      }
+    }
+  }
+  segments.push({ status, from: since, to: now });
+  return segments;
+}
+function normalizeSegments(rawSegments, pane, now, windowMs) {
+  if (!Array.isArray(rawSegments) || rawSegments.length === 0) {
+    return buildFallbackSegments(pane, now, windowMs);
+  }
+  const windowStart = now - windowMs;
+  const cleaned = [];
+  for (const seg of rawSegments) {
+    if (!seg || typeof seg !== "object")
+      continue;
+    const from = clamp(finite2(seg.from) ? seg.from : windowStart, windowStart, now);
+    const to = clamp(finite2(seg.to) ? seg.to : now, from, now);
+    if (to <= from && cleaned.length > 0)
+      continue;
+    cleaned.push({
+      status: seg.status || effectiveStatus(pane, now),
+      from,
+      to: Math.max(to, from + 1000)
+    });
+  }
+  return cleaned.length > 0 ? cleaned : buildFallbackSegments(pane, now, windowMs);
+}
+function extractLaneSegmentsMap(telemetry) {
+  const map = new Map;
+  const raw = telemetry?.lanes;
+  if (!raw)
+    return map;
+  if (Array.isArray(raw)) {
+    for (const lane of raw) {
+      if (!lane || typeof lane !== "object")
+        continue;
+      const id = lane.paneId ?? lane.id;
+      if (id && Array.isArray(lane.segments))
+        map.set(id, lane.segments);
+    }
+  } else if (typeof raw === "object") {
+    for (const [id, val] of Object.entries(raw)) {
+      if (Array.isArray(val))
+        map.set(id, val);
+      else if (val && Array.isArray(val.segments))
+        map.set(id, val.segments);
+    }
+  }
+  return map;
+}
+function buildFallbackSparkline(agentPanes, now, windowMs) {
+  const bucketMs = windowMs / SPARKLINE_BUCKETS;
+  const windowStart = now - windowMs;
+  const buckets = [];
+  for (let i = 0;i < SPARKLINE_BUCKETS; i += 1) {
+    const bucketStart = windowStart + i * bucketMs;
+    const bucketEnd = bucketStart + bucketMs;
+    let active = 0;
+    let blocked = 0;
+    let done = 0;
+    for (const pane of agentPanes) {
+      const segs = buildFallbackSegments(pane, now, windowMs);
+      const hit = segs.find((s) => s.from < bucketEnd && s.to > bucketStart);
+      if (!hit)
+        continue;
+      if (hit.status === "working" || hit.status === "stalled")
+        active += 1;
+      else if (hit.status === "blocked") {
+        active += 1;
+        blocked += 1;
+      } else if (hit.status === "done") {
+        done += 1;
+      }
+    }
+    buckets.push({ from: bucketStart, to: bucketEnd, active, blocked, done });
+  }
+  return buckets;
+}
+function normalizeSparkline(rawSparkline, agentPanes, now, windowMs) {
+  if (!Array.isArray(rawSparkline) || rawSparkline.length === 0) {
+    return buildFallbackSparkline(agentPanes, now, windowMs);
+  }
+  return rawSparkline.slice(-SPARKLINE_BUCKETS).map((item, idx) => {
+    if (typeof item === "number") {
+      return { idx, active: Math.max(0, item), blocked: 0, done: 0 };
+    }
+    const active = finite2(item?.active) ? item.active : (finite2(item?.working) ? item.working : 0) + (finite2(item?.blocked) ? item.blocked : 0);
+    return {
+      idx,
+      from: item?.from ?? item?.at,
+      active: Math.max(0, active),
+      blocked: finite2(item?.blocked) ? item.blocked : 0,
+      done: finite2(item?.done) ? item.done : 0
+    };
+  });
+}
+function buildFallbackEvents(agentPanes, now) {
+  const events = [];
+  for (const pane of agentPanes) {
+    const title = paneTitle(pane);
+    const ws = pane.workspaceLabel || "default";
+    const status = effectiveStatus(pane, now);
+    const baseAt = finite2(pane.stateSince) ? pane.stateSince : now;
+    if (status === "blocked") {
+      events.push({
+        id: `fb-blocked-${pane.id}`,
+        type: "blocked",
+        paneId: pane.id,
+        title,
+        workspaceLabel: ws,
+        message: pane.summary || "等待人工审批或输入确认",
+        at: baseAt
+      });
+    } else if (status === "stalled") {
+      const silentMs = finite2(pane.outputAt) ? now - pane.outputAt : now - baseAt;
+      events.push({
+        id: `fb-stalled-${pane.id}`,
+        type: "stalled",
+        paneId: pane.id,
+        title,
+        workspaceLabel: ws,
+        message: `输出停滞 ${formatElapsed(silentMs)}，建议检查终端状态`,
+        at: finite2(pane.outputAt) ? pane.outputAt : baseAt
+      });
+    } else if (status === "done") {
+      events.push({
+        id: `fb-done-${pane.id}`,
+        type: "done",
+        paneId: pane.id,
+        title,
+        workspaceLabel: ws,
+        message: pane.summary || "已完成当前任务",
+        at: baseAt
+      });
+    } else if (status === "working") {
+      events.push({
+        id: `fb-working-${pane.id}`,
+        type: "status-change",
+        paneId: pane.id,
+        title,
+        workspaceLabel: ws,
+        message: pane.summary || "正在执行任务",
+        at: finite2(pane.outputAt) ? pane.outputAt : baseAt
+      });
+    }
+    const gate = pane.checks?.gate;
+    if (gate === "failed") {
+      events.push({
+        id: `fb-gate-failed-${pane.id}`,
+        type: "gate-failed",
+        paneId: pane.id,
+        title,
+        workspaceLabel: ws,
+        message: pane.checks?.failure?.message || pane.checks?.failure?.summary || "门禁校验失败，需修复后重试",
+        at: finite2(pane.checks?.startedAt) ? pane.checks.startedAt : baseAt + 1000
+      });
+    } else if (gate === "passed") {
+      const dur = finite2(pane.checks?.durationMs) ? ` (${formatElapsed(pane.checks.durationMs)})` : "";
+      events.push({
+        id: `fb-gate-passed-${pane.id}`,
+        type: "gate-passed",
+        paneId: pane.id,
+        title,
+        workspaceLabel: ws,
+        message: `门禁校验通过${dur}`,
+        at: baseAt + 500
+      });
+    } else if (gate === "running") {
+      events.push({
+        id: `fb-gate-running-${pane.id}`,
+        type: "gate-running",
+        paneId: pane.id,
+        title,
+        workspaceLabel: ws,
+        message: "门禁校验运行中…",
+        at: finite2(pane.checks?.startedAt) ? pane.checks.startedAt : now
+      });
+    }
+    if (isBotPane(pane)) {
+      events.push({
+        id: `fb-bot-${pane.id}`,
+        type: "bot-heartbeat",
+        paneId: pane.id,
+        title,
+        workspaceLabel: ws,
+        message: `外部 Bot 在线心跳 · ${pane.agent?.kind || "bot"}`,
+        at: finite2(pane.outputAt) ? pane.outputAt : now
+      });
+    }
+  }
+  return events.sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+}
+function normalizeEvents(rawEvents, agentPanes, paneById, now) {
+  if (!Array.isArray(rawEvents) || rawEvents.length === 0) {
+    return buildFallbackEvents(agentPanes, now);
+  }
+  return rawEvents.filter((ev) => ev && typeof ev === "object").map((ev, idx) => {
+    const pane = paneById.get(ev.paneId);
+    const type = ev.type || ev.kind || "status-change";
+    return {
+      id: ev.id || `ev-${idx}-${ev.paneId || "global"}-${ev.at || idx}`,
+      type,
+      paneId: ev.paneId || null,
+      title: ev.title || (pane ? paneTitle(pane) : ev.paneId || "系统事件"),
+      workspaceLabel: ev.workspaceLabel || pane?.workspaceLabel || "",
+      message: ev.message || ev.summary || ev.detail || EVENT_META[type]?.label || type,
+      at: finite2(ev.at) ? ev.at : finite2(ev.ts) ? ev.ts : now
+    };
+  }).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+}
+function eventCategory(ev) {
+  const meta = EVENT_META[ev?.type];
+  if (meta)
+    return meta.category;
+  const t = String(ev?.type || "").toLowerCase();
+  if (t.includes("block") || t.includes("approv") || t.includes("perm"))
+    return "approval";
+  if (t.includes("gate") || t.includes("check"))
+    return "gate";
+  if (t.includes("stall") || t.includes("err") || t.includes("fail"))
+    return "anomaly";
+  return "status";
+}
+function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
+  const panes = Array.isArray(state?.panes) ? state.panes : [];
+  const agentPanes = sortByAttention(panes.filter((p) => p && p.agent !== null), { now, seen });
+  let working = 0;
+  let blocked = 0;
+  let done = 0;
+  let stalled = 0;
+  let longestBlockedMs = 0;
+  let gatePassed = 0;
+  let gateFailed = 0;
+  for (const pane of agentPanes) {
+    const st = effectiveStatus(pane, now);
+    if (st === "working")
+      working += 1;
+    else if (st === "stalled")
+      stalled += 1;
+    else if (st === "blocked") {
+      blocked += 1;
+      if (finite2(pane.stateSince)) {
+        longestBlockedMs = Math.max(longestBlockedMs, Math.max(0, now - pane.stateSince));
+      }
+    } else if (st === "done") {
+      done += 1;
+    }
+    if (pane.checks?.gate === "passed")
+      gatePassed += 1;
+    else if (pane.checks?.gate === "failed")
+      gateFailed += 1;
+  }
+  return {
+    ok: true,
+    fallback: true,
+    now,
+    windowMs: WINDOW_MS_DEFAULT,
+    kpis: {
+      agents: agentPanes.length,
+      working,
+      blocked,
+      done,
+      stalled,
+      longestBlockedMs,
+      gatePassed,
+      gateFailed
+    },
+    sparkline: buildFallbackSparkline(agentPanes, now, WINDOW_MS_DEFAULT),
+    lanes: agentPanes.map((pane) => ({
+      paneId: pane.id,
+      segments: buildFallbackSegments(pane, now, WINDOW_MS_DEFAULT)
+    })),
+    events: buildFallbackEvents(agentPanes, now)
+  };
+}
+function SparklineSvg({ buckets }) {
+  const width = 180;
+  const height = 42;
+  const padX = 4;
+  const padY = 5;
+  const values = buckets.map((b) => finite2(b?.active) ? b.active : 0);
+  const maxVal = Math.max(1, ...values);
+  const count = Math.max(1, values.length);
+  const stepX = count > 1 ? (width - padX * 2) / (count - 1) : 0;
+  const points = values.map((v, i) => {
+    const x = padX + i * stepX;
+    const y = height - padY - v / maxVal * (height - padY * 2);
+    return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), v };
+  });
+  const lineD = points.map((pt, i) => `${i === 0 ? "M" : "L"} ${pt.x} ${pt.y}`).join(" ");
+  const areaD = points.length > 0 ? `${lineD} L ${points[points.length - 1].x} ${height - padY} L ${points[0].x} ${height - padY} Z` : "";
+  const last = points[points.length - 1];
+  return /* @__PURE__ */ jsx_runtime4.jsxs("svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    width: "100%",
+    height,
+    role: "img",
+    "aria-label": "最近 60 分钟活跃吞吐趋势图",
+    style: { display: "block", overflow: "visible" },
+    children: [
+      /* @__PURE__ */ jsx_runtime4.jsx("defs", {
+        children: /* @__PURE__ */ jsx_runtime4.jsxs("linearGradient", {
+          id: "dsh-fleet-spark-fill",
+          x1: "0",
+          y1: "0",
+          x2: "0",
+          y2: "1",
+          children: [
+            /* @__PURE__ */ jsx_runtime4.jsx("stop", {
+              offset: "0%",
+              stopColor: "var(--fleet-c-working, #0a84ff)",
+              stopOpacity: "0.28"
+            }),
+            /* @__PURE__ */ jsx_runtime4.jsx("stop", {
+              offset: "100%",
+              stopColor: "var(--fleet-c-working, #0a84ff)",
+              stopOpacity: "0.02"
+            })
+          ]
+        })
+      }),
+      /* @__PURE__ */ jsx_runtime4.jsx("line", {
+        x1: padX,
+        y1: height - padY,
+        x2: width - padX,
+        y2: height - padY,
+        stroke: "var(--fleet-border, rgba(0,0,0,0.08))",
+        strokeWidth: "1"
+      }),
+      areaD && /* @__PURE__ */ jsx_runtime4.jsx("path", {
+        d: areaD,
+        fill: "url(#dsh-fleet-spark-fill)"
+      }),
+      lineD && /* @__PURE__ */ jsx_runtime4.jsx("path", {
+        d: lineD,
+        fill: "none",
+        stroke: "var(--fleet-c-working, #0a84ff)",
+        strokeWidth: "1.75",
+        strokeLinecap: "round",
+        strokeLinejoin: "round"
+      }),
+      last && /* @__PURE__ */ jsx_runtime4.jsx("circle", {
+        cx: last.x,
+        cy: last.y,
+        r: "2.8",
+        fill: "var(--fleet-c-working, #0a84ff)",
+        stroke: "var(--fleet-card, #ffffff)",
+        strokeWidth: "1.2"
+      })
+    ]
+  });
+}
+function SwimlaneBarSvg({ segments, windowStart, windowMs, title }) {
+  const width = 600;
+  const height = 18;
+  const barY = 3;
+  const barH = 12;
+  const span = Math.max(1, windowMs);
+  return /* @__PURE__ */ jsx_runtime4.jsxs("svg", {
+    viewBox: `0 0 ${width} ${height}`,
+    width: "100%",
+    height,
+    preserveAspectRatio: "none",
+    role: "img",
+    "aria-label": `${title} 60 分钟状态泳道`,
+    style: { display: "block", borderRadius: 4, background: "var(--fleet-bg-subtle)" },
+    children: [
+      /* @__PURE__ */ jsx_runtime4.jsx("line", {
+        x1: 300,
+        y1: 0,
+        x2: 300,
+        y2: height,
+        stroke: "var(--fleet-border)",
+        strokeWidth: "1",
+        strokeDasharray: "2 2"
+      }),
+      /* @__PURE__ */ jsx_runtime4.jsx("line", {
+        x1: 450,
+        y1: 0,
+        x2: 450,
+        y2: height,
+        stroke: "var(--fleet-border)",
+        strokeWidth: "1",
+        strokeDasharray: "2 2"
+      }),
+      segments.map((seg, idx) => {
+        const x1 = clamp((seg.from - windowStart) / span * width, 0, width);
+        const x2 = clamp((seg.to - windowStart) / span * width, x1, width);
+        const w = Math.max(3, x2 - x1);
+        const fill = STATUS_COLORS[seg.status] || STATUS_COLORS.idle;
+        const opacity = seg.status === "idle" ? 0.25 : 0.88;
+        return /* @__PURE__ */ jsx_runtime4.jsx("rect", {
+          x: Number(x1.toFixed(1)),
+          y: barY,
+          width: Number(Math.min(w, width - x1).toFixed(1)),
+          height: barH,
+          rx: 3,
+          ry: 3,
+          fill,
+          fillOpacity: opacity,
+          children: /* @__PURE__ */ jsx_runtime4.jsx("title", {
+            children: `${STATUS_LABELS[seg.status] || seg.status} · ${formatElapsed(Math.max(0, seg.to - seg.from))}`
+          })
+        }, `${seg.status}-${idx}`);
+      })
+    ]
+  });
+}
+function MonitorView({
+  state,
+  telemetry = null,
+  now = Date.now(),
+  seen = {},
+  onSelectPane,
+  onPinPane,
+  onRefreshTelemetry
+}) {
+  const [eventFilter, setEventFilter] = import_react5.useState("all");
+  const model = import_react5.useMemo(() => {
+    const panes = Array.isArray(state?.panes) ? state.panes : [];
+    const agentPanes = sortByAttention(panes.filter((p) => p && p.agent !== null), { now, seen });
+    const paneById = new Map(agentPanes.map((p) => [p.id, p]));
+    const fallback = buildFallbackTelemetry(state, now, seen);
+    const isLiveTelemetry = Boolean(telemetry && typeof telemetry === "object");
+    const windowMs = finite2(telemetry?.windowMs) && telemetry.windowMs > 0 ? telemetry.windowMs : WINDOW_MS_DEFAULT;
+    const rawKpis = telemetry?.kpis || {};
+    const kpis = {
+      agents: finite2(rawKpis.agents) ? rawKpis.agents : fallback.kpis.agents,
+      working: finite2(rawKpis.working) ? rawKpis.working : fallback.kpis.working,
+      blocked: finite2(rawKpis.blocked) ? rawKpis.blocked : fallback.kpis.blocked,
+      done: finite2(rawKpis.done) ? rawKpis.done : fallback.kpis.done,
+      stalled: finite2(rawKpis.stalled) ? rawKpis.stalled : fallback.kpis.stalled,
+      longestBlockedMs: finite2(rawKpis.longestBlockedMs) ? rawKpis.longestBlockedMs : fallback.kpis.longestBlockedMs,
+      gatePassed: finite2(rawKpis.gatePassed) ? rawKpis.gatePassed : fallback.kpis.gatePassed,
+      gateFailed: finite2(rawKpis.gateFailed) ? rawKpis.gateFailed : fallback.kpis.gateFailed
+    };
+    const botCount = agentPanes.filter(isBotPane).length;
+    const acpCount = agentPanes.filter(isAcpPane).length;
+    const laneMap = extractLaneSegmentsMap(telemetry);
+    const lanes = agentPanes.map((pane) => ({
+      pane,
+      status: effectiveStatus(pane, now),
+      segments: normalizeSegments(laneMap.get(pane.id), pane, now, windowMs)
+    }));
+    const sparkline = normalizeSparkline(telemetry?.sparkline, agentPanes, now, windowMs);
+    const events = normalizeEvents(telemetry?.events, agentPanes, paneById, now);
+    return {
+      isLiveTelemetry,
+      windowMs,
+      windowStart: now - windowMs,
+      kpis,
+      botCount,
+      acpCount,
+      lanes,
+      sparkline,
+      events
+    };
+  }, [state, telemetry, now, seen]);
+  const filteredEvents = import_react5.useMemo(() => {
+    if (eventFilter === "all")
+      return model.events;
+    return model.events.filter((ev) => eventCategory(ev) === eventFilter);
+  }, [model.events, eventFilter]);
+  const gateTotal = model.kpis.gatePassed + model.kpis.gateFailed;
+  const gateRate = gateTotal > 0 ? Math.round(model.kpis.gatePassed / gateTotal * 100) : null;
+  const latestThroughput = model.sparkline.length > 0 ? model.sparkline[model.sparkline.length - 1].active : 0;
+  return /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+    className: "dsh-fleet-stage-scroll",
+    "data-fleet-view": "monitor",
+    style: { gap: 14, padding: "14px 16px 20px" },
+    children: [
+      /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+          flexWrap: "wrap"
+        },
+        children: [
+          /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+            style: { display: "flex", alignItems: "center", gap: 8 },
+            children: [
+              /* @__PURE__ */ jsx_runtime4.jsx("strong", {
+                style: { fontSize: 14, fontWeight: 600 },
+                children: "舰队监控中心"
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                className: "dsh-fleet-pill",
+                children: model.isLiveTelemetry ? "实时遥测" : "状态推演"
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+                style: { fontSize: 11, color: "var(--fleet-text-3)" },
+                children: [
+                  "窗口：最近 ",
+                  Math.round(model.windowMs / 60000),
+                  " 分钟"
+                ]
+              })
+            ]
+          }),
+          onRefreshTelemetry && /* @__PURE__ */ jsx_runtime4.jsx("button", {
+            type: "button",
+            className: "dsh-fleet-btn dsh-fleet-btn--sm",
+            onClick: onRefreshTelemetry,
+            children: "刷新遥测"
+          })
+        ]
+      }),
+      /* @__PURE__ */ jsx_runtime4.jsxs("section", {
+        "aria-label": "核心监控指标",
+        style: {
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))",
+          gap: 10
+        },
+        children: [
+          /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+            style: cardStyle,
+            children: [
+              /* @__PURE__ */ jsx_runtime4.jsx("div", {
+                style: cardLabelStyle,
+                children: "在线 Agent / Bot"
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                style: { display: "flex", alignItems: "baseline", gap: 8 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    className: "dsh-fleet-num",
+                    style: cardValueStyle,
+                    children: model.kpis.agents
+                  }),
+                  /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+                    className: "dsh-fleet-num",
+                    style: { fontSize: 12, color: "var(--fleet-c-working)", fontWeight: 500 },
+                    children: [
+                      "运行中 ",
+                      model.kpis.working
+                    ]
+                  })
+                ]
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                style: cardSubStyle,
+                className: "dsh-fleet-num",
+                children: [
+                  "已完成 ",
+                  model.kpis.done,
+                  model.botCount > 0 ? ` · Bot ${model.botCount}` : "",
+                  model.acpCount > 0 ? ` · ACP ${model.acpCount}` : "",
+                  model.kpis.stalled > 0 ? ` · 停滞 ${model.kpis.stalled}` : ""
+                ]
+              })
+            ]
+          }),
+          /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+            style: {
+              ...cardStyle,
+              borderColor: model.kpis.blocked > 0 ? "color-mix(in srgb, var(--fleet-c-blocked) 45%, transparent)" : "var(--fleet-border)",
+              background: model.kpis.blocked > 0 ? "color-mix(in srgb, var(--fleet-c-blocked) 6%, var(--fleet-card))" : "var(--fleet-card)"
+            },
+            children: [
+              /* @__PURE__ */ jsx_runtime4.jsx("div", {
+                style: cardLabelStyle,
+                children: "待审批 (Blocked)"
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                style: { display: "flex", alignItems: "baseline", gap: 8 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    className: "dsh-fleet-num",
+                    style: {
+                      ...cardValueStyle,
+                      color: model.kpis.blocked > 0 ? "var(--fleet-c-blocked)" : "var(--fleet-text)"
+                    },
+                    children: model.kpis.blocked
+                  }),
+                  /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+                    className: "dsh-fleet-num",
+                    style: {
+                      fontSize: 12,
+                      color: model.kpis.blocked > 0 ? "var(--fleet-c-blocked)" : "var(--fleet-text-3)",
+                      fontWeight: 500
+                    },
+                    children: [
+                      "SLA ",
+                      model.kpis.longestBlockedMs > 0 ? formatElapsed(model.kpis.longestBlockedMs) : "0s"
+                    ]
+                  })
+                ]
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsx("div", {
+                style: cardSubStyle,
+                children: model.kpis.blocked > 0 ? "最长等待审批时长 · 需优先处理" : "当前无阻塞审批项"
+              })
+            ]
+          }),
+          /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+            style: cardStyle,
+            children: [
+              /* @__PURE__ */ jsx_runtime4.jsx("div", {
+                style: cardLabelStyle,
+                children: "门禁通过率"
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                style: { display: "flex", alignItems: "baseline", gap: 8 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    className: "dsh-fleet-num",
+                    style: {
+                      ...cardValueStyle,
+                      color: gateRate === null ? "var(--fleet-text)" : gateRate >= 80 ? "var(--fleet-c-success)" : gateRate >= 50 ? "var(--fleet-c-blocked)" : "var(--fleet-c-error)"
+                    },
+                    children: gateRate === null ? "—" : `${gateRate}%`
+                  }),
+                  /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+                    className: "dsh-fleet-num",
+                    style: { fontSize: 12, color: "var(--fleet-text-2)" },
+                    children: [
+                      model.kpis.gatePassed,
+                      "/",
+                      gateTotal
+                    ]
+                  })
+                ]
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                style: cardSubStyle,
+                className: "dsh-fleet-num",
+                children: [
+                  "通过 ",
+                  model.kpis.gatePassed,
+                  " · 失败 ",
+                  model.kpis.gateFailed
+                ]
+              })
+            ]
+          }),
+          /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+            style: cardStyle,
+            children: [
+              /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    style: cardLabelStyle,
+                    children: "活跃吞吐 (30 桶)"
+                  }),
+                  /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+                    className: "dsh-fleet-num",
+                    style: { fontSize: 11, color: "var(--fleet-c-working)", fontWeight: 560 },
+                    children: [
+                      "当前 ",
+                      latestThroughput
+                    ]
+                  })
+                ]
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsx("div", {
+                style: { marginTop: 2 },
+                children: /* @__PURE__ */ jsx_runtime4.jsx(SparklineSvg, {
+                  buckets: model.sparkline
+                })
+              })
+            ]
+          })
+        ]
+      }),
+      /* @__PURE__ */ jsx_runtime4.jsxs("section", {
+        "aria-label": "60 分钟实时泳道时间轴",
+        style: panelStyle,
+        children: [
+          /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+            style: panelHeadStyle,
+            children: [
+              /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                style: { display: "flex", alignItems: "center", gap: 8 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime4.jsx("strong", {
+                    style: { fontSize: 12, fontWeight: 600 },
+                    children: "60 分钟实时泳道时间轴"
+                  }),
+                  /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+                    className: "dsh-fleet-num",
+                    style: { fontSize: 11, color: "var(--fleet-text-3)" },
+                    children: [
+                      model.lanes.length,
+                      " 个 Agent"
+                    ]
+                  })
+                ]
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsx("div", {
+                style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 11, color: "var(--fleet-text-2)" },
+                children: ["working", "blocked", "done", "stalled", "idle"].map((st) => /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+                  style: { display: "inline-flex", alignItems: "center", gap: 4 },
+                  children: [
+                    /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                      style: {
+                        width: 8,
+                        height: 8,
+                        borderRadius: 2,
+                        background: STATUS_COLORS[st],
+                        opacity: st === "idle" ? 0.35 : 0.9
+                      }
+                    }),
+                    STATUS_LABELS[st]
+                  ]
+                }, st))
+              })
+            ]
+          }),
+          model.lanes.length === 0 ? /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+            className: "dsh-fleet-empty",
+            style: { padding: "24px 16px" },
+            children: [
+              /* @__PURE__ */ jsx_runtime4.jsx("div", {
+                children: "暂无在线 Agent 或 Bot"
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsx("div", {
+                style: { fontSize: 11, color: "var(--fleet-text-3)" },
+                children: "启动编码 Agent 或接入外部 Bot 后，这里将实时呈现 60 分钟状态泳道。"
+              })
+            ]
+          }) : /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+            style: { display: "flex", flexDirection: "column", gap: 4 },
+            children: [
+              model.lanes.map(({ pane, status, segments }) => {
+                const title = paneTitle(pane);
+                const elapsed = formatElapsed(now - (pane.stateSince ?? now));
+                const bot = isBotPane(pane);
+                const acp = isAcpPane(pane);
+                return /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                  role: "button",
+                  tabIndex: 0,
+                  onClick: () => onSelectPane?.(pane.id),
+                  onKeyDown: (e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectPane?.(pane.id);
+                    }
+                  },
+                  "data-monitor-lane-id": pane.id,
+                  style: {
+                    display: "grid",
+                    gridTemplateColumns: "minmax(150px, 210px) minmax(0, 1fr) auto",
+                    alignItems: "center",
+                    gap: 10,
+                    padding: "6px 8px",
+                    borderRadius: 6,
+                    border: "0.5px solid var(--fleet-border)",
+                    background: status === "blocked" ? "color-mix(in srgb, var(--fleet-c-blocked) 6%, var(--fleet-bg-elev))" : "var(--fleet-bg-elev)",
+                    cursor: "pointer"
+                  },
+                  children: [
+                    /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                      style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                          className: dotClassFor(status),
+                          title: STATUS_LABELS[status]
+                        }),
+                        /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                          title,
+                          style: {
+                            flex: "1 1 auto",
+                            minWidth: 0,
+                            fontSize: 12,
+                            fontWeight: 540,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap"
+                          },
+                          children: title
+                        }),
+                        pane.agent?.kind && /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                          className: `dsh-fleet-pill${bot ? " dsh-fleet-pill--bot" : ""}`,
+                          children: bot ? "Bot" : acp ? "ACP" : pane.agent.kind
+                        })
+                      ]
+                    }),
+                    /* @__PURE__ */ jsx_runtime4.jsx("div", {
+                      style: { minWidth: 0 },
+                      children: /* @__PURE__ */ jsx_runtime4.jsx(SwimlaneBarSvg, {
+                        segments,
+                        windowStart: model.windowStart,
+                        windowMs: model.windowMs,
+                        title
+                      })
+                    }),
+                    /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                      style: { display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                          className: "dsh-fleet-num",
+                          style: { fontSize: 11, color: "var(--fleet-text-3)", minWidth: 34, textAlign: "right" },
+                          children: elapsed
+                        }),
+                        onPinPane && /* @__PURE__ */ jsx_runtime4.jsx("button", {
+                          type: "button",
+                          className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                          onClick: (e) => {
+                            e.stopPropagation();
+                            onPinPane(pane.id);
+                          },
+                          title: "固定到右侧分栏",
+                          children: "钉右栏"
+                        })
+                      ]
+                    })
+                  ]
+                }, pane.id);
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                style: {
+                  display: "grid",
+                  gridTemplateColumns: "minmax(150px, 210px) minmax(0, 1fr) auto",
+                  gap: 10,
+                  padding: "2px 8px 0",
+                  fontSize: 10,
+                  color: "var(--fleet-text-3)"
+                },
+                children: [
+                  /* @__PURE__ */ jsx_runtime4.jsx("span", {}),
+                  /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                    className: "dsh-fleet-num",
+                    style: {
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between"
+                    },
+                    children: [
+                      /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                        children: "-60m"
+                      }),
+                      /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                        children: "-30m"
+                      }),
+                      /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                        children: "-15m"
+                      }),
+                      /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                        children: "现在"
+                      })
+                    ]
+                  }),
+                  /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    style: { width: onPinPane ? 90 : 34 }
+                  })
+                ]
+              })
+            ]
+          })
+        ]
+      }),
+      /* @__PURE__ */ jsx_runtime4.jsxs("section", {
+        "aria-label": "全局实时事件流",
+        style: panelStyle,
+        children: [
+          /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+            style: panelHeadStyle,
+            children: [
+              /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                style: { display: "flex", alignItems: "center", gap: 8 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime4.jsx("strong", {
+                    style: { fontSize: 12, fontWeight: 600 },
+                    children: "全局实时事件流"
+                  }),
+                  /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+                    className: "dsh-fleet-num",
+                    style: { fontSize: 11, color: "var(--fleet-text-3)" },
+                    children: [
+                      filteredEvents.length,
+                      " 条"
+                    ]
+                  })
+                ]
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsx("div", {
+                className: "dsh-fleet-source-pills",
+                role: "tablist",
+                "aria-label": "事件类型过滤",
+                children: EVENT_FILTERS.map((f) => /* @__PURE__ */ jsx_runtime4.jsx("button", {
+                  type: "button",
+                  role: "tab",
+                  "aria-selected": eventFilter === f.key,
+                  className: `dsh-fleet-source-pill${eventFilter === f.key ? " dsh-fleet-source-pill--active" : ""}`,
+                  onClick: () => setEventFilter(f.key),
+                  children: f.label
+                }, f.key))
+              })
+            ]
+          }),
+          filteredEvents.length === 0 ? /* @__PURE__ */ jsx_runtime4.jsx("div", {
+            style: { padding: "18px 12px", textAlign: "center", fontSize: 12, color: "var(--fleet-text-3)" },
+            children: "当前筛选条件下暂无事件记录"
+          }) : /* @__PURE__ */ jsx_runtime4.jsx("div", {
+            style: {
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+              maxHeight: 260,
+              overflowY: "auto"
+            },
+            children: filteredEvents.slice(0, 60).map((ev) => {
+              const meta = EVENT_META[ev.type] || {
+                label: ev.type,
+                color: "var(--fleet-text-2)"
+              };
+              const ago = formatElapsed(Math.max(0, now - (ev.at ?? now)));
+              const clickable = Boolean(ev.paneId && onSelectPane);
+              return /* @__PURE__ */ jsx_runtime4.jsxs("button", {
+                type: "button",
+                disabled: !clickable,
+                onClick: () => clickable && onSelectPane(ev.paneId),
+                style: {
+                  display: "grid",
+                  gridTemplateColumns: "52px 72px minmax(90px, 140px) minmax(0, 1fr)",
+                  alignItems: "center",
+                  gap: 8,
+                  width: "100%",
+                  padding: "6px 8px",
+                  borderRadius: 6,
+                  border: "0.5px solid var(--fleet-border)",
+                  background: "var(--fleet-bg-elev)",
+                  color: "var(--fleet-text)",
+                  textAlign: "left",
+                  fontSize: 12,
+                  cursor: clickable ? "pointer" : "default"
+                },
+                children: [
+                  /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    className: "dsh-fleet-num",
+                    style: { fontSize: 11, color: "var(--fleet-text-3)", whiteSpace: "nowrap" },
+                    children: ago === "—" ? "刚刚" : `${ago}前`
+                  }),
+                  /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    className: "dsh-fleet-pill",
+                    style: {
+                      justifyContent: "center",
+                      color: meta.color,
+                      borderColor: `color-mix(in srgb, ${meta.color} 40%, transparent)`
+                    },
+                    children: meta.label
+                  }),
+                  /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    title: ev.title,
+                    style: {
+                      fontWeight: 540,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap"
+                    },
+                    children: ev.title
+                  }),
+                  /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    title: ev.message,
+                    style: {
+                      color: "var(--fleet-text-2)",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap"
+                    },
+                    children: ev.message
+                  })
+                ]
+              }, ev.id);
+            })
+          })
+        ]
+      })
+    ]
+  });
+}
+var cardStyle = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 5,
+  padding: "10px 12px",
+  borderRadius: 10,
+  border: "0.5px solid var(--fleet-border)",
+  background: "var(--fleet-card)",
+  minWidth: 0
+};
+var cardLabelStyle = {
+  fontSize: 11,
+  fontWeight: 540,
+  color: "var(--fleet-text-3)",
+  letterSpacing: "0.01em"
+};
+var cardValueStyle = {
+  fontSize: 22,
+  fontWeight: 620,
+  lineHeight: 1.15,
+  letterSpacing: "-0.02em",
+  color: "var(--fleet-text)"
+};
+var cardSubStyle = {
+  fontSize: 11,
+  color: "var(--fleet-text-2)",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap"
+};
+var panelStyle = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 10,
+  padding: "12px 14px",
+  borderRadius: 10,
+  border: "0.5px solid var(--fleet-border)",
+  background: "var(--fleet-card)"
+};
+var panelHeadStyle = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 10,
+  flexWrap: "wrap"
+};
+
+// src/fleet/roster.jsx
+var import_react6 = require("react");
+var jsx_runtime5 = require("react/jsx-runtime");
 var POLICY_OPTIONS = [
   { value: "all", label: "全部可写" },
   { value: "dsh-only", label: "仅 DSH 创建" },
@@ -6182,7 +7309,7 @@ var SOURCE_FILTERS = [
   { key: "herdr", label: "Herdr" },
   { key: "bots", label: "Bots" }
 ];
-function isBotPane(pane) {
+function isBotPane2(pane) {
   return Boolean(pane && (pane.id?.startsWith("bot:") || pane.workspaceId === "bots"));
 }
 var GATE_LABELS2 = {
@@ -6191,7 +7318,7 @@ var GATE_LABELS2 = {
   failed: "门禁失败",
   stale: "门禁过期"
 };
-function dotClassFor(pane, now) {
+function dotClassFor2(pane, now) {
   if (!pane || pane.agent === null)
     return "dsh-fleet-dot dsh-fleet-dot--idle";
   if (pane.status === "blocked")
@@ -6228,63 +7355,63 @@ function PaneRow({ pane, selected, now, seen, onSelect }) {
     selected ? "dsh-fleet-row--selected" : "",
     pane.status === "blocked" ? "dsh-fleet-row--blocked" : ""
   ].filter(Boolean).join(" ");
-  return /* @__PURE__ */ jsx_runtime4.jsxs("button", {
+  return /* @__PURE__ */ jsx_runtime5.jsxs("button", {
     type: "button",
     className: rowClass,
     onClick: () => onSelect(pane.id),
     "aria-current": selected ? "true" : undefined,
     "data-fleet-pane-id": pane.id,
     children: [
-      /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+      /* @__PURE__ */ jsx_runtime5.jsxs("div", {
         className: "dsh-fleet-row-top",
         children: [
-          /* @__PURE__ */ jsx_runtime4.jsx("span", {
-            className: dotClassFor(pane, now),
+          /* @__PURE__ */ jsx_runtime5.jsx("span", {
+            className: dotClassFor2(pane, now),
             title: label,
             "aria-label": label
           }),
-          /* @__PURE__ */ jsx_runtime4.jsx("span", {
+          /* @__PURE__ */ jsx_runtime5.jsx("span", {
             className: "dsh-fleet-row-title",
             title,
             children: title
           }),
-          /* @__PURE__ */ jsx_runtime4.jsx("span", {
+          /* @__PURE__ */ jsx_runtime5.jsx("span", {
             className: "dsh-fleet-row-time dsh-fleet-num",
             children: elapsed
           })
         ]
       }),
-      /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+      /* @__PURE__ */ jsx_runtime5.jsxs("div", {
         className: "dsh-fleet-row-meta",
         children: [
-          pane.agent && /* @__PURE__ */ jsx_runtime4.jsx("span", {
+          pane.agent && /* @__PURE__ */ jsx_runtime5.jsx("span", {
             className: "dsh-fleet-pill",
             children: pane.agent.kind
           }),
-          isBotPane(pane) && /* @__PURE__ */ jsx_runtime4.jsx("span", {
+          isBotPane2(pane) && /* @__PURE__ */ jsx_runtime5.jsx("span", {
             className: "dsh-fleet-pill dsh-fleet-pill--bot",
             children: "Bot"
           }),
-          pane.agent?.name && /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+          pane.agent?.name && /* @__PURE__ */ jsx_runtime5.jsxs("span", {
             children: [
               "@",
               pane.agent.name
             ]
           }),
-          /* @__PURE__ */ jsx_runtime4.jsx("span", {
+          /* @__PURE__ */ jsx_runtime5.jsx("span", {
             children: pane.workspaceLabel
           }),
-          gate && gate !== "none" && /* @__PURE__ */ jsx_runtime4.jsx("span", {
+          gate && gate !== "none" && /* @__PURE__ */ jsx_runtime5.jsx("span", {
             className: `dsh-fleet-pill dsh-fleet-pill--${gate}`,
             children: GATE_LABELS2[gate] ?? gate
           }),
-          !pane.writable && /* @__PURE__ */ jsx_runtime4.jsx("span", {
+          !pane.writable && /* @__PURE__ */ jsx_runtime5.jsx("span", {
             title: pane.writableReason ?? "readonly",
             children: "只读"
           })
         ]
       }),
-      pane.summary && /* @__PURE__ */ jsx_runtime4.jsx("div", {
+      pane.summary && /* @__PURE__ */ jsx_runtime5.jsx("div", {
         className: "dsh-fleet-row-summary",
         title: pane.summary,
         children: pane.summary
@@ -6304,34 +7431,34 @@ function Roster({
   onOpenBotDrawer,
   onOpenSpawnDrawer
 }) {
-  const [search, setSearch] = import_react5.useState("");
-  const [workspaceId, setWorkspaceId] = import_react5.useState("all");
-  const [sourceFilter, setSourceFilter] = import_react5.useState("all");
-  const [onlyNeedsMe, setOnlyNeedsMe] = import_react5.useState(false);
-  const [idleExpanded, setIdleExpanded] = import_react5.useState(false);
-  const [shellsExpanded, setShellsExpanded] = import_react5.useState(false);
+  const [search, setSearch] = import_react6.useState("");
+  const [workspaceId, setWorkspaceId] = import_react6.useState("all");
+  const [sourceFilter, setSourceFilter] = import_react6.useState("all");
+  const [onlyNeedsMe, setOnlyNeedsMe] = import_react6.useState(false);
+  const [idleExpanded, setIdleExpanded] = import_react6.useState(false);
+  const [shellsExpanded, setShellsExpanded] = import_react6.useState(false);
   const panes = state?.panes ?? [];
   const workspaces = state?.workspaces ?? [];
   const policyWrite = state?.policy?.write ?? "read-only";
-  const sourceCounts = import_react5.useMemo(() => {
+  const sourceCounts = import_react6.useMemo(() => {
     let herdr = 0;
     let bots = 0;
     for (const pane of panes) {
       if (pane.agent === null)
         continue;
-      if (isBotPane(pane))
+      if (isBotPane2(pane))
         bots += 1;
       else
         herdr += 1;
     }
     return { all: herdr + bots, herdr, bots };
   }, [panes]);
-  const { groups, shells } = import_react5.useMemo(() => {
+  const { groups, shells } = import_react6.useMemo(() => {
     const query = search.trim().toLowerCase();
     const filtered = panes.filter((pane) => {
-      if (sourceFilter === "bots" && !isBotPane(pane))
+      if (sourceFilter === "bots" && !isBotPane2(pane))
         return false;
-      if (sourceFilter === "herdr" && isBotPane(pane))
+      if (sourceFilter === "herdr" && isBotPane2(pane))
         return false;
       if (workspaceId !== "all" && pane.workspaceId !== workspaceId)
         return false;
@@ -6396,17 +7523,17 @@ function Roster({
   }, [panes, sourceFilter, workspaceId, search, onlyNeedsMe, now, seen]);
   const selectedInIdle = groups.find((g) => g.key === "idle")?.items.some((p) => p.id === selectedId) ?? false;
   const showIdle = idleExpanded || selectedInIdle || search.trim().length > 0;
-  return /* @__PURE__ */ jsx_runtime4.jsxs("aside", {
+  return /* @__PURE__ */ jsx_runtime5.jsxs("aside", {
     className: "dsh-fleet-roster",
     "aria-label": "Agent 名册",
     children: [
-      /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+      /* @__PURE__ */ jsx_runtime5.jsxs("div", {
         className: "dsh-fleet-roster-controls",
         children: [
-          /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime5.jsxs("div", {
             className: "dsh-fleet-roster-head",
             children: [
-              /* @__PURE__ */ jsx_runtime4.jsx("input", {
+              /* @__PURE__ */ jsx_runtime5.jsx("input", {
                 ref: searchInputRef,
                 type: "search",
                 className: "dsh-fleet-search",
@@ -6415,17 +7542,17 @@ function Roster({
                 placeholder: "搜索 agent / 目录 / 标题… ( / )",
                 "aria-label": "搜索 agent"
               }),
-              (typeof onOpenSpawnDrawer === "function" || typeof onOpenBotDrawer === "function") && /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+              (typeof onOpenSpawnDrawer === "function" || typeof onOpenBotDrawer === "function") && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
                 className: "dsh-fleet-roster-head-actions",
                 children: [
-                  typeof onOpenSpawnDrawer === "function" && /* @__PURE__ */ jsx_runtime4.jsx("button", {
+                  typeof onOpenSpawnDrawer === "function" && /* @__PURE__ */ jsx_runtime5.jsx("button", {
                     type: "button",
                     className: "dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm",
                     onClick: onOpenSpawnDrawer,
                     title: "一键派发本地 Agent（支持 Git Worktree 隔离）",
                     children: "+ 派活"
                   }),
-                  typeof onOpenBotDrawer === "function" && /* @__PURE__ */ jsx_runtime4.jsx("button", {
+                  typeof onOpenBotDrawer === "function" && /* @__PURE__ */ jsx_runtime5.jsx("button", {
                     type: "button",
                     className: "dsh-fleet-btn dsh-fleet-btn--sm",
                     onClick: onOpenBotDrawer,
@@ -6436,30 +7563,30 @@ function Roster({
               })
             ]
           }),
-          /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime5.jsxs("div", {
             className: "dsh-fleet-filter-row",
             children: [
-              /* @__PURE__ */ jsx_runtime4.jsx("div", {
+              /* @__PURE__ */ jsx_runtime5.jsx("div", {
                 className: "dsh-fleet-source-pills",
                 role: "group",
                 "aria-label": "按来源筛选",
-                children: SOURCE_FILTERS.map((opt) => /* @__PURE__ */ jsx_runtime4.jsxs("button", {
+                children: SOURCE_FILTERS.map((opt) => /* @__PURE__ */ jsx_runtime5.jsxs("button", {
                   type: "button",
                   className: `dsh-fleet-source-pill ${sourceFilter === opt.key ? "dsh-fleet-source-pill--active" : ""}`,
                   onClick: () => setSourceFilter(opt.key),
                   "aria-pressed": sourceFilter === opt.key,
                   children: [
-                    /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    /* @__PURE__ */ jsx_runtime5.jsx("span", {
                       children: opt.label
                     }),
-                    /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    /* @__PURE__ */ jsx_runtime5.jsx("span", {
                       className: "dsh-fleet-num",
                       children: sourceCounts[opt.key]
                     })
                   ]
                 }, opt.key))
               }),
-              /* @__PURE__ */ jsx_runtime4.jsx("button", {
+              /* @__PURE__ */ jsx_runtime5.jsx("button", {
                 type: "button",
                 className: `dsh-fleet-btn dsh-fleet-btn--sm ${onlyNeedsMe ? "dsh-fleet-btn--active" : ""}`,
                 onClick: () => setOnlyNeedsMe((v) => !v),
@@ -6468,16 +7595,16 @@ function Roster({
               })
             ]
           }),
-          /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime5.jsxs("div", {
             className: "dsh-fleet-filter-row",
             children: [
-              /* @__PURE__ */ jsx_runtime4.jsxs("select", {
+              /* @__PURE__ */ jsx_runtime5.jsxs("select", {
                 className: "dsh-fleet-select",
                 value: workspaceId,
                 onChange: (e) => setWorkspaceId(e.target.value),
                 "aria-label": "按工作区筛选",
                 children: [
-                  /* @__PURE__ */ jsx_runtime4.jsxs("option", {
+                  /* @__PURE__ */ jsx_runtime5.jsxs("option", {
                     value: "all",
                     children: [
                       "全部工作区 (",
@@ -6485,7 +7612,7 @@ function Roster({
                       ")"
                     ]
                   }),
-                  workspaces.map((ws) => /* @__PURE__ */ jsx_runtime4.jsxs("option", {
+                  workspaces.map((ws) => /* @__PURE__ */ jsx_runtime5.jsxs("option", {
                     value: ws.id,
                     children: [
                       ws.label,
@@ -6496,7 +7623,7 @@ function Roster({
                   }, ws.id))
                 ]
               }),
-              /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+              /* @__PURE__ */ jsx_runtime5.jsxs("span", {
                 className: "dsh-fleet-row-time dsh-fleet-num",
                 children: [
                   state?.counts?.agents ?? 0,
@@ -6505,10 +7632,10 @@ function Roster({
               })
             ]
           }),
-          /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime5.jsxs("div", {
             className: "dsh-fleet-policy-row",
             children: [
-              /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+              /* @__PURE__ */ jsx_runtime5.jsxs("span", {
                 className: "dsh-fleet-policy-label",
                 title: `policy.write = ${policyWrite}`,
                 children: [
@@ -6516,14 +7643,14 @@ function Roster({
                   " 安全锁"
                 ]
               }),
-              /* @__PURE__ */ jsx_runtime4.jsx("select", {
+              /* @__PURE__ */ jsx_runtime5.jsx("select", {
                 className: `dsh-fleet-select dsh-fleet-policy-select dsh-fleet-policy-select--${policyWrite}`,
                 value: policyWrite,
                 disabled: policyUpdating || typeof onSetPolicy !== "function",
                 onChange: (e) => onSetPolicy?.(e.target.value),
                 "aria-label": "写权限安全锁",
                 title: `当前策略：${policyWrite}`,
-                children: POLICY_OPTIONS.map((opt) => /* @__PURE__ */ jsx_runtime4.jsx("option", {
+                children: POLICY_OPTIONS.map((opt) => /* @__PURE__ */ jsx_runtime5.jsx("option", {
                   value: opt.value,
                   children: opt.label
                 }, opt.value))
@@ -6532,36 +7659,36 @@ function Roster({
           })
         ]
       }),
-      /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+      /* @__PURE__ */ jsx_runtime5.jsxs("div", {
         className: "dsh-fleet-roster-list",
         children: [
           groups.map((group) => {
             if (group.items.length === 0)
               return null;
             if (group.collapsible) {
-              return /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+              return /* @__PURE__ */ jsx_runtime5.jsxs("div", {
                 className: "dsh-fleet-group",
                 children: [
-                  /* @__PURE__ */ jsx_runtime4.jsxs("button", {
+                  /* @__PURE__ */ jsx_runtime5.jsxs("button", {
                     type: "button",
                     className: "dsh-fleet-group-toggle",
                     onClick: () => setIdleExpanded((v) => !v),
                     "aria-expanded": showIdle,
                     children: [
-                      /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+                      /* @__PURE__ */ jsx_runtime5.jsxs("span", {
                         children: [
                           showIdle ? "▾" : "▸",
                           " ",
                           group.label
                         ]
                       }),
-                      /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                      /* @__PURE__ */ jsx_runtime5.jsx("span", {
                         className: "dsh-fleet-num",
                         children: group.items.length
                       })
                     ]
                   }),
-                  showIdle && group.items.map((pane) => /* @__PURE__ */ jsx_runtime4.jsx(PaneRow, {
+                  showIdle && group.items.map((pane) => /* @__PURE__ */ jsx_runtime5.jsx(PaneRow, {
                     pane,
                     selected: pane.id === selectedId,
                     now,
@@ -6571,22 +7698,22 @@ function Roster({
                 ]
               }, group.key);
             }
-            return /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+            return /* @__PURE__ */ jsx_runtime5.jsxs("div", {
               className: "dsh-fleet-group",
               children: [
-                /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+                /* @__PURE__ */ jsx_runtime5.jsxs("div", {
                   className: "dsh-fleet-group-header",
                   children: [
-                    /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    /* @__PURE__ */ jsx_runtime5.jsx("span", {
                       children: group.label
                     }),
-                    /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    /* @__PURE__ */ jsx_runtime5.jsx("span", {
                       className: "dsh-fleet-num",
                       children: group.items.length
                     })
                   ]
                 }),
-                group.items.map((pane) => /* @__PURE__ */ jsx_runtime4.jsx(PaneRow, {
+                group.items.map((pane) => /* @__PURE__ */ jsx_runtime5.jsx(PaneRow, {
                   pane,
                   selected: pane.id === selectedId,
                   now,
@@ -6596,36 +7723,36 @@ function Roster({
               ]
             }, group.key);
           }),
-          groups.every((g) => g.items.length === 0) && /* @__PURE__ */ jsx_runtime4.jsx("div", {
+          groups.every((g) => g.items.length === 0) && /* @__PURE__ */ jsx_runtime5.jsx("div", {
             className: "dsh-fleet-empty",
-            children: /* @__PURE__ */ jsx_runtime4.jsx("span", {
+            children: /* @__PURE__ */ jsx_runtime5.jsx("span", {
               children: onlyNeedsMe ? "当前没有需要你处理的 Agent" : "没有匹配的 Agent"
             })
           })
         ]
       }),
-      shells.length > 0 && /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+      shells.length > 0 && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
         className: "dsh-fleet-shells-footer",
         children: [
-          /* @__PURE__ */ jsx_runtime4.jsxs("button", {
+          /* @__PURE__ */ jsx_runtime5.jsxs("button", {
             type: "button",
             className: "dsh-fleet-group-toggle",
             onClick: () => setShellsExpanded((v) => !v),
             "aria-expanded": shellsExpanded,
             children: [
-              /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+              /* @__PURE__ */ jsx_runtime5.jsxs("span", {
                 children: [
                   shellsExpanded ? "▾" : "▸",
                   " 普通终端（只读）"
                 ]
               }),
-              /* @__PURE__ */ jsx_runtime4.jsx("span", {
+              /* @__PURE__ */ jsx_runtime5.jsx("span", {
                 className: "dsh-fleet-num",
                 children: shells.length
               })
             ]
           }),
-          shellsExpanded && shells.map((pane) => /* @__PURE__ */ jsx_runtime4.jsx(PaneRow, {
+          shellsExpanded && shells.map((pane) => /* @__PURE__ */ jsx_runtime5.jsx(PaneRow, {
             pane,
             selected: pane.id === selectedId,
             now,
@@ -6639,7 +7766,7 @@ function Roster({
 }
 
 // src/fleet/stage.jsx
-var import_react6 = require("react");
+var import_react10 = require("react");
 
 // src/fleet/ansi.js
 var STANDARD_COLORS = [
@@ -6846,8 +7973,1757 @@ function spanToReactStyle(style) {
   return hasAny ? out : undefined;
 }
 
+// src/fleet/diff-view.jsx
+var import_react7 = require("react");
+var jsx_runtime6 = require("react/jsx-runtime");
+var HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+function stripDiffPrefix(rawPath) {
+  if (!rawPath || rawPath === "/dev/null")
+    return null;
+  const trimmed = rawPath.trim().replace(/^"(.*)"$/, "$1");
+  if (trimmed.startsWith("a/") || trimmed.startsWith("b/"))
+    return trimmed.slice(2);
+  return trimmed;
+}
+function parseUnifiedDiff(diffText) {
+  if (typeof diffText !== "string" || diffText.trim() === "")
+    return [];
+  const lines = diffText.replace(/\r\n/g, `
+`).split(`
+`);
+  const files = [];
+  let current = null;
+  let currentHunk = null;
+  let oldLine = 0;
+  let newLine = 0;
+  const finishFile = () => {
+    if (!current)
+      return;
+    if (!current.path) {
+      current.path = current.newPath || current.oldPath || "(unknown)";
+    }
+    files.push(current);
+    current = null;
+    currentHunk = null;
+  };
+  for (let i = 0;i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith("diff --git ")) {
+      finishFile();
+      const m = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      current = {
+        path: m ? m[2] : "",
+        oldPath: m ? m[1] : null,
+        newPath: m ? m[2] : null,
+        status: "M",
+        added: 0,
+        removed: 0,
+        isBinary: false,
+        hunks: []
+      };
+      continue;
+    }
+    if (!current && line.startsWith("--- ")) {
+      const oldP = stripDiffPrefix(line.slice(4));
+      current = {
+        path: oldP || "",
+        oldPath: oldP,
+        newPath: null,
+        status: oldP === null ? "A" : "M",
+        added: 0,
+        removed: 0,
+        isBinary: false,
+        hunks: []
+      };
+      continue;
+    }
+    if (!current)
+      continue;
+    if (line.startsWith("new file mode ")) {
+      current.status = "A";
+      continue;
+    }
+    if (line.startsWith("deleted file mode ")) {
+      current.status = "D";
+      continue;
+    }
+    if (line.startsWith("rename from ")) {
+      current.status = "R";
+      current.oldPath = line.slice(12).trim();
+      continue;
+    }
+    if (line.startsWith("rename to ")) {
+      current.status = "R";
+      current.newPath = line.slice(10).trim();
+      current.path = current.newPath;
+      continue;
+    }
+    if (line.startsWith("Binary files ") || line === "GIT binary patch") {
+      current.isBinary = true;
+      continue;
+    }
+    if (!currentHunk && line.startsWith("--- ")) {
+      const oldP = stripDiffPrefix(line.slice(4));
+      current.oldPath = oldP;
+      if (oldP === null)
+        current.status = "A";
+      continue;
+    }
+    if (!currentHunk && line.startsWith("+++ ")) {
+      const newP = stripDiffPrefix(line.slice(4));
+      current.newPath = newP;
+      if (newP === null) {
+        current.status = "D";
+      } else {
+        current.path = newP;
+      }
+      continue;
+    }
+    const hunkMatch = line.match(HUNK_HEADER_RE);
+    if (hunkMatch) {
+      oldLine = Number.parseInt(hunkMatch[1], 10);
+      newLine = Number.parseInt(hunkMatch[3], 10);
+      currentHunk = {
+        header: line,
+        oldStart: oldLine,
+        newStart: newLine,
+        lines: []
+      };
+      current.hunks.push(currentHunk);
+      continue;
+    }
+    if (!currentHunk)
+      continue;
+    if (line.startsWith("+")) {
+      current.added += 1;
+      currentHunk.lines.push({
+        type: "add",
+        oldNum: null,
+        newNum: newLine++,
+        text: line.slice(1)
+      });
+    } else if (line.startsWith("-")) {
+      current.removed += 1;
+      currentHunk.lines.push({
+        type: "del",
+        oldNum: oldLine++,
+        newNum: null,
+        text: line.slice(1)
+      });
+    } else if (line.startsWith("\\")) {
+      currentHunk.lines.push({
+        type: "meta",
+        oldNum: null,
+        newNum: null,
+        text: line
+      });
+    } else if (line.startsWith(" ")) {
+      currentHunk.lines.push({
+        type: "ctx",
+        oldNum: oldLine++,
+        newNum: newLine++,
+        text: line.slice(1)
+      });
+    } else if (line === "" && i < lines.length - 1) {
+      currentHunk.lines.push({
+        type: "ctx",
+        oldNum: oldLine++,
+        newNum: newLine++,
+        text: ""
+      });
+    }
+  }
+  finishFile();
+  return files;
+}
+function normalizeStatusBadge(raw) {
+  const s = String(raw || "M").trim().toUpperCase();
+  if (s.includes("?"))
+    return "?";
+  if (s.includes("A"))
+    return "A";
+  if (s.includes("D"))
+    return "D";
+  if (s.includes("R"))
+    return "R";
+  return "M";
+}
+function statusBadgeStyle(code) {
+  if (code === "A") {
+    return {
+      color: "var(--fleet-c-success)",
+      borderColor: "color-mix(in srgb, var(--fleet-c-success) 42%, transparent)",
+      background: "color-mix(in srgb, var(--fleet-c-success) 10%, transparent)"
+    };
+  }
+  if (code === "D") {
+    return {
+      color: "var(--fleet-c-error)",
+      borderColor: "color-mix(in srgb, var(--fleet-c-error) 42%, transparent)",
+      background: "color-mix(in srgb, var(--fleet-c-error) 10%, transparent)"
+    };
+  }
+  if (code === "M") {
+    return {
+      color: "var(--fleet-c-blocked)",
+      borderColor: "color-mix(in srgb, var(--fleet-c-blocked) 42%, transparent)",
+      background: "color-mix(in srgb, var(--fleet-c-blocked) 10%, transparent)"
+    };
+  }
+  return {
+    color: "var(--fleet-accent)",
+    borderColor: "color-mix(in srgb, var(--fleet-accent) 42%, transparent)",
+    background: "color-mix(in srgb, var(--fleet-accent) 10%, transparent)"
+  };
+}
+function splitPathParts(filePath) {
+  const idx = filePath.lastIndexOf("/");
+  if (idx < 0)
+    return { dir: "", base: filePath };
+  return { dir: filePath.slice(0, idx + 1), base: filePath.slice(idx + 1) };
+}
+function GitDiffView({ pane, baseUrl = "", fixtureDiff = null }) {
+  const [gitData, setGitData] = import_react7.useState(fixtureDiff);
+  const [loading, setLoading] = import_react7.useState(false);
+  const [error, setError] = import_react7.useState(null);
+  const [selectedPath, setSelectedPath] = import_react7.useState(null);
+  const paneId = pane?.id ?? "";
+  const loadGit = import_react7.useCallback(async () => {
+    if (fixtureDiff) {
+      setGitData(fixtureDiff);
+      setError(null);
+      return;
+    }
+    if (!paneId)
+      return;
+    const fetchFn = globalThis.fetch;
+    if (typeof fetchFn !== "function")
+      return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchFn(`${baseUrl}/plugin/fleet/git?pane=${encodeURIComponent(paneId)}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.ok) {
+        setError(json?.message || `Git 状态获取失败 (${res.status})`);
+      } else {
+        setGitData(json);
+      }
+    } catch {
+      setError("无法连接后端 Git 接口");
+    } finally {
+      setLoading(false);
+    }
+  }, [paneId, baseUrl, fixtureDiff]);
+  import_react7.useEffect(() => {
+    setSelectedPath(null);
+    if (fixtureDiff) {
+      setGitData(fixtureDiff);
+      setError(null);
+      return;
+    }
+    loadGit();
+  }, [paneId, fixtureDiff, loadGit]);
+  const parsedDiffFiles = import_react7.useMemo(() => parseUnifiedDiff(gitData?.diff ?? ""), [gitData?.diff]);
+  const mergedFiles = import_react7.useMemo(() => {
+    const byPath = new Map;
+    for (const df of parsedDiffFiles) {
+      byPath.set(df.path, {
+        path: df.path,
+        status: normalizeStatusBadge(df.status),
+        added: df.added,
+        removed: df.removed,
+        isBinary: df.isBinary,
+        hunks: df.hunks
+      });
+    }
+    const rawFiles = Array.isArray(gitData?.files) ? gitData.files : [];
+    for (const f of rawFiles) {
+      const p = f?.path || f?.file;
+      if (!p)
+        continue;
+      const existing = byPath.get(p);
+      const added = Number.isFinite(f.added) ? f.added : Number.isFinite(f.additions) ? f.additions : existing?.added ?? 0;
+      const removed = Number.isFinite(f.removed) ? f.removed : Number.isFinite(f.deleted) ? f.deleted : Number.isFinite(f.deletions) ? f.deletions : existing?.removed ?? 0;
+      const status = normalizeStatusBadge(f.status ?? f.xy ?? existing?.status ?? "M");
+      byPath.set(p, {
+        path: p,
+        status,
+        added,
+        removed,
+        isBinary: existing?.isBinary ?? false,
+        hunks: existing?.hunks ?? []
+      });
+    }
+    return [...byPath.values()];
+  }, [gitData?.files, parsedDiffFiles]);
+  const totals = import_react7.useMemo(() => {
+    let added = 0;
+    let removed = 0;
+    for (const f of mergedFiles) {
+      added += f.added || 0;
+      removed += f.removed || 0;
+    }
+    return { added, removed };
+  }, [mergedFiles]);
+  const visibleFiles = import_react7.useMemo(() => {
+    if (!selectedPath)
+      return mergedFiles;
+    const match = mergedFiles.find((f) => f.path === selectedPath);
+    return match ? [match] : mergedFiles;
+  }, [mergedFiles, selectedPath]);
+  if (!pane) {
+    return /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+      className: "dsh-fleet-empty",
+      children: [
+        /* @__PURE__ */ jsx_runtime6.jsx("strong", {
+          children: "未选择面板"
+        }),
+        /* @__PURE__ */ jsx_runtime6.jsx("span", {
+          children: "选择一个 Agent 面板以查看其工作区 Git 变更。"
+        })
+      ]
+    });
+  }
+  return /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+    style: { display: "flex", flexDirection: "column", gap: 10, minHeight: 0, flex: "1 1 auto" },
+    children: [
+      /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          flexWrap: "wrap",
+          padding: "6px 10px",
+          borderRadius: 8,
+          border: "0.5px solid var(--fleet-border)",
+          background: "var(--fleet-bg-elev)"
+        },
+        children: [
+          /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+            style: { display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", minWidth: 0 },
+            children: [
+              gitData?.isGit && /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                className: "dsh-fleet-pill",
+                style: { fontFamily: "var(--fleet-mono)", color: "var(--fleet-text)" },
+                children: [
+                  "⎇ ",
+                  gitData.branch || "HEAD"
+                ]
+              }),
+              gitData?.isGit && /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                className: "dsh-fleet-pill",
+                style: gitData.clean && mergedFiles.length === 0 ? {
+                  color: "var(--fleet-c-success)",
+                  borderColor: "color-mix(in srgb, var(--fleet-c-success) 40%, transparent)"
+                } : {
+                  color: "var(--fleet-c-blocked)",
+                  borderColor: "color-mix(in srgb, var(--fleet-c-blocked) 40%, transparent)"
+                },
+                children: gitData.clean && mergedFiles.length === 0 ? "工作区干净" : `${mergedFiles.length} 个文件变更`
+              }),
+              gitData?.isGit && ((gitData.ahead ?? 0) > 0 || (gitData.behind ?? 0) > 0) && /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                className: "dsh-fleet-pill dsh-fleet-num",
+                style: { fontFamily: "var(--fleet-mono)" },
+                children: [
+                  (gitData.ahead ?? 0) > 0 ? `↑${gitData.ahead}` : "",
+                  (gitData.ahead ?? 0) > 0 && (gitData.behind ?? 0) > 0 ? " " : "",
+                  (gitData.behind ?? 0) > 0 ? `↓${gitData.behind}` : ""
+                ]
+              }),
+              mergedFiles.length > 0 && /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                className: "dsh-fleet-num",
+                style: { fontSize: 11, fontFamily: "var(--fleet-mono)", display: "inline-flex", gap: 5 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                    style: { color: "var(--fleet-c-success)" },
+                    children: [
+                      "+",
+                      totals.added
+                    ]
+                  }),
+                  /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                    style: { color: "var(--fleet-c-error)" },
+                    children: [
+                      "-",
+                      totals.removed
+                    ]
+                  })
+                ]
+              })
+            ]
+          }),
+          /* @__PURE__ */ jsx_runtime6.jsx("button", {
+            type: "button",
+            className: "dsh-fleet-btn dsh-fleet-btn--sm",
+            disabled: loading,
+            onClick: () => void loadGit(),
+            children: loading ? "刷新中…" : "刷新 Diff"
+          })
+        ]
+      }),
+      error && /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+        className: "dsh-fleet-banner dsh-fleet-banner--error",
+        style: { borderRadius: 8, border: "0.5px solid var(--fleet-border)" },
+        children: [
+          /* @__PURE__ */ jsx_runtime6.jsx("span", {
+            children: error
+          }),
+          /* @__PURE__ */ jsx_runtime6.jsx("button", {
+            type: "button",
+            className: "dsh-fleet-btn dsh-fleet-btn--sm",
+            onClick: () => void loadGit(),
+            children: "重试"
+          })
+        ]
+      }),
+      gitData?.truncated && /* @__PURE__ */ jsx_runtime6.jsx("div", {
+        className: "dsh-fleet-readonly-notice",
+        children: /* @__PURE__ */ jsx_runtime6.jsx("span", {
+          children: "Diff 内容超过体积上限，已截断展示尾部内容。"
+        })
+      }),
+      !loading && !error && gitData && !gitData.isGit && /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+        className: "dsh-fleet-empty",
+        children: [
+          /* @__PURE__ */ jsx_runtime6.jsx("strong", {
+            children: "当前目录不是 Git 仓库"
+          }),
+          /* @__PURE__ */ jsx_runtime6.jsx("span", {
+            style: { fontFamily: "var(--fleet-mono)", fontSize: 11 },
+            children: pane.cwd || "—"
+          })
+        ]
+      }),
+      !loading && !error && gitData?.isGit && mergedFiles.length === 0 && /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+        className: "dsh-fleet-empty",
+        children: [
+          /* @__PURE__ */ jsx_runtime6.jsx("strong", {
+            children: "工作区干净"
+          }),
+          /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+            children: [
+              "分支 ",
+              gitData.branch || "HEAD",
+              " 上暂无未提交的文件修改。"
+            ]
+          })
+        ]
+      }),
+      loading && !gitData && /* @__PURE__ */ jsx_runtime6.jsx("div", {
+        className: "dsh-fleet-empty",
+        children: /* @__PURE__ */ jsx_runtime6.jsx("span", {
+          children: "正在读取 Git 变更…"
+        })
+      }),
+      mergedFiles.length > 0 && /* @__PURE__ */ jsx_runtime6.jsxs(jsx_runtime6.Fragment, {
+        children: [
+          /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+            role: "list",
+            "aria-label": "变更文件列表",
+            style: {
+              display: "flex",
+              flexDirection: "column",
+              gap: 2,
+              padding: 4,
+              borderRadius: 8,
+              border: "0.5px solid var(--fleet-border)",
+              background: "var(--fleet-bg-elev)",
+              maxHeight: 170,
+              overflowY: "auto"
+            },
+            children: [
+              mergedFiles.length > 1 && /* @__PURE__ */ jsx_runtime6.jsxs("button", {
+                type: "button",
+                onClick: () => setSelectedPath(null),
+                style: {
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "4px 8px",
+                  borderRadius: 5,
+                  border: "none",
+                  background: selectedPath === null ? "color-mix(in srgb, var(--fleet-accent) 14%, transparent)" : "transparent",
+                  color: "var(--fleet-text)",
+                  fontSize: 11,
+                  fontWeight: selectedPath === null ? 560 : 400,
+                  cursor: "pointer",
+                  textAlign: "left"
+                },
+                children: [
+                  /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                    children: [
+                      "全部变更文件 (",
+                      mergedFiles.length,
+                      ")"
+                    ]
+                  }),
+                  /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                    className: "dsh-fleet-num",
+                    style: { fontFamily: "var(--fleet-mono)", display: "inline-flex", gap: 5 },
+                    children: [
+                      /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                        style: { color: "var(--fleet-c-success)" },
+                        children: [
+                          "+",
+                          totals.added
+                        ]
+                      }),
+                      /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                        style: { color: "var(--fleet-c-error)" },
+                        children: [
+                          "-",
+                          totals.removed
+                        ]
+                      })
+                    ]
+                  })
+                ]
+              }),
+              mergedFiles.map((file) => {
+                const active = selectedPath === file.path;
+                const { dir, base } = splitPathParts(file.path);
+                return /* @__PURE__ */ jsx_runtime6.jsxs("button", {
+                  type: "button",
+                  role: "listitem",
+                  onClick: () => setSelectedPath(active ? null : file.path),
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "4px 8px",
+                    borderRadius: 5,
+                    border: "none",
+                    background: active ? "color-mix(in srgb, var(--fleet-accent) 14%, transparent)" : "transparent",
+                    color: "var(--fleet-text)",
+                    fontSize: 12,
+                    cursor: "pointer",
+                    textAlign: "left",
+                    minWidth: 0
+                  },
+                  children: [
+                    /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                      style: { display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, overflow: "hidden" },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                          style: {
+                            ...statusBadgeStyle(file.status),
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            width: 16,
+                            height: 16,
+                            borderRadius: 4,
+                            borderWidth: 0.5,
+                            borderStyle: "solid",
+                            fontFamily: "var(--fleet-mono)",
+                            fontSize: 10,
+                            fontWeight: 600,
+                            flexShrink: 0
+                          },
+                          children: file.status
+                        }),
+                        /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                          style: {
+                            fontFamily: "var(--fleet-mono)",
+                            fontSize: 11,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap"
+                          },
+                          title: file.path,
+                          children: [
+                            dir && /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                              style: { color: "var(--fleet-text-3)" },
+                              children: dir
+                            }),
+                            /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                              style: { fontWeight: 540 },
+                              children: base
+                            })
+                          ]
+                        })
+                      ]
+                    }),
+                    /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                      className: "dsh-fleet-num",
+                      style: {
+                        fontFamily: "var(--fleet-mono)",
+                        fontSize: 11,
+                        display: "inline-flex",
+                        gap: 5,
+                        flexShrink: 0
+                      },
+                      children: [
+                        file.added > 0 && /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                          style: { color: "var(--fleet-c-success)" },
+                          children: [
+                            "+",
+                            file.added
+                          ]
+                        }),
+                        file.removed > 0 && /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                          style: { color: "var(--fleet-c-error)" },
+                          children: [
+                            "-",
+                            file.removed
+                          ]
+                        }),
+                        file.added === 0 && file.removed === 0 && /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                          style: { color: "var(--fleet-text-3)" },
+                          children: "0"
+                        })
+                      ]
+                    })
+                  ]
+                }, file.path);
+              })
+            ]
+          }),
+          /* @__PURE__ */ jsx_runtime6.jsx("div", {
+            style: { display: "flex", flexDirection: "column", gap: 10 },
+            children: visibleFiles.map((file) => /* @__PURE__ */ jsx_runtime6.jsxs("section", {
+              style: {
+                borderRadius: 8,
+                border: "0.5px solid var(--fleet-border)",
+                background: "var(--fleet-bg-elev)",
+                overflow: "hidden"
+              },
+              children: [
+                /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+                  style: {
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "6px 10px",
+                    borderBottom: "0.5px solid var(--fleet-border)",
+                    background: "var(--fleet-bg-subtle)",
+                    fontSize: 11
+                  },
+                  children: [
+                    /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                      style: { display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                          style: {
+                            ...statusBadgeStyle(file.status),
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            width: 16,
+                            height: 16,
+                            borderRadius: 4,
+                            borderWidth: 0.5,
+                            borderStyle: "solid",
+                            fontFamily: "var(--fleet-mono)",
+                            fontSize: 10,
+                            fontWeight: 600,
+                            flexShrink: 0
+                          },
+                          children: file.status
+                        }),
+                        /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                          style: {
+                            fontFamily: "var(--fleet-mono)",
+                            fontWeight: 540,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap"
+                          },
+                          children: file.path
+                        })
+                      ]
+                    }),
+                    /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                      className: "dsh-fleet-num",
+                      style: { fontFamily: "var(--fleet-mono)", display: "inline-flex", gap: 5, flexShrink: 0 },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                          style: { color: "var(--fleet-c-success)" },
+                          children: [
+                            "+",
+                            file.added
+                          ]
+                        }),
+                        /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                          style: { color: "var(--fleet-c-error)" },
+                          children: [
+                            "-",
+                            file.removed
+                          ]
+                        })
+                      ]
+                    })
+                  ]
+                }),
+                file.isBinary ? /* @__PURE__ */ jsx_runtime6.jsx("div", {
+                  style: { padding: "10px 12px", fontSize: 12, color: "var(--fleet-text-3)" },
+                  children: "二进制文件变更，不支持文本 diff 预览。"
+                }) : file.hunks.length === 0 ? /* @__PURE__ */ jsx_runtime6.jsx("div", {
+                  style: { padding: "10px 12px", fontSize: 12, color: "var(--fleet-text-3)" },
+                  children: file.status === "?" ? "未跟踪的新文件（尚未 git add），暂未包含在 git diff 中。" : "无文本行变更。"
+                }) : /* @__PURE__ */ jsx_runtime6.jsx("div", {
+                  style: { overflowX: "auto", fontFamily: "var(--fleet-mono)", fontSize: 11.5, lineHeight: 1.5 },
+                  children: file.hunks.map((hunk, hi) => /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+                    children: [
+                      /* @__PURE__ */ jsx_runtime6.jsx("div", {
+                        style: {
+                          padding: "3px 10px",
+                          background: "color-mix(in srgb, var(--fleet-accent) 8%, var(--fleet-bg-subtle))",
+                          color: "var(--fleet-text-2)",
+                          borderTop: hi > 0 ? "0.5px solid var(--fleet-border)" : "none",
+                          borderBottom: "0.5px solid var(--fleet-border)",
+                          whiteSpace: "pre"
+                        },
+                        children: hunk.header
+                      }),
+                      hunk.lines.map((row, ri) => {
+                        const isAdd = row.type === "add";
+                        const isDel = row.type === "del";
+                        const rowBg = isAdd ? "color-mix(in srgb, var(--fleet-c-success) 13%, transparent)" : isDel ? "color-mix(in srgb, var(--fleet-c-error) 13%, transparent)" : "transparent";
+                        const signColor = isAdd ? "var(--fleet-c-success)" : isDel ? "var(--fleet-c-error)" : "var(--fleet-text-3)";
+                        const sign = isAdd ? "+" : isDel ? "-" : " ";
+                        return /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+                          style: {
+                            display: "grid",
+                            gridTemplateColumns: "40px 40px 16px minmax(0, 1fr)",
+                            background: rowBg,
+                            whiteSpace: "pre",
+                            minWidth: "max-content"
+                          },
+                          children: [
+                            /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                              className: "dsh-fleet-num",
+                              style: {
+                                padding: "0 6px",
+                                textAlign: "right",
+                                color: "var(--fleet-text-3)",
+                                userSelect: "none",
+                                borderRight: "0.5px solid color-mix(in srgb, var(--fleet-border) 60%, transparent)"
+                              },
+                              children: row.oldNum ?? ""
+                            }),
+                            /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                              className: "dsh-fleet-num",
+                              style: {
+                                padding: "0 6px",
+                                textAlign: "right",
+                                color: "var(--fleet-text-3)",
+                                userSelect: "none",
+                                borderRight: "0.5px solid color-mix(in srgb, var(--fleet-border) 60%, transparent)"
+                              },
+                              children: row.newNum ?? ""
+                            }),
+                            /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                              style: {
+                                textAlign: "center",
+                                color: signColor,
+                                fontWeight: 600,
+                                userSelect: "none"
+                              },
+                              children: sign
+                            }),
+                            /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                              style: { paddingRight: 10 },
+                              children: row.text
+                            })
+                          ]
+                        }, ri);
+                      })
+                    ]
+                  }, hi))
+                })
+              ]
+            }, file.path))
+          })
+        ]
+      })
+    ]
+  });
+}
+
+// src/fleet/interactive-tui.jsx
+var import_react8 = require("react");
+var jsx_runtime7 = require("react/jsx-runtime");
+var SPECIAL_KEY_CHORDS = {
+  Enter: "enter",
+  Escape: "esc",
+  ArrowUp: "up",
+  ArrowDown: "down",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  Home: "home",
+  End: "end",
+  PageUp: "pageup",
+  PageDown: "pagedown",
+  Backspace: "backspace",
+  Delete: "delete"
+};
+var MODIFIER_ONLY_KEYS = new Set([
+  "Shift",
+  "Control",
+  "Alt",
+  "Meta",
+  "CapsLock",
+  "NumLock",
+  "ScrollLock",
+  "OS"
+]);
+var MAX_PASTE_CHUNK = 4000;
+var RESIZE_DEBOUNCE_MS = 200;
+var WHEEL_THROTTLE_MS = 110;
+function mapKeyEventToPayload(e, selectedText = "") {
+  if (!e || e.isComposing || e.keyCode === 229)
+    return null;
+  const key = e.key;
+  if (!key || MODIFIER_ONLY_KEYS.has(key))
+    return null;
+  if (e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (key.toLowerCase() === "c" && selectedText.length > 0) {
+      return { type: "copy" };
+    }
+    return null;
+  }
+  if (e.metaKey)
+    return null;
+  if (e.ctrlKey && !e.altKey && /^[a-zA-Z]$/.test(key)) {
+    return { type: "keys", keys: [`ctrl+${key.toLowerCase()}`] };
+  }
+  if (key === "Tab" && !e.ctrlKey && !e.altKey) {
+    return { type: "keys", keys: [e.shiftKey ? "shift+tab" : "tab"] };
+  }
+  if (!e.ctrlKey && !e.altKey && Object.prototype.hasOwnProperty.call(SPECIAL_KEY_CHORDS, key)) {
+    return { type: "keys", keys: [SPECIAL_KEY_CHORDS[key]] };
+  }
+  if (key === " " && !e.ctrlKey && !e.altKey) {
+    return { type: "keys", keys: ["space"] };
+  }
+  if (key.length === 1 && !e.ctrlKey && !e.altKey) {
+    return { type: "text", text: key };
+  }
+  return null;
+}
+function computeTerminalMetrics(widthPx, heightPx, charWidth = 7.2, lineHeight = 17.4) {
+  const safeCw = Number.isFinite(charWidth) && charWidth > 2 ? charWidth : 7.2;
+  const safeLh = Number.isFinite(lineHeight) && lineHeight > 6 ? lineHeight : 17.4;
+  const rawCols = Number.isFinite(widthPx) && widthPx > 0 ? Math.floor(widthPx / safeCw) : 80;
+  const rawRows = Number.isFinite(heightPx) && heightPx > 0 ? Math.floor(heightPx / safeLh) : 24;
+  return {
+    cols: Math.max(20, Math.min(400, rawCols)),
+    rows: Math.max(5, Math.min(200, rawRows))
+  };
+}
+async function postJson(url, body) {
+  const fetchFn = globalThis.fetch;
+  if (typeof fetchFn !== "function")
+    return { ok: false, reason: "no-fetch" };
+  try {
+    const res = await fetchFn(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    return await res.json().catch(() => ({ ok: res.ok }));
+  } catch {
+    return { ok: false, reason: "network" };
+  }
+}
+function InteractiveTui({
+  pane,
+  baseUrl = "",
+  screenData = null,
+  isFixture = false,
+  onStatusHint = null
+}) {
+  const [liveScreen, setLiveScreen] = import_react8.useState(null);
+  const [streamMode, setStreamMode] = import_react8.useState(() => isFixture ? "fixture" : "connecting");
+  const [focused, setFocused] = import_react8.useState(false);
+  const [wrap, setWrap] = import_react8.useState(false);
+  const [measuredDims, setMeasuredDims] = import_react8.useState({ cols: 80, rows: 24 });
+  const surfaceRef = import_react8.useRef(null);
+  const measureRef = import_react8.useRef(null);
+  const lastSentResizeRef = import_react8.useRef(null);
+  const resizeTimerRef = import_react8.useRef(null);
+  const wheelAccumRef = import_react8.useRef(0);
+  const wheelTimerRef = import_react8.useRef(null);
+  const hasLiveFrameRef = import_react8.useRef(false);
+  const onStatusHintRef = import_react8.useRef(onStatusHint);
+  onStatusHintRef.current = onStatusHint;
+  const paneId = pane?.id ?? "";
+  const writable = Boolean(pane?.writable);
+  import_react8.useEffect(() => {
+    setLiveScreen(null);
+    hasLiveFrameRef.current = false;
+    lastSentResizeRef.current = null;
+    setStreamMode(isFixture ? "fixture" : "connecting");
+  }, [paneId, isFixture]);
+  import_react8.useEffect(() => {
+    if (!paneId)
+      return;
+    const EventSourceCtor = globalThis.EventSource;
+    if (isFixture || typeof EventSourceCtor !== "function") {
+      setStreamMode("fixture");
+      return;
+    }
+    const url = `${baseUrl}/plugin/fleet/terminal/stream?pane=${encodeURIComponent(paneId)}`;
+    let closed = false;
+    let es;
+    try {
+      es = new EventSourceCtor(url);
+    } catch {
+      setStreamMode("fixture");
+      return;
+    }
+    const handleFrame = (ev) => {
+      if (closed || !ev?.data)
+        return;
+      try {
+        const parsed = JSON.parse(ev.data);
+        const payload = parsed?.frame ?? parsed;
+        if (payload && typeof payload === "object") {
+          hasLiveFrameRef.current = true;
+          setLiveScreen(payload);
+          setStreamMode("live");
+        }
+      } catch {}
+    };
+    es.onopen = () => {
+      if (!closed)
+        setStreamMode("live");
+    };
+    es.onmessage = handleFrame;
+    es.addEventListener("screen", handleFrame);
+    es.addEventListener("frame", handleFrame);
+    es.onerror = () => {
+      if (closed)
+        return;
+      if (!hasLiveFrameRef.current && screenData) {
+        setStreamMode("fixture");
+      } else {
+        setStreamMode("reconnecting");
+      }
+    };
+    return () => {
+      closed = true;
+      es.close();
+    };
+  }, [paneId, baseUrl, isFixture, Boolean(screenData)]);
+  const effectiveScreen = streamMode === "live" && liveScreen ? liveScreen : liveScreen ?? screenData;
+  const displayCols = Number.isInteger(effectiveScreen?.cols) && effectiveScreen.cols > 0 ? effectiveScreen.cols : measuredDims.cols;
+  const displayRows = Number.isInteger(effectiveScreen?.rows) && effectiveScreen.rows > 0 ? effectiveScreen.rows : measuredDims.rows;
+  import_react8.useEffect(() => {
+    const el = surfaceRef.current;
+    if (!el || !paneId)
+      return;
+    const measureAndSync = () => {
+      const style = typeof globalThis.getComputedStyle === "function" ? globalThis.getComputedStyle(el) : null;
+      const padX = style ? (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0) : 24;
+      const padY = style ? (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0) : 24;
+      const innerW = Math.max(0, el.clientWidth - padX);
+      const innerH = Math.max(0, el.clientHeight - padY);
+      if (innerW <= 0 || innerH <= 0)
+        return;
+      let cw = 7.2;
+      let lh = 17.4;
+      const probe = measureRef.current;
+      if (probe && typeof probe.getBoundingClientRect === "function") {
+        const rect = probe.getBoundingClientRect();
+        if (rect.width > 20)
+          cw = rect.width / 10;
+        if (rect.height > 6)
+          lh = rect.height;
+      }
+      const next = computeTerminalMetrics(innerW, innerH, cw, lh);
+      setMeasuredDims((prev) => prev.cols === next.cols && prev.rows === next.rows ? prev : next);
+      if (!writable || isFixture || streamMode === "fixture")
+        return;
+      const prevSent = lastSentResizeRef.current;
+      if (prevSent && prevSent.cols === next.cols && prevSent.rows === next.rows)
+        return;
+      clearTimeout(resizeTimerRef.current);
+      resizeTimerRef.current = setTimeout(() => {
+        lastSentResizeRef.current = next;
+        postJson(`${baseUrl}/plugin/fleet/terminal/resize`, {
+          pane: paneId,
+          cols: next.cols,
+          rows: next.rows
+        });
+      }, RESIZE_DEBOUNCE_MS);
+    };
+    measureAndSync();
+    const ResizeObserverCtor = globalThis.ResizeObserver;
+    if (typeof ResizeObserverCtor !== "function") {
+      return () => clearTimeout(resizeTimerRef.current);
+    }
+    const ro = new ResizeObserverCtor(() => measureAndSync());
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      clearTimeout(resizeTimerRef.current);
+    };
+  }, [paneId, baseUrl, writable, isFixture, streamMode]);
+  import_react8.useEffect(() => () => clearTimeout(wheelTimerRef.current), []);
+  const sendInput = import_react8.useCallback(async (payload) => {
+    if (!paneId || !writable)
+      return;
+    if (isFixture || streamMode === "fixture") {
+      onStatusHintRef.current?.("Fixture 演示模式，键盘输入仅在实时连接下生效");
+      return;
+    }
+    const res = await postJson(`${baseUrl}/plugin/fleet/terminal/input`, {
+      pane: paneId,
+      ...payload
+    });
+    if (res && res.ok === false && res.message) {
+      onStatusHintRef.current?.(res.message);
+    }
+  }, [paneId, writable, isFixture, streamMode, baseUrl]);
+  const handleKeyDown = import_react8.useCallback((e) => {
+    if (!writable)
+      return;
+    const selectedText = globalThis.window?.getSelection?.()?.toString() ?? "";
+    const mapped = mapKeyEventToPayload(e, selectedText);
+    if (!mapped || mapped.type === "copy")
+      return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (mapped.type === "keys") {
+      sendInput({ keys: mapped.keys });
+    } else if (mapped.type === "text") {
+      sendInput({ text: mapped.text });
+    }
+  }, [writable, sendInput]);
+  const handlePaste = import_react8.useCallback((e) => {
+    if (!writable)
+      return;
+    const raw = e.clipboardData?.getData("text/plain") ?? "";
+    if (!raw)
+      return;
+    e.preventDefault();
+    e.stopPropagation();
+    const normalized = raw.replace(/\r\n/g, `
+`);
+    (async () => {
+      for (let i = 0;i < normalized.length; i += MAX_PASTE_CHUNK) {
+        const chunk = normalized.slice(i, i + MAX_PASTE_CHUNK);
+        await sendInput({ text: chunk });
+      }
+    })();
+  }, [writable, sendInput]);
+  const handleWheel = import_react8.useCallback((e) => {
+    if (!paneId || isFixture || streamMode !== "live")
+      return;
+    if (!Number.isFinite(e.deltaY) || e.deltaY === 0)
+      return;
+    if (focused) {
+      e.preventDefault();
+    }
+    wheelAccumRef.current += e.deltaY;
+    if (wheelTimerRef.current)
+      return;
+    wheelTimerRef.current = setTimeout(() => {
+      wheelTimerRef.current = null;
+      const delta = wheelAccumRef.current;
+      wheelAccumRef.current = 0;
+      if (delta === 0)
+        return;
+      const magnitude = Math.max(1, Math.min(200, Math.round(Math.abs(delta) / 24)));
+      const lines = delta > 0 ? magnitude : -magnitude;
+      postJson(`${baseUrl}/plugin/fleet/terminal/scroll`, {
+        pane: paneId,
+        lines
+      });
+    }, WHEEL_THROTTLE_MS);
+  }, [paneId, baseUrl, isFixture, streamMode, focused]);
+  const parsedLines = import_react8.useMemo(() => parseAnsi(effectiveScreen?.text ?? ""), [effectiveScreen?.text]);
+  const modeDotColor = streamMode === "live" ? "var(--fleet-c-success)" : streamMode === "reconnecting" ? "var(--fleet-c-blocked)" : "var(--fleet-c-idle)";
+  const modeLabel = streamMode === "live" ? "live" : streamMode === "reconnecting" ? "reconnecting" : "fixture";
+  const focusHint = !writable ? "只读终端" : focused ? "⌨ 键盘已接管" : "点击终端直接键盘交互";
+  return /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+    className: "dsh-fleet-screen-wrap",
+    style: { position: "relative" },
+    children: [
+      /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          flexWrap: "wrap",
+          padding: "4px 8px",
+          borderRadius: 8,
+          border: "0.5px solid var(--fleet-border)",
+          background: "var(--fleet-bg-elev)",
+          fontSize: 11,
+          color: "var(--fleet-text-2)"
+        },
+        children: [
+          /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+            style: { display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 },
+            children: [
+              /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+                className: "dsh-fleet-pill",
+                style: {
+                  gap: 5,
+                  borderColor: streamMode === "live" ? "color-mix(in srgb, var(--fleet-c-success) 42%, transparent)" : undefined
+                },
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    style: {
+                      width: 6,
+                      height: 6,
+                      borderRadius: "50%",
+                      background: modeDotColor,
+                      display: "inline-block"
+                    }
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    children: modeLabel
+                  })
+                ]
+              }),
+              /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+                className: "dsh-fleet-num",
+                style: { fontFamily: "var(--fleet-mono)", color: "var(--fleet-text-3)" },
+                children: [
+                  displayCols,
+                  "×",
+                  displayRows
+                ]
+              }),
+              typeof effectiveScreen?.revision === "number" && /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+                className: "dsh-fleet-num",
+                style: { color: "var(--fleet-text-3)" },
+                children: [
+                  "#",
+                  effectiveScreen.revision
+                ]
+              })
+            ]
+          }),
+          /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+            style: { display: "inline-flex", alignItems: "center", gap: 6 },
+            children: [
+              /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                style: {
+                  fontSize: 11,
+                  fontWeight: focused && writable ? 560 : 400,
+                  color: focused && writable ? "var(--fleet-accent)" : "var(--fleet-text-3)"
+                },
+                children: focusHint
+              }),
+              /* @__PURE__ */ jsx_runtime7.jsx("button", {
+                type: "button",
+                className: `dsh-fleet-btn dsh-fleet-btn--sm ${wrap ? "dsh-fleet-btn--active" : ""}`,
+                "aria-pressed": wrap,
+                onClick: () => setWrap((v) => !v),
+                children: "自动换行"
+              })
+            ]
+          })
+        ]
+      }),
+      /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+        ref: surfaceRef,
+        tabIndex: 0,
+        role: "application",
+        "aria-label": `终端 ${pane?.title || paneId || "未命名"}，${focusHint}`,
+        "aria-roledescription": "interactive terminal",
+        onFocus: () => setFocused(true),
+        onBlur: () => setFocused(false),
+        onKeyDown: handleKeyDown,
+        onPaste: handlePaste,
+        onWheel: handleWheel,
+        className: `dsh-fleet-screen-pre ${wrap ? "dsh-fleet-screen-pre--wrap" : ""}`,
+        style: {
+          position: "relative",
+          outline: "none",
+          cursor: writable ? "text" : "default",
+          borderColor: focused ? "var(--fleet-accent)" : "var(--fleet-border-strong)",
+          boxShadow: focused ? "0 0 0 2px color-mix(in srgb, var(--fleet-accent) 28%, transparent)" : "none",
+          transition: "border-color 120ms ease-out, box-shadow 120ms ease-out"
+        },
+        children: [
+          /* @__PURE__ */ jsx_runtime7.jsx("span", {
+            ref: measureRef,
+            "aria-hidden": "true",
+            style: {
+              position: "absolute",
+              visibility: "hidden",
+              pointerEvents: "none",
+              whiteSpace: "pre",
+              fontFamily: "var(--fleet-mono)",
+              fontSize: 12,
+              lineHeight: 1.45
+            },
+            children: "MMMMMMMMMM"
+          }),
+          effectiveScreen?.text != null ? parsedLines.map((spans, li) => /* @__PURE__ */ jsx_runtime7.jsx("div", {
+            children: spans.length === 0 ? " " : spans.map((span, si) => /* @__PURE__ */ jsx_runtime7.jsx("span", {
+              style: spanToReactStyle(span.style),
+              children: span.text
+            }, si))
+          }, li)) : /* @__PURE__ */ jsx_runtime7.jsx("div", {
+            className: "dsh-fleet-empty",
+            style: { minHeight: 140 },
+            children: /* @__PURE__ */ jsx_runtime7.jsx("span", {
+              children: effectiveScreen?.message || "等待终端画面流…"
+            })
+          })
+        ]
+      })
+    ]
+  });
+}
+
+// src/fleet/rich-render.jsx
+var import_react9 = require("react");
+var jsx_runtime8 = require("react/jsx-runtime");
+function sanitizeUrl(raw) {
+  if (typeof raw !== "string")
+    return null;
+  const trimmed = raw.trim();
+  if (!trimmed)
+    return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+function renderInline(text) {
+  const source = String(text ?? "");
+  const tokens = [];
+  const re = /(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|\[[^\]]+\]\(([^)\s]+)\))/g;
+  let last = 0;
+  let m;
+  let k = 0;
+  while ((m = re.exec(source)) !== null) {
+    if (m.index > last)
+      tokens.push(source.slice(last, m.index));
+    const seg = m[0];
+    if (seg.startsWith("`")) {
+      tokens.push(/* @__PURE__ */ jsx_runtime8.jsx("code", {
+        children: seg.slice(1, -1)
+      }, k++));
+    } else if (seg.startsWith("**")) {
+      tokens.push(/* @__PURE__ */ jsx_runtime8.jsx("strong", {
+        children: seg.slice(2, -2)
+      }, k++));
+    } else if (seg.startsWith("~~")) {
+      tokens.push(/* @__PURE__ */ jsx_runtime8.jsx("del", {
+        children: seg.slice(2, -2)
+      }, k++));
+    } else if (seg.startsWith("*")) {
+      tokens.push(/* @__PURE__ */ jsx_runtime8.jsx("em", {
+        children: seg.slice(1, -1)
+      }, k++));
+    } else if (seg.startsWith("[")) {
+      const split = seg.indexOf("](");
+      const label = seg.slice(1, split);
+      const rawHref = seg.slice(split + 2, -1);
+      const safeHref = sanitizeUrl(rawHref);
+      if (safeHref) {
+        tokens.push(/* @__PURE__ */ jsx_runtime8.jsx("a", {
+          href: safeHref,
+          target: "_blank",
+          rel: "noreferrer noopener",
+          children: label
+        }, k++));
+      } else {
+        tokens.push(/* @__PURE__ */ jsx_runtime8.jsx("span", {
+          children: label
+        }, k++));
+      }
+    }
+    last = re.lastIndex;
+  }
+  if (last < source.length)
+    tokens.push(source.slice(last));
+  return tokens;
+}
+function parseMarkdownBlocks(text) {
+  const lines = String(text ?? "").replace(/\r\n/g, `
+`).split(`
+`);
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.startsWith("```")) {
+      const lang = line.slice(3).trim().split(/\s+/)[0] || "";
+      const codeLines = [];
+      i += 1;
+      while (i < lines.length && !lines[i].startsWith("```")) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length)
+        i += 1;
+      out.push({ type: "code", lang, content: codeLines.join(`
+`) });
+      continue;
+    }
+    if (/^#{1,4}\s+/.test(line)) {
+      const level = line.match(/^#+/)[0].length;
+      out.push({ type: "heading", level, content: line.replace(/^#{1,4}\s+/, "") });
+      i += 1;
+      continue;
+    }
+    if (/^(?:---|\*\*\*|___)\s*$/.test(line)) {
+      out.push({ type: "hr" });
+      i += 1;
+      continue;
+    }
+    if (/^>\s?/.test(line)) {
+      const quoteLines = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^>\s?/, ""));
+        i += 1;
+      }
+      out.push({ type: "quote", content: quoteLines.join(`
+`) });
+      continue;
+    }
+    if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+      const splitRow = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const header = splitRow(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") {
+        rows.push(splitRow(lines[i]));
+        i += 1;
+      }
+      out.push({ type: "table", header, rows });
+      continue;
+    }
+    if (/^[-*+]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^[-*+]\s+/, ""));
+        i += 1;
+      }
+      out.push({ type: "ul", items });
+      continue;
+    }
+    if (/^\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\d+\.\s+/, ""));
+        i += 1;
+      }
+      out.push({ type: "ol", items });
+      continue;
+    }
+    if (line.trim() === "") {
+      i += 1;
+      continue;
+    }
+    const para = [];
+    while (i < lines.length && lines[i].trim() !== "" && !lines[i].startsWith("```") && !/^#{1,4}\s+/.test(lines[i]) && !/^(?:---|\*\*\*|___)\s*$/.test(lines[i]) && !/^>\s?/.test(lines[i]) && !/^[-*+]\s+/.test(lines[i]) && !/^\d+\.\s+/.test(lines[i])) {
+      para.push(lines[i]);
+      i += 1;
+    }
+    out.push({ type: "p", content: para.join(`
+`) });
+  }
+  return out;
+}
+function CodeBlock({ lang, content }) {
+  const [copied, setCopied] = import_react9.useState(false);
+  const lowerLang = (lang || "").toLowerCase();
+  const isDiff = lowerLang === "diff" || lowerLang === "patch";
+  async function handleCopy() {
+    try {
+      await globalThis.navigator?.clipboard?.writeText(content);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {}
+  }
+  return /* @__PURE__ */ jsx_runtime8.jsxs("div", {
+    style: {
+      margin: "6px 0",
+      borderRadius: 8,
+      border: "0.5px solid var(--fleet-border)",
+      background: "var(--fleet-bg)",
+      overflow: "hidden"
+    },
+    children: [
+      /* @__PURE__ */ jsx_runtime8.jsxs("div", {
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          padding: "4px 9px",
+          borderBottom: "0.5px solid var(--fleet-border)",
+          background: "var(--fleet-bg-subtle)",
+          fontSize: 11
+        },
+        children: [
+          /* @__PURE__ */ jsx_runtime8.jsx("span", {
+            style: {
+              fontFamily: "var(--fleet-mono)",
+              color: "var(--fleet-text-3)",
+              textTransform: "lowercase"
+            },
+            children: lang || "text"
+          }),
+          /* @__PURE__ */ jsx_runtime8.jsx("button", {
+            type: "button",
+            className: "dsh-fleet-btn dsh-fleet-btn--sm",
+            onClick: () => void handleCopy(),
+            children: copied ? "已复制 ✓" : "复制"
+          })
+        ]
+      }),
+      /* @__PURE__ */ jsx_runtime8.jsx("pre", {
+        style: {
+          margin: 0,
+          padding: isDiff ? "6px 0" : "8px 10px",
+          border: "none",
+          borderRadius: 0,
+          background: "transparent",
+          overflowX: "auto",
+          fontFamily: "var(--fleet-mono)",
+          fontSize: 12,
+          lineHeight: 1.48
+        },
+        children: isDiff ? /* @__PURE__ */ jsx_runtime8.jsx("code", {
+          children: content.split(`
+`).map((line, idx) => {
+            const isHunk = line.startsWith("@@");
+            const isAdd = line.startsWith("+") && !line.startsWith("+++");
+            const isDel = line.startsWith("-") && !line.startsWith("---");
+            const bg = isHunk ? "color-mix(in srgb, var(--fleet-accent) 9%, transparent)" : isAdd ? "color-mix(in srgb, var(--fleet-c-success) 14%, transparent)" : isDel ? "color-mix(in srgb, var(--fleet-c-error) 14%, transparent)" : "transparent";
+            const color = isAdd ? "var(--fleet-c-success)" : isDel ? "var(--fleet-c-error)" : isHunk ? "var(--fleet-accent)" : "var(--fleet-text)";
+            return /* @__PURE__ */ jsx_runtime8.jsx("div", {
+              style: {
+                padding: "0 10px",
+                background: bg,
+                color,
+                minWidth: "max-content"
+              },
+              children: line || " "
+            }, idx);
+          })
+        }) : /* @__PURE__ */ jsx_runtime8.jsx("code", {
+          children: content
+        })
+      })
+    ]
+  });
+}
+function RichMarkdown({ text }) {
+  const blocks = import_react9.useMemo(() => parseMarkdownBlocks(text), [text]);
+  return /* @__PURE__ */ jsx_runtime8.jsx("div", {
+    className: "dsh-fleet-md",
+    children: blocks.map((b, idx) => {
+      if (b.type === "code") {
+        return /* @__PURE__ */ jsx_runtime8.jsx(CodeBlock, {
+          lang: b.lang,
+          content: b.content
+        }, idx);
+      }
+      if (b.type === "heading") {
+        const Tag = b.level === 1 ? "h1" : b.level === 2 ? "h2" : b.level === 3 ? "h3" : "h4";
+        const fontSize = b.level === 1 ? 15 : b.level === 2 ? 14 : 13;
+        return /* @__PURE__ */ jsx_runtime8.jsx(Tag, {
+          style: { fontSize, fontWeight: 590, margin: "8px 0 4px" },
+          children: renderInline(b.content)
+        }, idx);
+      }
+      if (b.type === "hr") {
+        return /* @__PURE__ */ jsx_runtime8.jsx("hr", {
+          style: { border: "none", borderTop: "0.5px solid var(--fleet-border)", margin: "8px 0" }
+        }, idx);
+      }
+      if (b.type === "quote") {
+        return /* @__PURE__ */ jsx_runtime8.jsx("blockquote", {
+          children: renderInline(b.content)
+        }, idx);
+      }
+      if (b.type === "table") {
+        return /* @__PURE__ */ jsx_runtime8.jsx("div", {
+          style: { overflowX: "auto", margin: "6px 0" },
+          children: /* @__PURE__ */ jsx_runtime8.jsxs("table", {
+            children: [
+              /* @__PURE__ */ jsx_runtime8.jsx("thead", {
+                children: /* @__PURE__ */ jsx_runtime8.jsx("tr", {
+                  children: b.header.map((h, hi) => /* @__PURE__ */ jsx_runtime8.jsx("th", {
+                    children: renderInline(h)
+                  }, hi))
+                })
+              }),
+              /* @__PURE__ */ jsx_runtime8.jsx("tbody", {
+                children: b.rows.map((r, ri) => /* @__PURE__ */ jsx_runtime8.jsx("tr", {
+                  children: r.map((c, ci) => /* @__PURE__ */ jsx_runtime8.jsx("td", {
+                    children: renderInline(c)
+                  }, ci))
+                }, ri))
+              })
+            ]
+          })
+        }, idx);
+      }
+      if (b.type === "ul") {
+        return /* @__PURE__ */ jsx_runtime8.jsx("ul", {
+          children: b.items.map((item, ii) => /* @__PURE__ */ jsx_runtime8.jsx("li", {
+            children: renderInline(item)
+          }, ii))
+        }, idx);
+      }
+      if (b.type === "ol") {
+        return /* @__PURE__ */ jsx_runtime8.jsx("ol", {
+          children: b.items.map((item, ii) => /* @__PURE__ */ jsx_runtime8.jsx("li", {
+            children: renderInline(item)
+          }, ii))
+        }, idx);
+      }
+      return /* @__PURE__ */ jsx_runtime8.jsx("p", {
+        children: renderInline(b.content)
+      }, idx);
+    })
+  });
+}
+function classifyVerb(rawVerb) {
+  const v = String(rawVerb || "").trim().toLowerCase();
+  if (/^(read|view|cat|open|ls|list|stat|inspect)/.test(v)) {
+    return {
+      label: "Read",
+      color: "var(--fleet-accent)",
+      bg: "color-mix(in srgb, var(--fleet-accent) 10%, transparent)",
+      border: "color-mix(in srgb, var(--fleet-accent) 34%, transparent)"
+    };
+  }
+  if (/^(edit|write|patch|apply|create|update|delete|rm|mv|replace)/.test(v)) {
+    return {
+      label: "Edit",
+      color: "var(--fleet-c-blocked)",
+      bg: "color-mix(in srgb, var(--fleet-c-blocked) 10%, transparent)",
+      border: "color-mix(in srgb, var(--fleet-c-blocked) 36%, transparent)"
+    };
+  }
+  if (/^(bash|exec|run|shell|cmd|sh|test|build|npm|bun|node|git)/.test(v)) {
+    return {
+      label: "Bash",
+      color: "var(--fleet-text)",
+      bg: "var(--fleet-bg-subtle)",
+      border: "var(--fleet-border-strong)"
+    };
+  }
+  if (/^(search|grep|rg|find|glob|web|fetch)/.test(v)) {
+    return {
+      label: "Search",
+      color: "var(--fleet-c-working)",
+      bg: "color-mix(in srgb, var(--fleet-c-working) 10%, transparent)",
+      border: "color-mix(in srgb, var(--fleet-c-working) 34%, transparent)"
+    };
+  }
+  if (/^(swarm|agent|handoff|spawn|delegate|message|board|bot)/.test(v)) {
+    return {
+      label: "Swarm",
+      color: "var(--fleet-c-success)",
+      bg: "color-mix(in srgb, var(--fleet-c-success) 10%, transparent)",
+      border: "color-mix(in srgb, var(--fleet-c-success) 36%, transparent)"
+    };
+  }
+  return {
+    label: rawVerb ? String(rawVerb) : "Tool",
+    color: "var(--fleet-text-2)",
+    bg: "var(--fleet-bg-subtle)",
+    border: "var(--fleet-border)"
+  };
+}
+function formatDurationMs(ms) {
+  if (!Number.isFinite(ms) || ms < 0)
+    return "—";
+  if (ms < 1000)
+    return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+function RichToolCard({ frame, defaultOpen = false }) {
+  const rows = Array.isArray(frame?.rows) ? frame.rows : [];
+  const hasError = rows.some((r) => r?.outcome === "error");
+  const hasRunning = rows.some((r) => r?.outcome && r.outcome !== "ok" && r.outcome !== "error");
+  const [open, setOpen] = import_react9.useState(() => Boolean(defaultOpen || hasError || hasRunning));
+  const badges = import_react9.useMemo(() => {
+    const seen = new Set;
+    const out = [];
+    for (const r of rows) {
+      const info = classifyVerb(r?.verb);
+      if (!seen.has(info.label)) {
+        seen.add(info.label);
+        out.push(info);
+      }
+    }
+    return out;
+  }, [rows]);
+  const totalMs = import_react9.useMemo(() => {
+    if (Number.isFinite(frame?.ms))
+      return frame.ms;
+    if (Number.isFinite(frame?.durationMs))
+      return frame.durationMs;
+    let sum = 0;
+    let any = false;
+    for (const r of rows) {
+      if (Number.isFinite(r?.ms)) {
+        sum += r.ms;
+        any = true;
+      }
+    }
+    return any ? sum : null;
+  }, [frame?.ms, frame?.durationMs, rows]);
+  const overallColor = hasError ? "var(--fleet-c-error)" : hasRunning ? "var(--fleet-c-working)" : "var(--fleet-c-success)";
+  const overallSymbol = hasError ? "✕" : hasRunning ? "●" : "✓";
+  return /* @__PURE__ */ jsx_runtime8.jsxs("div", {
+    className: "dsh-fleet-frame-work",
+    children: [
+      /* @__PURE__ */ jsx_runtime8.jsxs("button", {
+        type: "button",
+        "aria-expanded": open,
+        onClick: () => setOpen((v) => !v),
+        className: "dsh-fleet-work-head",
+        style: {
+          width: "100%",
+          background: "transparent",
+          border: "none",
+          borderBottom: open && rows.length > 0 ? "0.5px solid var(--fleet-border)" : "none",
+          color: "var(--fleet-text)",
+          cursor: "pointer",
+          textAlign: "left",
+          gap: 8
+        },
+        children: [
+          /* @__PURE__ */ jsx_runtime8.jsxs("span", {
+            style: { display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0, flex: "1 1 auto" },
+            children: [
+              /* @__PURE__ */ jsx_runtime8.jsx("span", {
+                style: { color: "var(--fleet-text-3)", fontSize: 10, width: 10, flexShrink: 0 },
+                children: open ? "▾" : "▸"
+              }),
+              /* @__PURE__ */ jsx_runtime8.jsx("span", {
+                style: { color: overallColor, fontSize: 11, fontWeight: 600, flexShrink: 0 },
+                children: overallSymbol
+              }),
+              badges.slice(0, 3).map((b) => /* @__PURE__ */ jsx_runtime8.jsx("span", {
+                style: {
+                  padding: "1px 5px",
+                  borderRadius: 4,
+                  border: `0.5px solid ${b.border}`,
+                  background: b.bg,
+                  color: b.color,
+                  fontFamily: "var(--fleet-mono)",
+                  fontSize: 10,
+                  fontWeight: 560,
+                  flexShrink: 0
+                },
+                children: b.label
+              }, b.label)),
+              badges.length > 3 && /* @__PURE__ */ jsx_runtime8.jsxs("span", {
+                style: { fontSize: 10, color: "var(--fleet-text-3)", flexShrink: 0 },
+                children: [
+                  "+",
+                  badges.length - 3
+                ]
+              }),
+              /* @__PURE__ */ jsx_runtime8.jsx("span", {
+                style: {
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  fontWeight: 540
+                },
+                title: frame?.summary || "工具执行",
+                children: frame?.summary || "工具执行"
+              })
+            ]
+          }),
+          /* @__PURE__ */ jsx_runtime8.jsxs("span", {
+            className: "dsh-fleet-row-time dsh-fleet-num",
+            style: { display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0 },
+            children: [
+              rows.length > 0 && /* @__PURE__ */ jsx_runtime8.jsxs("span", {
+                children: [
+                  rows.length,
+                  " 步"
+                ]
+              }),
+              typeof frame?.tokens === "number" && /* @__PURE__ */ jsx_runtime8.jsxs("span", {
+                children: [
+                  frame.tokens.toLocaleString(),
+                  " tok"
+                ]
+              }),
+              totalMs !== null && /* @__PURE__ */ jsx_runtime8.jsx("span", {
+                children: formatDurationMs(totalMs)
+              })
+            ]
+          })
+        ]
+      }),
+      open && rows.length > 0 && /* @__PURE__ */ jsx_runtime8.jsx("div", {
+        children: rows.map((row, idx) => {
+          const info = classifyVerb(row?.verb);
+          const isOk = row?.outcome === "ok";
+          const isErr = row?.outcome === "error";
+          const outcomeColor = isOk ? "var(--fleet-c-success)" : isErr ? "var(--fleet-c-error)" : "var(--fleet-c-working)";
+          const outcomeText = isOk ? "✓ ok" : isErr ? "✕ err" : "● …";
+          return /* @__PURE__ */ jsx_runtime8.jsxs("div", {
+            className: "dsh-fleet-work-row",
+            style: { gridTemplateColumns: "68px minmax(0, 1fr) 54px 56px" },
+            children: [
+              /* @__PURE__ */ jsx_runtime8.jsx("span", {
+                style: {
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  padding: "1px 5px",
+                  borderRadius: 4,
+                  border: `0.5px solid ${info.border}`,
+                  background: info.bg,
+                  color: info.color,
+                  fontFamily: "var(--fleet-mono)",
+                  fontSize: 10,
+                  fontWeight: 560,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap"
+                },
+                title: row?.verb,
+                children: row?.verb || info.label
+              }),
+              /* @__PURE__ */ jsx_runtime8.jsx("span", {
+                className: "dsh-fleet-work-obj",
+                title: row?.object || "",
+                children: row?.object || "—"
+              }),
+              /* @__PURE__ */ jsx_runtime8.jsx("span", {
+                style: { fontSize: 11, color: outcomeColor, fontFamily: "var(--fleet-mono)" },
+                children: outcomeText
+              }),
+              /* @__PURE__ */ jsx_runtime8.jsx("span", {
+                className: "dsh-fleet-row-time dsh-fleet-num",
+                style: { textAlign: "right" },
+                children: formatDurationMs(row?.ms)
+              })
+            ]
+          }, idx);
+        })
+      })
+    ]
+  });
+}
+
 // src/fleet/stage.jsx
-var jsx_runtime5 = require("react/jsx-runtime");
+var jsx_runtime9 = require("react/jsx-runtime");
 var WRITABLE_REASON_TEXT = {
   "not-an-agent": "该面板为普通终端（非 Agent），仅支持只读查看",
   "policy-read-only": "当前写策略为只读（read-only），面板不提供输入框",
@@ -6889,199 +9765,21 @@ var SCREEN_KEYBAR = [
   { key: "3", label: "3" },
   { key: "4", label: "4" }
 ];
-function renderInline(text) {
-  const tokens = [];
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
-  let last = 0;
-  let m;
-  let k = 0;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last)
-      tokens.push(text.slice(last, m.index));
-    const seg = m[0];
-    if (seg.startsWith("`")) {
-      tokens.push(/* @__PURE__ */ jsx_runtime5.jsx("code", {
-        children: seg.slice(1, -1)
-      }, k++));
-    } else if (seg.startsWith("**")) {
-      tokens.push(/* @__PURE__ */ jsx_runtime5.jsx("strong", {
-        children: seg.slice(2, -2)
-      }, k++));
-    } else if (seg.startsWith("[")) {
-      const split = seg.indexOf("](");
-      const label = seg.slice(1, split);
-      const href = seg.slice(split + 2, -1);
-      tokens.push(/* @__PURE__ */ jsx_runtime5.jsx("a", {
-        href,
-        target: "_blank",
-        rel: "noreferrer noopener",
-        children: label
-      }, k++));
-    }
-    last = re.lastIndex;
-  }
-  if (last < text.length)
-    tokens.push(text.slice(last));
-  return tokens;
-}
-function MarkdownBlock({ text }) {
-  const blocks = import_react6.useMemo(() => {
-    const lines = String(text ?? "").split(`
-`);
-    const out = [];
-    let i = 0;
-    while (i < lines.length) {
-      const line = lines[i];
-      if (line.startsWith("```")) {
-        const lang = line.slice(3).trim();
-        const codeLines = [];
-        i += 1;
-        while (i < lines.length && !lines[i].startsWith("```")) {
-          codeLines.push(lines[i]);
-          i += 1;
-        }
-        i += 1;
-        out.push({ type: "code", lang, content: codeLines.join(`
-`) });
-        continue;
-      }
-      if (/^#{1,3}\s+/.test(line)) {
-        const level = line.match(/^#+/)[0].length;
-        out.push({ type: "heading", level, content: line.replace(/^#{1,3}\s+/, "") });
-        i += 1;
-        continue;
-      }
-      if (line.startsWith("> ")) {
-        const quoteLines = [];
-        while (i < lines.length && lines[i].startsWith("> ")) {
-          quoteLines.push(lines[i].slice(2));
-          i += 1;
-        }
-        out.push({ type: "quote", content: quoteLines.join(`
-`) });
-        continue;
-      }
-      if (line.includes("|") && i + 1 < lines.length && /^\|?[\s:-]+\|/.test(lines[i + 1])) {
-        const splitRow = (r) => r.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
-        const header = splitRow(line);
-        i += 2;
-        const rows = [];
-        while (i < lines.length && lines[i].includes("|") && lines[i].trim() !== "") {
-          rows.push(splitRow(lines[i]));
-          i += 1;
-        }
-        out.push({ type: "table", header, rows });
-        continue;
-      }
-      if (/^[-*]\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^[-*]\s+/.test(lines[i])) {
-          items.push(lines[i].replace(/^[-*]\s+/, ""));
-          i += 1;
-        }
-        out.push({ type: "ul", items });
-        continue;
-      }
-      if (/^\d+\.\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^\d+\.\s+/.test(lines[i])) {
-          items.push(lines[i].replace(/^\d+\.\s+/, ""));
-          i += 1;
-        }
-        out.push({ type: "ol", items });
-        continue;
-      }
-      if (line.trim() === "") {
-        i += 1;
-        continue;
-      }
-      const para = [];
-      while (i < lines.length && lines[i].trim() !== "" && !lines[i].startsWith("```") && !/^#{1,3}\s+/.test(lines[i]) && !lines[i].startsWith("> ") && !/^[-*]\s+/.test(lines[i]) && !/^\d+\.\s+/.test(lines[i])) {
-        para.push(lines[i]);
-        i += 1;
-      }
-      out.push({ type: "p", content: para.join(`
-`) });
-    }
-    return out;
-  }, [text]);
-  return /* @__PURE__ */ jsx_runtime5.jsx("div", {
-    className: "dsh-fleet-md",
-    children: blocks.map((b, idx) => {
-      if (b.type === "code") {
-        return /* @__PURE__ */ jsx_runtime5.jsx("pre", {
-          "data-lang": b.lang || undefined,
-          children: /* @__PURE__ */ jsx_runtime5.jsx("code", {
-            children: b.content
-          })
-        }, idx);
-      }
-      if (b.type === "heading") {
-        const Tag = b.level === 1 ? "h1" : b.level === 2 ? "h2" : "h3";
-        return /* @__PURE__ */ jsx_runtime5.jsx(Tag, {
-          children: renderInline(b.content)
-        }, idx);
-      }
-      if (b.type === "quote") {
-        return /* @__PURE__ */ jsx_runtime5.jsx("blockquote", {
-          children: renderInline(b.content)
-        }, idx);
-      }
-      if (b.type === "table") {
-        return /* @__PURE__ */ jsx_runtime5.jsxs("table", {
-          children: [
-            /* @__PURE__ */ jsx_runtime5.jsx("thead", {
-              children: /* @__PURE__ */ jsx_runtime5.jsx("tr", {
-                children: b.header.map((h, hi) => /* @__PURE__ */ jsx_runtime5.jsx("th", {
-                  children: renderInline(h)
-                }, hi))
-              })
-            }),
-            /* @__PURE__ */ jsx_runtime5.jsx("tbody", {
-              children: b.rows.map((r, ri) => /* @__PURE__ */ jsx_runtime5.jsx("tr", {
-                children: r.map((c, ci) => /* @__PURE__ */ jsx_runtime5.jsx("td", {
-                  children: renderInline(c)
-                }, ci))
-              }, ri))
-            })
-          ]
-        }, idx);
-      }
-      if (b.type === "ul") {
-        return /* @__PURE__ */ jsx_runtime5.jsx("ul", {
-          children: b.items.map((item, ii) => /* @__PURE__ */ jsx_runtime5.jsx("li", {
-            children: renderInline(item)
-          }, ii))
-        }, idx);
-      }
-      if (b.type === "ol") {
-        return /* @__PURE__ */ jsx_runtime5.jsx("ol", {
-          children: b.items.map((item, ii) => /* @__PURE__ */ jsx_runtime5.jsx("li", {
-            children: renderInline(item)
-          }, ii))
-        }, idx);
-      }
-      return /* @__PURE__ */ jsx_runtime5.jsx("p", {
-        children: renderInline(b.content)
-      }, idx);
-    })
-  });
-}
 function FrameItem({ frame, now }) {
   if (frame.kind === "session") {
-    return /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+    return /* @__PURE__ */ jsx_runtime9.jsxs("div", {
       className: "dsh-fleet-frame-session",
       children: [
-        /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+        /* @__PURE__ */ jsx_runtime9.jsxs("span", {
           children: [
             "session ",
             frame.sessionId
           ]
         }),
-        /* @__PURE__ */ jsx_runtime5.jsx("span", {
+        /* @__PURE__ */ jsx_runtime9.jsx("span", {
           children: "·"
         }),
-        /* @__PURE__ */ jsx_runtime5.jsx("span", {
+        /* @__PURE__ */ jsx_runtime9.jsx("span", {
           children: frame.cwd
         })
       ]
@@ -7089,16 +9787,16 @@ function FrameItem({ frame, now }) {
   }
   if (frame.kind === "text") {
     const isUser = frame.role === "user";
-    return /* @__PURE__ */ jsx_runtime5.jsxs("article", {
+    return /* @__PURE__ */ jsx_runtime9.jsxs("article", {
       className: `dsh-fleet-frame-text ${isUser ? "dsh-fleet-frame-text--user" : ""}`,
       children: [
-        /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+        /* @__PURE__ */ jsx_runtime9.jsxs("div", {
           className: "dsh-fleet-frame-role",
           children: [
-            /* @__PURE__ */ jsx_runtime5.jsx("span", {
+            /* @__PURE__ */ jsx_runtime9.jsx("span", {
               children: isUser ? "你" : frame.role === "system" ? "系统" : "Agent"
             }),
-            typeof frame.at === "number" && /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+            typeof frame.at === "number" && /* @__PURE__ */ jsx_runtime9.jsxs("span", {
               className: "dsh-fleet-num",
               children: [
                 formatElapsed(now - frame.at),
@@ -7107,22 +9805,22 @@ function FrameItem({ frame, now }) {
             })
           ]
         }),
-        /* @__PURE__ */ jsx_runtime5.jsx(MarkdownBlock, {
+        /* @__PURE__ */ jsx_runtime9.jsx(RichMarkdown, {
           text: frame.text
         })
       ]
     });
   }
   if (frame.kind === "reasoning") {
-    return /* @__PURE__ */ jsx_runtime5.jsxs("details", {
+    return /* @__PURE__ */ jsx_runtime9.jsxs("details", {
       className: "dsh-fleet-frame-reasoning",
       children: [
-        /* @__PURE__ */ jsx_runtime5.jsx("summary", {
+        /* @__PURE__ */ jsx_runtime9.jsx("summary", {
           children: "思考过程"
         }),
-        /* @__PURE__ */ jsx_runtime5.jsx("div", {
+        /* @__PURE__ */ jsx_runtime9.jsx("div", {
           style: { marginTop: 6 },
-          children: /* @__PURE__ */ jsx_runtime5.jsx(MarkdownBlock, {
+          children: /* @__PURE__ */ jsx_runtime9.jsx(RichMarkdown, {
             text: frame.text
           })
         })
@@ -7130,93 +9828,38 @@ function FrameItem({ frame, now }) {
     });
   }
   if (frame.kind === "work") {
-    return /* @__PURE__ */ jsx_runtime5.jsxs("div", {
-      className: "dsh-fleet-frame-work",
-      children: [
-        /* @__PURE__ */ jsx_runtime5.jsxs("div", {
-          className: "dsh-fleet-work-head",
-          children: [
-            /* @__PURE__ */ jsx_runtime5.jsx("span", {
-              children: frame.summary || "工具执行"
-            }),
-            typeof frame.tokens === "number" && /* @__PURE__ */ jsx_runtime5.jsxs("span", {
-              className: "dsh-fleet-row-time dsh-fleet-num",
-              children: [
-                frame.tokens.toLocaleString(),
-                " tok"
-              ]
-            })
-          ]
-        }),
-        frame.rows.map((row, idx) => /* @__PURE__ */ jsx_runtime5.jsxs("div", {
-          className: "dsh-fleet-work-row",
-          children: [
-            /* @__PURE__ */ jsx_runtime5.jsx("span", {
-              className: "dsh-fleet-work-verb",
-              children: row.verb
-            }),
-            /* @__PURE__ */ jsx_runtime5.jsx("span", {
-              className: "dsh-fleet-work-obj",
-              title: row.object,
-              children: row.object
-            }),
-            /* @__PURE__ */ jsx_runtime5.jsx("span", {
-              style: {
-                fontSize: 11,
-                color: row.outcome === "ok" ? "var(--fleet-c-success)" : row.outcome === "error" ? "var(--fleet-c-error)" : "var(--fleet-c-working)"
-              },
-              children: row.outcome === "ok" ? "ok" : row.outcome === "error" ? "error" : "运行中…"
-            }),
-            /* @__PURE__ */ jsx_runtime5.jsx("span", {
-              className: "dsh-fleet-row-time dsh-fleet-num",
-              style: { textAlign: "right" },
-              children: typeof row.ms === "number" ? `${row.ms}ms` : "—"
-            })
-          ]
-        }, idx))
-      ]
+    return /* @__PURE__ */ jsx_runtime9.jsx(RichToolCard, {
+      frame
     });
   }
   if (frame.kind === "final") {
-    return /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+    return /* @__PURE__ */ jsx_runtime9.jsxs("div", {
       className: "dsh-fleet-frame-final",
       children: [
-        /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+        /* @__PURE__ */ jsx_runtime9.jsxs("div", {
           className: "dsh-fleet-frame-role",
           style: { marginBottom: 4 },
           children: [
-            /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+            /* @__PURE__ */ jsx_runtime9.jsxs("span", {
               style: { color: "var(--fleet-c-success)" },
               children: [
                 "回合完成 · ",
                 frame.reason
               ]
             }),
-            typeof frame.ms === "number" && /* @__PURE__ */ jsx_runtime5.jsx("span", {
+            typeof frame.ms === "number" && /* @__PURE__ */ jsx_runtime9.jsx("span", {
               className: "dsh-fleet-num",
               children: formatElapsed(frame.ms)
             })
           ]
         }),
-        /* @__PURE__ */ jsx_runtime5.jsx(MarkdownBlock, {
+        /* @__PURE__ */ jsx_runtime9.jsx(RichMarkdown, {
           text: frame.text
         })
       ]
     });
   }
   return null;
-}
-function AnsiScreen({ text, wrap = false }) {
-  const lines = import_react6.useMemo(() => parseAnsi(text), [text]);
-  return /* @__PURE__ */ jsx_runtime5.jsx("pre", {
-    className: `dsh-fleet-screen-pre ${wrap ? "dsh-fleet-screen-pre--wrap" : ""}`,
-    children: lines.map((spans, li) => /* @__PURE__ */ jsx_runtime5.jsx("div", {
-      children: spans.length === 0 ? " " : spans.map((span, si) => /* @__PURE__ */ jsx_runtime5.jsx("span", {
-        style: spanToReactStyle(span.style),
-        children: span.text
-      }, si))
-    }, li))
-  });
 }
 function formatHandoffContext(pane, frames) {
   const recent = (frames ?? []).filter((f) => f.kind === "text" || f.kind === "final").slice(-20);
@@ -7281,22 +9924,22 @@ function Stage({
   compact = false,
   onOpenMain = null
 }) {
-  const [promptText, setPromptText] = import_react6.useState("");
-  const [answerText, setAnswerText] = import_react6.useState("");
-  const [answerEnter, setAnswerEnter] = import_react6.useState(true);
-  const [sending, setSending] = import_react6.useState(false);
-  const [actionNotice, setActionNotice] = import_react6.useState(null);
-  const [pendingConfirm, setPendingConfirm] = import_react6.useState(null);
-  const [copied, setCopied] = import_react6.useState(false);
-  const [handoffOpen, setHandoffOpen] = import_react6.useState(false);
-  const [handoffTargetId, setHandoffTargetId] = import_react6.useState("");
-  const [handoffText, setHandoffText] = import_react6.useState("");
-  const [handoffSending, setHandoffSending] = import_react6.useState(false);
-  const [moreOpen, setMoreOpen] = import_react6.useState(false);
-  const [keysOpen, setKeysOpen] = import_react6.useState(false);
-  const [screenWrap, setScreenWrap] = import_react6.useState(false);
-  const moreRef = import_react6.useRef(null);
-  import_react6.useEffect(() => {
+  const [promptText, setPromptText] = import_react10.useState("");
+  const [answerText, setAnswerText] = import_react10.useState("");
+  const [answerEnter, setAnswerEnter] = import_react10.useState(true);
+  const [sending, setSending] = import_react10.useState(false);
+  const [actionNotice, setActionNotice] = import_react10.useState(null);
+  const [pendingConfirm, setPendingConfirm] = import_react10.useState(null);
+  const [copied, setCopied] = import_react10.useState(false);
+  const [handoffOpen, setHandoffOpen] = import_react10.useState(false);
+  const [handoffTargetId, setHandoffTargetId] = import_react10.useState("");
+  const [handoffText, setHandoffText] = import_react10.useState("");
+  const [handoffSending, setHandoffSending] = import_react10.useState(false);
+  const [moreOpen, setMoreOpen] = import_react10.useState(false);
+  const [keysOpen, setKeysOpen] = import_react10.useState(false);
+  const [screenWrap, setScreenWrap] = import_react10.useState(false);
+  const moreRef = import_react10.useRef(null);
+  import_react10.useEffect(() => {
     setActionNotice(null);
     setPendingConfirm(null);
     setCopied(false);
@@ -7306,7 +9949,7 @@ function Stage({
     setMoreOpen(false);
     setKeysOpen(false);
   }, [pane?.id]);
-  import_react6.useEffect(() => {
+  import_react10.useEffect(() => {
     if (!moreOpen)
       return;
     const doc = globalThis.document;
@@ -7328,8 +9971,8 @@ function Stage({
       doc.removeEventListener("keydown", onKeyDown);
     };
   }, [moreOpen]);
-  const handoffTargets = import_react6.useMemo(() => (panes ?? []).filter((p) => p.id !== pane?.id && p.agent !== null && p.writable), [panes, pane?.id]);
-  import_react6.useEffect(() => {
+  const handoffTargets = import_react10.useMemo(() => (panes ?? []).filter((p) => p.id !== pane?.id && p.agent !== null && p.writable), [panes, pane?.id]);
+  import_react10.useEffect(() => {
     if (!handoffOpen)
       return;
     if (handoffTargetId && handoffTargets.some((p) => p.id === handoffTargetId))
@@ -7338,15 +9981,15 @@ function Stage({
     setHandoffTargetId(preferred?.id ?? "");
   }, [handoffOpen, handoffTargets, handoffTargetId]);
   if (!pane) {
-    return /* @__PURE__ */ jsx_runtime5.jsx("main", {
+    return /* @__PURE__ */ jsx_runtime9.jsx("main", {
       className: `dsh-fleet-stage ${compact ? "dsh-fleet-stage--compact" : ""}`,
-      children: /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+      children: /* @__PURE__ */ jsx_runtime9.jsxs("div", {
         className: "dsh-fleet-empty",
         children: [
-          /* @__PURE__ */ jsx_runtime5.jsx("strong", {
+          /* @__PURE__ */ jsx_runtime9.jsx("strong", {
             children: "未选择面板"
           }),
-          /* @__PURE__ */ jsx_runtime5.jsx("span", {
+          /* @__PURE__ */ jsx_runtime9.jsx("span", {
             children: "从左侧名册选择一个 Agent，或按 ⌘⌥A 跳到下一个需要你处理的面板。"
           })
         ]
@@ -7457,7 +10100,7 @@ function Stage({
       setHandoffSending(false);
     }
   }
-  const approvalExcerpt = import_react6.useMemo(() => {
+  const approvalExcerpt = import_react10.useMemo(() => {
     if (!screenData?.text)
       return pane.summary || "等待读取最新屏幕…";
     const plain = stripAnsi(screenData.text).trim();
@@ -7466,28 +10109,28 @@ function Stage({
     return lines.slice(-10).join(`
 `) || pane.summary;
   }, [screenData?.text, pane.summary]);
-  return /* @__PURE__ */ jsx_runtime5.jsxs("main", {
+  return /* @__PURE__ */ jsx_runtime9.jsxs("main", {
     className: `dsh-fleet-stage ${compact ? "dsh-fleet-stage--compact" : ""}`,
     "data-pane-readonly": !pane.writable ? "" : undefined,
     children: [
-      /* @__PURE__ */ jsx_runtime5.jsxs("header", {
+      /* @__PURE__ */ jsx_runtime9.jsxs("header", {
         className: "dsh-fleet-stage-header",
         children: [
-          /* @__PURE__ */ jsx_runtime5.jsx("div", {
+          /* @__PURE__ */ jsx_runtime9.jsx("div", {
             className: "dsh-fleet-stage-title-wrap",
-            children: compact ? /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+            children: compact ? /* @__PURE__ */ jsx_runtime9.jsxs("div", {
               className: "dsh-fleet-stage-title",
               children: [
-                /* @__PURE__ */ jsx_runtime5.jsx("span", {
-                  className: dotClassFor(pane, now),
+                /* @__PURE__ */ jsx_runtime9.jsx("span", {
+                  className: dotClassFor2(pane, now),
                   title: label
                 }),
-                /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                /* @__PURE__ */ jsx_runtime9.jsx("span", {
                   className: "dsh-fleet-stage-title-text",
                   title: pane.title || pane.id,
                   children: pane.agent?.name || pane.agent?.display || pane.title || pane.id
                 }),
-                /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+                /* @__PURE__ */ jsx_runtime9.jsxs("span", {
                   className: "dsh-fleet-row-time dsh-fleet-num",
                   children: [
                     "· ",
@@ -7497,31 +10140,31 @@ function Stage({
                   ]
                 })
               ]
-            }) : /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+            }) : /* @__PURE__ */ jsx_runtime9.jsxs(jsx_runtime9.Fragment, {
               children: [
-                /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                   className: "dsh-fleet-stage-title",
                   children: [
-                    /* @__PURE__ */ jsx_runtime5.jsx("span", {
-                      className: dotClassFor(pane, now),
+                    /* @__PURE__ */ jsx_runtime9.jsx("span", {
+                      className: dotClassFor2(pane, now),
                       title: label
                     }),
-                    /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                    /* @__PURE__ */ jsx_runtime9.jsx("span", {
                       className: "dsh-fleet-stage-title-text",
                       title: pane.title,
                       children: pane.title || pane.id
                     }),
-                    /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                    /* @__PURE__ */ jsx_runtime9.jsx("span", {
                       className: "dsh-fleet-pill",
                       children: label
                     }),
-                    /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                    /* @__PURE__ */ jsx_runtime9.jsx("span", {
                       className: "dsh-fleet-row-time dsh-fleet-num",
                       children: formatElapsed(now - pane.stateSince)
                     })
                   ]
                 }),
-                /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                   className: "dsh-fleet-stage-sub",
                   children: [
                     pane.workspaceLabel,
@@ -7534,23 +10177,23 @@ function Stage({
               ]
             })
           }),
-          /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime9.jsxs("div", {
             className: "dsh-fleet-stage-actions",
             children: [
-              pane.writable && (pane.status === "working" || pane.status === "blocked") && /* @__PURE__ */ jsx_runtime5.jsx("button", {
+              pane.writable && (pane.status === "working" || pane.status === "blocked") && /* @__PURE__ */ jsx_runtime9.jsx("button", {
                 type: "button",
                 className: "dsh-fleet-btn dsh-fleet-btn--sm",
                 disabled: sending,
                 onClick: () => dispatchAct({ verb: "interrupt", pane: pane.id }),
                 children: "中断"
               }),
-              compact ? /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+              compact ? /* @__PURE__ */ jsx_runtime9.jsxs(jsx_runtime9.Fragment, {
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                  /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                     className: "dsh-fleet-more-wrap",
                     ref: moreRef,
                     children: [
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("button", {
                         type: "button",
                         className: `dsh-fleet-btn dsh-fleet-btn--sm ${moreOpen ? "dsh-fleet-btn--active" : ""}`,
                         "aria-haspopup": "menu",
@@ -7558,13 +10201,13 @@ function Stage({
                         onClick: () => setMoreOpen((v) => !v),
                         children: "更多 ▾"
                       }),
-                      moreOpen && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                      moreOpen && /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                         className: "dsh-fleet-more-menu",
                         role: "menu",
                         children: [
-                          pane.writable && /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+                          pane.writable && /* @__PURE__ */ jsx_runtime9.jsxs(jsx_runtime9.Fragment, {
                             children: [
-                              /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                              /* @__PURE__ */ jsx_runtime9.jsx("button", {
                                 type: "button",
                                 role: "menuitem",
                                 className: "dsh-fleet-btn dsh-fleet-btn--sm",
@@ -7575,7 +10218,7 @@ function Stage({
                                 },
                                 children: "重启"
                               }),
-                              /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                              /* @__PURE__ */ jsx_runtime9.jsx("button", {
                                 type: "button",
                                 role: "menuitem",
                                 className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger",
@@ -7588,7 +10231,7 @@ function Stage({
                               })
                             ]
                           }),
-                          /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                          /* @__PURE__ */ jsx_runtime9.jsx("button", {
                             type: "button",
                             role: "menuitem",
                             className: "dsh-fleet-btn dsh-fleet-btn--sm",
@@ -7602,7 +10245,7 @@ function Stage({
                       })
                     ]
                   }),
-                  typeof onOpenMain === "function" && /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                  typeof onOpenMain === "function" && /* @__PURE__ */ jsx_runtime9.jsx("button", {
                     type: "button",
                     className: "dsh-fleet-btn dsh-fleet-btn--sm",
                     title: "在全屏指挥部打开",
@@ -7611,18 +10254,18 @@ function Stage({
                     children: "⤢"
                   })
                 ]
-              }) : /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+              }) : /* @__PURE__ */ jsx_runtime9.jsxs(jsx_runtime9.Fragment, {
                 children: [
-                  pane.writable && /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+                  pane.writable && /* @__PURE__ */ jsx_runtime9.jsxs(jsx_runtime9.Fragment, {
                     children: [
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("button", {
                         type: "button",
                         className: "dsh-fleet-btn dsh-fleet-btn--sm",
                         disabled: sending,
                         onClick: () => setPendingConfirm("restart"),
                         children: "重启"
                       }),
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("button", {
                         type: "button",
                         className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger",
                         disabled: sending,
@@ -7631,7 +10274,7 @@ function Stage({
                       })
                     ]
                   }),
-                  typeof onToggleInspector === "function" && /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                  typeof onToggleInspector === "function" && /* @__PURE__ */ jsx_runtime9.jsx("button", {
                     type: "button",
                     className: `dsh-fleet-btn dsh-fleet-btn--sm ${inspectorOpen ? "dsh-fleet-btn--active" : ""}`,
                     onClick: onToggleInspector,
@@ -7643,24 +10286,24 @@ function Stage({
           })
         ]
       }),
-      pendingConfirm && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+      pendingConfirm && /* @__PURE__ */ jsx_runtime9.jsxs("div", {
         className: "dsh-fleet-confirm-bar",
         role: "alertdialog",
         "aria-label": "确认危险操作",
         children: [
-          /* @__PURE__ */ jsx_runtime5.jsx("span", {
+          /* @__PURE__ */ jsx_runtime9.jsx("span", {
             children: pendingConfirm === "restart" ? `确认重新拉起 ${pane.title || pane.id}？（若进程仍在运行，请先中断）` : `确认关闭面板 ${pane.title || pane.id}？此操作不可撤销。`
           }),
-          /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime9.jsxs("div", {
             style: { display: "flex", gap: 6 },
             children: [
-              /* @__PURE__ */ jsx_runtime5.jsx("button", {
+              /* @__PURE__ */ jsx_runtime9.jsx("button", {
                 type: "button",
                 className: "dsh-fleet-btn dsh-fleet-btn--sm",
                 onClick: () => setPendingConfirm(null),
                 children: "取消"
               }),
-              /* @__PURE__ */ jsx_runtime5.jsxs("button", {
+              /* @__PURE__ */ jsx_runtime9.jsxs("button", {
                 type: "button",
                 className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger",
                 disabled: sending,
@@ -7674,14 +10317,14 @@ function Stage({
           })
         ]
       }),
-      actionNotice && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+      actionNotice && /* @__PURE__ */ jsx_runtime9.jsxs("div", {
         className: `dsh-fleet-banner dsh-fleet-banner--${actionNotice.kind}`,
         role: "alert",
         children: [
-          /* @__PURE__ */ jsx_runtime5.jsx("span", {
+          /* @__PURE__ */ jsx_runtime9.jsx("span", {
             children: actionNotice.text
           }),
-          /* @__PURE__ */ jsx_runtime5.jsx("button", {
+          /* @__PURE__ */ jsx_runtime9.jsx("button", {
             type: "button",
             className: "dsh-fleet-btn dsh-fleet-btn--sm",
             onClick: () => setActionNotice(null),
@@ -7689,11 +10332,11 @@ function Stage({
           })
         ]
       }),
-      /* @__PURE__ */ jsx_runtime5.jsxs("nav", {
+      /* @__PURE__ */ jsx_runtime9.jsxs("nav", {
         className: "dsh-fleet-tabs",
         role: "tablist",
         children: [
-          /* @__PURE__ */ jsx_runtime5.jsx("button", {
+          /* @__PURE__ */ jsx_runtime9.jsx("button", {
             type: "button",
             role: "tab",
             "aria-selected": activeTab === "transcript",
@@ -7701,15 +10344,23 @@ function Stage({
             onClick: () => onTabChange("transcript"),
             children: "对话"
           }),
-          /* @__PURE__ */ jsx_runtime5.jsx("button", {
+          /* @__PURE__ */ jsx_runtime9.jsx("button", {
             type: "button",
             role: "tab",
             "aria-selected": activeTab === "screen",
             className: `dsh-fleet-tab ${activeTab === "screen" ? "dsh-fleet-tab--active" : ""}`,
             onClick: () => onTabChange("screen"),
-            children: "实时屏幕"
+            children: "交互 TUI"
           }),
-          /* @__PURE__ */ jsx_runtime5.jsxs("button", {
+          /* @__PURE__ */ jsx_runtime9.jsx("button", {
+            type: "button",
+            role: "tab",
+            "aria-selected": activeTab === "diff",
+            className: `dsh-fleet-tab ${activeTab === "diff" ? "dsh-fleet-tab--active" : ""}`,
+            onClick: () => onTabChange("diff"),
+            children: "变更 Diff"
+          }),
+          /* @__PURE__ */ jsx_runtime9.jsxs("button", {
             type: "button",
             role: "tab",
             "aria-selected": activeTab === "checks",
@@ -7717,7 +10368,7 @@ function Stage({
             onClick: () => onTabChange("checks"),
             children: [
               "门禁",
-              checks.gate !== "none" && /* @__PURE__ */ jsx_runtime5.jsx("span", {
+              checks.gate !== "none" && /* @__PURE__ */ jsx_runtime9.jsx("span", {
                 className: `dsh-fleet-pill dsh-fleet-pill--${checks.gate}`,
                 children: checks.gate
               })
@@ -7725,27 +10376,27 @@ function Stage({
           })
         ]
       }),
-      pane.status === "blocked" && /* @__PURE__ */ jsx_runtime5.jsxs("section", {
+      pane.status === "blocked" && /* @__PURE__ */ jsx_runtime9.jsxs("section", {
         className: "dsh-fleet-approval",
         "aria-label": "审批快速通道",
         children: [
-          /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime9.jsxs("div", {
             className: "dsh-fleet-approval-head",
             children: [
-              /* @__PURE__ */ jsx_runtime5.jsx("span", {
+              /* @__PURE__ */ jsx_runtime9.jsx("span", {
                 children: "⚠️ 等待你的审批或回答"
               }),
-              /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+              /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                 style: { display: "flex", alignItems: "center", gap: 6 },
                 children: [
-                  typeof screenData?.revision === "number" && /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+                  typeof screenData?.revision === "number" && /* @__PURE__ */ jsx_runtime9.jsxs("span", {
                     className: "dsh-fleet-row-time dsh-fleet-num",
                     children: [
                       "rev #",
                       screenData.revision
                     ]
                   }),
-                  /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("button", {
                     type: "button",
                     className: "dsh-fleet-btn dsh-fleet-btn--sm",
                     onClick: onRefreshScreen,
@@ -7756,15 +10407,15 @@ function Stage({
               })
             ]
           }),
-          /* @__PURE__ */ jsx_runtime5.jsx("pre", {
+          /* @__PURE__ */ jsx_runtime9.jsx("pre", {
             className: "dsh-fleet-approval-screen",
             children: approvalExcerpt
           }),
-          pane.writable ? /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+          pane.writable ? /* @__PURE__ */ jsx_runtime9.jsxs(jsx_runtime9.Fragment, {
             children: [
-              /* @__PURE__ */ jsx_runtime5.jsx("div", {
+              /* @__PURE__ */ jsx_runtime9.jsx("div", {
                 className: "dsh-fleet-approval-keys",
-                children: APPROVAL_KEYS.map(({ key, label: btnLabel }) => /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                children: APPROVAL_KEYS.map(({ key, label: btnLabel }) => /* @__PURE__ */ jsx_runtime9.jsx("button", {
                   type: "button",
                   className: "dsh-fleet-btn dsh-fleet-btn--sm",
                   disabled: sending || typeof screenData?.revision !== "number",
@@ -7772,11 +10423,11 @@ function Stage({
                   children: btnLabel
                 }, key))
               }),
-              /* @__PURE__ */ jsx_runtime5.jsxs("form", {
+              /* @__PURE__ */ jsx_runtime9.jsxs("form", {
                 className: "dsh-fleet-approval-form",
                 onSubmit: handleSendAnswer,
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsx("input", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("input", {
                     type: "text",
                     className: "dsh-fleet-approval-input",
                     value: answerText,
@@ -7784,10 +10435,10 @@ function Stage({
                     placeholder: "输入自由文本回答（绑定当前屏幕 revision）…",
                     disabled: sending || typeof screenData?.revision !== "number"
                   }),
-                  /* @__PURE__ */ jsx_runtime5.jsxs("label", {
+                  /* @__PURE__ */ jsx_runtime9.jsxs("label", {
                     style: { display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: "var(--fleet-text-2)" },
                     children: [
-                      /* @__PURE__ */ jsx_runtime5.jsx("input", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("input", {
                         type: "checkbox",
                         checked: answerEnter,
                         onChange: (e) => setAnswerEnter(e.target.checked)
@@ -7795,7 +10446,7 @@ function Stage({
                       "回车"
                     ]
                   }),
-                  /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("button", {
                     type: "submit",
                     className: "dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm",
                     disabled: sending || !answerText.trim() || typeof screenData?.revision !== "number",
@@ -7804,22 +10455,22 @@ function Stage({
                 ]
               })
             ]
-          }) : /* @__PURE__ */ jsx_runtime5.jsx("div", {
+          }) : /* @__PURE__ */ jsx_runtime9.jsx("div", {
             className: "dsh-fleet-readonly-notice",
-            children: /* @__PURE__ */ jsx_runtime5.jsx("span", {
+            children: /* @__PURE__ */ jsx_runtime9.jsx("span", {
               children: WRITABLE_REASON_TEXT[pane.writableReason] ?? "当前面板只读"
             })
           })
         ]
       }),
-      /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+      /* @__PURE__ */ jsx_runtime9.jsxs("div", {
         className: "dsh-fleet-stage-scroll",
         children: [
-          activeTab === "transcript" && /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+          activeTab === "transcript" && /* @__PURE__ */ jsx_runtime9.jsxs(jsx_runtime9.Fragment, {
             children: [
-              framesData?.hasEarlier && /* @__PURE__ */ jsx_runtime5.jsx("div", {
+              framesData?.hasEarlier && /* @__PURE__ */ jsx_runtime9.jsx("div", {
                 style: { display: "flex", justifyContent: "center" },
-                children: /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                children: /* @__PURE__ */ jsx_runtime9.jsx("button", {
                   type: "button",
                   className: "dsh-fleet-btn dsh-fleet-btn--sm",
                   disabled: framesLoading,
@@ -7827,19 +10478,19 @@ function Stage({
                   children: framesLoading ? "加载中…" : "加载更早记录"
                 })
               }),
-              framesData?.partial && /* @__PURE__ */ jsx_runtime5.jsx("div", {
+              framesData?.partial && /* @__PURE__ */ jsx_runtime9.jsx("div", {
                 className: "dsh-fleet-readonly-notice",
-                children: /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                children: /* @__PURE__ */ jsx_runtime9.jsx("span", {
                   children: "会话文件较大，仅展示尾部窗口。"
                 })
               }),
-              framesData && framesData.source !== "transcript" ? /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+              framesData && framesData.source !== "transcript" ? /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                 className: "dsh-fleet-empty",
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsx("strong", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("strong", {
                     children: FRAME_REASON_TEXT[framesData.reason] ?? "暂无结构化对话记录"
                   }),
-                  /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+                  /* @__PURE__ */ jsx_runtime9.jsxs("span", {
                     children: [
                       "source: ",
                       framesData.source,
@@ -7847,28 +10498,28 @@ function Stage({
                       framesData.reason ?? "none"
                     ]
                   }),
-                  framesData.source === "screen" && /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                  framesData.source === "screen" && /* @__PURE__ */ jsx_runtime9.jsx("button", {
                     type: "button",
                     className: "dsh-fleet-btn dsh-fleet-btn--primary",
                     onClick: () => onTabChange("screen"),
                     children: "切换到实时屏幕"
                   })
                 ]
-              }) : /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+              }) : /* @__PURE__ */ jsx_runtime9.jsxs(jsx_runtime9.Fragment, {
                 children: [
-                  (framesData?.frames ?? []).map((frame) => /* @__PURE__ */ jsx_runtime5.jsx(FrameItem, {
+                  (framesData?.frames ?? []).map((frame) => /* @__PURE__ */ jsx_runtime9.jsx(FrameItem, {
                     frame,
                     now
                   }, frame.id)),
-                  !framesLoading && (framesData?.frames?.length ?? 0) === 0 && /* @__PURE__ */ jsx_runtime5.jsx("div", {
+                  !framesLoading && (framesData?.frames?.length ?? 0) === 0 && /* @__PURE__ */ jsx_runtime9.jsx("div", {
                     className: "dsh-fleet-empty",
-                    children: /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                    children: /* @__PURE__ */ jsx_runtime9.jsx("span", {
                       children: "暂无对话帧"
                     })
                   })
                 ]
               }),
-              (framesData?.unknownFrames ?? 0) > 0 && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+              (framesData?.unknownFrames ?? 0) > 0 && /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                 style: { fontSize: 11, color: "var(--fleet-text-3)", textAlign: "center" },
                 className: "dsh-fleet-num",
                 children: [
@@ -7879,57 +10530,31 @@ function Stage({
               })
             ]
           }),
-          activeTab === "screen" && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+          activeTab === "screen" && /* @__PURE__ */ jsx_runtime9.jsxs("div", {
             className: "dsh-fleet-screen-wrap",
             children: [
-              /* @__PURE__ */ jsx_runtime5.jsxs("div", {
-                style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap", fontSize: 11, color: "var(--fleet-text-3)" },
-                children: [
-                  /* @__PURE__ */ jsx_runtime5.jsx("span", {
-                    className: "dsh-fleet-num",
-                    children: screenData?.ok ? `rev #${screenData.revision} · ${screenData.cols ?? "?"}×${screenData.rows ?? "?"}` : screenData?.message || "等待读取屏幕…"
-                  }),
-                  /* @__PURE__ */ jsx_runtime5.jsxs("div", {
-                    style: { display: "inline-flex", alignItems: "center", gap: 4 },
-                    children: [
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
-                        type: "button",
-                        className: `dsh-fleet-btn dsh-fleet-btn--sm ${screenWrap ? "dsh-fleet-btn--active" : ""}`,
-                        "aria-pressed": screenWrap,
-                        onClick: () => setScreenWrap((v) => !v),
-                        children: "自动换行"
-                      }),
-                      pane.writable && /* @__PURE__ */ jsx_runtime5.jsx("button", {
-                        type: "button",
-                        className: `dsh-fleet-btn dsh-fleet-btn--sm ${keysOpen || pane.status === "blocked" ? "dsh-fleet-btn--active" : ""}`,
-                        "aria-expanded": keysOpen || pane.status === "blocked",
-                        onClick: () => setKeysOpen((v) => !v),
-                        children: "⌨ 按键"
-                      }),
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
-                        type: "button",
-                        className: "dsh-fleet-btn dsh-fleet-btn--sm",
-                        onClick: onRefreshScreen,
-                        disabled: screenLoading,
-                        children: screenLoading ? "刷新中…" : "刷新屏幕"
-                      })
-                    ]
-                  })
-                ]
+              /* @__PURE__ */ jsx_runtime9.jsx(InteractiveTui, {
+                pane,
+                screenData,
+                onStatusHint: (hint) => {
+                  if (hint?.kind === "error")
+                    setActionNotice({ kind: "error", text: hint.text });
+                }
               }),
-              screenData?.ok ? /* @__PURE__ */ jsx_runtime5.jsx(AnsiScreen, {
-                text: screenData.text,
-                wrap: screenWrap
-              }) : /* @__PURE__ */ jsx_runtime5.jsx("div", {
-                className: "dsh-fleet-empty",
-                children: /* @__PURE__ */ jsx_runtime5.jsx("span", {
-                  children: screenData?.message || "无法读取实时屏幕"
+              pane.writable && /* @__PURE__ */ jsx_runtime9.jsx("div", {
+                style: { display: "flex", justifyContent: "flex-end", gap: 6 },
+                children: /* @__PURE__ */ jsx_runtime9.jsx("button", {
+                  type: "button",
+                  className: `dsh-fleet-btn dsh-fleet-btn--sm ${keysOpen || pane.status === "blocked" ? "dsh-fleet-btn--active" : ""}`,
+                  "aria-expanded": keysOpen || pane.status === "blocked",
+                  onClick: () => setKeysOpen((v) => !v),
+                  children: "⌨ 快捷按键条"
                 })
               }),
-              pane.writable && (pane.status === "blocked" || keysOpen) && /* @__PURE__ */ jsx_runtime5.jsx("div", {
+              pane.writable && (pane.status === "blocked" || keysOpen) && /* @__PURE__ */ jsx_runtime9.jsx("div", {
                 className: "dsh-fleet-keybar",
                 "aria-label": "终端按键条",
-                children: SCREEN_KEYBAR.map(({ key, label: btnLabel }) => /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                children: SCREEN_KEYBAR.map(({ key, label: btnLabel }) => /* @__PURE__ */ jsx_runtime9.jsx("button", {
                   type: "button",
                   className: "dsh-fleet-btn dsh-fleet-btn--sm",
                   disabled: sending || !screenData?.ok,
@@ -7940,19 +10565,22 @@ function Stage({
               })
             ]
           }),
-          activeTab === "checks" && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+          activeTab === "diff" && /* @__PURE__ */ jsx_runtime9.jsx(GitDiffView, {
+            pane
+          }),
+          activeTab === "checks" && /* @__PURE__ */ jsx_runtime9.jsxs("div", {
             style: { display: "flex", flexDirection: "column", gap: 10 },
             children: [
-              /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+              /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                 style: { display: "flex", alignItems: "center", justifyContent: "space-between" },
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsxs("strong", {
+                  /* @__PURE__ */ jsx_runtime9.jsxs("strong", {
                     children: [
                       "门禁状态：",
                       checks.gate
                     ]
                   }),
-                  checks.durationMs !== null && /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+                  checks.durationMs !== null && /* @__PURE__ */ jsx_runtime9.jsxs("span", {
                     className: "dsh-fleet-row-time dsh-fleet-num",
                     children: [
                       "总耗时 ",
@@ -7961,18 +10589,18 @@ function Stage({
                   })
                 ]
               }),
-              checks.steps.length === 0 ? /* @__PURE__ */ jsx_runtime5.jsx("div", {
+              checks.steps.length === 0 ? /* @__PURE__ */ jsx_runtime9.jsx("div", {
                 className: "dsh-fleet-empty",
-                children: /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                children: /* @__PURE__ */ jsx_runtime9.jsx("span", {
                   children: "当前面板尚未运行门禁校验。"
                 })
-              }) : checks.steps.map((step, i) => /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+              }) : checks.steps.map((step, i) => /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                 className: "dsh-fleet-check-step",
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                  /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                     style: { display: "flex", justifyContent: "space-between" },
                     children: [
-                      /* @__PURE__ */ jsx_runtime5.jsxs("strong", {
+                      /* @__PURE__ */ jsx_runtime9.jsxs("strong", {
                         children: [
                           step.name,
                           " (",
@@ -7980,7 +10608,7 @@ function Stage({
                           ")"
                         ]
                       }),
-                      /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+                      /* @__PURE__ */ jsx_runtime9.jsxs("span", {
                         className: "dsh-fleet-num",
                         children: [
                           step.durationMs,
@@ -7989,14 +10617,14 @@ function Stage({
                       })
                     ]
                   }),
-                  step.summary && /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                  step.summary && /* @__PURE__ */ jsx_runtime9.jsx("span", {
                     children: step.summary
                   })
                 ]
               }, `${step.name}-${i}`)),
-              checks.failure && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+              checks.failure && /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                  /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                     style: { color: "var(--fleet-c-error)", fontWeight: 560, fontSize: 12 },
                     children: [
                       "失败：",
@@ -8005,7 +10633,7 @@ function Stage({
                       checks.failure.reason
                     ]
                   }),
-                  /* @__PURE__ */ jsx_runtime5.jsx("pre", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("pre", {
                     className: "dsh-fleet-check-excerpt",
                     children: checks.failure.excerpt
                   })
@@ -8015,17 +10643,17 @@ function Stage({
           })
         ]
       }),
-      /* @__PURE__ */ jsx_runtime5.jsxs("footer", {
+      /* @__PURE__ */ jsx_runtime9.jsxs("footer", {
         className: "dsh-fleet-footer",
         children: [
-          compact ? /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+          compact ? /* @__PURE__ */ jsx_runtime9.jsxs(jsx_runtime9.Fragment, {
             children: [
-              pane.writable && pane.status !== "blocked" && /* @__PURE__ */ jsx_runtime5.jsxs("form", {
+              pane.writable && pane.status !== "blocked" && /* @__PURE__ */ jsx_runtime9.jsxs("form", {
                 className: "dsh-fleet-prompt-row",
                 onSubmit: handleSendPrompt,
                 style: { flexDirection: "column", alignItems: "stretch", gap: 6 },
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsx("textarea", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("textarea", {
                     className: "dsh-fleet-prompt-textarea",
                     value: promptText,
                     onChange: (e) => setPromptText(e.target.value),
@@ -8039,20 +10667,20 @@ function Stage({
                     rows: 2,
                     disabled: sending
                   }),
-                  /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                  /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                     className: "dsh-fleet-prompt-tools",
                     children: [
-                      pane.agent && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                      pane.agent && /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                         style: { display: "inline-flex", alignItems: "center", gap: 6 },
                         children: [
-                          /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                          /* @__PURE__ */ jsx_runtime9.jsx("button", {
                             type: "button",
                             className: `dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? "dsh-fleet-btn--active" : ""}`,
                             onClick: handleToggleHandoff,
                             "aria-expanded": handoffOpen,
                             children: "⇄ 转交"
                           }),
-                          /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                          /* @__PURE__ */ jsx_runtime9.jsx("button", {
                             type: "button",
                             className: "dsh-fleet-btn dsh-fleet-btn--sm",
                             title: "开一个新会话，带上这条线程的最近 20 条",
@@ -8061,7 +10689,7 @@ function Stage({
                           })
                         ]
                       }),
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("button", {
                         type: "submit",
                         className: "dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm",
                         disabled: sending || !promptText.trim(),
@@ -8071,17 +10699,17 @@ function Stage({
                   })
                 ]
               }),
-              pane.writable && pane.status === "blocked" && pane.agent && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+              pane.writable && pane.status === "blocked" && pane.agent && /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                 className: "dsh-fleet-prompt-tools",
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("button", {
                     type: "button",
                     className: `dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? "dsh-fleet-btn--active" : ""}`,
                     onClick: handleToggleHandoff,
                     "aria-expanded": handoffOpen,
                     children: "⇄ 转交"
                   }),
-                  /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("button", {
                     type: "button",
                     className: "dsh-fleet-btn dsh-fleet-btn--sm",
                     title: "开一个新会话，带上这条线程的最近 20 条",
@@ -8090,35 +10718,35 @@ function Stage({
                   })
                 ]
               }),
-              !pane.writable && /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+              !pane.writable && /* @__PURE__ */ jsx_runtime9.jsxs(jsx_runtime9.Fragment, {
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsx("div", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("div", {
                     className: "dsh-fleet-readonly-notice",
-                    children: /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+                    children: /* @__PURE__ */ jsx_runtime9.jsxs("span", {
                       children: [
                         "⧉ ",
                         WRITABLE_REASON_TEXT[pane.writableReason] ?? "该面板只读，不提供输入框"
                       ]
                     })
                   }),
-                  pane.agent && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                  pane.agent && /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                     className: "dsh-fleet-prompt-tools",
                     children: [
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("button", {
                         type: "button",
                         className: "dsh-fleet-btn dsh-fleet-btn--sm",
                         title: "开一个新会话，带上这条线程的最近 20 条",
                         onClick: () => onHandoffContinue?.(pane, framesData?.frames ?? []),
                         children: "接着问 → 开新会话"
                       }),
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("button", {
                         type: "button",
                         className: `dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? "dsh-fleet-btn--active" : ""}`,
                         onClick: handleToggleHandoff,
                         "aria-expanded": handoffOpen,
                         children: "转交给 Agent"
                       }),
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("button", {
                         type: "button",
                         className: "dsh-fleet-btn dsh-fleet-btn--sm",
                         onClick: handleCopyContext,
@@ -8129,13 +10757,13 @@ function Stage({
                 ]
               })
             ]
-          }) : /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+          }) : /* @__PURE__ */ jsx_runtime9.jsxs(jsx_runtime9.Fragment, {
             children: [
-              pane.writable && pane.status !== "blocked" && /* @__PURE__ */ jsx_runtime5.jsxs("form", {
+              pane.writable && pane.status !== "blocked" && /* @__PURE__ */ jsx_runtime9.jsxs("form", {
                 className: "dsh-fleet-prompt-row",
                 onSubmit: handleSendPrompt,
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsx("textarea", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("textarea", {
                     className: "dsh-fleet-prompt-textarea",
                     value: promptText,
                     onChange: (e) => setPromptText(e.target.value),
@@ -8149,7 +10777,7 @@ function Stage({
                     rows: 2,
                     disabled: sending
                   }),
-                  /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("button", {
                     type: "submit",
                     className: "dsh-fleet-btn dsh-fleet-btn--primary",
                     disabled: sending || !promptText.trim(),
@@ -8157,40 +10785,40 @@ function Stage({
                   })
                 ]
               }),
-              !pane.writable && /* @__PURE__ */ jsx_runtime5.jsx("div", {
+              !pane.writable && /* @__PURE__ */ jsx_runtime9.jsx("div", {
                 className: "dsh-fleet-readonly-notice",
-                children: /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+                children: /* @__PURE__ */ jsx_runtime9.jsxs("span", {
                   children: [
                     "⧉ ",
                     WRITABLE_REASON_TEXT[pane.writableReason] ?? "该面板只读，不提供输入框"
                   ]
                 })
               }),
-              pane.agent && /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+              pane.agent && /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                 className: "dsh-fleet-handoff",
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("span", {
                     style: { fontSize: 11, color: "var(--fleet-text-3)" },
                     children: "可一键转交给其他可写 Agent / Bot，或带上最近 20 条消息开新会话"
                   }),
-                  /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                  /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                     className: "dsh-fleet-handoff-actions",
                     children: [
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("button", {
                         type: "button",
                         className: `dsh-fleet-btn dsh-fleet-btn--sm ${handoffOpen ? "dsh-fleet-btn--active" : ""}`,
                         onClick: handleToggleHandoff,
                         "aria-expanded": handoffOpen,
                         children: "转交给 Agent / Bot"
                       }),
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("button", {
                         type: "button",
                         className: "dsh-fleet-btn dsh-fleet-btn--sm",
                         title: "开一个新会话，带上这条线程的最近 20 条",
                         onClick: () => onHandoffContinue?.(pane, framesData?.frames ?? []),
                         children: "接着问 → 开新会话"
                       }),
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("button", {
                         type: "button",
                         className: "dsh-fleet-btn dsh-fleet-btn--sm",
                         onClick: handleCopyContext,
@@ -8202,33 +10830,33 @@ function Stage({
               })
             ]
           }),
-          pane.agent && handoffOpen && /* @__PURE__ */ jsx_runtime5.jsxs("form", {
+          pane.agent && handoffOpen && /* @__PURE__ */ jsx_runtime9.jsxs("form", {
             className: "dsh-fleet-handoff-composer",
             onSubmit: handleSubmitHandoff,
             children: [
-              /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+              /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                 className: "dsh-fleet-handoff-composer-head",
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsxs("label", {
+                  /* @__PURE__ */ jsx_runtime9.jsxs("label", {
                     className: "dsh-fleet-handoff-label",
                     children: [
-                      /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("span", {
                         children: "目标 Agent / Bot"
                       }),
-                      /* @__PURE__ */ jsx_runtime5.jsx("select", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("select", {
                         className: "dsh-fleet-select",
                         value: handoffTargetId,
                         onChange: (e) => setHandoffTargetId(e.target.value),
                         disabled: handoffTargets.length === 0 || handoffSending,
                         "aria-label": "选择交接目标 Agent 或 Bot",
-                        children: handoffTargets.length === 0 ? /* @__PURE__ */ jsx_runtime5.jsx("option", {
+                        children: handoffTargets.length === 0 ? /* @__PURE__ */ jsx_runtime9.jsx("option", {
                           value: "",
                           children: "暂无其他可写 Agent / Bot"
                         }) : handoffTargets.map((target) => {
                           const tag = target.agent?.name ? `@${target.agent.name}` : target.title || target.id;
                           const suffix = target.id.startsWith("bot:") ? " [Bot]" : "";
                           const blockedSuffix = target.status === "blocked" ? " (等待审批)" : "";
-                          return /* @__PURE__ */ jsx_runtime5.jsxs("option", {
+                          return /* @__PURE__ */ jsx_runtime9.jsxs("option", {
                             value: target.id,
                             children: [
                               tag,
@@ -8242,7 +10870,7 @@ function Stage({
                       })
                     ]
                   }),
-                  /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("button", {
                     type: "button",
                     className: "dsh-fleet-btn dsh-fleet-btn--sm",
                     onClick: () => setHandoffOpen(false),
@@ -8250,14 +10878,14 @@ function Stage({
                   })
                 ]
               }),
-              handoffTargets.length === 0 ? /* @__PURE__ */ jsx_runtime5.jsx("div", {
+              handoffTargets.length === 0 ? /* @__PURE__ */ jsx_runtime9.jsx("div", {
                 className: "dsh-fleet-readonly-notice",
-                children: /* @__PURE__ */ jsx_runtime5.jsx("span", {
+                children: /* @__PURE__ */ jsx_runtime9.jsx("span", {
                   children: "当前没有其他可写的 Agent / Bot。可在左侧切换安全锁为「全部可写」，或点击「+ 接入 Bot」。"
                 })
-              }) : /* @__PURE__ */ jsx_runtime5.jsxs(jsx_runtime5.Fragment, {
+              }) : /* @__PURE__ */ jsx_runtime9.jsxs(jsx_runtime9.Fragment, {
                 children: [
-                  /* @__PURE__ */ jsx_runtime5.jsx("textarea", {
+                  /* @__PURE__ */ jsx_runtime9.jsx("textarea", {
                     className: "dsh-fleet-handoff-textarea",
                     value: handoffText,
                     onChange: (e) => setHandoffText(e.target.value),
@@ -8271,10 +10899,10 @@ function Stage({
                     disabled: handoffSending,
                     "aria-label": "交接消息内容"
                   }),
-                  /* @__PURE__ */ jsx_runtime5.jsxs("div", {
+                  /* @__PURE__ */ jsx_runtime9.jsxs("div", {
                     className: "dsh-fleet-handoff-composer-foot",
                     children: [
-                      /* @__PURE__ */ jsx_runtime5.jsxs("span", {
+                      /* @__PURE__ */ jsx_runtime9.jsxs("span", {
                         style: { fontSize: 11, color: "var(--fleet-text-3)" },
                         children: [
                           "⌘↵ 发送交接 · 长度 ",
@@ -8282,7 +10910,7 @@ function Stage({
                           " 字符"
                         ]
                       }),
-                      /* @__PURE__ */ jsx_runtime5.jsx("button", {
+                      /* @__PURE__ */ jsx_runtime9.jsx("button", {
                         type: "submit",
                         className: "dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm",
                         disabled: handoffSending || !handoffTargetId || !handoffText.trim(),
@@ -8300,8 +10928,713 @@ function Stage({
   });
 }
 
+// src/fleet/topology-view.jsx
+var import_react11 = require("react");
+var jsx_runtime10 = require("react/jsx-runtime");
+var STATUS_COLORS2 = {
+  working: "var(--fleet-c-working, #0a84ff)",
+  blocked: "var(--fleet-c-blocked, #ff9f0a)",
+  done: "var(--fleet-c-success, var(--dsw-alias-state-success-primary, #30d158))",
+  stalled: "var(--fleet-c-error, #ff453a)",
+  idle: "var(--fleet-c-idle, #8e8e93)",
+  unknown: "var(--fleet-c-idle, #8e8e93)"
+};
+var GATE_LABELS3 = {
+  passed: "门禁通过",
+  failed: "门禁失败",
+  running: "门禁运行中",
+  stale: "门禁过期"
+};
+function isBotPane3(pane) {
+  return Boolean(pane && (pane.id?.startsWith("bot:") || pane.workspaceId === "bots"));
+}
+function isAcpPane2(pane) {
+  return Boolean(pane && (pane.id?.startsWith("acp:") || pane.agent?.kind === "acp" || pane.agent?.session?.source?.startsWith?.("acp")));
+}
+function effectiveStatus2(pane, now) {
+  if (!pane)
+    return "idle";
+  if (pane.status === "working" && isStalled(pane, now))
+    return "stalled";
+  if (pane.status === "blocked" || pane.status === "working" || pane.status === "done" || pane.status === "idle") {
+    return pane.status;
+  }
+  return "unknown";
+}
+function workspaceNameFor(pane) {
+  if (pane?.workspaceLabel && pane.workspaceLabel.trim())
+    return pane.workspaceLabel.trim();
+  if (typeof pane?.cwd === "string" && pane.cwd.trim()) {
+    const parts = pane.cwd.trim().replace(/\/+$/, "").split("/").filter(Boolean);
+    if (parts.length > 0)
+      return parts[parts.length - 1];
+  }
+  return pane?.workspaceId || "默认工作区";
+}
+function worktreeLabelFor(pane) {
+  if (typeof pane?.cwd === "string") {
+    const m = pane.cwd.match(/\.worktrees\/([^/]+)/);
+    if (m?.[1])
+      return `wt:${m[1]}`;
+  }
+  if (pane?.tabLabel && pane.tabLabel !== "main")
+    return pane.tabLabel;
+  return null;
+}
+function paneTitle2(pane) {
+  return pane?.title || pane?.agent?.display || pane?.agent?.name || pane?.id || "未命名 Agent";
+}
+function edgeStroke(status, highlighted) {
+  if (status === "blocked")
+    return STATUS_COLORS2.blocked;
+  if (status === "stalled")
+    return STATUS_COLORS2.stalled;
+  if (highlighted)
+    return "var(--fleet-accent, #0a84ff)";
+  if (status === "working")
+    return STATUS_COLORS2.working;
+  if (status === "done")
+    return STATUS_COLORS2.done;
+  return "var(--fleet-border-strong, rgba(0,0,0,0.18))";
+}
+function bezierPath(x1, y1, x2, y2) {
+  const dx = Math.max(28, Math.abs(x2 - x1) * 0.48);
+  return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+}
+function TopologyView({
+  state,
+  seen = {},
+  now = Date.now(),
+  selectedId = null,
+  onSelectPane,
+  onPinPane
+}) {
+  const containerRef = import_react11.useRef(null);
+  const nodeRefs = import_react11.useRef(new Map);
+  const [activeWorkspace, setActiveWorkspace] = import_react11.useState(null);
+  const [measured, setMeasured] = import_react11.useState({ width: 0, height: 0, edges: [] });
+  const graph = import_react11.useMemo(() => {
+    const panes = Array.isArray(state?.panes) ? state.panes : [];
+    const agentPanes = sortByAttention(panes.filter((p) => p && p.agent !== null), { now, seen });
+    const wsMap = new Map;
+    for (const pane of agentPanes) {
+      const label = workspaceNameFor(pane);
+      const wsKey = `ws:${label}`;
+      if (!wsMap.has(wsKey)) {
+        wsMap.set(wsKey, {
+          id: wsKey,
+          label,
+          panes: [],
+          working: 0,
+          blocked: 0,
+          done: 0,
+          stalled: 0
+        });
+      }
+      const ws = wsMap.get(wsKey);
+      ws.panes.push(pane);
+      const st = effectiveStatus2(pane, now);
+      if (st === "working")
+        ws.working += 1;
+      else if (st === "blocked")
+        ws.blocked += 1;
+      else if (st === "done")
+        ws.done += 1;
+      else if (st === "stalled")
+        ws.stalled += 1;
+    }
+    const workspaces = Array.from(wsMap.values());
+    const codingAgents = agentPanes.filter((p) => !isBotPane3(p));
+    const botAgents = agentPanes.filter((p) => isBotPane3(p));
+    const gateNodes = codingAgents.filter((p) => p.checks?.gate && p.checks.gate !== "none").map((p) => ({
+      id: `gate:${p.id}`,
+      kind: "gate",
+      pane: p,
+      gate: p.checks.gate,
+      title: paneTitle2(p),
+      durationMs: p.checks?.durationMs ?? null,
+      summary: p.checks?.failure?.message || p.checks?.steps?.[0]?.summary || GATE_LABELS3[p.checks.gate] || p.checks.gate
+    }));
+    const tier3Items = [
+      ...botAgents.map((p) => ({ id: `node:${p.id}`, kind: "bot", pane: p })),
+      ...gateNodes
+    ];
+    const edges = [];
+    for (const ws of workspaces) {
+      for (const pane of ws.panes) {
+        const st = effectiveStatus2(pane, now);
+        const targetId = isBotPane3(pane) ? `node:${pane.id}` : `node:${pane.id}`;
+        edges.push({
+          id: `${ws.id}->${targetId}`,
+          from: ws.id,
+          to: targetId,
+          paneId: pane.id,
+          wsId: ws.id,
+          status: st,
+          active: st === "working" || st === "blocked" || pane.id === selectedId
+        });
+      }
+    }
+    for (const g of gateNodes) {
+      edges.push({
+        id: `node:${g.pane.id}->${g.id}`,
+        from: `node:${g.pane.id}`,
+        to: g.id,
+        paneId: g.pane.id,
+        wsId: `ws:${workspaceNameFor(g.pane)}`,
+        status: g.gate === "failed" ? "stalled" : g.gate === "passed" ? "done" : "working",
+        active: g.gate === "running" || g.gate === "failed" || g.pane.id === selectedId
+      });
+    }
+    return {
+      agentPanes,
+      workspaces,
+      codingAgents,
+      tier3Items,
+      edges
+    };
+  }, [state, now, seen, selectedId]);
+  const registerNode = (id) => (el) => {
+    if (el)
+      nodeRefs.current.set(id, el);
+    else
+      nodeRefs.current.delete(id);
+  };
+  const measureEdges = () => {
+    const root = containerRef.current;
+    if (!root)
+      return;
+    const rootRect = root.getBoundingClientRect();
+    if (!rootRect || rootRect.width <= 0 || rootRect.height <= 0)
+      return;
+    const nextEdges = [];
+    for (const edge of graph.edges) {
+      const fromEl = nodeRefs.current.get(edge.from);
+      const toEl = nodeRefs.current.get(edge.to);
+      if (!fromEl || !toEl)
+        continue;
+      const fr = fromEl.getBoundingClientRect();
+      const tr = toEl.getBoundingClientRect();
+      const x1 = fr.right - rootRect.left;
+      const y1 = fr.top - rootRect.top + fr.height / 2;
+      const x2 = tr.left - rootRect.left;
+      const y2 = tr.top - rootRect.top + tr.height / 2;
+      nextEdges.push({ ...edge, x1, y1, x2, y2 });
+    }
+    setMeasured({
+      width: rootRect.width,
+      height: rootRect.height,
+      edges: nextEdges
+    });
+  };
+  import_react11.useLayoutEffect(() => {
+    measureEdges();
+  }, [graph, activeWorkspace, selectedId]);
+  import_react11.useEffect(() => {
+    const root = containerRef.current;
+    if (!root || typeof ResizeObserver === "undefined")
+      return;
+    const ro = new ResizeObserver(() => measureEdges());
+    ro.observe(root);
+    return () => ro.disconnect();
+  }, [graph]);
+  const fallbackSvg = import_react11.useMemo(() => {
+    const width = 900;
+    const rowH = 92;
+    const maxRows = Math.max(1, graph.workspaces.length, graph.codingAgents.length, graph.tier3Items.length);
+    const height = Math.max(220, maxRows * rowH);
+    const wsIdx = new Map(graph.workspaces.map((w, i) => [w.id, i]));
+    const agentIdx = new Map(graph.codingAgents.map((p, i) => [`node:${p.id}`, i]));
+    const t3Idx = new Map(graph.tier3Items.map((item, i) => [item.id, i]));
+    const edges = graph.edges.map((edge) => {
+      let x1 = 230;
+      let y1 = 46;
+      let x2 = 340;
+      let y2 = 46;
+      if (wsIdx.has(edge.from)) {
+        x1 = 230;
+        y1 = wsIdx.get(edge.from) * rowH + 46;
+      } else if (agentIdx.has(edge.from)) {
+        x1 = 590;
+        y1 = agentIdx.get(edge.from) * rowH + 46;
+      }
+      if (agentIdx.has(edge.to)) {
+        x2 = 330;
+        y2 = agentIdx.get(edge.to) * rowH + 46;
+      } else if (t3Idx.has(edge.to)) {
+        x2 = 670;
+        y2 = t3Idx.get(edge.to) * rowH + 46;
+      }
+      return { ...edge, x1, y1, x2, y2 };
+    });
+    return { width, height, edges };
+  }, [graph]);
+  const svgModel = measured.width > 0 && measured.edges.length > 0 ? measured : fallbackSvg;
+  if (graph.agentPanes.length === 0) {
+    return /* @__PURE__ */ jsx_runtime10.jsx("div", {
+      className: "dsh-fleet-stage-scroll",
+      "data-fleet-view": "topology",
+      children: /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+        className: "dsh-fleet-empty",
+        children: [
+          /* @__PURE__ */ jsx_runtime10.jsx("strong", {
+            children: "暂无拓扑节点"
+          }),
+          /* @__PURE__ */ jsx_runtime10.jsx("div", {
+            style: { fontSize: 12, color: "var(--fleet-text-3)" },
+            children: "启动编码 Agent、ACP 会话或接入外部 Bot 后，这里将展示工作区与 Agent 舰队的实时拓扑连接。"
+          })
+        ]
+      })
+    });
+  }
+  return /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+    className: "dsh-fleet-stage-scroll",
+    "data-fleet-view": "topology",
+    style: { gap: 12, padding: "14px 16px 20px" },
+    children: [
+      /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+          flexWrap: "wrap"
+        },
+        children: [
+          /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+            style: { display: "flex", alignItems: "center", gap: 8 },
+            children: [
+              /* @__PURE__ */ jsx_runtime10.jsx("strong", {
+                style: { fontSize: 14, fontWeight: 600 },
+                children: "Agent 团队与 Worktree 拓扑"
+              }),
+              /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                className: "dsh-fleet-pill dsh-fleet-num",
+                children: [
+                  graph.workspaces.length,
+                  " 工作区 · ",
+                  graph.agentPanes.length,
+                  " 节点"
+                ]
+              })
+            ]
+          }),
+          /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+            style: { display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--fleet-text-3)" },
+            children: [
+              activeWorkspace && /* @__PURE__ */ jsx_runtime10.jsx("button", {
+                type: "button",
+                className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                onClick: () => setActiveWorkspace(null),
+                children: "清除高亮"
+              }),
+              /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                children: "单击进入交互 · 双击或点按钮钉右栏"
+              })
+            ]
+          })
+        ]
+      }),
+      /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+        ref: containerRef,
+        style: {
+          position: "relative",
+          display: "grid",
+          gridTemplateColumns: graph.tier3Items.length > 0 ? "minmax(175px, 0.9fr) minmax(240px, 1.4fr) minmax(190px, 1fr)" : "minmax(190px, 0.9fr) minmax(280px, 1.6fr)",
+          gap: 48,
+          alignItems: "start",
+          padding: "14px 12px",
+          borderRadius: 10,
+          border: "0.5px solid var(--fleet-border)",
+          background: "var(--fleet-bg-elev)",
+          minHeight: 240,
+          overflowX: "auto"
+        },
+        children: [
+          /* @__PURE__ */ jsx_runtime10.jsx("svg", {
+            viewBox: `0 0 ${svgModel.width} ${svgModel.height}`,
+            width: measured.width > 0 ? measured.width : "100%",
+            height: measured.height > 0 ? measured.height : "100%",
+            "aria-hidden": "true",
+            style: {
+              position: "absolute",
+              inset: 0,
+              pointerEvents: "none",
+              overflow: "visible",
+              zIndex: 0
+            },
+            children: svgModel.edges.map((edge) => {
+              const isWsMatch = !activeWorkspace || edge.wsId === activeWorkspace;
+              const highlighted = edge.paneId === selectedId || activeWorkspace && edge.wsId === activeWorkspace;
+              const stroke = edgeStroke(edge.status, highlighted);
+              const opacity = !isWsMatch ? 0.14 : highlighted || edge.active ? 0.92 : 0.45;
+              const strokeWidth = highlighted ? 2.2 : edge.active ? 1.7 : 1.2;
+              return /* @__PURE__ */ jsx_runtime10.jsxs("g", {
+                children: [
+                  /* @__PURE__ */ jsx_runtime10.jsx("path", {
+                    d: bezierPath(edge.x1, edge.y1, edge.x2, edge.y2),
+                    fill: "none",
+                    stroke,
+                    strokeWidth,
+                    strokeOpacity: opacity,
+                    strokeDasharray: edge.status === "blocked" ? "5 3" : undefined
+                  }),
+                  /* @__PURE__ */ jsx_runtime10.jsx("circle", {
+                    cx: edge.x1,
+                    cy: edge.y1,
+                    r: 2.5,
+                    fill: stroke,
+                    fillOpacity: opacity
+                  }),
+                  /* @__PURE__ */ jsx_runtime10.jsx("circle", {
+                    cx: edge.x2,
+                    cy: edge.y2,
+                    r: 2.5,
+                    fill: stroke,
+                    fillOpacity: opacity
+                  })
+                ]
+              }, edge.id);
+            })
+          }),
+          /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+            style: { display: "flex", flexDirection: "column", gap: 10, position: "relative", zIndex: 1 },
+            children: [
+              /* @__PURE__ */ jsx_runtime10.jsx("div", {
+                style: tierHeaderStyle,
+                children: "工作区 / 项目"
+              }),
+              graph.workspaces.map((ws) => {
+                const isSelectedWs = activeWorkspace === ws.id;
+                const hasBlocked = ws.blocked > 0;
+                return /* @__PURE__ */ jsx_runtime10.jsxs("button", {
+                  ref: registerNode(ws.id),
+                  type: "button",
+                  onClick: () => setActiveWorkspace((cur) => cur === ws.id ? null : ws.id),
+                  "data-topology-workspace": ws.label,
+                  style: {
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                    width: "100%",
+                    padding: "10px 11px",
+                    borderRadius: 9,
+                    border: `1px solid ${isSelectedWs ? "var(--fleet-border-selected)" : hasBlocked ? "color-mix(in srgb, var(--fleet-c-blocked) 50%, transparent)" : "var(--fleet-border-strong)"}`,
+                    background: isSelectedWs ? "color-mix(in srgb, var(--fleet-accent) 10%, var(--fleet-card))" : "var(--fleet-card)",
+                    color: "var(--fleet-text)",
+                    textAlign: "left",
+                    cursor: "pointer"
+                  },
+                  children: [
+                    /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+                      style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime10.jsx("strong", {
+                          title: ws.label,
+                          style: {
+                            fontSize: 13,
+                            fontWeight: 600,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap"
+                          },
+                          children: ws.label
+                        }),
+                        /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                          className: "dsh-fleet-pill dsh-fleet-num",
+                          children: ws.panes.length
+                        })
+                      ]
+                    }),
+                    /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+                      className: "dsh-fleet-num",
+                      style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 11, color: "var(--fleet-text-2)" },
+                      children: [
+                        ws.working > 0 && /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                          style: { color: STATUS_COLORS2.working },
+                          children: [
+                            "运行 ",
+                            ws.working
+                          ]
+                        }),
+                        ws.blocked > 0 && /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                          style: { color: STATUS_COLORS2.blocked },
+                          children: [
+                            "待审 ",
+                            ws.blocked
+                          ]
+                        }),
+                        ws.done > 0 && /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                          style: { color: STATUS_COLORS2.done },
+                          children: [
+                            "完成 ",
+                            ws.done
+                          ]
+                        }),
+                        ws.stalled > 0 && /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                          style: { color: STATUS_COLORS2.stalled },
+                          children: [
+                            "停滞 ",
+                            ws.stalled
+                          ]
+                        }),
+                        ws.working === 0 && ws.blocked === 0 && ws.done === 0 && ws.stalled === 0 && /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                          style: { color: "var(--fleet-text-3)" },
+                          children: "空闲"
+                        })
+                      ]
+                    })
+                  ]
+                }, ws.id);
+              })
+            ]
+          }),
+          /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+            style: { display: "flex", flexDirection: "column", gap: 10, position: "relative", zIndex: 1 },
+            children: [
+              /* @__PURE__ */ jsx_runtime10.jsx("div", {
+                style: tierHeaderStyle,
+                children: "编码 Agent 与 Worktree"
+              }),
+              graph.codingAgents.length === 0 ? /* @__PURE__ */ jsx_runtime10.jsx("div", {
+                style: { fontSize: 12, color: "var(--fleet-text-3)", padding: "12px 8px" },
+                children: "暂无本地或 ACP 编码 Agent"
+              }) : graph.codingAgents.map((pane) => /* @__PURE__ */ jsx_runtime10.jsx(AgentTopologyCard, {
+                refCb: registerNode(`node:${pane.id}`),
+                pane,
+                now,
+                seen,
+                selected: pane.id === selectedId,
+                dimmed: Boolean(activeWorkspace && `ws:${workspaceNameFor(pane)}` !== activeWorkspace),
+                onSelectPane,
+                onPinPane
+              }, pane.id))
+            ]
+          }),
+          graph.tier3Items.length > 0 && /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+            style: { display: "flex", flexDirection: "column", gap: 10, position: "relative", zIndex: 1 },
+            children: [
+              /* @__PURE__ */ jsx_runtime10.jsx("div", {
+                style: tierHeaderStyle,
+                children: "外部 Bot 与门禁验证"
+              }),
+              graph.tier3Items.map((item) => {
+                if (item.kind === "bot") {
+                  return /* @__PURE__ */ jsx_runtime10.jsx(AgentTopologyCard, {
+                    refCb: registerNode(item.id),
+                    pane: item.pane,
+                    now,
+                    seen,
+                    selected: item.pane.id === selectedId,
+                    dimmed: Boolean(activeWorkspace && `ws:${workspaceNameFor(item.pane)}` !== activeWorkspace),
+                    onSelectPane,
+                    onPinPane
+                  }, item.id);
+                }
+                const gateColor = item.gate === "passed" ? STATUS_COLORS2.done : item.gate === "failed" ? STATUS_COLORS2.stalled : item.gate === "running" ? STATUS_COLORS2.working : STATUS_COLORS2.blocked;
+                const dimmed = Boolean(activeWorkspace && `ws:${workspaceNameFor(item.pane)}` !== activeWorkspace);
+                return /* @__PURE__ */ jsx_runtime10.jsxs("button", {
+                  ref: registerNode(item.id),
+                  type: "button",
+                  onClick: () => onSelectPane?.(item.pane.id),
+                  style: {
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 4,
+                    width: "100%",
+                    padding: "9px 10px",
+                    borderRadius: 9,
+                    border: `1px solid color-mix(in srgb, ${gateColor} 45%, transparent)`,
+                    background: "var(--fleet-card)",
+                    color: "var(--fleet-text)",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    opacity: dimmed ? 0.35 : 1
+                  },
+                  children: [
+                    /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+                      style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                          className: `dsh-fleet-pill dsh-fleet-pill--${item.gate}`,
+                          children: GATE_LABELS3[item.gate] || item.gate
+                        }),
+                        item.durationMs != null && /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                          className: "dsh-fleet-num",
+                          style: { fontSize: 11, color: "var(--fleet-text-3)" },
+                          children: formatElapsed(item.durationMs)
+                        })
+                      ]
+                    }),
+                    /* @__PURE__ */ jsx_runtime10.jsx("div", {
+                      style: {
+                        fontSize: 12,
+                        fontWeight: 540,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap"
+                      },
+                      children: item.title
+                    }),
+                    /* @__PURE__ */ jsx_runtime10.jsx("div", {
+                      style: {
+                        fontSize: 11,
+                        color: "var(--fleet-text-2)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap"
+                      },
+                      children: item.summary
+                    })
+                  ]
+                }, item.id);
+              })
+            ]
+          })
+        ]
+      })
+    ]
+  });
+}
+function AgentTopologyCard({
+  refCb,
+  pane,
+  now,
+  seen,
+  selected,
+  dimmed,
+  onSelectPane,
+  onPinPane
+}) {
+  const status = effectiveStatus2(pane, now);
+  const ringColor = STATUS_COLORS2[status] || STATUS_COLORS2.idle;
+  const title = paneTitle2(pane);
+  const elapsed = formatElapsed(now - (pane.stateSince ?? now));
+  const gate = pane.checks?.gate;
+  const bot = isBotPane3(pane);
+  const acp = isAcpPane2(pane);
+  const wt = worktreeLabelFor(pane);
+  const unread = isUnread(pane, seen);
+  return /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+    ref: refCb,
+    role: "button",
+    tabIndex: 0,
+    onClick: () => onSelectPane?.(pane.id),
+    onDoubleClick: () => onPinPane?.(pane.id),
+    onKeyDown: (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        onSelectPane?.(pane.id);
+      }
+    },
+    "data-topology-pane-id": pane.id,
+    style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: 5,
+      padding: "9px 11px",
+      borderRadius: 9,
+      border: selected ? "1.5px solid var(--fleet-border-selected)" : `1px solid color-mix(in srgb, ${ringColor} 42%, var(--fleet-border))`,
+      boxShadow: status === "working" || status === "blocked" ? `0 0 0 2px color-mix(in srgb, ${ringColor} 14%, transparent)` : "none",
+      background: selected ? "color-mix(in srgb, var(--fleet-accent) 9%, var(--fleet-card))" : "var(--fleet-card)",
+      color: "var(--fleet-text)",
+      cursor: "pointer",
+      opacity: dimmed ? 0.35 : 1,
+      transition: "opacity 140ms ease, border-color 140ms ease"
+    },
+    children: [
+      /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+        style: { display: "flex", alignItems: "center", gap: 6, minWidth: 0 },
+        children: [
+          /* @__PURE__ */ jsx_runtime10.jsx("span", {
+            style: {
+              width: 9,
+              height: 9,
+              borderRadius: "50%",
+              background: ringColor,
+              boxShadow: `0 0 0 2.5px color-mix(in srgb, ${ringColor} 22%, transparent)`,
+              flexShrink: 0
+            }
+          }),
+          /* @__PURE__ */ jsx_runtime10.jsx("span", {
+            title,
+            style: {
+              flex: "1 1 auto",
+              minWidth: 0,
+              fontSize: 12.5,
+              fontWeight: 560,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap"
+            },
+            children: title
+          }),
+          /* @__PURE__ */ jsx_runtime10.jsx("span", {
+            className: "dsh-fleet-num",
+            style: { fontSize: 11, color: "var(--fleet-text-3)", flexShrink: 0 },
+            children: elapsed
+          })
+        ]
+      }),
+      /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+        style: { display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" },
+        children: [
+          pane.agent?.kind && /* @__PURE__ */ jsx_runtime10.jsx("span", {
+            className: `dsh-fleet-pill${bot ? " dsh-fleet-pill--bot" : ""}`,
+            children: bot ? "Bot" : acp ? "ACP" : pane.agent.kind
+          }),
+          wt && /* @__PURE__ */ jsx_runtime10.jsx("span", {
+            className: "dsh-fleet-pill",
+            style: { fontFamily: "var(--fleet-mono)" },
+            children: wt
+          }),
+          gate && gate !== "none" && /* @__PURE__ */ jsx_runtime10.jsx("span", {
+            className: `dsh-fleet-pill dsh-fleet-pill--${gate}`,
+            children: GATE_LABELS3[gate] || gate
+          }),
+          unread && /* @__PURE__ */ jsx_runtime10.jsx("span", {
+            className: "dsh-fleet-pill dsh-fleet-pill--passed",
+            children: "未读"
+          }),
+          onPinPane && /* @__PURE__ */ jsx_runtime10.jsx("button", {
+            type: "button",
+            className: "dsh-fleet-btn dsh-fleet-btn--sm",
+            style: { marginLeft: "auto" },
+            onClick: (e) => {
+              e.stopPropagation();
+              onPinPane(pane.id);
+            },
+            title: "固定到右侧分栏",
+            children: "钉右栏"
+          })
+        ]
+      }),
+      pane.summary && /* @__PURE__ */ jsx_runtime10.jsx("div", {
+        title: pane.summary,
+        style: {
+          fontSize: 11.5,
+          color: "var(--fleet-text-2)",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap"
+        },
+        children: pane.summary
+      })
+    ]
+  });
+}
+var tierHeaderStyle = {
+  fontSize: 11,
+  fontWeight: 600,
+  color: "var(--fleet-text-3)",
+  textTransform: "uppercase",
+  letterSpacing: "0.03em",
+  paddingLeft: 2
+};
+
 // src/fleet/fleet-view.jsx
-var jsx_runtime6 = require("react/jsx-runtime");
+var jsx_runtime11 = require("react/jsx-runtime");
 var POLICY_LABEL_MAP = Object.fromEntries(POLICY_OPTIONS.map((o) => [o.value, o.label]));
 var SPAWN_UI_KINDS = [
   { value: "claude", label: "claude" },
@@ -8310,13 +11643,13 @@ var SPAWN_UI_KINDS = [
   { value: "opencode", label: "opencode" }
 ];
 function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
-  const [kind, setKind] = import_react7.useState("claude");
-  const [cwd, setCwd] = import_react7.useState(() => defaultCwd || "~/workspace");
-  const [name, setName] = import_react7.useState("");
-  const [worktree, setWorktree] = import_react7.useState(false);
-  const [prompt, setPrompt] = import_react7.useState("");
-  const [submitting, setSubmitting] = import_react7.useState(false);
-  const [formError, setFormError] = import_react7.useState(null);
+  const [kind, setKind] = import_react12.useState("claude");
+  const [cwd, setCwd] = import_react12.useState(() => defaultCwd || "~/workspace");
+  const [name, setName] = import_react12.useState("");
+  const [worktree, setWorktree] = import_react12.useState(false);
+  const [prompt, setPrompt] = import_react12.useState("");
+  const [submitting, setSubmitting] = import_react12.useState(false);
+  const [formError, setFormError] = import_react12.useState(null);
   const previewName = name.trim() || `dsh-${kind}`;
   const cleanCwd = cwd.trim().replace(/\/+$/, "") || "~/workspace";
   async function handleSubmit(e) {
@@ -8351,17 +11684,17 @@ function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
       setSubmitting(false);
     }
   }
-  return /* @__PURE__ */ jsx_runtime6.jsxs("section", {
+  return /* @__PURE__ */ jsx_runtime11.jsxs("section", {
     className: "dsh-fleet-spawn-drawer",
     "aria-label": "派发 Agent (Spawn Agent)",
     children: [
-      /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+      /* @__PURE__ */ jsx_runtime11.jsxs("div", {
         className: "dsh-fleet-bot-drawer-head",
         children: [
-          /* @__PURE__ */ jsx_runtime6.jsx("strong", {
+          /* @__PURE__ */ jsx_runtime11.jsx("strong", {
             children: "+ 派活 (Spawn Agent)"
           }),
-          /* @__PURE__ */ jsx_runtime6.jsx("button", {
+          /* @__PURE__ */ jsx_runtime11.jsx("button", {
             type: "button",
             className: "dsh-fleet-btn dsh-fleet-btn--sm",
             onClick: onClose,
@@ -8369,39 +11702,39 @@ function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
           })
         ]
       }),
-      /* @__PURE__ */ jsx_runtime6.jsxs("form", {
+      /* @__PURE__ */ jsx_runtime11.jsxs("form", {
         className: "dsh-fleet-bot-form",
         onSubmit: handleSubmit,
         children: [
-          /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime11.jsxs("div", {
             className: "dsh-fleet-spawn-grid",
             children: [
-              /* @__PURE__ */ jsx_runtime6.jsxs("label", {
+              /* @__PURE__ */ jsx_runtime11.jsxs("label", {
                 className: "dsh-fleet-field",
                 children: [
-                  /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("span", {
                     children: "Agent 类型"
                   }),
-                  /* @__PURE__ */ jsx_runtime6.jsx("select", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("select", {
                     className: "dsh-fleet-input",
                     value: kind,
                     onChange: (e) => setKind(e.target.value),
                     disabled: submitting,
                     "aria-label": "Agent 类型",
-                    children: SPAWN_UI_KINDS.map((opt) => /* @__PURE__ */ jsx_runtime6.jsx("option", {
+                    children: SPAWN_UI_KINDS.map((opt) => /* @__PURE__ */ jsx_runtime11.jsx("option", {
                       value: opt.value,
                       children: opt.label
                     }, opt.value))
                   })
                 ]
               }),
-              /* @__PURE__ */ jsx_runtime6.jsxs("label", {
+              /* @__PURE__ */ jsx_runtime11.jsxs("label", {
                 className: "dsh-fleet-field",
                 children: [
-                  /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("span", {
                     children: "工作目录 (cwd) *"
                   }),
-                  /* @__PURE__ */ jsx_runtime6.jsx("input", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("input", {
                     type: "text",
                     className: "dsh-fleet-input",
                     value: cwd,
@@ -8411,13 +11744,13 @@ function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
                   })
                 ]
               }),
-              /* @__PURE__ */ jsx_runtime6.jsxs("label", {
+              /* @__PURE__ */ jsx_runtime11.jsxs("label", {
                 className: "dsh-fleet-field",
                 children: [
-                  /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("span", {
                     children: "名称 (可选)"
                   }),
-                  /* @__PURE__ */ jsx_runtime6.jsx("input", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("input", {
                     type: "text",
                     className: "dsh-fleet-input",
                     value: name,
@@ -8429,19 +11762,19 @@ function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
               })
             ]
           }),
-          /* @__PURE__ */ jsx_runtime6.jsxs("label", {
+          /* @__PURE__ */ jsx_runtime11.jsxs("label", {
             className: "dsh-fleet-spawn-check",
             children: [
-              /* @__PURE__ */ jsx_runtime6.jsx("input", {
+              /* @__PURE__ */ jsx_runtime11.jsx("input", {
                 type: "checkbox",
                 checked: worktree,
                 onChange: (e) => setWorktree(e.target.checked),
                 disabled: submitting
               }),
-              /* @__PURE__ */ jsx_runtime6.jsx("span", {
+              /* @__PURE__ */ jsx_runtime11.jsx("span", {
                 children: "新建 Git Worktree 隔离"
               }),
-              worktree && /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+              worktree && /* @__PURE__ */ jsx_runtime11.jsxs("span", {
                 className: "dsh-fleet-spawn-hint",
                 children: [
                   cleanCwd,
@@ -8451,13 +11784,13 @@ function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
               })
             ]
           }),
-          /* @__PURE__ */ jsx_runtime6.jsxs("label", {
+          /* @__PURE__ */ jsx_runtime11.jsxs("label", {
             className: "dsh-fleet-field",
             children: [
-              /* @__PURE__ */ jsx_runtime6.jsx("span", {
+              /* @__PURE__ */ jsx_runtime11.jsx("span", {
                 children: "初始指令 (可选)"
               }),
-              /* @__PURE__ */ jsx_runtime6.jsx("textarea", {
+              /* @__PURE__ */ jsx_runtime11.jsx("textarea", {
                 className: "dsh-fleet-spawn-textarea",
                 rows: 2,
                 value: prompt,
@@ -8467,19 +11800,19 @@ function SpawnAgentDrawer({ defaultCwd, onClose, onSpawn }) {
               })
             ]
           }),
-          formError && /* @__PURE__ */ jsx_runtime6.jsx("div", {
+          formError && /* @__PURE__ */ jsx_runtime11.jsx("div", {
             className: "dsh-fleet-bot-error",
             role: "alert",
             children: formError
           }),
-          /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime11.jsxs("div", {
             className: "dsh-fleet-bot-form-foot",
             children: [
-              /* @__PURE__ */ jsx_runtime6.jsx("span", {
+              /* @__PURE__ */ jsx_runtime11.jsx("span", {
                 className: "dsh-fleet-spawn-hint",
                 children: "启动后自动选中新面板，Esc 可随时收起抽屉"
               }),
-              /* @__PURE__ */ jsx_runtime6.jsx("button", {
+              /* @__PURE__ */ jsx_runtime11.jsx("button", {
                 type: "submit",
                 className: "dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm",
                 disabled: submitting || !cwd.trim(),
@@ -8509,14 +11842,14 @@ function buildBotCurlSnippet(baseUrl) {
 `);
 }
 function BotConnectDrawer({ baseUrl, onClose, onRegister }) {
-  const [botId, setBotId] = import_react7.useState("");
-  const [botName, setBotName] = import_react7.useState("");
-  const [botKind, setBotKind] = import_react7.useState("webhook");
-  const [botSummary, setBotSummary] = import_react7.useState("");
-  const [submitting, setSubmitting] = import_react7.useState(false);
-  const [copiedCurl, setCopiedCurl] = import_react7.useState(false);
-  const [formError, setFormError] = import_react7.useState(null);
-  const curlSnippet = import_react7.useMemo(() => buildBotCurlSnippet(baseUrl), [baseUrl]);
+  const [botId, setBotId] = import_react12.useState("");
+  const [botName, setBotName] = import_react12.useState("");
+  const [botKind, setBotKind] = import_react12.useState("webhook");
+  const [botSummary, setBotSummary] = import_react12.useState("");
+  const [submitting, setSubmitting] = import_react12.useState(false);
+  const [copiedCurl, setCopiedCurl] = import_react12.useState(false);
+  const [formError, setFormError] = import_react12.useState(null);
+  const curlSnippet = import_react12.useMemo(() => buildBotCurlSnippet(baseUrl), [baseUrl]);
   async function handleCopySnippet() {
     try {
       await globalThis.navigator?.clipboard?.writeText(curlSnippet);
@@ -8554,17 +11887,17 @@ function BotConnectDrawer({ baseUrl, onClose, onRegister }) {
       setSubmitting(false);
     }
   }
-  return /* @__PURE__ */ jsx_runtime6.jsxs("section", {
+  return /* @__PURE__ */ jsx_runtime11.jsxs("section", {
     className: "dsh-fleet-bot-drawer",
     "aria-label": "接入外部 Agent Bot",
     children: [
-      /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+      /* @__PURE__ */ jsx_runtime11.jsxs("div", {
         className: "dsh-fleet-bot-drawer-head",
         children: [
-          /* @__PURE__ */ jsx_runtime6.jsx("strong", {
+          /* @__PURE__ */ jsx_runtime11.jsx("strong", {
             children: "接入外部 Agent Bot"
           }),
-          /* @__PURE__ */ jsx_runtime6.jsx("button", {
+          /* @__PURE__ */ jsx_runtime11.jsx("button", {
             type: "button",
             className: "dsh-fleet-btn dsh-fleet-btn--sm",
             onClick: onClose,
@@ -8572,19 +11905,19 @@ function BotConnectDrawer({ baseUrl, onClose, onRegister }) {
           })
         ]
       }),
-      /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+      /* @__PURE__ */ jsx_runtime11.jsxs("div", {
         className: "dsh-fleet-bot-drawer-grid",
         children: [
-          /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime11.jsxs("div", {
             className: "dsh-fleet-bot-snippet",
             children: [
-              /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+              /* @__PURE__ */ jsx_runtime11.jsxs("div", {
                 className: "dsh-fleet-bot-snippet-head",
                 children: [
-                  /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("span", {
                     children: "HTTP 注册与心跳示例（curl）"
                   }),
-                  /* @__PURE__ */ jsx_runtime6.jsx("button", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("button", {
                     type: "button",
                     className: "dsh-fleet-btn dsh-fleet-btn--sm",
                     onClick: handleCopySnippet,
@@ -8592,26 +11925,26 @@ function BotConnectDrawer({ baseUrl, onClose, onRegister }) {
                   })
                 ]
               }),
-              /* @__PURE__ */ jsx_runtime6.jsx("pre", {
+              /* @__PURE__ */ jsx_runtime11.jsx("pre", {
                 className: "dsh-fleet-bot-pre",
                 children: curlSnippet
               })
             ]
           }),
-          /* @__PURE__ */ jsx_runtime6.jsxs("form", {
+          /* @__PURE__ */ jsx_runtime11.jsxs("form", {
             className: "dsh-fleet-bot-form",
             onSubmit: handleSubmit,
             children: [
-              /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+              /* @__PURE__ */ jsx_runtime11.jsxs("div", {
                 className: "dsh-fleet-bot-form-row",
                 children: [
-                  /* @__PURE__ */ jsx_runtime6.jsxs("label", {
+                  /* @__PURE__ */ jsx_runtime11.jsxs("label", {
                     className: "dsh-fleet-field",
                     children: [
-                      /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                      /* @__PURE__ */ jsx_runtime11.jsx("span", {
                         children: "Bot ID *"
                       }),
-                      /* @__PURE__ */ jsx_runtime6.jsx("input", {
+                      /* @__PURE__ */ jsx_runtime11.jsx("input", {
                         type: "text",
                         className: "dsh-fleet-input",
                         value: botId,
@@ -8621,13 +11954,13 @@ function BotConnectDrawer({ baseUrl, onClose, onRegister }) {
                       })
                     ]
                   }),
-                  /* @__PURE__ */ jsx_runtime6.jsxs("label", {
+                  /* @__PURE__ */ jsx_runtime11.jsxs("label", {
                     className: "dsh-fleet-field",
                     children: [
-                      /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                      /* @__PURE__ */ jsx_runtime11.jsx("span", {
                         children: "名称"
                       }),
-                      /* @__PURE__ */ jsx_runtime6.jsx("input", {
+                      /* @__PURE__ */ jsx_runtime11.jsx("input", {
                         type: "text",
                         className: "dsh-fleet-input",
                         value: botName,
@@ -8637,13 +11970,13 @@ function BotConnectDrawer({ baseUrl, onClose, onRegister }) {
                       })
                     ]
                   }),
-                  /* @__PURE__ */ jsx_runtime6.jsxs("label", {
+                  /* @__PURE__ */ jsx_runtime11.jsxs("label", {
                     className: "dsh-fleet-field",
                     children: [
-                      /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                      /* @__PURE__ */ jsx_runtime11.jsx("span", {
                         children: "类型 (kind)"
                       }),
-                      /* @__PURE__ */ jsx_runtime6.jsx("input", {
+                      /* @__PURE__ */ jsx_runtime11.jsx("input", {
                         type: "text",
                         className: "dsh-fleet-input",
                         value: botKind,
@@ -8655,13 +11988,13 @@ function BotConnectDrawer({ baseUrl, onClose, onRegister }) {
                   })
                 ]
               }),
-              /* @__PURE__ */ jsx_runtime6.jsxs("label", {
+              /* @__PURE__ */ jsx_runtime11.jsxs("label", {
                 className: "dsh-fleet-field",
                 children: [
-                  /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("span", {
                     children: "初始摘要 (summary)"
                   }),
-                  /* @__PURE__ */ jsx_runtime6.jsx("input", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("input", {
                     type: "text",
                     className: "dsh-fleet-input",
                     value: botSummary,
@@ -8671,19 +12004,19 @@ function BotConnectDrawer({ baseUrl, onClose, onRegister }) {
                   })
                 ]
               }),
-              formError && /* @__PURE__ */ jsx_runtime6.jsx("div", {
+              formError && /* @__PURE__ */ jsx_runtime11.jsx("div", {
                 className: "dsh-fleet-bot-error",
                 role: "alert",
                 children: formError
               }),
-              /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+              /* @__PURE__ */ jsx_runtime11.jsxs("div", {
                 className: "dsh-fleet-bot-form-foot",
                 children: [
-                  /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("span", {
                     style: { fontSize: 11, color: "var(--fleet-text-3)" },
                     children: "提交后立即注册为 bot:<id> 面板并出现在名册中"
                   }),
-                  /* @__PURE__ */ jsx_runtime6.jsx("button", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("button", {
                     type: "submit",
                     className: "dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm",
                     disabled: submitting || !botId.trim(),
@@ -8737,25 +12070,27 @@ function FleetView({
   onPinToRightPane,
   jumpSignal = 0
 }) {
-  const [mode, setMode] = import_react7.useState(externalTransport ? "custom" : initialMode);
-  const [state, setState] = import_react7.useState(null);
-  const [selectedId, setSelectedId] = import_react7.useState(initialSelectedId);
-  const [activeTab, setActiveTab] = import_react7.useState("transcript");
-  const [inspectorOpen, setInspectorOpen] = import_react7.useState(true);
-  const [seen, setSeen] = import_react7.useState(loadSeenMap2);
-  const [clockTick, setClockTick] = import_react7.useState(() => Date.now());
-  const [framesData, setFramesData] = import_react7.useState(null);
-  const [framesLoading, setFramesLoading] = import_react7.useState(false);
-  const [screenData, setScreenData] = import_react7.useState(null);
-  const [screenLoading, setScreenLoading] = import_react7.useState(false);
-  const [policyUpdating, setPolicyUpdating] = import_react7.useState(false);
-  const [botDrawerOpen, setBotDrawerOpen] = import_react7.useState(false);
-  const [spawnDrawerOpen, setSpawnDrawerOpen] = import_react7.useState(false);
-  const [toast, setToast] = import_react7.useState(null);
-  const searchInputRef = import_react7.useRef(null);
-  const lastFetchedRef = import_react7.useRef({ paneId: null, revision: null, cursorEnd: null });
-  const toastTimerRef = import_react7.useRef(null);
-  const showToast = import_react7.useCallback((nextToast, durationMs = 5000) => {
+  const [mode, setMode] = import_react12.useState(externalTransport ? "custom" : initialMode);
+  const [pageView, setPageView] = import_react12.useState("monitor");
+  const [telemetry, setTelemetry] = import_react12.useState(null);
+  const [state, setState] = import_react12.useState(null);
+  const [selectedId, setSelectedId] = import_react12.useState(initialSelectedId);
+  const [activeTab, setActiveTab] = import_react12.useState("transcript");
+  const [inspectorOpen, setInspectorOpen] = import_react12.useState(true);
+  const [seen, setSeen] = import_react12.useState(loadSeenMap2);
+  const [clockTick, setClockTick] = import_react12.useState(() => Date.now());
+  const [framesData, setFramesData] = import_react12.useState(null);
+  const [framesLoading, setFramesLoading] = import_react12.useState(false);
+  const [screenData, setScreenData] = import_react12.useState(null);
+  const [screenLoading, setScreenLoading] = import_react12.useState(false);
+  const [policyUpdating, setPolicyUpdating] = import_react12.useState(false);
+  const [botDrawerOpen, setBotDrawerOpen] = import_react12.useState(false);
+  const [spawnDrawerOpen, setSpawnDrawerOpen] = import_react12.useState(false);
+  const [toast, setToast] = import_react12.useState(null);
+  const searchInputRef = import_react12.useRef(null);
+  const lastFetchedRef = import_react12.useRef({ paneId: null, revision: null, cursorEnd: null });
+  const toastTimerRef = import_react12.useRef(null);
+  const showToast = import_react12.useCallback((nextToast, durationMs = 5000) => {
     if (toastTimerRef.current)
       clearTimeout(toastTimerRef.current);
     setToast(nextToast);
@@ -8766,21 +12101,21 @@ function FleetView({
       }, durationMs);
     }
   }, []);
-  import_react7.useEffect(() => () => {
+  import_react12.useEffect(() => () => {
     if (toastTimerRef.current)
       clearTimeout(toastTimerRef.current);
   }, []);
-  import_react7.useEffect(() => {
+  import_react12.useEffect(() => {
     ensureFleetStyles();
   }, []);
-  const transport = import_react7.useMemo(() => {
+  const transport = import_react12.useMemo(() => {
     if (externalTransport)
       return externalTransport;
     if (mode === "live")
       return new LiveTransport;
     return new FixtureTransport({ scenario: SCENARIO_NAMES.includes(mode) ? mode : "busy" });
   }, [externalTransport, mode]);
-  import_react7.useEffect(() => {
+  import_react12.useEffect(() => {
     const unsubscribe = transport.subscribe((nextState) => {
       setState(nextState);
     });
@@ -8790,14 +12125,14 @@ function FleetView({
         transport.close();
     };
   }, [transport, externalTransport]);
-  import_react7.useEffect(() => {
+  import_react12.useEffect(() => {
     const timer = setInterval(() => setClockTick(Date.now()), 5000);
     return () => clearInterval(timer);
   }, []);
   const clockOffset = state ? state.now - clockTick : 0;
   const now = clockTick + (Math.abs(clockOffset) > 60000 ? clockOffset : 0);
-  const orderedPanes = import_react7.useMemo(() => sortByAttention(state?.panes ?? [], { now, seen }), [state?.panes, now, seen]);
-  import_react7.useEffect(() => {
+  const orderedPanes = import_react12.useMemo(() => sortByAttention(state?.panes ?? [], { now, seen }), [state?.panes, now, seen]);
+  import_react12.useEffect(() => {
     const panes = state?.panes ?? [];
     if (panes.length === 0) {
       setSelectedId(null);
@@ -8808,8 +12143,8 @@ function FleetView({
       setSelectedId(firstAgent?.id ?? null);
     }
   }, [state?.panes, selectedId, orderedPanes]);
-  const selectedPane = import_react7.useMemo(() => (state?.panes ?? []).find((p) => p.id === selectedId) ?? null, [state?.panes, selectedId]);
-  import_react7.useEffect(() => {
+  const selectedPane = import_react12.useMemo(() => (state?.panes ?? []).find((p) => p.id === selectedId) ?? null, [state?.panes, selectedId]);
+  import_react12.useEffect(() => {
     if (!selectedPane || selectedPane.status !== "done" || selectedPane.completionSeq <= 0)
       return;
     setSeen((prev) => {
@@ -8820,7 +12155,7 @@ function FleetView({
       return next;
     });
   }, [selectedPane?.id, selectedPane?.status, selectedPane?.completionSeq]);
-  const jumpNextAttention = import_react7.useCallback(() => {
+  const jumpNextAttention = import_react12.useCallback(() => {
     const candidates = orderedPanes.filter((p) => attentionGroup(p, { now, seen }) <= ATTENTION_GROUPS.stalled);
     if (candidates.length === 0)
       return false;
@@ -8831,11 +12166,11 @@ function FleetView({
       setActiveTab("transcript");
     return true;
   }, [orderedPanes, now, seen, selectedId]);
-  import_react7.useEffect(() => {
+  import_react12.useEffect(() => {
     if (jumpSignal > 0)
       jumpNextAttention();
   }, [jumpSignal, jumpNextAttention]);
-  import_react7.useEffect(() => {
+  import_react12.useEffect(() => {
     if (!selectedPane || !selectedPane.agent) {
       setFramesData(null);
       lastFetchedRef.current = { paneId: null, revision: null, cursorEnd: null };
@@ -8879,7 +12214,7 @@ function FleetView({
       cancelled = true;
     };
   }, [transport, selectedPane?.id, selectedPane?.revision, selectedPane?.agent]);
-  const handleLoadEarlier = import_react7.useCallback(async (beforeCursor) => {
+  const handleLoadEarlier = import_react12.useCallback(async (beforeCursor) => {
     if (!selectedPane || !beforeCursor)
       return;
     setFramesLoading(true);
@@ -8905,7 +12240,7 @@ function FleetView({
     }
   }, [transport, selectedPane]);
   const screenNeeded = Boolean(selectedPane && (activeTab === "screen" || selectedPane.status === "blocked"));
-  const refreshScreen = import_react7.useCallback(async () => {
+  const refreshScreen = import_react12.useCallback(async () => {
     if (!selectedPane)
       return;
     setScreenLoading(true);
@@ -8916,7 +12251,7 @@ function FleetView({
       setScreenLoading(false);
     }
   }, [transport, selectedPane]);
-  import_react7.useEffect(() => {
+  import_react12.useEffect(() => {
     if (!screenNeeded || !selectedPane) {
       setScreenData(null);
       return;
@@ -8934,7 +12269,7 @@ function FleetView({
       cancelled = true;
     };
   }, [transport, screenNeeded, selectedPane?.id, selectedPane?.revision]);
-  import_react7.useEffect(() => {
+  import_react12.useEffect(() => {
     function onKeyDown(e) {
       const tag = e.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable)
@@ -8968,8 +12303,8 @@ function FleetView({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [orderedPanes, selectedId, botDrawerOpen, spawnDrawerOpen]);
-  const handleAct = import_react7.useCallback((req) => transport.act(req), [transport]);
-  const handleSetPolicy = import_react7.useCallback(async (nextPolicy) => {
+  const handleAct = import_react12.useCallback((req) => transport.act(req), [transport]);
+  const handleSetPolicy = import_react12.useCallback(async (nextPolicy) => {
     if (typeof transport.setPolicy !== "function")
       return;
     setPolicyUpdating(true);
@@ -8989,7 +12324,7 @@ function FleetView({
       setPolicyUpdating(false);
     }
   }, [transport, showToast]);
-  const handleAgentHandoff = import_react7.useCallback(async (targetPaneId, text) => {
+  const handleAgentHandoff = import_react12.useCallback(async (targetPaneId, text) => {
     const targetPane = (state?.panes ?? []).find((p) => p.id === targetPaneId);
     const targetLabel = targetPane?.agent?.name ? `@${targetPane.agent.name}` : targetPane?.title || targetPaneId;
     const res = await transport.act({ verb: "prompt", pane: targetPaneId, text });
@@ -9008,7 +12343,7 @@ function FleetView({
     }
     return res;
   }, [transport, state?.panes, showToast]);
-  const handleRegisterBot = import_react7.useCallback(async (bot) => {
+  const handleRegisterBot = import_react12.useCallback(async (bot) => {
     if (typeof transport.registerBot !== "function") {
       return { ok: false, reason: "unsupported", message: "当前传输层不支持注册外部 Bot" };
     }
@@ -9030,7 +12365,7 @@ function FleetView({
     }
     return res;
   }, [transport, showToast]);
-  const handleSpawn = import_react7.useCallback(async (spec) => {
+  const handleSpawn = import_react12.useCallback(async (spec) => {
     if (typeof transport.spawn !== "function") {
       return { ok: false, reason: "unsupported", message: "当前传输层不支持派发 Agent" };
     }
@@ -9054,7 +12389,7 @@ function FleetView({
     }
     return res;
   }, [transport, showToast]);
-  const handleHandoff = import_react7.useCallback((pane, frames) => {
+  const handleHandoff = import_react12.useCallback((pane, frames) => {
     const contextText = formatHandoffContext(pane, frames);
     if (typeof onHandoffContinue === "function") {
       onHandoffContinue(pane, contextText);
@@ -9062,6 +12397,30 @@ function FleetView({
       globalThis.navigator?.clipboard?.writeText(contextText);
     }
   }, [onHandoffContinue]);
+  const refreshTelemetry = import_react12.useCallback(async () => {
+    if (mode !== "live" && mode !== "custom") {
+      setTelemetry(null);
+      return;
+    }
+    try {
+      const base = transport.baseUrl || "";
+      const res = await fetch(`${base}/plugin/fleet/telemetry`, { credentials: "same-origin" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.ok)
+          setTelemetry(data);
+      }
+    } catch {}
+  }, [mode, transport.baseUrl]);
+  import_react12.useEffect(() => {
+    if (pageView !== "monitor")
+      return;
+    refreshTelemetry();
+    const timer = setInterval(() => {
+      refreshTelemetry();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [pageView, refreshTelemetry]);
   const health = state?.health;
   const counts = state?.counts;
   const isOfflineNeverConnected = state && !health?.connected && !state.stale;
@@ -9069,31 +12428,63 @@ function FleetView({
   const isUnsupportedProtocol = state && state.protocol !== 1;
   const isEmpty = state && health?.connected && (counts?.agents ?? 0) === 0;
   const isCalm = state && health?.connected && (counts?.agents ?? 0) > 0 && counts.blocked === 0 && counts.working === 0 && counts.done === 0;
-  return /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+  return /* @__PURE__ */ jsx_runtime11.jsxs("div", {
     className: "dsh-fleet-root",
     "data-dsh-fleet-control-room": "",
     children: [
-      /* @__PURE__ */ jsx_runtime6.jsxs("header", {
+      /* @__PURE__ */ jsx_runtime11.jsxs("header", {
         className: "dsh-fleet-topbar",
         children: [
-          /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime11.jsxs("div", {
             className: "dsh-fleet-topbar-left",
             children: [
-              /* @__PURE__ */ jsx_runtime6.jsx("span", {
+              /* @__PURE__ */ jsx_runtime11.jsx("span", {
                 className: "dsh-fleet-brand",
-                children: "Fleet 控制室"
+                children: "Agent 舰队"
               }),
-              state?.machine?.label && /* @__PURE__ */ jsx_runtime6.jsx("span", {
+              /* @__PURE__ */ jsx_runtime11.jsxs("nav", {
+                className: "dsh-fleet-tabs",
+                role: "tablist",
+                "aria-label": "舰队视图切换",
+                style: { padding: "2px", margin: 0 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime11.jsx("button", {
+                    type: "button",
+                    role: "tab",
+                    "aria-selected": pageView === "monitor",
+                    className: `dsh-fleet-tab ${pageView === "monitor" ? "dsh-fleet-tab--active" : ""}`,
+                    onClick: () => setPageView("monitor"),
+                    children: "监控大盘"
+                  }),
+                  /* @__PURE__ */ jsx_runtime11.jsx("button", {
+                    type: "button",
+                    role: "tab",
+                    "aria-selected": pageView === "topology",
+                    className: `dsh-fleet-tab ${pageView === "topology" ? "dsh-fleet-tab--active" : ""}`,
+                    onClick: () => setPageView("topology"),
+                    children: "拓扑图"
+                  }),
+                  /* @__PURE__ */ jsx_runtime11.jsx("button", {
+                    type: "button",
+                    role: "tab",
+                    "aria-selected": pageView === "workspace",
+                    className: `dsh-fleet-tab ${pageView === "workspace" ? "dsh-fleet-tab--active" : ""}`,
+                    onClick: () => setPageView("workspace"),
+                    children: "工作台"
+                  })
+                ]
+              }),
+              state?.machine?.label && /* @__PURE__ */ jsx_runtime11.jsx("span", {
                 className: "dsh-fleet-pill",
                 children: state.machine.label
               }),
-              counts && /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+              counts && /* @__PURE__ */ jsx_runtime11.jsxs("div", {
                 className: "dsh-fleet-stat-strip dsh-fleet-num",
                 children: [
-                  counts.blocked > 0 && /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                  counts.blocked > 0 && /* @__PURE__ */ jsx_runtime11.jsxs("span", {
                     className: "dsh-fleet-stat-item",
                     children: [
-                      /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                      /* @__PURE__ */ jsx_runtime11.jsx("span", {
                         className: "dsh-fleet-dot dsh-fleet-dot--blocked"
                       }),
                       " ",
@@ -9101,10 +12492,10 @@ function FleetView({
                       " 等你"
                     ]
                   }),
-                  counts.working > 0 && /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                  counts.working > 0 && /* @__PURE__ */ jsx_runtime11.jsxs("span", {
                     className: "dsh-fleet-stat-item",
                     children: [
-                      /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                      /* @__PURE__ */ jsx_runtime11.jsx("span", {
                         className: "dsh-fleet-dot dsh-fleet-dot--working"
                       }),
                       " ",
@@ -9112,10 +12503,10 @@ function FleetView({
                       " 运行"
                     ]
                   }),
-                  counts.done > 0 && /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+                  counts.done > 0 && /* @__PURE__ */ jsx_runtime11.jsxs("span", {
                     className: "dsh-fleet-stat-item",
                     children: [
-                      /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                      /* @__PURE__ */ jsx_runtime11.jsx("span", {
                         className: "dsh-fleet-dot dsh-fleet-dot--done"
                       }),
                       " ",
@@ -9123,7 +12514,7 @@ function FleetView({
                       " 完成"
                     ]
                   }),
-                  isCalm && /* @__PURE__ */ jsx_runtime6.jsx("span", {
+                  isCalm && /* @__PURE__ */ jsx_runtime11.jsx("span", {
                     className: "dsh-fleet-pill dsh-fleet-pill--passed",
                     children: "全部处理完毕"
                   })
@@ -9131,35 +12522,35 @@ function FleetView({
               })
             ]
           }),
-          /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime11.jsxs("div", {
             className: "dsh-fleet-topbar-right",
             children: [
-              selectedPane && typeof onPinToRightPane === "function" && /* @__PURE__ */ jsx_runtime6.jsx("button", {
+              selectedPane && typeof onPinToRightPane === "function" && /* @__PURE__ */ jsx_runtime11.jsx("button", {
                 type: "button",
                 className: "dsh-fleet-btn dsh-fleet-btn--sm",
                 onClick: () => onPinToRightPane(selectedPane.id),
                 title: "将当前选中的 Agent 钉到右栏 Pane，方便切回主对话对照查看",
                 children: "钉到右栏 Pane"
               }),
-              /* @__PURE__ */ jsx_runtime6.jsx("button", {
+              /* @__PURE__ */ jsx_runtime11.jsx("button", {
                 type: "button",
                 className: "dsh-fleet-btn dsh-fleet-btn--sm",
                 onClick: jumpNextAttention,
                 title: "跳到下一个需要你处理的 Agent (⌘⌥A)",
                 children: "下一个待处理 ⌘⌥A"
               }),
-              !externalTransport && /* @__PURE__ */ jsx_runtime6.jsxs("select", {
+              !externalTransport && /* @__PURE__ */ jsx_runtime11.jsxs("select", {
                 className: "dsh-fleet-select",
                 value: mode,
                 onChange: (e) => setMode(e.target.value),
                 "aria-label": "数据源切换",
                 title: "切换实时连接或 Fixture 场景",
                 children: [
-                  /* @__PURE__ */ jsx_runtime6.jsx("option", {
+                  /* @__PURE__ */ jsx_runtime11.jsx("option", {
                     value: "live",
                     children: "Live (/plugin/fleet)"
                   }),
-                  SCENARIO_NAMES.map((name) => /* @__PURE__ */ jsx_runtime6.jsxs("option", {
+                  SCENARIO_NAMES.map((name) => /* @__PURE__ */ jsx_runtime11.jsxs("option", {
                     value: name,
                     children: [
                       "Fixture: ",
@@ -9172,10 +12563,10 @@ function FleetView({
           })
         ]
       }),
-      isUnsupportedProtocol && /* @__PURE__ */ jsx_runtime6.jsx("div", {
+      isUnsupportedProtocol && /* @__PURE__ */ jsx_runtime11.jsx("div", {
         className: "dsh-fleet-banner dsh-fleet-banner--error",
         role: "alert",
-        children: /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+        children: /* @__PURE__ */ jsx_runtime11.jsxs("span", {
           children: [
             "不支持的 Fleet 协议版本（protocol=",
             String(state.protocol),
@@ -9183,11 +12574,11 @@ function FleetView({
           ]
         })
       }),
-      isStale && /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+      isStale && /* @__PURE__ */ jsx_runtime11.jsxs("div", {
         className: "dsh-fleet-banner dsh-fleet-banner--warn",
         role: "status",
         children: [
-          /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+          /* @__PURE__ */ jsx_runtime11.jsxs("span", {
             children: [
               "herdr 已断开（已断开 ",
               health?.lastOkAt ? formatElapsed(now - health.lastOkAt) : "—",
@@ -9195,7 +12586,7 @@ function FleetView({
               health?.error ? ` 原因：${health.error}` : ""
             ]
           }),
-          /* @__PURE__ */ jsx_runtime6.jsx("button", {
+          /* @__PURE__ */ jsx_runtime11.jsx("button", {
             type: "button",
             className: "dsh-fleet-btn dsh-fleet-btn--sm",
             onClick: () => transport.reconnect?.(),
@@ -9203,17 +12594,17 @@ function FleetView({
           })
         ]
       }),
-      toast && /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+      toast && /* @__PURE__ */ jsx_runtime11.jsxs("div", {
         className: `dsh-fleet-toast dsh-fleet-toast--${toast.kind}`,
         role: "status",
         children: [
-          /* @__PURE__ */ jsx_runtime6.jsx("span", {
+          /* @__PURE__ */ jsx_runtime11.jsx("span", {
             children: toast.text
           }),
-          /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime11.jsxs("div", {
             className: "dsh-fleet-toast-actions",
             children: [
-              toast.targetPaneId && /* @__PURE__ */ jsx_runtime6.jsxs("button", {
+              toast.targetPaneId && /* @__PURE__ */ jsx_runtime11.jsxs("button", {
                 type: "button",
                 className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary",
                 onClick: () => {
@@ -9225,7 +12616,7 @@ function FleetView({
                   toast.targetLabel || toast.targetPaneId
                 ]
               }),
-              /* @__PURE__ */ jsx_runtime6.jsx("button", {
+              /* @__PURE__ */ jsx_runtime11.jsx("button", {
                 type: "button",
                 className: "dsh-fleet-btn dsh-fleet-btn--sm",
                 onClick: () => setToast(null),
@@ -9235,49 +12626,49 @@ function FleetView({
           })
         ]
       }),
-      spawnDrawerOpen && /* @__PURE__ */ jsx_runtime6.jsx(SpawnAgentDrawer, {
+      spawnDrawerOpen && /* @__PURE__ */ jsx_runtime11.jsx(SpawnAgentDrawer, {
         defaultCwd: selectedPane?.cwd || "~/workspace",
         onClose: () => setSpawnDrawerOpen(false),
         onSpawn: handleSpawn
       }),
-      botDrawerOpen && /* @__PURE__ */ jsx_runtime6.jsx(BotConnectDrawer, {
+      botDrawerOpen && /* @__PURE__ */ jsx_runtime11.jsx(BotConnectDrawer, {
         baseUrl: transport.baseUrl,
         onClose: () => setBotDrawerOpen(false),
         onRegister: handleRegisterBot
       }),
-      isOfflineNeverConnected ? /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+      isOfflineNeverConnected ? /* @__PURE__ */ jsx_runtime11.jsxs("div", {
         className: "dsh-fleet-empty",
         children: [
-          /* @__PURE__ */ jsx_runtime6.jsx("strong", {
+          /* @__PURE__ */ jsx_runtime11.jsx("strong", {
             children: "herdr 未连接"
           }),
-          /* @__PURE__ */ jsx_runtime6.jsx("span", {
+          /* @__PURE__ */ jsx_runtime11.jsx("span", {
             children: health?.error || "未能连接到 herdr socket，请先启动 herdr 后重试。"
           }),
-          /* @__PURE__ */ jsx_runtime6.jsx("button", {
+          /* @__PURE__ */ jsx_runtime11.jsx("button", {
             type: "button",
             className: "dsh-fleet-btn dsh-fleet-btn--primary",
             onClick: () => transport.reconnect?.(),
             children: "重新连接"
           })
         ]
-      }) : isEmpty ? /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+      }) : isEmpty ? /* @__PURE__ */ jsx_runtime11.jsxs("div", {
         className: "dsh-fleet-empty",
         children: [
-          /* @__PURE__ */ jsx_runtime6.jsx("strong", {
+          /* @__PURE__ */ jsx_runtime11.jsx("strong", {
             children: "还没有运行中的 Agent Bot"
           }),
-          /* @__PURE__ */ jsx_runtime6.jsxs("span", {
+          /* @__PURE__ */ jsx_runtime11.jsxs("span", {
             children: [
               "herdr 已连接，当前仅有 ",
               counts?.shells ?? 0,
               " 个普通终端面板。启动任意 Agent 或接入外部 Bot 后会自动出现在这里。"
             ]
           }),
-          /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime11.jsxs("div", {
             className: "dsh-fleet-handoff-actions",
             children: [
-              /* @__PURE__ */ jsx_runtime6.jsx("button", {
+              /* @__PURE__ */ jsx_runtime11.jsx("button", {
                 type: "button",
                 className: "dsh-fleet-btn dsh-fleet-btn--primary",
                 onClick: () => {
@@ -9286,7 +12677,7 @@ function FleetView({
                 },
                 children: "+ 派活 (Spawn Agent)"
               }),
-              /* @__PURE__ */ jsx_runtime6.jsx("button", {
+              /* @__PURE__ */ jsx_runtime11.jsx("button", {
                 type: "button",
                 className: "dsh-fleet-btn",
                 onClick: () => {
@@ -9298,10 +12689,37 @@ function FleetView({
             ]
           })
         ]
-      }) : /* @__PURE__ */ jsx_runtime6.jsxs("div", {
+      }) : pageView === "monitor" ? /* @__PURE__ */ jsx_runtime11.jsx("div", {
+        className: "dsh-fleet-page-scroll",
+        children: /* @__PURE__ */ jsx_runtime11.jsx(MonitorView, {
+          state,
+          telemetry,
+          now,
+          seen,
+          onSelectPane: (id) => {
+            setSelectedId(id);
+            setPageView("workspace");
+          },
+          onPinPane: onPinToRightPane,
+          onRefreshTelemetry: refreshTelemetry
+        })
+      }) : pageView === "topology" ? /* @__PURE__ */ jsx_runtime11.jsx("div", {
+        className: "dsh-fleet-page-scroll",
+        children: /* @__PURE__ */ jsx_runtime11.jsx(TopologyView, {
+          state,
+          seen,
+          now,
+          selectedId,
+          onSelectPane: (id) => {
+            setSelectedId(id);
+            setPageView("workspace");
+          },
+          onPinPane: onPinToRightPane
+        })
+      }) : /* @__PURE__ */ jsx_runtime11.jsxs("div", {
         className: `dsh-fleet-body ${inspectorOpen && selectedPane ? "" : "dsh-fleet-body--no-inspector"}`,
         children: [
-          /* @__PURE__ */ jsx_runtime6.jsx(Roster, {
+          /* @__PURE__ */ jsx_runtime11.jsx(Roster, {
             state,
             now,
             seen,
@@ -9319,7 +12737,7 @@ function FleetView({
               setBotDrawerOpen((v) => !v);
             }
           }),
-          /* @__PURE__ */ jsx_runtime6.jsx(Stage, {
+          /* @__PURE__ */ jsx_runtime11.jsx(Stage, {
             pane: selectedPane,
             panes: state?.panes ?? [],
             now,
@@ -9338,7 +12756,7 @@ function FleetView({
             inspectorOpen,
             onToggleInspector: () => setInspectorOpen((v) => !v)
           }),
-          inspectorOpen && selectedPane && /* @__PURE__ */ jsx_runtime6.jsx(Inspector, {
+          inspectorOpen && selectedPane && /* @__PURE__ */ jsx_runtime11.jsx(Inspector, {
             pane: selectedPane,
             now,
             onAct: handleAct,
@@ -9346,10 +12764,10 @@ function FleetView({
           })
         ]
       }),
-      /* @__PURE__ */ jsx_runtime6.jsx("footer", {
+      /* @__PURE__ */ jsx_runtime11.jsx("footer", {
         className: "dsh-fleet-hintbar dsh-fleet-num",
         "aria-label": "快捷键提示",
-        children: /* @__PURE__ */ jsx_runtime6.jsx("span", {
+        children: /* @__PURE__ */ jsx_runtime11.jsx("span", {
           children: "j/k 切换 · ⌘⌥A 跳待处理 · Esc 关闭抽屉"
         })
       })
@@ -9358,44 +12776,44 @@ function FleetView({
 }
 
 // src/fleet/nav-icon.jsx
-var import_react8 = require("react");
-var jsx_runtime7 = require("react/jsx-runtime");
+var import_react13 = require("react");
+var jsx_runtime12 = require("react/jsx-runtime");
 function FleetNavIcon({ size = 16, active = false }) {
-  import_react8.useEffect(() => {
+  import_react13.useEffect(() => {
     ensureFleetStyles();
   }, []);
   const { summary } = useFleetStore();
   const { blocked, unread, working } = summary;
   let badge = null;
   if (blocked > 0) {
-    badge = /* @__PURE__ */ jsx_runtime7.jsx("span", {
+    badge = /* @__PURE__ */ jsx_runtime12.jsx("span", {
       className: "dsh-fleet-nav-badge dsh-fleet-nav-badge--blocked dsh-fleet-num",
       "aria-label": `${blocked} 个等待审批`,
       children: blocked > 9 ? "9+" : blocked
     });
   } else if (unread > 0) {
-    badge = /* @__PURE__ */ jsx_runtime7.jsx("span", {
+    badge = /* @__PURE__ */ jsx_runtime12.jsx("span", {
       className: "dsh-fleet-nav-dot dsh-fleet-nav-dot--success",
       "aria-label": `${unread} 个已完成未读`
     });
   } else if (working > 0) {
-    badge = /* @__PURE__ */ jsx_runtime7.jsx("span", {
+    badge = /* @__PURE__ */ jsx_runtime12.jsx("span", {
       className: "dsh-fleet-nav-dot dsh-fleet-nav-dot--working",
       "aria-label": `${working} 个运行中`
     });
   }
-  return /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+  return /* @__PURE__ */ jsx_runtime12.jsxs("span", {
     className: "dsh-fleet-nav-icon",
     "data-active": active ? "true" : "false",
     children: [
-      /* @__PURE__ */ jsx_runtime7.jsxs("svg", {
+      /* @__PURE__ */ jsx_runtime12.jsxs("svg", {
         width: size,
         height: size,
         viewBox: "0 0 16 16",
         fill: "none",
         "aria-hidden": "true",
         children: [
-          /* @__PURE__ */ jsx_runtime7.jsx("rect", {
+          /* @__PURE__ */ jsx_runtime12.jsx("rect", {
             x: "1.75",
             y: "2.25",
             width: "12.5",
@@ -9404,30 +12822,30 @@ function FleetNavIcon({ size = 16, active = false }) {
             stroke: "currentColor",
             strokeWidth: "1.35"
           }),
-          /* @__PURE__ */ jsx_runtime7.jsx("path", {
+          /* @__PURE__ */ jsx_runtime12.jsx("path", {
             d: "M6.25 2.5v11",
             stroke: "currentColor",
             strokeWidth: "1.25"
           }),
-          /* @__PURE__ */ jsx_runtime7.jsx("path", {
+          /* @__PURE__ */ jsx_runtime12.jsx("path", {
             d: "M6.25 8h7.75",
             stroke: "currentColor",
             strokeWidth: "1.25"
           }),
-          /* @__PURE__ */ jsx_runtime7.jsx("circle", {
+          /* @__PURE__ */ jsx_runtime12.jsx("circle", {
             cx: "4",
             cy: "5.5",
             r: "0.9",
             fill: "currentColor"
           }),
-          /* @__PURE__ */ jsx_runtime7.jsx("circle", {
+          /* @__PURE__ */ jsx_runtime12.jsx("circle", {
             cx: "4",
             cy: "8.5",
             r: "0.9",
             fill: "currentColor",
             opacity: "0.6"
           }),
-          /* @__PURE__ */ jsx_runtime7.jsx("circle", {
+          /* @__PURE__ */ jsx_runtime12.jsx("circle", {
             cx: "4",
             cy: "11.2",
             r: "0.9",
@@ -9442,8 +12860,8 @@ function FleetNavIcon({ size = 16, active = false }) {
 }
 
 // src/fleet/pane-view.jsx
-var import_react9 = require("react");
-var jsx_runtime8 = require("react/jsx-runtime");
+var import_react14 = require("react");
+var jsx_runtime13 = require("react/jsx-runtime");
 var FLEET_PANE_PREFIX = "dsh-resource://fleet/pane/";
 function fleetPaneAddress(paneId) {
   return `${FLEET_PANE_PREFIX}${encodeURIComponent(paneId)}`;
@@ -9492,47 +12910,47 @@ function statusDotClass(pane, seen, now) {
   return "dsh-fleet-dot--idle";
 }
 function FleetPaneTitle({ paneId }) {
-  import_react9.useEffect(() => {
+  import_react14.useEffect(() => {
     ensureFleetStyles();
   }, []);
   const { state, seen } = useFleetStore();
-  const pane = import_react9.useMemo(() => (state?.panes ?? []).find((p) => p.id === paneId) ?? null, [state, paneId]);
+  const pane = import_react14.useMemo(() => (state?.panes ?? []).find((p) => p.id === paneId) ?? null, [state, paneId]);
   const label = pane ? pane.agent?.name || pane.agent?.display || pane.title || pane.id : paneId || "Agent 面板";
   const isReadOnly = pane ? pane.writable === false : false;
-  return /* @__PURE__ */ jsx_runtime8.jsxs("span", {
+  return /* @__PURE__ */ jsx_runtime13.jsxs("span", {
     className: "dsh-fleet-tab-title",
     "data-dsh-fleet-tab-title": "",
     children: [
-      /* @__PURE__ */ jsx_runtime8.jsx("span", {
+      /* @__PURE__ */ jsx_runtime13.jsx("span", {
         className: `dsh-fleet-dot ${statusDotClass(pane, seen, Date.now())}`
       }),
-      /* @__PURE__ */ jsx_runtime8.jsx("span", {
+      /* @__PURE__ */ jsx_runtime13.jsx("span", {
         children: isReadOnly ? `⧉ ${clipTitle(label, 16)}` : clipTitle(label, 18)
       })
     ]
   });
 }
 function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
-  import_react9.useEffect(() => {
+  import_react14.useEffect(() => {
     ensureFleetStyles();
   }, []);
   const { state, seen, store } = useFleetStore();
   const transport = store.transport;
-  const [activeTab, setActiveTab] = import_react9.useState("transcript");
-  const [framesData, setFramesData] = import_react9.useState(null);
-  const [framesLoading, setFramesLoading] = import_react9.useState(false);
-  const [screenData, setScreenData] = import_react9.useState(null);
-  const [screenLoading, setScreenLoading] = import_react9.useState(false);
-  const [toast, setToast] = import_react9.useState(null);
-  const lastFetchedRef = import_react9.useRef({ paneId: null, revision: null, cursorEnd: null });
+  const [activeTab, setActiveTab] = import_react14.useState("transcript");
+  const [framesData, setFramesData] = import_react14.useState(null);
+  const [framesLoading, setFramesLoading] = import_react14.useState(false);
+  const [screenData, setScreenData] = import_react14.useState(null);
+  const [screenLoading, setScreenLoading] = import_react14.useState(false);
+  const [toast, setToast] = import_react14.useState(null);
+  const lastFetchedRef = import_react14.useRef({ paneId: null, revision: null, cursorEnd: null });
   const panes = state?.panes ?? [];
-  const pane = import_react9.useMemo(() => panes.find((p) => p.id === paneId) ?? null, [panes, paneId]);
-  import_react9.useEffect(() => {
+  const pane = import_react14.useMemo(() => panes.find((p) => p.id === paneId) ?? null, [panes, paneId]);
+  import_react14.useEffect(() => {
     if (pane?.status === "done" && pane.completionSeq > 0) {
       store.markSeen(pane.id, pane.completionSeq);
     }
   }, [pane?.id, pane?.status, pane?.completionSeq, store]);
-  import_react9.useEffect(() => {
+  import_react14.useEffect(() => {
     if (!pane)
       return;
     let cancelled = false;
@@ -9566,7 +12984,7 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
       cancelled = true;
     };
   }, [pane?.id, pane?.revision, transport]);
-  const refreshScreen = import_react9.useCallback(async () => {
+  const refreshScreen = import_react14.useCallback(async () => {
     if (!pane)
       return;
     setScreenLoading(true);
@@ -9579,7 +12997,7 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
       setScreenLoading(false);
     }
   }, [pane?.id, transport]);
-  import_react9.useEffect(() => {
+  import_react14.useEffect(() => {
     if (!pane)
       return;
     const shouldPoll = activeTab === "screen" || pane.status === "blocked" || framesData?.source === "screen";
@@ -9591,7 +13009,7 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
     }, 3000);
     return () => clearInterval(timer);
   }, [pane?.id, pane?.status, activeTab, framesData?.source, refreshScreen]);
-  const handleLoadEarlier = import_react9.useCallback(async () => {
+  const handleLoadEarlier = import_react14.useCallback(async () => {
     if (!pane || !framesData?.cursor?.start || framesLoading)
       return;
     setFramesLoading(true);
@@ -9609,7 +13027,7 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
       setFramesLoading(false);
     }
   }, [pane?.id, framesData?.cursor?.start, framesLoading, transport]);
-  const handleAct = import_react9.useCallback(async (request) => {
+  const handleAct = import_react14.useCallback(async (request) => {
     const res = await transport.act(request);
     if (res?.ok) {
       if (request.verb === "answer" || request.verb === "keys")
@@ -9617,7 +13035,7 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
     }
     return res;
   }, [transport, refreshScreen]);
-  const handleAgentHandoff = import_react9.useCallback(async (targetPaneId, text) => {
+  const handleAgentHandoff = import_react14.useCallback(async (targetPaneId, text) => {
     const res = await transport.act({ verb: "prompt", pane: targetPaneId, text });
     if (res?.ok) {
       setToast({ kind: "success", text: `已交接给 ${targetPaneId}`, targetPaneId });
@@ -9626,7 +13044,7 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
     }
     return res;
   }, [transport]);
-  const handleContinue = import_react9.useCallback((targetPane, frames) => {
+  const handleContinue = import_react14.useCallback((targetPane, frames) => {
     const contextText = formatHandoffContext(targetPane, frames);
     if (typeof onHandoffContinue === "function") {
       onHandoffContinue(targetPane, contextText);
@@ -9635,16 +13053,16 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
     }
   }, [onHandoffContinue]);
   if (!pane) {
-    return /* @__PURE__ */ jsx_runtime8.jsxs("div", {
+    return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
       className: "dsh-fleet-root dsh-fleet-pane-compact",
       children: [
-        /* @__PURE__ */ jsx_runtime8.jsxs("div", {
+        /* @__PURE__ */ jsx_runtime13.jsxs("div", {
           className: "dsh-fleet-pane-bar",
           children: [
-            /* @__PURE__ */ jsx_runtime8.jsx("strong", {
+            /* @__PURE__ */ jsx_runtime13.jsx("strong", {
               children: "Agent 面板"
             }),
-            typeof onOpenMain === "function" && /* @__PURE__ */ jsx_runtime8.jsx("button", {
+            typeof onOpenMain === "function" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
               type: "button",
               className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary",
               onClick: onOpenMain,
@@ -9652,16 +13070,16 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
             })
           ]
         }),
-        /* @__PURE__ */ jsx_runtime8.jsxs("div", {
+        /* @__PURE__ */ jsx_runtime13.jsxs("div", {
           className: "dsh-fleet-empty",
           children: [
-            /* @__PURE__ */ jsx_runtime8.jsx("strong", {
+            /* @__PURE__ */ jsx_runtime13.jsx("strong", {
               children: state === null ? "正在连接 Agent 舰队…" : "未找到该 Agent 面板"
             }),
-            /* @__PURE__ */ jsx_runtime8.jsx("span", {
+            /* @__PURE__ */ jsx_runtime13.jsx("span", {
               children: state?.health?.connected === false ? state.health.error || "herdr 当前未连接" : `面板 ${paneId} 可能已关闭或尚未上线。`
             }),
-            typeof onOpenMain === "function" && /* @__PURE__ */ jsx_runtime8.jsx("button", {
+            typeof onOpenMain === "function" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
               type: "button",
               className: "dsh-fleet-btn dsh-fleet-btn--primary",
               onClick: onOpenMain,
@@ -9672,20 +13090,20 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
       ]
     });
   }
-  return /* @__PURE__ */ jsx_runtime8.jsxs("div", {
+  return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
     className: "dsh-fleet-root dsh-fleet-pane-compact",
     children: [
-      toast && /* @__PURE__ */ jsx_runtime8.jsxs("div", {
+      toast && /* @__PURE__ */ jsx_runtime13.jsxs("div", {
         className: `dsh-fleet-toast dsh-fleet-toast--${toast.kind}`,
         role: "status",
         children: [
-          /* @__PURE__ */ jsx_runtime8.jsx("span", {
+          /* @__PURE__ */ jsx_runtime13.jsx("span", {
             children: toast.text
           }),
-          /* @__PURE__ */ jsx_runtime8.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime13.jsxs("div", {
             className: "dsh-fleet-toast-actions",
             children: [
-              toast.targetPaneId && typeof onOpenPane === "function" && /* @__PURE__ */ jsx_runtime8.jsx("button", {
+              toast.targetPaneId && typeof onOpenPane === "function" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
                 type: "button",
                 className: "dsh-fleet-btn dsh-fleet-btn--sm",
                 onClick: () => {
@@ -9694,7 +13112,7 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
                 },
                 children: "打开目标"
               }),
-              /* @__PURE__ */ jsx_runtime8.jsx("button", {
+              /* @__PURE__ */ jsx_runtime13.jsx("button", {
                 type: "button",
                 className: "dsh-fleet-btn dsh-fleet-btn--sm",
                 onClick: () => setToast(null),
@@ -9704,7 +13122,7 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
           })
         ]
       }),
-      /* @__PURE__ */ jsx_runtime8.jsx(Stage, {
+      /* @__PURE__ */ jsx_runtime13.jsx(Stage, {
         pane,
         panes,
         now: Date.now(),
@@ -9729,52 +13147,52 @@ function FleetPaneView({ paneId, onOpenMain, onOpenPane, onHandoffContinue }) {
   });
 }
 function FleetGuideCard({ onOpenMain, onOpenPane }) {
-  import_react9.useEffect(() => {
+  import_react14.useEffect(() => {
     ensureFleetStyles();
   }, []);
   const { state, seen, summary } = useFleetStore();
-  const topAgent = import_react9.useMemo(() => {
+  const topAgent = import_react14.useMemo(() => {
     const agents = (state?.panes ?? []).filter((p) => p?.agent !== null);
     if (agents.length === 0)
       return null;
     return sortByAttention(agents, { now: Date.now(), seen })[0] ?? null;
   }, [state, seen]);
   const subtitle = summary.blocked > 0 ? `${summary.blocked} 个等审批 · ${summary.agents} 个在线` : summary.agents > 0 ? `${summary.working} 运行中 · 共 ${summary.agents} 个 Agent/Bot` : "打开全宽 Agent 舰队指挥部（派活 / 审批 / 门禁 / 外部 Bots）";
-  return /* @__PURE__ */ jsx_runtime8.jsxs("div", {
+  return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
     className: "dsh-fleet-guide-card",
     children: [
-      /* @__PURE__ */ jsx_runtime8.jsxs("button", {
+      /* @__PURE__ */ jsx_runtime13.jsxs("button", {
         type: "button",
         className: "dsh-fleet-guide-main",
         onClick: () => topAgent && typeof onOpenPane === "function" ? onOpenPane(topAgent.id) : onOpenMain?.(),
         children: [
-          /* @__PURE__ */ jsx_runtime8.jsxs("span", {
+          /* @__PURE__ */ jsx_runtime13.jsxs("span", {
             className: "dsh-fleet-guide-head",
             children: [
-              /* @__PURE__ */ jsx_runtime8.jsx("span", {
+              /* @__PURE__ */ jsx_runtime13.jsx("span", {
                 className: `dsh-fleet-dot ${summary.blocked > 0 ? "dsh-fleet-dot--blocked" : summary.working > 0 ? "dsh-fleet-dot--working" : "dsh-fleet-dot--idle"}`
               }),
-              /* @__PURE__ */ jsx_runtime8.jsx("strong", {
+              /* @__PURE__ */ jsx_runtime13.jsx("strong", {
                 children: "Agent 舰队"
               })
             ]
           }),
-          /* @__PURE__ */ jsx_runtime8.jsx("span", {
+          /* @__PURE__ */ jsx_runtime13.jsx("span", {
             className: "dsh-fleet-guide-desc dsh-fleet-num",
             children: subtitle
           })
         ]
       }),
-      /* @__PURE__ */ jsx_runtime8.jsxs("div", {
+      /* @__PURE__ */ jsx_runtime13.jsxs("div", {
         className: "dsh-fleet-guide-actions",
         children: [
-          /* @__PURE__ */ jsx_runtime8.jsx("button", {
+          /* @__PURE__ */ jsx_runtime13.jsx("button", {
             type: "button",
             className: "dsh-fleet-btn dsh-fleet-btn--sm",
             onClick: () => onOpenMain?.(),
             children: "全屏指挥部"
           }),
-          topAgent && typeof onOpenPane === "function" && /* @__PURE__ */ jsx_runtime8.jsxs("button", {
+          topAgent && typeof onOpenPane === "function" && /* @__PURE__ */ jsx_runtime13.jsxs("button", {
             type: "button",
             className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary",
             onClick: () => onOpenPane(topAgent.id),
@@ -9883,11 +13301,11 @@ function registerFleet(ctx) {
   };
   ctx.inject(["slots"], (scope) => {
     function FleetMainPanel() {
-      const [jump, setJump] = import_react10.useState(() => jumpBus.current());
-      const [demoMode, setDemoMode] = import_react10.useState(false);
-      import_react10.useEffect(() => jumpBus.subscribe(setJump), []);
+      const [jump, setJump] = import_react15.useState(() => jumpBus.current());
+      const [demoMode, setDemoMode] = import_react15.useState(false);
+      import_react15.useEffect(() => jumpBus.subscribe(setJump), []);
       const initialSelectedId = jump.payload || pendingSelectedPaneId;
-      return import_react10.default.createElement(FleetErrorBoundary, { onFallbackDemo: () => setDemoMode(true) }, import_react10.default.createElement(FleetView, {
+      return import_react15.default.createElement(FleetErrorBoundary, { onFallbackDemo: () => setDemoMode(true) }, import_react15.default.createElement(FleetView, {
         initialMode: demoMode ? "busy" : "live",
         initialSelectedId,
         jumpSignal: jump.seq,
@@ -9906,14 +13324,14 @@ function registerFleet(ctx) {
       label: () => "Agent 舰队"
     }, FleetNavIcon)), "fleet: register left nav icon");
     function ComposerLeftEntry(props) {
-      return import_react10.default.createElement(FleetComposerChip, {
+      return import_react15.default.createElement(FleetComposerChip, {
         ...props,
         onOpenMain: () => openMainFleet(scope),
         onOpenPane: (paneId) => openRightPane(scope, paneId)
       });
     }
     function ComposerRightEntry(props) {
-      return import_react10.default.createElement(FleetComposerAlert, {
+      return import_react15.default.createElement(FleetComposerAlert, {
         ...props,
         onJumpNext: () => {
           openMainFleet(scope);
@@ -9976,7 +13394,7 @@ function registerFleet(ctx) {
     function RightPaneBody({ useTabInfo }) {
       const info = useTabInfo ? useTabInfo() : null;
       const paneId = parseFleetPaneAddress(info?.tab?.contentId);
-      return import_react10.default.createElement(FleetErrorBoundary, null, import_react10.default.createElement(FleetPaneView, {
+      return import_react15.default.createElement(FleetErrorBoundary, null, import_react15.default.createElement(FleetPaneView, {
         paneId: paneId ?? "",
         onOpenMain: (id) => openMainFleet(scope, id),
         onOpenPane: (id) => openRightPane(scope, id),
@@ -9986,10 +13404,10 @@ function registerFleet(ctx) {
     function RightPaneTitle({ useTabInfo }) {
       const info = useTabInfo ? useTabInfo() : null;
       const paneId = parseFleetPaneAddress(info?.tab?.contentId);
-      return import_react10.default.createElement(FleetPaneTitle, { paneId: paneId ?? "" });
+      return import_react15.default.createElement(FleetPaneTitle, { paneId: paneId ?? "" });
     }
     function RightGuideCard() {
-      return import_react10.default.createElement(FleetGuideCard, {
+      return import_react15.default.createElement(FleetGuideCard, {
         onOpenMain: () => openMainFleet(scope),
         onOpenPane: (paneId) => openRightPane(scope, paneId)
       });

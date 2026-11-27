@@ -10,6 +10,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatElapsed } from '../../lib/fleet/attention.js'
 import { parseAnsi, spanToReactStyle, stripAnsi } from './ansi.js'
+import { GitDiffView } from './diff-view.jsx'
+import { InteractiveTui } from './interactive-tui.jsx'
+import { RichMarkdown, RichToolCard } from './rich-render.jsx'
 import { dotClassFor, statusLabelFor } from './roster.jsx'
 
 const WRITABLE_REASON_TEXT = {
@@ -252,7 +255,7 @@ function FrameItem({ frame, now }) {
             <span className="dsh-fleet-num">{formatElapsed(now - frame.at)} 前</span>
           )}
         </div>
-        <MarkdownBlock text={frame.text} />
+        <RichMarkdown text={frame.text} />
       </article>
     )
   }
@@ -261,41 +264,13 @@ function FrameItem({ frame, now }) {
       <details className="dsh-fleet-frame-reasoning">
         <summary>思考过程</summary>
         <div style={{ marginTop: 6 }}>
-          <MarkdownBlock text={frame.text} />
+          <RichMarkdown text={frame.text} />
         </div>
       </details>
     )
   }
   if (frame.kind === 'work') {
-    return (
-      <div className="dsh-fleet-frame-work">
-        <div className="dsh-fleet-work-head">
-          <span>{frame.summary || '工具执行'}</span>
-          {typeof frame.tokens === 'number' && (
-            <span className="dsh-fleet-row-time dsh-fleet-num">{frame.tokens.toLocaleString()} tok</span>
-          )}
-        </div>
-        {frame.rows.map((row, idx) => (
-          <div className="dsh-fleet-work-row" key={idx}>
-            <span className="dsh-fleet-work-verb">{row.verb}</span>
-            <span className="dsh-fleet-work-obj" title={row.object}>{row.object}</span>
-            <span style={{
-              fontSize: 11,
-              color: row.outcome === 'ok'
-                ? 'var(--fleet-c-success)'
-                : row.outcome === 'error'
-                  ? 'var(--fleet-c-error)'
-                  : 'var(--fleet-c-working)',
-            }}>
-              {row.outcome === 'ok' ? 'ok' : (row.outcome === 'error' ? 'error' : '运行中…')}
-            </span>
-            <span className="dsh-fleet-row-time dsh-fleet-num" style={{ textAlign: 'right' }}>
-              {typeof row.ms === 'number' ? `${row.ms}ms` : '—'}
-            </span>
-          </div>
-        ))}
-      </div>
-    )
+    return <RichToolCard frame={frame} />
   }
   if (frame.kind === 'final') {
     return (
@@ -306,7 +281,7 @@ function FrameItem({ frame, now }) {
             <span className="dsh-fleet-num">{formatElapsed(frame.ms)}</span>
           )}
         </div>
-        <MarkdownBlock text={frame.text} />
+        <RichMarkdown text={frame.text} />
       </div>
     )
   }
@@ -798,7 +773,16 @@ export function Stage({
           className={`dsh-fleet-tab ${activeTab === 'screen' ? 'dsh-fleet-tab--active' : ''}`}
           onClick={() => onTabChange('screen')}
         >
-          实时屏幕
+          交互 TUI
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'diff'}
+          className={`dsh-fleet-tab ${activeTab === 'diff' ? 'dsh-fleet-tab--active' : ''}`}
+          onClick={() => onTabChange('diff')}
+        >
+          变更 Diff
         </button>
         <button
           type="button"
@@ -943,47 +927,24 @@ export function Stage({
 
         {activeTab === 'screen' && (
           <div className="dsh-fleet-screen-wrap">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap', fontSize: 11, color: 'var(--fleet-text-3)' }}>
-              <span className="dsh-fleet-num">
-                {screenData?.ok
-                  ? `rev #${screenData.revision} · ${screenData.cols ?? '?'}×${screenData.rows ?? '?'}`
-                  : (screenData?.message || '等待读取屏幕…')}
-              </span>
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <button
-                  type="button"
-                  className={`dsh-fleet-btn dsh-fleet-btn--sm ${screenWrap ? 'dsh-fleet-btn--active' : ''}`}
-                  aria-pressed={screenWrap}
-                  onClick={() => setScreenWrap((v) => !v)}
-                >
-                  自动换行
-                </button>
-                {pane.writable && (
-                  <button
-                    type="button"
-                    className={`dsh-fleet-btn dsh-fleet-btn--sm ${(keysOpen || pane.status === 'blocked') ? 'dsh-fleet-btn--active' : ''}`}
-                    aria-expanded={keysOpen || pane.status === 'blocked'}
-                    onClick={() => setKeysOpen((v) => !v)}
-                  >
-                    ⌨ 按键
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="dsh-fleet-btn dsh-fleet-btn--sm"
-                  onClick={onRefreshScreen}
-                  disabled={screenLoading}
-                >
-                  {screenLoading ? '刷新中…' : '刷新屏幕'}
-                </button>
-              </div>
-            </div>
+            <InteractiveTui
+              pane={pane}
+              screenData={screenData}
+              onStatusHint={(hint) => {
+                if (hint?.kind === 'error') setActionNotice({ kind: 'error', text: hint.text })
+              }}
+            />
 
-            {screenData?.ok ? (
-              <AnsiScreen text={screenData.text} wrap={screenWrap} />
-            ) : (
-              <div className="dsh-fleet-empty">
-                <span>{screenData?.message || '无法读取实时屏幕'}</span>
+            {pane.writable && (
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                <button
+                  type="button"
+                  className={`dsh-fleet-btn dsh-fleet-btn--sm ${(keysOpen || pane.status === 'blocked') ? 'dsh-fleet-btn--active' : ''}`}
+                  aria-expanded={keysOpen || pane.status === 'blocked'}
+                  onClick={() => setKeysOpen((v) => !v)}
+                >
+                  ⌨ 快捷按键条
+                </button>
               </div>
             )}
 
@@ -1004,6 +965,10 @@ export function Stage({
               </div>
             )}
           </div>
+        )}
+
+        {activeTab === 'diff' && (
+          <GitDiffView pane={pane} />
         )}
 
         {activeTab === 'checks' && (

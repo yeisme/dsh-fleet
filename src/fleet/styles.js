@@ -1754,6 +1754,14 @@ export const FLEET_CSS = `
   padding: 4px 8px;
 }
 
+.dsh-fleet-page-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px;
+  background: var(--fleet-bg);
+}
+
 /* Compact 24px bottom keyboard hint strip */
 .dsh-fleet-hintbar {
   display: flex;

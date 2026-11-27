@@ -10,9 +10,11 @@ import {
   sortByAttention,
 } from '../../lib/fleet/attention.js'
 import { Inspector } from './inspector.jsx'
+import { MonitorView } from './monitor-view.jsx'
 import { POLICY_OPTIONS, Roster } from './roster.jsx'
 import { Stage, formatHandoffContext } from './stage.jsx'
 import { ensureFleetStyles } from './styles.js'
+import { TopologyView } from './topology-view.jsx'
 import { FixtureTransport, LiveTransport, SCENARIO_NAMES } from './transport.js'
 
 const POLICY_LABEL_MAP = Object.fromEntries(POLICY_OPTIONS.map((o) => [o.value, o.label]))
@@ -357,6 +359,8 @@ export function FleetView({
   jumpSignal = 0,
 }) {
   const [mode, setMode] = useState(externalTransport ? 'custom' : initialMode)
+  const [pageView, setPageView] = useState('monitor') // 'monitor' | 'topology' | 'workspace'
+  const [telemetry, setTelemetry] = useState(null)
   const [state, setState] = useState(null)
   const [selectedId, setSelectedId] = useState(initialSelectedId)
   const [activeTab, setActiveTab] = useState('transcript')
@@ -696,6 +700,28 @@ export function FleetView({
     }
   }, [onHandoffContinue])
 
+  const refreshTelemetry = useCallback(async () => {
+    if (mode !== 'live' && mode !== 'custom') {
+      setTelemetry(null)
+      return
+    }
+    try {
+      const base = transport.baseUrl || ''
+      const res = await fetch(`${base}/plugin/fleet/telemetry`, { credentials: 'same-origin' })
+      if (res.ok) {
+        const data = await res.json()
+        if (data?.ok) setTelemetry(data)
+      }
+    } catch { /* fallback telemetry derived from state */ }
+  }, [mode, transport.baseUrl])
+
+  useEffect(() => {
+    if (pageView !== 'monitor') return undefined
+    void refreshTelemetry()
+    const timer = setInterval(() => { void refreshTelemetry() }, 5000)
+    return () => clearInterval(timer)
+  }, [pageView, refreshTelemetry])
+
   const health = state?.health
   const counts = state?.counts
   const isOfflineNeverConnected = state && !health?.connected && !state.stale
@@ -710,7 +736,36 @@ export function FleetView({
       {/* Top Bar */}
       <header className="dsh-fleet-topbar">
         <div className="dsh-fleet-topbar-left">
-          <span className="dsh-fleet-brand">Fleet 控制室</span>
+          <span className="dsh-fleet-brand">Agent 舰队</span>
+          <nav className="dsh-fleet-tabs" role="tablist" aria-label="舰队视图切换" style={{ padding: '2px', margin: 0 }}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={pageView === 'monitor'}
+              className={`dsh-fleet-tab ${pageView === 'monitor' ? 'dsh-fleet-tab--active' : ''}`}
+              onClick={() => setPageView('monitor')}
+            >
+              监控大盘
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={pageView === 'topology'}
+              className={`dsh-fleet-tab ${pageView === 'topology' ? 'dsh-fleet-tab--active' : ''}`}
+              onClick={() => setPageView('topology')}
+            >
+              拓扑图
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={pageView === 'workspace'}
+              className={`dsh-fleet-tab ${pageView === 'workspace' ? 'dsh-fleet-tab--active' : ''}`}
+              onClick={() => setPageView('workspace')}
+            >
+              工作台
+            </button>
+          </nav>
           {state?.machine?.label && (
             <span className="dsh-fleet-pill">{state.machine.label}</span>
           )}
@@ -875,6 +930,35 @@ export function FleetView({
               + 接入外部 Agent Bot
             </button>
           </div>
+        </div>
+      ) : pageView === 'monitor' ? (
+        <div className="dsh-fleet-page-scroll">
+          <MonitorView
+            state={state}
+            telemetry={telemetry}
+            now={now}
+            seen={seen}
+            onSelectPane={(id) => {
+              setSelectedId(id)
+              setPageView('workspace')
+            }}
+            onPinPane={onPinToRightPane}
+            onRefreshTelemetry={refreshTelemetry}
+          />
+        </div>
+      ) : pageView === 'topology' ? (
+        <div className="dsh-fleet-page-scroll">
+          <TopologyView
+            state={state}
+            seen={seen}
+            now={now}
+            selectedId={selectedId}
+            onSelectPane={(id) => {
+              setSelectedId(id)
+              setPageView('workspace')
+            }}
+            onPinPane={onPinToRightPane}
+          />
         </div>
       ) : (
         <div className={`dsh-fleet-body ${inspectorOpen && selectedPane ? '' : 'dsh-fleet-body--no-inspector'}`}>
