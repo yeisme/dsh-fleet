@@ -21,7 +21,7 @@ import {
   IconPlay,
   IconRefresh,
   IconServer,
-  IconShield,
+  IconSliders,
   IconSplit,
   IconStop,
   IconTerminal,
@@ -720,7 +720,7 @@ function PaneContextMenu({
   onSplitCompare,
   onOpenTerminal,
   onOpenSsh,
-  onRunGate,
+  onRenamePane,
   onInterrupt,
   onCopySummary,
 }) {
@@ -798,11 +798,11 @@ function PaneContextMenu({
         type="button"
         role="menuitem"
         className="dsh-fleet-context-menu-item"
-        disabled={!pane.writable}
-        onClick={() => { onClose(); onRunGate(pane) }}
+        disabled={pane.writable === false && pane.writableReason !== 'not-an-agent'}
+        onClick={() => { onClose(); onRenamePane?.(pane) }}
       >
-        <IconShield size={13} />
-        <span>运行门禁</span>
+        <IconSliders size={13} />
+        <span>重命名会话</span>
       </button>
       <button
         type="button"
@@ -859,6 +859,9 @@ export function FleetView({
   const [toast, setToast] = useState(null) // { kind: 'success' | 'error' | 'info', text, targetPaneId?, targetLabel? }
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [contextMenu, setContextMenu] = useState(null) // { x, y, pane }
+  const [rosterViewMode, setRosterViewMode] = useState('attention') // 'attention' | 'tree'
+  const [renamePaneSignal, setRenamePaneSignal] = useState({ paneId: null, seq: 0 })
+  const [selectedMetrics, setSelectedMetrics] = useState(null)
   const [terminalIntent, setTerminalIntent] = useState({ mode: null, sshMachine: null, seq: 0 })
   const [splitPaneId, setSplitPaneId] = useState(null)
   const [splitTab, setSplitTab] = useState('transcript')
@@ -1373,6 +1376,72 @@ export function FleetView({
   }, [transport, showToast])
 
   const handleAct = useCallback((req) => transport.act(req), [transport])
+
+  const handleSelectedMetricsChange = useCallback((paneId, nextMetrics) => {
+    setSelectedMetrics((prev) => {
+      if (!paneId || paneId !== selectedId) return prev
+      return nextMetrics
+    })
+  }, [selectedId])
+
+  useEffect(() => {
+    setSelectedMetrics(null)
+  }, [selectedId])
+
+  const triggerInlineRename = useCallback((paneOrId = null) => {
+    const targetId = typeof paneOrId === 'string'
+      ? paneOrId
+      : (paneOrId?.id || selectedId)
+    if (!targetId) return
+    setSelectedId(targetId)
+    setPageView('workspace')
+    setRenamePaneSignal((prev) => ({ paneId: targetId, seq: prev.seq + 1 }))
+  }, [selectedId])
+
+  const handleRenamePane = useCallback(async (paneId, newTitle) => {
+    const clean = String(newTitle ?? '').trim()
+    if (!paneId || !clean) {
+      return { ok: false, reason: 'invalid-request', message: '名称不能为空' }
+    }
+    let res
+    if (typeof transport?.renamePane === 'function') {
+      res = await transport.renamePane(paneId, clean)
+    } else if (typeof globalThis.fetch === 'function') {
+      try {
+        const base = (transport?.baseUrl || '/plugin/fleet').replace(/\/+$/, '')
+        const reply = await globalThis.fetch(`${base}/pane/rename`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ pane: paneId, title: clean }),
+        })
+        res = await reply.json().catch(() => ({ ok: reply.ok }))
+      } catch (err) {
+        res = { ok: false, message: String(err?.message ?? err) }
+      }
+    } else {
+      res = { ok: false, reason: 'unsupported', message: '当前传输层不支持重命名' }
+    }
+
+    if (res?.ok) {
+      setState((prev) => {
+        if (!prev || !Array.isArray(prev.panes)) return prev
+        return {
+          ...prev,
+          panes: prev.panes.map((p) => (p.id === paneId ? { ...p, sessionTitle: clean } : p)),
+        }
+      })
+      showToast({ kind: 'success', text: `已将面板重命名为「${clean}」` })
+      if (typeof transport?.getState === 'function') {
+        void transport.getState().then((fresh) => {
+          if (fresh?.ok) setState(fresh)
+        }).catch(() => {})
+      }
+    } else {
+      showToast({ kind: 'error', text: res?.message || `重命名失败：${res?.reason ?? 'unknown'}` })
+    }
+    return res
+  }, [transport, showToast])
 
   const handleSetPolicy = useCallback(async (nextPolicy) => {
     if (typeof transport.setPolicy !== 'function') return
@@ -1933,6 +2002,7 @@ export function FleetView({
               setMachinesDrawerOpen(false)
               setSpawnDrawerOpen(true)
             }}
+            onRenamePane={handleRenamePane}
             onZoomPane={handleZoomPane}
           />
         </div>
@@ -1966,6 +2036,10 @@ export function FleetView({
             searchInputRef={searchInputRef}
             onSetPolicy={handleSetPolicy}
             policyUpdating={policyUpdating}
+            viewMode={rosterViewMode}
+            onViewModeChange={setRosterViewMode}
+            renamePaneSignal={renamePaneSignal}
+            onRenamePane={handleRenamePane}
             onPinRight={onPinToRightPane}
             onOpenTerminal={handleOpenPaneTerminal}
             onContextMenu={openPaneContextMenu}
@@ -2011,6 +2085,8 @@ export function FleetView({
                   onAct={handleAct}
                   onHandoff={handleAgentHandoff}
                   onHandoffContinue={handleHandoff}
+                  onRenamePane={handleRenamePane}
+                  onMetricsChange={handleSelectedMetricsChange}
                   inspectorOpen={false}
                   onToggleInspector={null}
                   transport={transport}
@@ -2067,6 +2143,7 @@ export function FleetView({
                   onAct={handleAct}
                   onHandoff={handleAgentHandoff}
                   onHandoffContinue={handleHandoff}
+                  onRenamePane={handleRenamePane}
                   inspectorOpen={false}
                   onToggleInspector={null}
                   transport={transport}
@@ -2095,6 +2172,8 @@ export function FleetView({
               onAct={handleAct}
               onHandoff={handleAgentHandoff}
               onHandoffContinue={handleHandoff}
+              onRenamePane={handleRenamePane}
+              onMetricsChange={handleSelectedMetricsChange}
               inspectorOpen={inspectorOpen}
               onToggleInspector={() => setInspectorOpen((v) => !v)}
               transport={transport}
@@ -2124,7 +2203,9 @@ export function FleetView({
               <Inspector
                 pane={selectedPane}
                 now={now}
+                metrics={selectedMetrics}
                 onAct={handleAct}
+                onRenamePane={handleRenamePane}
                 onClose={() => setInspectorOpen(false)}
               />
             </>
@@ -2158,9 +2239,24 @@ export function FleetView({
           setPageView('workspace')
           jumpNextAttention()
         }}
+        onRenameCurrentPane={() => {
+          triggerInlineRename(selectedId)
+        }}
+        onToggleRosterMode={() => {
+          setPageView('workspace')
+          setRosterViewMode((m) => (m === 'tree' ? 'attention' : 'tree'))
+        }}
         onRunAction={(actionName) => {
           if (actionName === 'split' || actionName === 'toggle-split') {
             handleToggleSplitCompare()
+          } else if (actionName === 'rename-pane') {
+            triggerInlineRename(selectedId)
+          } else if (actionName === 'toggle-roster-mode') {
+            setPageView('workspace')
+            setRosterViewMode((m) => (m === 'tree' ? 'attention' : 'tree'))
+          } else if (actionName === 'refresh') {
+            void transport.reconnect?.()
+            void refreshTelemetry()
           } else if (actionName === 'refresh-machines') {
             void refreshMachines({ refresh: true })
           } else if (actionName === 'connect-bot') {
@@ -2185,18 +2281,7 @@ export function FleetView({
         onSplitCompare={(pane) => handleToggleSplitCompare(pane)}
         onOpenTerminal={handleOpenPaneTerminal}
         onOpenSsh={handleOpenSshTerminal}
-        onRunGate={async (pane) => {
-          setSelectedId(pane.id)
-          setPageView('workspace')
-          setActiveTab('checks')
-          if (typeof transport?.runGate === 'function') {
-            const res = await transport.runGate(pane.id)
-            showToast({
-              kind: res?.ok ? 'success' : 'error',
-              text: res?.ok ? `已为 ${paneDisplayTitle(pane)} 触发本地门禁` : (res?.message || '触发门禁失败'),
-            })
-          }
-        }}
+        onRenamePane={(pane) => triggerInlineRename(pane)}
         onInterrupt={async (pane) => {
           const res = await handleAct({ verb: 'interrupt', pane: pane.id })
           showToast({

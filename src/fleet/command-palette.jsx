@@ -16,6 +16,7 @@ import {
 import {
   AgentGlyph,
   IconActivity,
+  IconAlert,
   IconChart,
   IconClose,
   IconCommand,
@@ -24,7 +25,7 @@ import {
   IconPlay,
   IconRefresh,
   IconServer,
-  IconShield,
+  IconSliders,
   IconTerminal,
   IconWorktree,
 } from './icons.jsx'
@@ -99,8 +100,28 @@ export function buildPaletteItems({ panes = [], machines = [], worktrees = [], n
       subtitle: '优先处理阻塞中的审批或确认请求',
       keywords: 'blocked approval next 审批 阻塞 跳转',
       badge: blockedCount > 0 ? String(blockedCount) : null,
-      iconKind: 'shield',
+      iconKind: 'alert',
       actionType: 'jump-blocked',
+    },
+    {
+      id: 'act:rename-pane',
+      group: 'actions',
+      groupLabel: '快捷操作',
+      title: '重命名当前会话',
+      subtitle: '为当前选中的会话设置清晰的左侧标题与别名',
+      keywords: 'rename title session alias 重命名 改名 标题 会话',
+      iconKind: 'sliders',
+      actionType: 'rename-pane',
+    },
+    {
+      id: 'act:toggle-roster-mode',
+      group: 'actions',
+      groupLabel: '快捷操作',
+      title: '切换树状/注意力名册',
+      subtitle: '在注意力分组与交互式结构树之间切换左侧名册视图',
+      keywords: 'roster tree attention mode sidebar toggle 切换 树状 注意力 名册 结构树',
+      iconKind: 'layout',
+      actionType: 'toggle-roster-mode',
     },
     {
       id: 'act:spawn',
@@ -153,7 +174,7 @@ export function buildPaletteItems({ panes = [], machines = [], worktrees = [], n
       group: 'views',
       groupLabel: '视图切换',
       title: '协作工作台 (Workspace)',
-      subtitle: '名册、对话、真交互终端、GitLens Diff 与门禁',
+      subtitle: '名册、对话、零卡顿交互终端与 GitLens Diff',
       keywords: 'workspace stage diff terminal chat 工作台 对话 终端',
       iconKind: 'terminal',
       actionType: 'view',
@@ -164,8 +185,8 @@ export function buildPaletteItems({ panes = [], machines = [], worktrees = [], n
       group: 'views',
       groupLabel: '视图切换',
       title: '连接管理中心 (Connections)',
-      subtitle: '本机 Herdr、SSH 远程主机诊断、外部 Bots 与 CI 工具链',
-      keywords: 'connections ssh machines remote bots cicd 连接 主机 远程',
+      subtitle: '本机 Herdr、SSH 远程主机诊断、外部 Bots 与 Git/CLI 状态',
+      keywords: 'connections ssh machines remote bots git cli 连接 主机 远程',
       iconKind: 'server',
       actionType: 'view',
       viewKey: 'connections',
@@ -299,8 +320,10 @@ function PaletteItemIcon({ item }) {
     )
   }
   switch (item.iconKind) {
-    case 'shield':
-      return <IconShield size={14} style={{ color: 'var(--fleet-c-blocked)' }} />
+    case 'alert':
+      return <IconAlert size={14} style={{ color: 'var(--fleet-c-blocked)' }} />
+    case 'sliders':
+      return <IconSliders size={14} style={{ color: 'var(--fleet-accent)' }} />
     case 'play':
       return <IconPlay size={14} style={{ color: 'var(--fleet-accent)' }} />
     case 'refresh':
@@ -332,6 +355,8 @@ export function FleetCommandPalette({
   onOpenSsh,
   onOpenSpawn,
   onJumpNextBlocked,
+  onRenameCurrentPane = null,
+  onToggleRosterMode = null,
   onRunAction,
 }) {
   const [query, setQuery] = useState('')
@@ -414,6 +439,14 @@ export function FleetCommandPalette({
       case 'jump-blocked':
         onJumpNextBlocked?.()
         break
+      case 'rename-pane':
+        if (typeof onRenameCurrentPane === 'function') onRenameCurrentPane()
+        else onRunAction?.('rename-pane', item)
+        break
+      case 'toggle-roster-mode':
+        if (typeof onToggleRosterMode === 'function') onToggleRosterMode()
+        else onRunAction?.('toggle-roster-mode', item)
+        break
       case 'worktree':
         if (item.residentPaneId) onSelectPane?.(item.residentPaneId)
         else if (onOpenSpawn) onOpenSpawn({ cwd: item.worktree?.path, branch: item.worktree?.branch })
@@ -424,7 +457,7 @@ export function FleetCommandPalette({
         onRunAction?.(item.actionName || item.id, item)
         break
     }
-  }, [onClose, onSelectPane, onSwitchView, onOpenSsh, onOpenSpawn, onJumpNextBlocked, onRunAction])
+  }, [onClose, onSelectPane, onSwitchView, onOpenSsh, onOpenSpawn, onJumpNextBlocked, onRenameCurrentPane, onToggleRosterMode, onRunAction])
 
   const handleKeyDown = (e) => {
     const len = filtered.flat.length

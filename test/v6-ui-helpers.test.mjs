@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import {
   buildExpandedPrompt,
   buildMentionDrillRoot,
-  DEFAULT_GUARDRAIL_PRESETS,
   filterPopupOptions,
   filterV6SlashCommands,
   getSlashCommands,
@@ -59,12 +58,11 @@ describe('V6 `@` Breadcrumb Drill-Down (MenuView)', () => {
     { sha: 'abcdef123456', author: 'dev', subject: 'feat: add xterm v6' },
   ]
 
-  it('builds hierarchical drillable root with folders, agents (sessionTitle), worktrees, commits, and presets', () => {
+  it('builds hierarchical drillable root with folders, agents (sessionTitle), worktrees, and commits (zero gate items)', () => {
     const root = buildMentionDrillRoot({
       files: sampleFiles,
       panes: samplePanes,
       worktrees: sampleWorktrees,
-      presets: DEFAULT_GUARDRAIL_PRESETS,
       commits: sampleCommits,
       currentPaneId: 'w1:p1',
     })
@@ -79,14 +77,9 @@ describe('V6 `@` Breadcrumb Drill-Down (MenuView)', () => {
     assert.equal(wtNode.drill, true)
     assert.equal(wtNode.children.length, 2)
 
-    const checksNode = root.find((i) => i.id === 'ctx:checks')
-    assert.equal(checksNode.drill, true)
-    assert.deepEqual(checksNode.children.map((c) => c.id), ['ctx:checks', 'ctx:ci'])
-
-    // Guardrail presets group
-    const presetGroup = root.find((i) => i.id === 'group:presets')
-    assert.equal(presetGroup.drill, true)
-    assert.equal(presetGroup.children.length, DEFAULT_GUARDRAIL_PRESETS.length)
+    // V7 gate purge: no @checks or guardrail preset groups in root
+    assert.equal(root.find((i) => i.id === 'ctx:checks'), undefined)
+    assert.equal(root.find((i) => i.id === 'group:presets'), undefined)
 
     // Folders sorted with modified folders first (`src` has 2 modified files)
     const srcFolder = root.find((i) => i.id === 'folder:src')
@@ -109,7 +102,6 @@ describe('V6 `@` Breadcrumb Drill-Down (MenuView)', () => {
       files: sampleFiles,
       panes: samplePanes,
       worktrees: sampleWorktrees,
-      presets: DEFAULT_GUARDRAIL_PRESETS,
       currentPaneId: 'w1:p1',
     })
 
@@ -147,37 +139,31 @@ describe('V6 `@` Breadcrumb Drill-Down (MenuView)', () => {
     assert.equal(rootSearch.items[0].path, 'src/fleet/composer.jsx')
   })
 
-  it('expands V6 chips (folder, preset, commit, agent-view, ci, comment) in buildExpandedPrompt', async () => {
+  it('expands V6/V7 chips (folder, commit, agent-view, comment) in buildExpandedPrompt', async () => {
     const chips = [
       { id: 'folder:src/fleet', kind: 'folder', path: 'src/fleet' },
-      { id: 'preset:test-first', kind: 'preset', label: '测试先行', promptSnippet: '必须先补齐单测' },
       { id: 'commit:abcdef1', kind: 'commit', sha: 'abcdef1', label: 'abcdef1', description: 'add xterm' },
       { id: 'agent-view:w1:p2:summary', kind: 'agent-view', view: 'summary', paneId: 'w1:p2', content: '正在跑 PTY 测试' },
-      { id: 'ctx:ci', kind: 'ci', label: '@ci' },
       { id: 'comment:1', kind: 'comment', file: 'src/fleet/composer.jsx', line: 42, code: 'return null', comment: '这里需要保留焦点' },
     ]
     const expanded = await buildExpandedPrompt('请按约束修复', chips, { pane: { id: 'w1:p1' } })
     assert.match(expanded, /- src\/fleet\/ \(directory\)/)
-    assert.match(expanded, /<engineering_guardrails>[\s\S]*必须先补齐单测/)
     assert.match(expanded, /<referenced_commits>[\s\S]*abcdef1: add xterm/)
     assert.match(expanded, /<agent_summary pane="w1:p2">正在跑 PTY 测试<\/agent_summary>/)
-    assert.match(expanded, /<ci>[\s\S]*GitHub Actions/)
     assert.match(expanded, /<review_comment location="src\/fleet\/composer\.jsx:42">[\s\S]*这里需要保留焦点/)
     assert.ok(expanded.endsWith('请按约束修复'))
   })
 })
 
 describe('V6 `PopupSelectView` filtering, grouping, and slash commands', () => {
-  it('defines popup specs for /handoff, /gate, /ssh, and /diff without breaking V5 getSlashCommands', () => {
-    assert.deepEqual(Object.keys(SLASH_POPUP_COMMANDS).sort(), ['diff', 'gate', 'handoff', 'ssh'])
+  it('defines popup specs for /handoff, /ssh, and /diff cleanly (zero gate slash commands)', () => {
+    assert.deepEqual(Object.keys(SLASH_POPUP_COMMANDS).sort(), ['diff', 'handoff', 'ssh'])
 
-    // V5 contract remains untouched
     const v5 = getSlashCommands('agy')
-    assert.deepEqual(v5.fleet.map((c) => c.cmd), ['diff', 'tui', 'checks', 'handoff', 'interrupt', 'compact'])
+    assert.deepEqual(v5.fleet.map((c) => c.cmd), ['diff', 'tui', 'handoff', 'interrupt', 'compact'])
 
-    // V6 extended commands include /gate and /ssh with popup/destructive flags
     const v6 = getV6SlashCommands('agy')
-    assert.ok(v6.fleet.some((c) => c.cmd === 'gate' && c.hasPopup === true))
+    assert.equal(v6.fleet.some((c) => c.cmd === 'gate' || c.cmd === 'checks'), false)
     assert.ok(v6.fleet.some((c) => c.cmd === 'ssh' && c.hasPopup === true))
     assert.ok(v6.fleet.some((c) => c.cmd === 'handoff' && c.hasPopup === true))
     assert.ok(v6.fleet.some((c) => c.cmd === 'interrupt' && c.destructive === true))

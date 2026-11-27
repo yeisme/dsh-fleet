@@ -28,7 +28,7 @@ import { installBotRoutes } from './lib/fleet/bots-http.js'
 import { installMachineRoutes } from './lib/fleet/machines-http.js'
 import { PaneMetricsEngine } from './lib/fleet/pane-metrics.js'
 import { TerminalBridge } from './lib/fleet/terminal-bridge.js'
-import { SessionBriefEngine } from './lib/fleet/session-brief.js'
+import { PaneNameStore, SessionBriefEngine } from './lib/fleet/session-brief.js'
 import { PtyBridge } from './lib/fleet/pty-bridge.js'
 import { GuardrailStore } from './lib/fleet/guardrails.js'
 import { inspectGit } from './lib/fleet/git-inspector.js'
@@ -840,7 +840,10 @@ export function apply(ctx) {
     const fleetRegistry = new ProviderRegistry()
     fleetRegistry.register(botProvider)
     const metricsEngine = new PaneMetricsEngine({ state: fleetState })
-    const sessionBriefEngine = new SessionBriefEngine({ state: fleetState })
+    const paneNameStore = new PaneNameStore({
+      configPath: join(homedir(), '.dsh', 'fleet', 'pane-names.json'),
+    })
+    const sessionBriefEngine = new SessionBriefEngine({ state: fleetState, paneNameStore })
     const guardrailStore = new GuardrailStore({
       configPath: join(homedir(), '.dsh', 'fleet', 'guardrails.json'),
     })
@@ -899,6 +902,8 @@ export function apply(ctx) {
       telemetry: fleetTelemetry,
       service: fleetService,
       metricsEngine,
+      paneNameStore,
+      sessionBriefEngine,
       client: fleetClient,
     })
     installMachineRoutes(ctx, { manager: remoteManager })

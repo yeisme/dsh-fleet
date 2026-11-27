@@ -1212,48 +1212,94 @@ export function MachineLoadChart({
 }
 
 /* ============================================================================
- * 5. GateHealthStrip
+ * 5. FleetVelocityStrip (V7: Active Throughput, Cache Efficiency & Completion Health)
  * ============================================================================ */
 
-export function GateHealthStrip({ gateStats = null, gates = null }) {
+export function FleetVelocityStrip({ panes = [], telemetry = null, now = Date.now() }) {
   const [hoveredSeg, setHoveredSeg] = useState(null)
 
-  const stats = useMemo(() => {
-    if (gateStats && typeof gateStats === 'object') {
-      const passed = finite(gateStats.passed) ? Math.max(0, gateStats.passed) : 0
-      const failed = finite(gateStats.failed) ? Math.max(0, gateStats.failed) : 0
-      const running = finite(gateStats.running) ? Math.max(0, gateStats.running) : 0
-      const unknown = finite(gateStats.unknown) ? Math.max(0, gateStats.unknown) : 0
-      const maxApprovalWaitMs = finite(gateStats.maxApprovalWaitSec)
-        ? Math.max(0, gateStats.maxApprovalWaitSec * 1000)
-        : finite(gateStats.longestBlockedMs)
-          ? Math.max(0, gateStats.longestBlockedMs)
-          : 0
-      return { passed, failed, running, unknown, maxApprovalWaitMs }
-    }
+  const summary = useMemo(() => {
+    const agentPanes = (Array.isArray(panes) ? panes : []).filter((p) => p && p.agent !== null)
+    const derived = deriveStatusCountsFromPanes(agentPanes, now)
+    const sc = telemetry?.statusCounts && typeof telemetry.statusCounts === 'object' ? telemetry.statusCounts : null
 
-    let passed = 0
-    let failed = 0
-    let running = 0
-    let unknown = 0
-    if (Array.isArray(gates)) {
-      for (const g of gates) {
-        const val = typeof g === 'string' ? g : (g?.gate || g?.status)
-        if (val === 'passed') passed += 1
-        else if (val === 'failed') failed += 1
-        else if (val === 'running') running += 1
-        else if (val && val !== 'none') unknown += 1
+    const working = finite(sc?.working) ? Math.max(0, sc.working) : derived.working
+    const blocked = finite(sc?.blocked) ? Math.max(0, sc.blocked) : derived.blocked
+    const done = finite(sc?.done) ? Math.max(0, sc.done) : derived.done
+    const stalled = finite(sc?.stalled) ? Math.max(0, sc.stalled) : derived.stalled
+    const idle = finite(sc?.idle) ? Math.max(0, sc.idle) : derived.idle
+    const total = working + blocked + done + stalled + idle
+
+    let maxBlockedMs = finite(telemetry?.kpis?.longestBlockedMs) ? Math.max(0, telemetry.kpis.longestBlockedMs) : 0
+    if (maxBlockedMs === 0) {
+      for (const p of agentPanes) {
+        if (p.status === 'blocked' && finite(p.stateSince)) {
+          maxBlockedMs = Math.max(maxBlockedMs, Math.max(0, now - p.stateSince))
+        }
       }
     }
-    return { passed, failed, running, unknown, maxApprovalWaitMs: 0 }
-  }, [gateStats, gates])
+
+    // Weighted cache hit efficiency from telemetry.usageLeaders or panes
+    let cacheReadSum = 0
+    let cacheDenomSum = 0
+    let totalTurns = 0
+    let swarmCount = 0
+    let swarmWorkersTotal = 0
+
+    const leaders = Array.isArray(telemetry?.usageLeaders) && telemetry.usageLeaders.length > 0
+      ? telemetry.usageLeaders
+      : agentPanes.map((p) => ({ usage: p.metrics?.usage || p.usage || null, turns: p.metrics?.turns }))
+
+    for (const item of leaders) {
+      const u = item?.usage && typeof item.usage === 'object' ? item.usage : item
+      if (!u || typeof u !== 'object') continue
+      const cr = finite(u.cacheReadTokens) ? Math.max(0, u.cacheReadTokens) : (finite(u.cacheRead) ? Math.max(0, u.cacheRead) : 0)
+      const uc = finite(u.uncachedInputTokens) ? Math.max(0, u.uncachedInputTokens) : (finite(u.uncachedInput) ? Math.max(0, u.uncachedInput) : 0)
+      const cw = finite(u.cacheWriteTokens) ? Math.max(0, u.cacheWriteTokens) : (finite(u.cacheWrite) ? Math.max(0, u.cacheWrite) : 0)
+      cacheReadSum += cr
+      cacheDenomSum += cr + uc + cw
+      if (finite(item.turns)) totalTurns += Math.max(0, item.turns)
+      else if (finite(u.turns)) totalTurns += Math.max(0, u.turns)
+    }
+
+    for (const p of agentPanes) {
+      const sw = p.swarm || p.metrics?.swarm
+      if (sw && typeof sw === 'object') {
+        swarmCount += 1
+        if (Array.isArray(sw.workers)) swarmWorkersTotal += sw.workers.length
+      }
+      if (totalTurns === 0 && finite(p.completionSeq) && p.completionSeq > 0) {
+        totalTurns += p.completionSeq
+      }
+    }
+
+    const cacheEfficiencyPct = cacheDenomSum > 0 ? Math.round((cacheReadSum / cacheDenomSum) * 100) : null
+    const healthyCount = done + working + idle
+    const healthScore = total > 0 ? Math.round((healthyCount / total) * 100) : null
+
+    return {
+      total,
+      working,
+      blocked,
+      done,
+      stalled,
+      idle,
+      maxBlockedMs,
+      cacheEfficiencyPct,
+      totalTurns,
+      swarmCount,
+      swarmWorkersTotal,
+      healthScore,
+    }
+  }, [panes, telemetry, now])
 
   const segments = useMemo(() => {
     const raw = [
-      { key: 'passed', label: '门禁通过', count: stats.passed, color: CHART_COLORS.done },
-      { key: 'running', label: '运行中', count: stats.running, color: CHART_COLORS.working },
-      { key: 'failed', label: '门禁失败', count: stats.failed, color: CHART_COLORS.stalled },
-      { key: 'unknown', label: '未验证/过期', count: stats.unknown, color: CHART_COLORS.idle },
+      { key: 'done', label: '已完成', count: summary.done, color: CHART_COLORS.done },
+      { key: 'working', label: '运行中', count: summary.working, color: CHART_COLORS.working },
+      { key: 'blocked', label: '待审批', count: summary.blocked, color: CHART_COLORS.blocked },
+      { key: 'stalled', label: '停滞', count: summary.stalled, color: CHART_COLORS.stalled },
+      { key: 'idle', label: '空闲', count: summary.idle, color: CHART_COLORS.idle },
     ]
     const total = raw.reduce((acc, s) => acc + s.count, 0)
     let cursor = 0
@@ -1264,45 +1310,62 @@ export function GateHealthStrip({ gateStats = null, gates = null }) {
       return seg
     })
     return { items: laid, total }
-  }, [stats])
+  }, [summary])
 
-  const decided = stats.passed + stats.failed
-  const passRate = decided > 0 ? Math.round((stats.passed / decided) * 100) : null
-  const hasSlaWait = stats.maxApprovalWaitMs > 0
+  const hasWait = summary.maxBlockedMs > 0
   const hoveredItem = hoveredSeg ? segments.items.find((s) => s.key === hoveredSeg) : null
 
   return (
-    <div className="dsh-fleet-chart-gate-strip" style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 8 }}>
+    <div className="dsh-fleet-chart-velocity-strip" style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 12, fontWeight: 600, color: CHART_COLORS.textPrimary }}>
-            门禁健康与审批 SLA
+            舰队吞吐与完成健康
           </span>
           <span
             className="dsh-fleet-num"
             style={{
               fontSize: 12.5,
               fontWeight: 620,
-              color: passRate === null
+              color: summary.healthScore === null
                 ? CHART_COLORS.textTertiary
-                : passRate >= 80
+                : summary.healthScore >= 80
                   ? CHART_COLORS.done
-                  : passRate >= 50
+                  : summary.healthScore >= 55
                     ? CHART_COLORS.blocked
                     : CHART_COLORS.stalled,
             }}
           >
-            {passRate === null ? '暂无门禁判定' : `通过率 ${passRate}%`}
+            {summary.healthScore === null ? '暂无活跃会话' : `健康度 ${summary.healthScore}%`}
           </span>
           <span className="dsh-fleet-num" style={{ fontSize: 11.5, color: CHART_COLORS.textSecondary }}>
-            通过 {stats.passed} · 失败 {stats.failed}
-            {stats.running > 0 ? ` · 运行 ${stats.running}` : ''}
+            活跃吞吐 {summary.working}/{summary.total}
+            {summary.done > 0 ? ` · 完成 ${summary.done}` : ''}
+            {summary.totalTurns > 0 ? ` · ${summary.totalTurns} 轮` : ''}
           </span>
+          {summary.cacheEfficiencyPct !== null && (
+            <span
+              className="dsh-fleet-pill dsh-fleet-num"
+              style={{
+                color: summary.cacheEfficiencyPct >= 70 ? CHART_COLORS.done : CHART_COLORS.textSecondary,
+                borderColor: summary.cacheEfficiencyPct >= 70
+                  ? `color-mix(in srgb, ${CHART_COLORS.done} 36%, transparent)`
+                  : CHART_COLORS.grid,
+              }}
+            >
+              缓存效率 {summary.cacheEfficiencyPct}%
+            </span>
+          )}
+          {summary.swarmCount > 0 && (
+            <span className="dsh-fleet-pill dsh-fleet-pill--running dsh-fleet-num">
+              Swarm {summary.swarmCount}{summary.swarmWorkersTotal > 0 ? ` · ${summary.swarmWorkersTotal} 成员` : ''}
+            </span>
+          )}
         </div>
 
-        {/* Approval SLA wait indicator */}
+        {/* Approval response wait indicator */}
         <span
-          className={`dsh-fleet-chart-sla-badge dsh-fleet-num${hasSlaWait ? ' dsh-fleet-chart-sla-badge--warn' : ''}`}
+          className={`dsh-fleet-chart-sla-badge dsh-fleet-num${hasWait ? ' dsh-fleet-chart-sla-badge--warn' : ''}`}
           style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -1311,9 +1374,9 @@ export function GateHealthStrip({ gateStats = null, gates = null }) {
             borderRadius: 999,
             fontSize: 11,
             fontWeight: 540,
-            color: hasSlaWait ? CHART_COLORS.blocked : CHART_COLORS.done,
-            border: `0.5px solid color-mix(in srgb, ${hasSlaWait ? CHART_COLORS.blocked : CHART_COLORS.done} 38%, transparent)`,
-            background: `color-mix(in srgb, ${hasSlaWait ? CHART_COLORS.blocked : CHART_COLORS.done} 8%, transparent)`,
+            color: hasWait ? CHART_COLORS.blocked : CHART_COLORS.done,
+            border: `0.5px solid color-mix(in srgb, ${hasWait ? CHART_COLORS.blocked : CHART_COLORS.done} 38%, transparent)`,
+            background: `color-mix(in srgb, ${hasWait ? CHART_COLORS.blocked : CHART_COLORS.done} 8%, transparent)`,
           }}
         >
           <span
@@ -1321,25 +1384,25 @@ export function GateHealthStrip({ gateStats = null, gates = null }) {
               width: 6,
               height: 6,
               borderRadius: '50%',
-              background: hasSlaWait ? CHART_COLORS.blocked : CHART_COLORS.done,
+              background: hasWait ? CHART_COLORS.blocked : CHART_COLORS.done,
             }}
           />
           <span>
-            {hasSlaWait
-              ? `审批最长等待 ${formatElapsed(stats.maxApprovalWaitMs)}`
-              : '审批 SLA 正常 · 无阻塞'}
+            {hasWait
+              ? `待审批最长等待 ${formatElapsed(summary.maxBlockedMs)}`
+              : '响应通畅 · 无阻塞'}
           </span>
         </span>
       </div>
 
-      {/* Segmented SVG bar */}
+      {/* Segmented SVG health bar */}
       <svg
         viewBox="0 0 100 8"
         width="100%"
         height="8"
         preserveAspectRatio="none"
         role="img"
-        aria-label={passRate === null ? '暂无门禁数据' : `门禁通过率 ${passRate}%`}
+        aria-label={summary.healthScore === null ? '暂无活跃会话数据' : `舰队完成健康度 ${summary.healthScore}%`}
         style={{
           display: 'block',
           borderRadius: 999,
@@ -1357,7 +1420,7 @@ export function GateHealthStrip({ gateStats = null, gates = null }) {
               width={seg.width.toFixed(2)}
               height="8"
               fill={seg.color}
-              fillOpacity={hoveredSeg && hoveredSeg !== seg.key ? 0.35 : 0.9}
+              fillOpacity={hoveredSeg && hoveredSeg !== seg.key ? 0.35 : (seg.key === 'idle' ? 0.38 : 0.9)}
               onMouseEnter={() => setHoveredSeg(seg.key)}
               onMouseLeave={() => setHoveredSeg(null)}
               style={{ transition: 'fill-opacity 120ms ease', cursor: 'pointer' }}
@@ -1373,7 +1436,7 @@ export function GateHealthStrip({ gateStats = null, gates = null }) {
           style={{ ...tooltipBoxStyle, top: -6, right: 0, transform: 'translateY(-100%)' }}
         >
           <span style={{ color: hoveredItem.color, fontWeight: 600 }}>{hoveredItem.label}</span>
-          <span> · {hoveredItem.count} 项（{hoveredItem.percent}%）</span>
+          <span> · {hoveredItem.count} 个 Agent（{hoveredItem.percent}%）</span>
         </div>
       )}
     </div>
@@ -2229,7 +2292,7 @@ export function TokenFlowSankey({
  * 8. AgentRadarChart (V6: 5-Axis Fleet Baseline vs Agent Efficiency Radar)
  * ============================================================================ */
 
-const DEFAULT_RADAR_AXES = ['速度', '缓存', '余量', '门禁', '流畅']
+const DEFAULT_RADAR_AXES = ['速度', '缓存', '余量', '完成度', '流畅']
 
 function deriveFallbackRadar(panes) {
   const agentPanes = (Array.isArray(panes) ? panes : []).filter((p) => p && p.agent !== null)
@@ -2241,7 +2304,16 @@ function deriveFallbackRadar(panes) {
     const cache = finite(usage.cacheHitPercent) ? clamp(Math.round(usage.cacheHitPercent), 0, 100) : 55
     const ctxUsed = finite(ctx.percent) ? ctx.percent : (finite(p.contextPercent) ? p.contextPercent : 35)
     const headroom = clamp(Math.round(100 - ctxUsed), 5, 100)
-    const gate = p.checks?.gate === 'passed' ? 96 : p.checks?.gate === 'failed' ? 28 : p.checks?.gate === 'running' ? 72 : 65
+    const seqBoost = finite(p.completionSeq) ? Math.min(18, Math.max(0, p.completionSeq) * 6) : 0
+    const completion = p.status === 'done'
+      ? 96
+      : p.stalled
+        ? 24
+        : p.status === 'blocked'
+          ? 48
+          : p.status === 'working'
+            ? clamp(74 + seqBoost, 60, 92)
+            : (seqBoost > 0 ? 84 : 68)
     const fluency = p.status === 'blocked' ? 42 : p.stalled ? 24 : p.status === 'working' ? 88 : 78
     const speed = finite(p.metrics?.latencyP50Ms)
       ? clamp(Math.round(100 - (p.metrics.latencyP50Ms / 100)), 18, 98)
@@ -2250,7 +2322,7 @@ function deriveFallbackRadar(panes) {
       paneId: p.id,
       label: paneDisplayTitle(p),
       agentKind: p.agent?.kind || null,
-      values: [speed, cache, headroom, gate, fluency],
+      values: [speed, cache, headroom, completion, fluency],
     }
   })
 
@@ -2279,7 +2351,7 @@ export function AgentRadarChart({
       Array.isArray(radarSeries.baseline)
     ) {
       return {
-        axes: radarSeries.axes.slice(0, 5),
+        axes: radarSeries.axes.slice(0, 5).map((label, idx) => (idx === 3 ? '完成度' : label)),
         baseline: radarSeries.baseline.slice(0, 5).map((v) => clamp(finite(v) ? v : 0, 0, 100)),
         agents: Array.isArray(radarSeries.agents) ? radarSeries.agents : [],
       }
@@ -3005,7 +3077,7 @@ export function LatencyHistogramChart({ latencyStats = null, panes = [], width =
       }
     }
 
-    // Fallback derivation from pane stepLatenciesMs or gate durationMs
+    // Fallback derivation from pane stepLatenciesMs or turn latency
     const samples = []
     for (const p of (Array.isArray(panes) ? panes : [])) {
       if (Array.isArray(p?.metrics?.stepLatenciesMs)) {
@@ -3013,8 +3085,8 @@ export function LatencyHistogramChart({ latencyStats = null, panes = [], width =
           if (finite(ms) && ms >= 0) samples.push(ms)
         }
       }
-      if (finite(p?.checks?.durationMs) && p.checks.durationMs > 0) {
-        samples.push(p.checks.durationMs)
+      if (finite(p?.metrics?.lastTurnMs) && p.metrics.lastTurnMs > 0) {
+        samples.push(p.metrics.lastTurnMs)
       }
     }
     if (samples.length === 0) return null
@@ -3039,7 +3111,7 @@ export function LatencyHistogramChart({ latencyStats = null, panes = [], width =
   if (!model) {
     return (
       <div className="dsh-fleet-chart-empty" style={{ padding: '28px 12px', textAlign: 'center', fontSize: 12, color: CHART_COLORS.textTertiary }}>
-        暂无步骤耗时样本，产生工具执行或门禁耗时后将自动呈现 P50 / P90 / P99 分布直方图。
+        暂无步骤耗时样本，产生模型推理或工具执行耗时后将自动呈现 P50 / P90 / P99 分布直方图。
       </div>
     )
   }

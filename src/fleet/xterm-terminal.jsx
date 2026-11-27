@@ -1,21 +1,24 @@
 /**
- * Official DSH-Grade `@xterm/xterm` v6 Terminal Surface for dsh-fleet V6.
+ * Official DSH-Grade `@xterm/xterm` v6 Terminal Surface for dsh-fleet V7.
  *
  * - Ported 1:1 from `@deepseek-ai/dsh-client-ui-sidebar-terminal`:
  *     - `FleetTerminalTheme`: OSC 4/104/10-12/110-112 protection, `minimumContrastRatio: 4.5`,
  *       auto-observes `document.documentElement` theme class/attribute & prefers-color-scheme
  *       to re-read `--dsw-alias-bg-base` and `--dsw-alias-label-primary`.
- *     - Contrast-aware WCAG cursor observer (`observeFleetCursor`).
+ *     - Zero-lag WCAG cursor observer (`observeFleetCursor`): NEVER runs synchronous
+ *       `cursor.classList.remove` + `getComputedStyle` on every `xterm.onRender` tick!
+ *       Computes cursor CSS variables on mount, theme change, and at most once per 300ms
+ *       via coalesced `requestAnimationFrame` (and skips completely in `herdr` mode when hidden).
  *     - Embedded `@xterm/xterm` v6 stylesheet injected idempotently via `ensureXtermStyles()`
  *       (zero separate CSS asset so `Bun.build` emits strictly ONE JS bundle!).
- * - Dual seamless modes:
- *     1. `mode === 'herdr'`: mounts real xterm.js + FitAddon + ResizeObserver, renders Herdr
- *        ANSI frames cleanly (`\x1b[2J\x1b[H` full-frame update only on change), forwards input
- *        using `+`-separated key chords ONLY (`ctrl+c`, `shift+tab`), supports native selection/copy,
- *        scroll-wheel -> `transport.terminalScroll`, and read-only `disableStdin: true`.
+ * - Dual seamless modes with FIFO serialized typing queue (`createSerialInputQueue`):
+ *     1. `mode === 'herdr'`: zero-flicker DEC Mode 2026 differential ANSI patching
+ *        (`buildDifferentialAnsiPatch` + `detectTuiCursorState`) — NO jarring `\x1b[2J` clear,
+ *        no double-cursor ghosting, no trailing cursor jump, active selection preserved.
  *     2. `mode === 'pty'`: connects to `/plugin/fleet/pty/open` + SSE `/plugin/fleet/pty/stream`
  *        + `/plugin/fleet/pty/input` + debounced `FitAddon` `/plugin/fleet/pty/resize` + cleanup
- *        `/plugin/fleet/pty/close`, with clean reconnect UI on disconnect/exit.
+ *        `/plugin/fleet/pty/close`, with crisp configurable cursorStyle (`bar` | `block` | `underline`),
+ *        smoothScrollDuration, and clean reconnect UI on disconnect/exit.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
@@ -31,6 +34,14 @@ import {
   IconTerminal,
   IconWifiOff,
 } from './icons.jsx'
+import {
+  buildDifferentialAnsiPatch,
+  createSerialInputQueue,
+  CURSOR_STYLE_STORAGE_KEY,
+  detectTuiCursorState,
+  normalizeCursorStyle,
+  splitAnsiLines,
+} from './terminal-diff-helpers.js'
 
 export { mapXtermDataToHerdrPayload, normalizeAnsiForXterm, parseOscColor }
 
@@ -58,6 +69,17 @@ const ANSI_KEYS = [
 const SPECIAL_KEYS = ['foreground', 'background', 'cursor']
 const RESIZE_DEBOUNCE_MS = 120
 const WHEEL_THROTTLE_MS = 90
+const CURSOR_SYNC_THROTTLE_MS = 300
+const INPUT_BATCH_MS = 12
+
+function readStoredCursorStyle() {
+  try {
+    const raw = globalThis.localStorage?.getItem(CURSOR_STYLE_STORAGE_KEY)
+    return normalizeCursorStyle(raw, 'bar')
+  } catch {
+    return 'bar'
+  }
+}
 
 const XTERM_BASE_CSS = `
 .xterm {
@@ -197,14 +219,26 @@ const XTERM_BASE_CSS = `
   color: var(--terminal-cursor-accent) !important;
 }
 .dsh-fleet-xterm-screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-outline { outline-color: var(--terminal-cursor); }
-.dsh-fleet-xterm-screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-bar { box-shadow: 1px 0 0 var(--terminal-cursor) inset; }
-.dsh-fleet-xterm-screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-underline { border-bottom-color: var(--terminal-cursor); }
+.dsh-fleet-xterm-screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-bar {
+  box-shadow: 2px 0 0 var(--terminal-cursor) inset;
+}
+.dsh-fleet-xterm-screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-underline {
+  border-bottom: 2px solid var(--terminal-cursor);
+}
 .dsh-fleet-xterm-screen .xterm .xterm-rows.xterm-focus .xterm-cursor.xterm-cursor-block.xterm-cursor-blink {
   animation: dsh-fleet-terminal-cursor-blink 1s step-end infinite;
+}
+.dsh-fleet-xterm-screen .xterm .xterm-rows.xterm-focus .xterm-cursor.xterm-cursor-bar.xterm-cursor-blink,
+.dsh-fleet-xterm-screen .xterm .xterm-rows.xterm-focus .xterm-cursor.xterm-cursor-underline.xterm-cursor-blink {
+  animation: dsh-fleet-terminal-bar-blink 1s step-end infinite;
 }
 @keyframes dsh-fleet-terminal-cursor-blink {
   0% { background-color: var(--terminal-cursor); color: var(--terminal-cursor-accent); }
   50% { background-color: var(--terminal-cursor-cell-background); color: var(--terminal-cursor-cell-foreground); }
+}
+@keyframes dsh-fleet-terminal-bar-blink {
+  0% { opacity: 1; }
+  50% { opacity: 0.15; }
 }
 `
 
@@ -312,7 +346,7 @@ function resolveDshTerminalColors(node) {
  * Ported 1:1 from `@deepseek-ai/dsh-client-ui-sidebar-terminal/src/client/terminal-theme.ts`.
  */
 export class FleetTerminalTheme {
-  constructor(terminal, hostNode = null) {
+  constructor(terminal, hostNode = null, opts = {}) {
     this.terminal = terminal
     this.hostNode = hostNode
     this.defaults = {}
@@ -322,6 +356,7 @@ export class FleetTerminalTheme {
     this._mutationObserver = null
     this._mediaQuery = null
     this._mediaListener = null
+    this._onThemeChange = typeof opts?.onThemeChange === 'function' ? opts.onThemeChange : null
 
     if (terminal?.parser?.registerOscHandler) {
       const observe = (code, change) => terminal.parser.registerOscHandler(code, (data) => {
@@ -355,6 +390,7 @@ export class FleetTerminalTheme {
               const color = parseOscColor(part)
               if (target !== undefined && color !== undefined) this.special.set(target, color)
             }
+            this._onThemeChange?.()
           }),
           observe(110 + offset, () => {
             this.special.delete(key)
@@ -420,6 +456,14 @@ export class FleetTerminalTheme {
     return this.special.get('cursor') ?? this.defaults.cursor ?? '#1d1d1f'
   }
 
+  get background() {
+    return this.special.get('background') ?? this.defaults.background ?? '#ffffff'
+  }
+
+  get foreground() {
+    return this.special.get('foreground') ?? this.defaults.foreground ?? '#1d1d1f'
+  }
+
   apply() {
     if (!this.terminal?.options) return
     const theme = { ...this.defaults, ...Object.fromEntries(this.special) }
@@ -432,6 +476,7 @@ export class FleetTerminalTheme {
       }
     }
     this.terminal.options.theme = theme
+    this._onThemeChange?.()
   }
 
   dispose() {
@@ -446,35 +491,120 @@ export class FleetTerminalTheme {
     }
     this._mediaQuery = null
     this._mediaListener = null
+    this._onThemeChange = null
   }
 }
 
-function observeFleetCursor(terminal, node, preferredCursor) {
-  if (!terminal?.onRender || !node) return { dispose() {} }
-  return terminal.onRender(() => {
-    const cursor = node.querySelector('.xterm-cursor')
-    if (!cursor) return
-    cursor.classList.remove('xterm-cursor')
-    let background
-    let foreground
-    try {
-      const style = globalThis.getComputedStyle(cursor)
-      foreground = style.color
-      const scrollEl = node.querySelector('.xterm-scrollable-element') || node
-      background = opaqueColor(style.backgroundColor, () => globalThis.getComputedStyle(scrollEl).backgroundColor)
-    } finally {
-      cursor.classList.add('xterm-cursor')
+/**
+ * Zero-lag WCAG cursor CSS-variable synchronizer.
+ *
+ * Eliminates the V6 main-thread layout thrash: NEVER mutates `cursor.classList` or invokes
+ * synchronous `getComputedStyle` inside `xterm.onRender`. Instead computes contrast-checked
+ * CSS variables on mount, theme change, and at most once per `300ms` via coalesced rAF,
+ * and skips completely when `shouldSkip()` is true (e.g., Herdr mode with cursor hidden).
+ */
+function observeFleetCursor(terminal, node, palette, { shouldSkip = () => false, minIntervalMs = CURSOR_SYNC_THROTTLE_MS } = {}) {
+  if (!node) return { schedule() {}, dispose() {} }
+
+  const raf = typeof globalThis.requestAnimationFrame === 'function'
+    ? globalThis.requestAnimationFrame.bind(globalThis)
+    : (cb) => setTimeout(cb, 16)
+  const cancelRaf = typeof globalThis.cancelAnimationFrame === 'function'
+    ? globalThis.cancelAnimationFrame.bind(globalThis)
+    : clearTimeout
+
+  let disposed = false
+  let rafId = null
+  let throttleTimer = null
+  let lastRunAt = 0
+  let lastSignature = ''
+
+  const applyCursorVars = () => {
+    if (disposed || shouldSkip()) return
+    lastRunAt = Date.now()
+
+    const fallbackBg = palette?.background || '#ffffff'
+    const fallbackFg = palette?.foreground || '#1d1d1f'
+    let background = fallbackBg
+    let foreground = fallbackFg
+
+    if (!palette?.background && typeof globalThis.getComputedStyle === 'function') {
+      const style = globalThis.getComputedStyle(node)
+      if (style.backgroundColor && style.backgroundColor !== 'transparent') {
+        background = opaqueColor(style.backgroundColor, () => fallbackBg)
+      }
+      if (style.color && style.color !== 'transparent') {
+        foreground = style.color
+      }
     }
-    const preferred = opaqueColor(preferredCursor(), () => background)
+
+    const preferred = opaqueColor(palette?.cursor || foreground, () => background)
     const bgLum = relativeLuminance(background)
     const prefLum = relativeLuminance(preferred)
     const contrast = (Math.max(bgLum, prefLum) + 0.05) / (Math.min(bgLum, prefLum) + 0.05)
     const fill = contrast >= 3 ? preferred : (bgLum > 0.179 ? '#000000' : '#ffffff')
+    const accent = relativeLuminance(fill) > 0.179 ? '#000000' : '#ffffff'
+
+    const sig = `${fill}|${accent}|${background}|${foreground}`
+    if (sig === lastSignature) return
+    lastSignature = sig
+
     node.style.setProperty('--terminal-cursor', fill)
-    node.style.setProperty('--terminal-cursor-accent', relativeLuminance(fill) > 0.179 ? '#000000' : '#ffffff')
+    node.style.setProperty('--terminal-cursor-accent', accent)
     node.style.setProperty('--terminal-cursor-cell-background', background)
     node.style.setProperty('--terminal-cursor-cell-foreground', foreground)
-  })
+  }
+
+  const schedule = (force = false) => {
+    if (disposed || shouldSkip()) return
+    if (rafId !== null) return
+
+    if (!force) {
+      const elapsed = Date.now() - lastRunAt
+      if (elapsed < minIntervalMs) {
+        if (throttleTimer === null) {
+          throttleTimer = setTimeout(() => {
+            throttleTimer = null
+            schedule(true)
+          }, Math.max(16, minIntervalMs - elapsed))
+        }
+        return
+      }
+    }
+
+    if (throttleTimer !== null) {
+      clearTimeout(throttleTimer)
+      throttleTimer = null
+    }
+
+    rafId = raf(() => {
+      rafId = null
+      applyCursorVars()
+    })
+  }
+
+  // Initial sync on mount
+  schedule(true)
+
+  const renderSub = typeof terminal?.onRender === 'function'
+    ? terminal.onRender(() => schedule(false))
+    : null
+
+  return {
+    schedule,
+    dispose() {
+      disposed = true
+      if (rafId !== null) {
+        cancelRaf(rafId)
+        rafId = null
+      }
+      if (throttleTimer !== null) {
+        clearTimeout(throttleTimer)
+        throttleTimer = null
+      }
+      try { renderSub?.dispose?.() } catch { /* ignore */ }
+    },
+  }
 }
 
 function decodePtyChunk(payload) {
@@ -520,6 +650,18 @@ function clampGrid(cols, rows) {
   }
 }
 
+function resolveExplicitScreenCursor(screenData) {
+  const c = screenData?.cursor
+  if (!c || typeof c !== 'object') return null
+  if (Number.isInteger(c.row) && c.row >= 1 && Number.isInteger(c.col) && c.col >= 1) {
+    return { row: c.row, col: c.col }
+  }
+  if (Number.isInteger(c.y) && c.y >= 0 && Number.isInteger(c.x) && c.x >= 0) {
+    return { row: c.y + 1, col: c.x + 1 }
+  }
+  return null
+}
+
 export function XtermTerminal({
   mode = 'herdr',
   pane = null,
@@ -534,13 +676,19 @@ export function XtermTerminal({
   onScrollDelta = null,
   fontSize = 12.5,
   visible = true,
+  cursorStyle = null,
 }) {
   const hostRef = useRef(null)
   const terminalRef = useRef(null)
   const fitRef = useRef(null)
   const themeRef = useRef(null)
+  const cursorObserverRef = useRef(null)
+  const inputQueueRef = useRef(null)
   const sessionIdRef = useRef(null)
   const lastFrameKeyRef = useRef('')
+  const prevLinesRef = useRef([])
+  const prevGridKeyRef = useRef('')
+  const herdrCursorHiddenRef = useRef(true)
   const resizeTimerRef = useRef(null)
   const wheelAccumRef = useRef(0)
   const wheelTimerRef = useRef(null)
@@ -551,11 +699,13 @@ export function XtermTerminal({
   const paneId = pane?.id ?? ptyConfig?.paneId ?? ''
   const isFixture = transport?.kind === 'fixture'
   const normalizedBaseUrl = String(baseUrl || '').replace(/\/+$/, '')
+  const resolvedCursorStyle = normalizeCursorStyle(cursorStyle ?? readStoredCursorStyle(), 'bar')
 
   const latestRef = useRef({
     mode,
     paneId,
     writable,
+    visible,
     isFixture,
     transport,
     baseUrl: normalizedBaseUrl,
@@ -568,6 +718,7 @@ export function XtermTerminal({
     mode,
     paneId,
     writable,
+    visible,
     isFixture,
     transport,
     baseUrl: normalizedBaseUrl,
@@ -600,8 +751,11 @@ export function XtermTerminal({
     const { Terminal, FitAddon } = loadXtermModules()
     const xterm = new Terminal({
       minimumContrastRatio: 4.5,
-      cursorBlink: mode === 'pty' && writable,
-      disableStdin: !writable,
+      cursorStyle: mode === 'pty' ? resolvedCursorStyle : 'block',
+      cursorBlink: mode === 'pty' && writable && visible,
+      smoothScrollDuration: 60,
+      fastScrollModifier: 'alt',
+      disableStdin: !writable || !visible,
       fontSize,
       fontFamily: TERMINAL_FONT_STACK,
       scrollback: mode === 'pty' ? 5000 : 1000,
@@ -611,8 +765,17 @@ export function XtermTerminal({
     xterm.loadAddon(fitAddon)
     xterm.open(node)
 
-    const palette = new FleetTerminalTheme(xterm, node)
-    const cursorObserver = observeFleetCursor(xterm, node, () => palette.cursor)
+    let cursorObserver = null
+    const palette = new FleetTerminalTheme(xterm, node, {
+      onThemeChange: () => {
+        cursorObserver?.schedule(true)
+      },
+    })
+    cursorObserver = observeFleetCursor(xterm, node, palette, {
+      shouldSkip: () => latestRef.current.mode === 'herdr' && herdrCursorHiddenRef.current,
+      minIntervalMs: CURSOR_SYNC_THROTTLE_MS,
+    })
+
     xterm.textarea?.setAttribute(
       'aria-label',
       mode === 'pty'
@@ -636,42 +799,56 @@ export function XtermTerminal({
     terminalRef.current = xterm
     fitRef.current = fitAddon
     themeRef.current = palette
+    cursorObserverRef.current = cursorObserver
     lastFrameKeyRef.current = ''
+    prevLinesRef.current = []
+    prevGridKeyRef.current = ''
+    herdrCursorHiddenRef.current = true
 
-    const dataSub = xterm.onData((data) => {
+    // Serialized FIFO typing queue: coalesces rapid plain typing (12ms) and flushes
+    // control/escape keys immediately in strict FIFO promise order.
+    const inputQueue = createSerialInputQueue(async (chunk) => {
       const cur = latestRef.current
-      if (!cur.writable || FOCUS_REPORTS.has(data)) return
+      if (!cur.writable) return
 
       if (cur.mode === 'pty') {
         const sid = sessionIdRef.current
         if (!sid) return
         if (typeof cur.transport?.ptyInput === 'function') {
-          void cur.transport.ptyInput(sid, data)
+          await cur.transport.ptyInput(sid, chunk)
         } else {
-          void postJson(`${cur.baseUrl}/plugin/fleet/pty/input`, { id: sid, sessionId: sid, data })
+          await postJson(`${cur.baseUrl}/plugin/fleet/pty/input`, { id: sid, sessionId: sid, data: chunk })
         }
         return
       }
 
       // Herdr mode: translate xterm sequences into strict `+`-separated key chords or text
       if (!cur.paneId || cur.isFixture) return
-      const payload = mapXtermDataToHerdrPayload(data)
+      const payload = mapXtermDataToHerdrPayload(chunk)
       if (!payload) return
       if (payload.type === 'keys') {
         if (typeof cur.transport?.terminalKeys === 'function') {
-          void cur.transport.terminalKeys(cur.paneId, payload.keys)
+          await cur.transport.terminalKeys(cur.paneId, payload.keys)
         } else if (typeof cur.transport?.terminalInput === 'function') {
-          void cur.transport.terminalInput(cur.paneId, { keys: payload.keys })
+          await cur.transport.terminalInput(cur.paneId, { keys: payload.keys })
         } else {
-          void postJson(`${cur.baseUrl}/plugin/fleet/terminal/input`, { pane: cur.paneId, keys: payload.keys })
+          await postJson(`${cur.baseUrl}/plugin/fleet/terminal/input`, { pane: cur.paneId, keys: payload.keys })
         }
       } else if (payload.type === 'text') {
         if (typeof cur.transport?.terminalInput === 'function') {
-          void cur.transport.terminalInput(cur.paneId, { text: payload.text })
+          await cur.transport.terminalInput(cur.paneId, { text: payload.text })
         } else {
-          void postJson(`${cur.baseUrl}/plugin/fleet/terminal/input`, { pane: cur.paneId, text: payload.text })
+          await postJson(`${cur.baseUrl}/plugin/fleet/terminal/input`, { pane: cur.paneId, text: payload.text })
         }
       }
+    }, { batchMs: INPUT_BATCH_MS })
+
+    inputQueueRef.current = inputQueue
+
+    const dataSub = xterm.onData((data) => {
+      const cur = latestRef.current
+      if (!cur.writable || FOCUS_REPORTS.has(data)) return
+      inputQueue.push(data)
     })
 
     const applyFit = () => {
@@ -684,8 +861,14 @@ export function XtermTerminal({
       }
       if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows)) return
       const clamped = clampGrid(dims.cols, dims.rows)
-      if (xterm.cols !== clamped.cols || xterm.rows !== clamped.rows) {
+      const sizeChanged = xterm.cols !== clamped.cols || xterm.rows !== clamped.rows
+      if (sizeChanged) {
         try { xterm.resize(clamped.cols, clamped.rows) } catch { /* ignore */ }
+        // Force a clean differential repaint on next herdr frame after grid resize
+        if (latestRef.current.mode === 'herdr') {
+          prevGridKeyRef.current = ''
+          lastFrameKeyRef.current = ''
+        }
       }
       latestRef.current.onPtyMeta?.({
         sessionId: sessionIdRef.current,
@@ -723,22 +906,29 @@ export function XtermTerminal({
       clearTimeout(wheelTimerRef.current)
       ro?.disconnect()
       dataSub.dispose()
+      inputQueue.dispose()
       cursorObserver.dispose()
       palette.dispose()
       xterm.dispose()
       terminalRef.current = null
       fitRef.current = null
       themeRef.current = null
+      cursorObserverRef.current = null
+      inputQueueRef.current = null
       lastFrameKeyRef.current = ''
+      prevLinesRef.current = []
+      prevGridKeyRef.current = ''
+      herdrCursorHiddenRef.current = true
     }
   }, [mode, paneId])
 
-  // Keep disableStdin, cursorBlink, and fontSize synchronized
+  // Keep disableStdin, cursorStyle, cursorBlink, and fontSize synchronized
   useEffect(() => {
     const xterm = terminalRef.current
     if (!xterm) return
     xterm.options.disableStdin = !writable || !visible
     xterm.options.cursorBlink = mode === 'pty' && writable && visible
+    xterm.options.cursorStyle = mode === 'pty' ? resolvedCursorStyle : 'block'
     if (!visible) {
       try { xterm.blur?.() } catch { /* ignore */ }
     }
@@ -746,7 +936,10 @@ export function XtermTerminal({
       xterm.options.fontSize = fontSize
       try { fitRef.current?.fit() } catch { /* ignore */ }
     }
-  }, [writable, visible, mode, fontSize])
+    if (mode === 'pty' && visible) {
+      cursorObserverRef.current?.schedule(true)
+    }
+  }, [writable, visible, mode, fontSize, resolvedCursorStyle])
 
   // Focus when becoming visible & writable
   useEffect(() => {
@@ -755,21 +948,51 @@ export function XtermTerminal({
     }
   }, [visible, writable, mode])
 
-  // Mode A (`herdr`): write incoming ANSI frame only when revision or text changes
+  // Mode A (`herdr`): zero-flicker DEC 2026 differential ANSI patching (NO `\x1b[2J`!)
   useEffect(() => {
     if (mode !== 'herdr') return
     const xterm = terminalRef.current
     if (!xterm) return
     const raw = screenData?.ansi ?? screenData?.text
     if (typeof raw !== 'string') return
+
     const rev = screenData?.revision ?? ''
-    const frameKey = `${paneId}:${rev}:${raw.length}:${raw.slice(0, 48)}:${raw.slice(-48)}`
+    const gridKey = `${xterm.cols}x${xterm.rows}`
+    const explicitCursor = resolveExplicitScreenCursor(screenData)
+    const cursorKey = explicitCursor ? `${explicitCursor.row},${explicitCursor.col}` : ''
+    const frameKey = `${paneId}:${gridKey}:${rev}:${cursorKey}:${raw.length}:${raw.slice(0, 48)}:${raw.slice(-48)}`
     if (frameKey === lastFrameKeyRef.current) return
     lastFrameKeyRef.current = frameKey
 
-    const normalized = normalizeAnsiForXterm(raw)
-    xterm.write(`\x1b[2J\x1b[H${normalized}`)
-  }, [mode, paneId, screenData?.ansi, screenData?.text, screenData?.revision])
+    const nextLines = splitAnsiLines(raw)
+    const cursorState = detectTuiCursorState(nextLines)
+
+    let hideCursor = cursorState.shouldHideXtermCursor
+    let cursorPos = cursorState.cursorPos
+    if (!cursorState.hasInverseCursor && explicitCursor) {
+      hideCursor = false
+      cursorPos = explicitCursor
+    }
+
+    herdrCursorHiddenRef.current = hideCursor
+
+    const gridChanged = prevGridKeyRef.current !== gridKey
+    const patch = buildDifferentialAnsiPatch(prevLinesRef.current, nextLines, {
+      forceFull: gridChanged || prevLinesRef.current.length === 0,
+      hideCursor,
+      cursorPos,
+    })
+
+    prevLinesRef.current = nextLines
+    prevGridKeyRef.current = gridKey
+
+    if (patch.payload) {
+      xterm.write(patch.payload)
+    }
+    if (!hideCursor) {
+      cursorObserverRef.current?.schedule(false)
+    }
+  }, [mode, paneId, screenData?.ansi, screenData?.text, screenData?.revision, screenData?.cursor])
 
   // Mode B (`pty`): lifecycle for /plugin/fleet/pty/{open,stream,input,resize,close}
   useEffect(() => {
@@ -816,7 +1039,15 @@ export function XtermTerminal({
     }
 
     const startSession = async () => {
-      updateStatus({ phase: 'connecting', message: cfg.machine ? `正在连接 ${cfg.machine}…` : '正在启动交互终端…', exitCode: null })
+      const connectingMsg = cfg.mode === 'herdr-attach'
+        ? '正在附着 Herdr 原生 PTY…'
+        : cfg.mode === 'ssh-herdr' && cfg.machine
+          ? `正在附着远程 Herdr (${cfg.machine})…`
+          : cfg.machine
+            ? `正在连接 ${cfg.machine}…`
+            : '正在启动交互终端…'
+
+      updateStatus({ phase: 'connecting', message: connectingMsg, exitCode: null })
       let proposed = { cols: 80, rows: 24 }
       try {
         const dims = fitRef.current?.proposeDimensions()
@@ -825,10 +1056,15 @@ export function XtermTerminal({
         }
       } catch { /* use defaults */ }
 
+      const isLocalMode = (cfg.mode || 'shell') === 'shell' || cfg.mode === 'herdr-attach'
+      const safeLocalCwd = typeof cfg.cwd === 'string' && (!isLocalMode || cfg.cwd.startsWith('/'))
+        ? cfg.cwd
+        : undefined
+
       const openPayload = {
         mode: cfg.mode || 'shell',
         ...(cfg.paneId ? { paneId: cfg.paneId } : {}),
-        ...(cfg.cwd ? { cwd: cfg.cwd } : {}),
+        ...(safeLocalCwd ? { cwd: safeLocalCwd } : {}),
         ...(cfg.machine ? { machine: cfg.machine } : {}),
         ...(cfg.session ? { session: cfg.session } : {}),
         cols: proposed.cols,
@@ -918,9 +1154,14 @@ export function XtermTerminal({
 
       es.onopen = () => {
         if (disposed) return
+        const connectedMsg = cfg.mode === 'herdr-attach'
+          ? 'Herdr PTY 已附着'
+          : cfg.machine
+            ? `SSH · ${cfg.machine}`
+            : '已连接'
         updateStatus({
           phase: 'connected',
-          message: cfg.machine ? `SSH · ${cfg.machine}` : '已连接',
+          message: connectedMsg,
           exitCode: null,
         })
         terminalRef.current?.focus()
@@ -1001,6 +1242,7 @@ export function XtermTerminal({
     <div
       className={`dsh-fleet-xterm-root ${mode === 'pty' ? 'dsh-fleet-xterm-root--pty' : 'dsh-fleet-xterm-root--herdr'}`}
       data-xterm-mode={mode}
+      data-xterm-cursor-style={mode === 'pty' ? resolvedCursorStyle : 'hidden'}
       data-xterm-readonly={!writable ? '' : undefined}
     >
       {showStatusBanner && (

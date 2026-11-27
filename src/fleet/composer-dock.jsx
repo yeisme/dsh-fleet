@@ -1,20 +1,32 @@
 /**
- * DSH-Native Bottom Telemetry Dock & Lightweight Floating Notice Strip (V5).
- *  - `ComposerDock`: 1:1 DSH `InputBar` bottom 24px stats dock (Activity · Token/Cache · Context Ring · Remote Machine).
- *    Honest telemetry only: `ContextMeter` is NEVER rendered when `metrics?.context` is null.
+ * DSH-Native Fixed Bottom Runtime Status + Telemetry Dock & Floating Notice Strip (V7).
+ *  - `ComposerDock`: pinned bottom bar across Stage (`.dsh-fleet-dock--fixed`):
+ *    - Left cluster: Activity pill, Token & Cache pill, 14px SVG ContextMeter ring
+ *      (honestly hidden when `metrics?.context` is null), and Remote Machine pill.
+ *    - Right cluster: Pinned Runtime Status Bar (`.dsh-fleet-runtime-bar`) merging live
+ *      screen footer (`runtimeInfo`) + transcript metadata (`metrics?.runtime`) with an
+ *      anchored Portal popover showing full model ID, mode, profile, effort, git branch,
+ *      working directory, and active Swarm status.
  *  - `DockNoticeStrip`: slim 28px floating notice bar rendered above the composer.
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { formatDurationCompact, formatTokensCompact } from './composer-helpers.js'
 import {
+  AgentGlyph,
   IconAlert,
   IconCheck,
   IconClose,
   IconContext,
   IconDatabase,
+  IconFolder,
   IconGauge,
+  IconGitBranch,
+  IconMessage,
   IconServer,
+  IconWorktree,
 } from './icons.jsx'
+import { mergeRuntimeInfo, normalizeSwarmData } from './screen-digest.js'
 
 const RING_RADIUS = 5.5
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
@@ -84,46 +96,94 @@ function deriveContextSegments(context, metrics) {
   return { systemPct, toolsPct, messagesPct }
 }
 
+function effortToneFor(effort) {
+  const e = String(effort || '').trim().toLowerCase()
+  if (e === 'xhigh' || e === 'max') return 'high'
+  if (e === 'high' || e === 'extended' || e === 'thinking') return 'mid'
+  return 'low'
+}
+
 /**
- * 1:1 DSH InputBar bottom 24px stats dock.
+ * Fixed bottom telemetry + runtime status dock for Stage.
  */
 export function ComposerDock({
   pane,
   metrics = null,
+  runtimeInfo = null,
+  swarmInfo = null,
   machineInfo = null,
   onRunSlash = null,
   onOpenMachines = null,
+  compact = false,
 }) {
-  const [openPopover, setOpenPopover] = useState(null) // 'activity' | 'usage' | 'context' | null
+  const [openPopover, setOpenPopover] = useState(null) // 'activity' | 'usage' | 'context' | 'runtime' | null
+  const [runtimeCoords, setRuntimeCoords] = useState({ right: 16, bottom: 44 })
   const dockRef = useRef(null)
+  const runtimeBtnRef = useRef(null)
+  const runtimePortalRef = useRef(null)
 
   useEffect(() => {
     setOpenPopover(null)
   }, [pane?.id])
 
+  const updateRuntimePosition = useCallback(() => {
+    const el = runtimeBtnRef.current
+    const win = globalThis.window
+    if (!el || !win) return
+    const rect = el.getBoundingClientRect()
+    const popoverWidth = 296
+    const rawRight = Math.max(12, win.innerWidth - rect.right)
+    const maxRight = Math.max(12, win.innerWidth - popoverWidth - 12)
+    const right = Math.min(rawRight, maxRight)
+    const bottom = Math.max(12, win.innerHeight - rect.top + 8)
+    setRuntimeCoords({ right, bottom })
+  }, [])
+
   useEffect(() => {
     if (!openPopover) return undefined
+    if (openPopover === 'runtime') updateRuntimePosition()
     const doc = globalThis.document
+    const win = globalThis.window
     if (!doc) return undefined
     const onPointerDown = (e) => {
-      if (dockRef.current && !dockRef.current.contains(e.target)) {
-        setOpenPopover(null)
-      }
+      if (dockRef.current?.contains(e.target)) return
+      if (runtimePortalRef.current?.contains(e.target)) return
+      setOpenPopover(null)
     }
     const onKeyDown = (e) => {
       if (e.key === 'Escape') setOpenPopover(null)
     }
     doc.addEventListener('pointerdown', onPointerDown)
     doc.addEventListener('keydown', onKeyDown)
+    if (openPopover === 'runtime' && win) {
+      win.addEventListener('resize', updateRuntimePosition)
+    }
     return () => {
       doc.removeEventListener('pointerdown', onPointerDown)
       doc.removeEventListener('keydown', onKeyDown)
+      if (win) win.removeEventListener('resize', updateRuntimePosition)
     }
-  }, [openPopover])
+  }, [openPopover, updateRuntimePosition])
 
   const activity = metrics?.activity ?? null
   const usage = metrics?.usage ?? null
   const context = metrics?.context ?? null
+
+  const mergedRuntime = useMemo(
+    () => mergeRuntimeInfo(runtimeInfo, metrics?.runtime ?? pane?.runtime ?? null),
+    [runtimeInfo, metrics?.runtime, pane?.runtime],
+  )
+
+  const mergedSwarm = useMemo(() => {
+    if (metrics?.swarm) {
+      const base = normalizeSwarmData(metrics.swarm)
+      if (base) {
+        if (swarmInfo?.posts && base.posts === null) base.posts = swarmInfo.posts
+        return base
+      }
+    }
+    return normalizeSwarmData(swarmInfo)
+  }, [metrics?.swarm, swarmInfo])
 
   const hasActivity = Boolean(
     activity
@@ -137,24 +197,36 @@ export function ComposerDock({
     || (pane?.isRemote && typeof pane?.id === 'string' && pane.id.startsWith('m:') ? pane.id.split(':')[1] : null)
   const showMachine = Boolean((pane?.isRemote || machineInfo) && machineLabel)
 
+  const hasRuntime = Boolean(mergedRuntime)
+  const hasSwarm = Boolean(mergedSwarm)
+
   const contextSegments = useMemo(
     () => deriveContextSegments(context, metrics),
     [context, metrics],
   )
 
-  if (!hasActivity && !hasUsage && !hasContext && !showMachine) {
+  if (!hasActivity && !hasUsage && !hasContext && !showMachine && !hasRuntime && !hasSwarm) {
     return null
   }
 
   const contextPercent = hasContext ? Math.max(0, Math.min(100, Math.round(context.percent))) : 0
   const contextTone = contextPercent >= 92 ? 'danger' : contextPercent >= 80 ? 'warn' : 'normal'
+  const portalTarget = typeof globalThis.document !== 'undefined' ? globalThis.document.body : null
 
   function togglePopover(key) {
     setOpenPopover((prev) => (prev === key ? null : key))
   }
 
   return (
-    <div ref={dockRef} className="dsh-fleet-dock" aria-label="会话遥测状态栏">
+    <div
+      ref={dockRef}
+      className={[
+        'dsh-fleet-dock',
+        'dsh-fleet-dock--fixed',
+        compact ? 'dsh-fleet-dock--compact' : '',
+      ].filter(Boolean).join(' ')}
+      aria-label="会话遥测与运行时状态栏"
+    >
       <div className="dsh-fleet-dock-left">
         {/* Activity Pill */}
         {hasActivity && (
@@ -169,7 +241,7 @@ export function ComposerDock({
               <IconGauge size={12} />
               <span className="dsh-fleet-num">
                 {activity.turns ?? 0} 轮 {activity.steps ?? 0} 步
-                {Number.isFinite(activity.decodeTokPerSec) && activity.decodeTokPerSec > 0
+                {!compact && Number.isFinite(activity.decodeTokPerSec) && activity.decodeTokPerSec > 0
                   ? ` · ${Math.round(activity.decodeTokPerSec)} tok/s`
                   : ''}
               </span>
@@ -216,7 +288,7 @@ export function ComposerDock({
               <IconDatabase size={12} />
               <span className="dsh-fleet-num">
                 {formatTokensCompact(usage.totalTokens)} tok
-                {usage.cacheHitPercent !== null && usage.cacheHitPercent !== undefined
+                {!compact && usage.cacheHitPercent !== null && usage.cacheHitPercent !== undefined
                   ? ` · 缓存命中 ${Math.round(usage.cacheHitPercent)}%`
                   : ''}
               </span>
@@ -277,7 +349,6 @@ export function ComposerDock({
                   </span>
                 </div>
 
-                {/* 3-Segment Context Composition Bar */}
                 <div className="dsh-fleet-context-bar" aria-label="上下文构成分段">
                   <span
                     className="dsh-fleet-context-seg"
@@ -341,27 +412,197 @@ export function ComposerDock({
             )}
           </div>
         )}
+
+        {/* Remote Machine Pill */}
+        {showMachine && (
+          <div className="dsh-fleet-dock-item">
+            <button
+              type="button"
+              className="dsh-fleet-dock-pill dsh-fleet-dock-pill--machine"
+              onClick={() => onOpenMachines?.(machineLabel)}
+              disabled={typeof onOpenMachines !== 'function'}
+              title={`远程主机 ${machineLabel}${machineInfo?.target ? ` (${machineInfo.target})` : ''}`}
+            >
+              <IconServer size={12} />
+              <span>{machineLabel}</span>
+              {Number.isFinite(machineInfo?.latencyMs) && (
+                <span className="dsh-fleet-num dsh-fleet-dock-sub">{Math.round(machineInfo.latencyMs)}ms</span>
+              )}
+              {machineInfo?.readOnly && (
+                <span className="dsh-fleet-dock-sub">只读</span>
+              )}
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Remote Machine Pill */}
-      {showMachine && (
+      {/* Right Cluster: Pinned Runtime Status Bar (`auto · Orchestrator · Gemini 4 Neon · xhigh`) */}
+      {(hasRuntime || hasSwarm) && (
         <div className="dsh-fleet-dock-right">
-          <button
-            type="button"
-            className="dsh-fleet-dock-pill dsh-fleet-dock-pill--machine"
-            onClick={() => onOpenMachines?.(machineLabel)}
-            disabled={typeof onOpenMachines !== 'function'}
-            title={`远程主机 ${machineLabel}${machineInfo?.target ? ` (${machineInfo.target})` : ''}`}
-          >
-            <IconServer size={12} />
-            <span>{machineLabel}</span>
-            {Number.isFinite(machineInfo?.latencyMs) && (
-              <span className="dsh-fleet-num dsh-fleet-dock-sub">{Math.round(machineInfo.latencyMs)}ms</span>
+          <div className="dsh-fleet-runtime-bar">
+            <button
+              ref={runtimeBtnRef}
+              type="button"
+              className={`dsh-fleet-runtime-trigger ${openPopover === 'runtime' ? 'dsh-fleet-runtime-trigger--active' : ''}`}
+              aria-expanded={openPopover === 'runtime'}
+              aria-haspopup="dialog"
+              aria-label="运行时配置与环境详情"
+              title={mergedRuntime?.raw || mergedRuntime?.modelId || '查看运行时状态详情'}
+              onClick={() => togglePopover('runtime')}
+            >
+              {mergedRuntime ? (
+                <>
+                  {mergedRuntime.mode && (
+                    <span className={`dsh-fleet-runtime-seg dsh-fleet-runtime-mode dsh-fleet-runtime-mode--${mergedRuntime.modeTone}`}>
+                      <span className={`dsh-fleet-runtime-dot dsh-fleet-runtime-dot--${mergedRuntime.modeTone}`} />
+                      <span>{mergedRuntime.mode}</span>
+                    </span>
+                  )}
+
+                  {!compact && mergedRuntime.profile && (
+                    <>
+                      {mergedRuntime.mode && <span className="dsh-fleet-runtime-sep" aria-hidden="true">·</span>}
+                      <span className="dsh-fleet-runtime-seg dsh-fleet-runtime-profile">
+                        {mergedRuntime.profile}
+                      </span>
+                    </>
+                  )}
+
+                  {mergedRuntime.model && (
+                    <>
+                      {(mergedRuntime.mode || (!compact && mergedRuntime.profile)) && (
+                        <span className="dsh-fleet-runtime-sep" aria-hidden="true">·</span>
+                      )}
+                      <span className="dsh-fleet-runtime-seg dsh-fleet-runtime-model">
+                        {mergedRuntime.model}
+                      </span>
+                    </>
+                  )}
+
+                  {mergedRuntime.effort && (
+                    <span className={`dsh-fleet-runtime-effort dsh-fleet-runtime-effort--${effortToneFor(mergedRuntime.effort)}`}>
+                      {mergedRuntime.effort}
+                    </span>
+                  )}
+                </>
+              ) : mergedSwarm ? (
+                <span className="dsh-fleet-runtime-seg dsh-fleet-runtime-swarm-inline">
+                  <IconWorktree size={11} />
+                  <span>Swarm</span>
+                  {mergedSwarm.posts !== null && (
+                    <span className="dsh-fleet-num">{mergedSwarm.posts} posts</span>
+                  )}
+                </span>
+              ) : null}
+
+              {mergedRuntime && mergedSwarm && !compact && (
+                <span
+                  className={`dsh-fleet-runtime-swarm-chip dsh-fleet-runtime-swarm-chip--${mergedSwarm.state}`}
+                  title={`Swarm: ${mergedSwarm.title}`}
+                >
+                  <IconWorktree size={10} />
+                  {mergedSwarm.posts !== null && <span className="dsh-fleet-num">{mergedSwarm.posts}</span>}
+                </span>
+              )}
+            </button>
+
+            {openPopover === 'runtime' && portalTarget && createPortal(
+              <div
+                ref={runtimePortalRef}
+                className="dsh-fleet-dock-portal-popover"
+                role="dialog"
+                aria-label="运行时配置详情"
+                style={{ right: `${runtimeCoords.right}px`, bottom: `${runtimeCoords.bottom}px` }}
+              >
+                <div className="dsh-fleet-dock-popover-head">
+                  <span className="dsh-fleet-runtime-popover-title">
+                    {pane?.agent?.kind && <AgentGlyph kind={pane.agent.kind} size={14} />}
+                    <strong>运行时配置</strong>
+                  </span>
+                  {mergedRuntime?.mode && (
+                    <span className={`dsh-fleet-runtime-badge dsh-fleet-runtime-badge--${mergedRuntime.modeTone}`}>
+                      <span className={`dsh-fleet-runtime-dot dsh-fleet-runtime-dot--${mergedRuntime.modeTone}`} />
+                      <span>{mergedRuntime.mode}</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="dsh-fleet-dock-kv">
+                  {mergedRuntime?.profile && (
+                    <>
+                      <span>运行角色</span>
+                      <span>{mergedRuntime.profile}</span>
+                    </>
+                  )}
+                  {mergedRuntime?.model && (
+                    <>
+                      <span>当前模型</span>
+                      <span>{mergedRuntime.model}</span>
+                    </>
+                  )}
+                  {mergedRuntime?.modelId && (
+                    <>
+                      <span>模型标识</span>
+                      <span className="dsh-fleet-runtime-mono" title={mergedRuntime.modelId}>
+                        {mergedRuntime.modelId}
+                      </span>
+                    </>
+                  )}
+                  {mergedRuntime?.effort && (
+                    <>
+                      <span>推理强度</span>
+                      <span className="dsh-fleet-runtime-mono">{mergedRuntime.effort}</span>
+                    </>
+                  )}
+                  {pane?.branch && (
+                    <>
+                      <span>Git 分支</span>
+                      <span className="dsh-fleet-runtime-kv-icon">
+                        <IconGitBranch size={11} />
+                        <span>{pane.branch}</span>
+                      </span>
+                    </>
+                  )}
+                  {pane?.cwd && (
+                    <>
+                      <span>工作目录</span>
+                      <span className="dsh-fleet-runtime-mono dsh-fleet-runtime-cwd" title={pane.cwd}>
+                        <IconFolder size={11} />
+                        <span>{pane.cwd}</span>
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                {mergedSwarm && (
+                  <div className="dsh-fleet-runtime-swarm-box">
+                    <div className="dsh-fleet-runtime-swarm-box-head">
+                      <span className="dsh-fleet-runtime-kv-icon">
+                        <IconWorktree size={12} />
+                        <strong>Swarm 编排</strong>
+                      </span>
+                      <span className={`dsh-fleet-swarm-state dsh-fleet-swarm-state--${mergedSwarm.state}`}>
+                        {mergedSwarm.stateLabel}
+                      </span>
+                    </div>
+                    <div className="dsh-fleet-runtime-swarm-box-title" title={mergedSwarm.title}>
+                      {mergedSwarm.title}
+                    </div>
+                    <div className="dsh-fleet-runtime-swarm-box-meta dsh-fleet-num">
+                      {mergedSwarm.workerCount > 0 && <span>{mergedSwarm.workerCount} 成员</span>}
+                      {mergedSwarm.posts !== null && (
+                        <span className="dsh-fleet-runtime-kv-icon">
+                          <IconMessage size={10} />
+                          <span>{mergedSwarm.posts} posts</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>,
+              portalTarget,
             )}
-            {machineInfo?.readOnly && (
-              <span className="dsh-fleet-dock-sub">只读</span>
-            )}
-          </button>
+          </div>
         </div>
       )}
     </div>

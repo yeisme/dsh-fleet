@@ -1,17 +1,17 @@
 /**
- * Official DSH-Grade Interactive Terminal Surface (V6) for dsh-fleet.
+ * Official DSH-Grade Interactive Terminal Surface (V7) for dsh-fleet.
  *
  * - Primary surface powered by real `@xterm/xterm` v6 (`<XtermTerminal />`) + `FitAddon` + `FleetTerminalTheme`.
- * - Four clean terminal modes:
- *     1. `herdr`: Pane 终端 (Herdr) — real xterm.js v6 rendering live Herdr ANSI frames with `+`-chord passthrough,
- *        text selection/copy, and scrollback sync.
- *     2. `pty-shell`: 本机 Shell (PTY) — real interactive local PTY via `/plugin/fleet/pty/*` (DSH node-pty).
- *     3. `ssh-shell`: SSH 远程交互 — real interactive `ssh -tt` PTY to remote Herdr hosts (shown automatically for
- *        remote panes, `initialMode === 'ssh-shell'`, or when remote machines exist).
- *     4. `reflow`: 流式重排 — preserves V5 `recent_unwrapped` text reflow reading fallback.
- * - Subtle「在 DSH 官方终端打开」button when `onOpenOfficialTerminal` is provided.
- * - Keeps backwards-compatible exports (`InteractiveTui`, `mapKeyEventToPayload`, `computeTerminalMetrics`),
- *   Herdr `<IconZoom />` toggle, live `cols×rows` badge, scrollback return pill, and collapsible quick-key bar.
+ * - Clean 3-mode toolbar + compact reflow fallback:
+ *     1. `herdr`: Pane 画面 — zero-flicker DEC 2026 differential ANSI xterm rendering with
+ *        serialized FIFO typing queue and `+`-separated key chords (`ctrl+c`, `shift+tab`).
+ *     2. `herdr-attach`: Herdr 附着 — 1-click true 60fps PTY attachment (`ptyConfig.mode = 'herdr-attach'`
+ *        or `'ssh-herdr'` for remote panes) for native cursor & 0-lag interactive TUI editing.
+ *     3. `pty-shell` / `ssh-shell`: 交互 Shell / SSH 远程 — native local or `ssh -tt` interactive PTY.
+ *     4. Compact `重排` toggle (`reflow`): preserves `recent_unwrapped` text reflow reading fallback.
+ * - Subtle cursor-style cycler (`bar` | `block` | `underline`, persisted to `dsh-fleet:cursor-style`) in PTY mode,
+ *   compact 「官方终端」 button (`onOpenOfficialTerminal`), and Herdr `<IconZoom />` toggle.
+ * - Keeps backwards-compatible exports (`InteractiveTui`, `mapKeyEventToPayload`, `computeTerminalMetrics`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { parseAnsi, spanToReactStyle } from './ansi.js'
@@ -21,16 +21,28 @@ import {
   IconExternal,
   IconEye,
   IconKeyboard,
+  IconPlug,
   IconRefresh,
   IconServer,
   IconTerminal,
   IconWrap,
   IconZoom,
 } from './icons.jsx'
+import {
+  CURSOR_STYLE_STORAGE_KEY,
+  normalizeCursorStyle,
+  VALID_CURSOR_STYLES,
+} from './terminal-diff-helpers.js'
 import { XtermTerminal } from './xterm-terminal.jsx'
 
 const TUI_MODE_STORAGE_KEY = 'dsh-fleet:tui-v6-mode'
-const VALID_MODES = new Set(['herdr', 'pty-shell', 'ssh-shell', 'reflow'])
+const VALID_MODES = new Set(['herdr', 'herdr-attach', 'pty-shell', 'ssh-shell', 'reflow'])
+
+const CURSOR_STYLE_LABELS = {
+  bar: '竖线光标',
+  block: '方块光标',
+  underline: '下划线光标',
+}
 
 const SPECIAL_KEY_CHORDS = {
   Enter: 'enter',
@@ -93,6 +105,67 @@ function saveMode(mode) {
       globalThis.localStorage?.setItem(TUI_MODE_STORAGE_KEY, mode)
     }
   } catch { /* ignore storage errors */ }
+}
+
+function loadSavedCursorStyle() {
+  try {
+    return normalizeCursorStyle(globalThis.localStorage?.getItem(CURSOR_STYLE_STORAGE_KEY), 'bar')
+  } catch {
+    return 'bar'
+  }
+}
+
+function saveCursorStyle(style) {
+  try {
+    const normalized = normalizeCursorStyle(style, 'bar')
+    globalThis.localStorage?.setItem(CURSOR_STYLE_STORAGE_KEY, normalized)
+  } catch { /* ignore storage errors */ }
+}
+
+function CursorStyleGlyph({ style }) {
+  if (style === 'block') {
+    return (
+      <span
+        className="dsh-fleet-tui-cursor-glyph dsh-fleet-tui-cursor-glyph--block"
+        aria-hidden="true"
+        style={{
+          display: 'inline-block',
+          width: 6,
+          height: 11,
+          borderRadius: 1,
+          background: 'currentColor',
+        }}
+      />
+    )
+  }
+  if (style === 'underline') {
+    return (
+      <span
+        className="dsh-fleet-tui-cursor-glyph dsh-fleet-tui-cursor-glyph--underline"
+        aria-hidden="true"
+        style={{
+          display: 'inline-block',
+          width: 8,
+          height: 11,
+          borderBottom: '2px solid currentColor',
+          boxSizing: 'border-box',
+        }}
+      />
+    )
+  }
+  return (
+    <span
+      className="dsh-fleet-tui-cursor-glyph dsh-fleet-tui-cursor-glyph--bar"
+      aria-hidden="true"
+      style={{
+        display: 'inline-block',
+        width: 2,
+        height: 11,
+        borderRadius: 1,
+        background: 'currentColor',
+      }}
+    />
+  )
 }
 
 /**
@@ -228,6 +301,7 @@ export function InteractiveTui({
   const paneId = pane?.id ?? ''
   const remoteLabelFromPane = extractRemoteLabel(pane, sshMachine)
   const isRemotePane = Boolean(pane?.isRemote || remoteLabelFromPane)
+  const writable = Boolean(pane?.writable)
 
   const resolveInitialMode = () => {
     if (initialMode && VALID_MODES.has(initialMode)) return initialMode
@@ -235,10 +309,14 @@ export function InteractiveTui({
     if (saved === 'ssh-shell' && !isRemotePane && (!Array.isArray(machines) || machines.length === 0)) {
       return 'herdr'
     }
+    if (saved === 'herdr-attach' && !writable) {
+      return 'herdr'
+    }
     return saved
   }
 
   const [termMode, setTermMode] = useState(resolveInitialMode)
+  const [cursorStyle, setCursorStyle] = useState(loadSavedCursorStyle)
   const [selectedSshLabel, setSelectedSshLabel] = useState(() => remoteLabelFromPane || machines?.[0]?.label || '')
   const [liveScreen, setLiveScreen] = useState(null)
   const [streamMode, setStreamMode] = useState(() => (isFixture ? 'fixture' : 'connecting'))
@@ -251,6 +329,7 @@ export function InteractiveTui({
   const [reconnectTick, setReconnectTick] = useState(0)
   const [localKeysOpen, setLocalKeysOpen] = useState(false)
 
+  const lastNonReflowModeRef = useRef(termMode === 'reflow' ? 'herdr' : termMode)
   const surfaceRef = useRef(null)
   const measureRef = useRef(null)
   const wheelAccumRef = useRef(0)
@@ -261,7 +340,6 @@ export function InteractiveTui({
   const onSourceChangeRef = useRef(onSourceChange)
   onSourceChangeRef.current = onSourceChange
 
-  const writable = Boolean(pane?.writable)
   const showSshTab = Boolean(
     isRemotePane
     || initialMode === 'ssh-shell'
@@ -281,6 +359,7 @@ export function InteractiveTui({
   // Switch cleanly when caller explicitly sets `initialMode` (e.g. clicking「SSH 终端」)
   useEffect(() => {
     if (initialMode && VALID_MODES.has(initialMode)) {
+      if (initialMode !== 'reflow') lastNonReflowModeRef.current = initialMode
       setTermMode(initialMode)
     }
   }, [initialMode, sshMachine])
@@ -290,8 +369,28 @@ export function InteractiveTui({
 
   const handleModeChange = useCallback((nextMode) => {
     if (!VALID_MODES.has(nextMode)) return
+    if (nextMode !== 'reflow') {
+      lastNonReflowModeRef.current = nextMode
+    }
     setTermMode(nextMode)
     saveMode(nextMode)
+  }, [])
+
+  const handleToggleReflow = useCallback(() => {
+    setTermMode((prev) => {
+      const next = prev === 'reflow' ? (lastNonReflowModeRef.current || 'herdr') : 'reflow'
+      saveMode(next)
+      return next
+    })
+  }, [])
+
+  const handleCycleCursorStyle = useCallback(() => {
+    setCursorStyle((prev) => {
+      const idx = VALID_CURSOR_STYLES.indexOf(prev)
+      const next = VALID_CURSOR_STYLES[(idx + 1) % VALID_CURSOR_STYLES.length]
+      saveCursorStyle(next)
+      return next
+    })
   }, [])
 
   // Notify parent when terminal read source changes (`visible` <-> `recent_unwrapped`)
@@ -597,7 +696,27 @@ export function InteractiveTui({
     return (machines ?? []).find((m) => m.label === label) ?? { label, readOnly: false }
   }, [selectedSshLabel, remoteLabelFromPane, sshMachine, machines])
 
+  const safeLocalCwd = typeof pane?.cwd === 'string' && pane.cwd.startsWith('/')
+    ? pane.cwd
+    : undefined
+
   const ptyConfig = useMemo(() => {
+    if (termMode === 'herdr-attach') {
+      if (isRemotePane && activeSshMachine?.label) {
+        return {
+          mode: 'ssh-herdr',
+          paneId,
+          machine: activeSshMachine.label,
+          session: pane?.herdrSession || undefined,
+        }
+      }
+      return {
+        mode: 'herdr-attach',
+        paneId,
+        cwd: safeLocalCwd,
+        session: pane?.herdrSession || undefined,
+      }
+    }
     if (termMode === 'ssh-shell') {
       return {
         mode: 'ssh-shell',
@@ -609,20 +728,20 @@ export function InteractiveTui({
     return {
       mode: 'shell',
       paneId,
-      cwd: pane?.cwd || undefined,
+      cwd: safeLocalCwd,
     }
-  }, [termMode, paneId, pane?.cwd, activeSshMachine?.label, selectedSshLabel])
+  }, [termMode, isRemotePane, paneId, safeLocalCwd, pane?.cwd, pane?.herdrSession, activeSshMachine?.label, selectedSshLabel])
 
   const effectiveWritable = useMemo(() => {
-    if (termMode === 'ssh-shell') {
+    if (termMode === 'ssh-shell' || (termMode === 'herdr-attach' && isRemotePane)) {
       if (activeSshMachine?.readOnly === true) return false
       return Boolean(pane ? pane.writable : true)
     }
     return writable
-  }, [termMode, activeSshMachine?.readOnly, pane, writable])
+  }, [termMode, isRemotePane, activeSshMachine?.readOnly, pane, writable])
 
   const effectiveReadOnlyReason = useMemo(() => {
-    if (termMode === 'ssh-shell' && activeSshMachine?.readOnly === true) {
+    if ((termMode === 'ssh-shell' || (termMode === 'herdr-attach' && isRemotePane)) && activeSshMachine?.readOnly === true) {
       return `远程主机 ${activeSshMachine.label} 已开启只读保护，请先在连接管理中解锁。`
     }
     if (!effectiveWritable) {
@@ -631,9 +750,9 @@ export function InteractiveTui({
         : '当前会话为只读模式，禁止向终端写入。'
     }
     return null
-  }, [termMode, activeSshMachine, effectiveWritable, pane?.writableReason])
+  }, [termMode, isRemotePane, activeSshMachine, effectiveWritable, pane?.writableReason])
 
-  const isPtyTab = termMode === 'pty-shell' || termMode === 'ssh-shell'
+  const isPtyTab = termMode === 'herdr-attach' || termMode === 'pty-shell' || termMode === 'ssh-shell'
   const effectiveStatusPhase = isPtyTab ? ptyState.phase : streamMode
 
   const modeDotClass = (effectiveStatusPhase === 'live' || effectiveStatusPhase === 'connected')
@@ -644,7 +763,11 @@ export function InteractiveTui({
 
   const modeLabel = isPtyTab
     ? (ptyState.phase === 'connected'
-      ? (termMode === 'ssh-shell' && activeSshMachine?.label ? `SSH · ${activeSshMachine.label}` : 'PTY live')
+      ? (termMode === 'herdr-attach'
+        ? (isRemotePane && activeSshMachine?.label ? `Herdr · ${activeSshMachine.label}` : 'Herdr PTY')
+        : termMode === 'ssh-shell' && activeSshMachine?.label
+          ? `SSH · ${activeSshMachine.label}`
+          : 'PTY live')
       : ptyState.phase === 'connecting'
         ? 'connecting'
         : ptyState.phase === 'exited'
@@ -671,9 +794,11 @@ export function InteractiveTui({
     void sendInput({ keys: [keyChord] })
   }
 
+  const nextCursorStyle = VALID_CURSOR_STYLES[(VALID_CURSOR_STYLES.indexOf(cursorStyle) + 1) % VALID_CURSOR_STYLES.length]
+
   return (
     <div className="dsh-fleet-screen-wrap dsh-fleet-tui-shell">
-      {/* V6 Official DSH-Grade Terminal Top Toolbar */}
+      {/* V7 Clean 3-Mode Terminal Top Toolbar */}
       <div className="dsh-fleet-tui-bar">
         <div className="dsh-fleet-tui-bar-left">
           <span className="dsh-fleet-tui-status">
@@ -701,7 +826,7 @@ export function InteractiveTui({
         </div>
 
         <div className="dsh-fleet-tui-bar-right">
-          {/* V6 Mode Tabs: Pane 终端 (Herdr) | 本机 Shell (PTY) | SSH 远程交互 | 流式重排 */}
+          {/* V7 Primary Modes: Pane 画面 | Herdr 附着 | 交互 Shell (/ SSH 远程) */}
           <div className="dsh-fleet-tui-modes" role="tablist" aria-label="终端引擎模式">
             <button
               type="button"
@@ -709,10 +834,24 @@ export function InteractiveTui({
               aria-selected={termMode === 'herdr'}
               className={`dsh-fleet-tui-mode-btn ${termMode === 'herdr' ? 'dsh-fleet-tui-mode-btn--active' : ''}`}
               onClick={() => handleModeChange('herdr')}
-              title="Pane 终端 (Herdr)：使用 DSH 同源 xterm.js v6 渲染当前 Pane 实时画面"
+              title="Pane 画面：DEC 2026 零闪烁差异行渲染 + FIFO 串行低延迟输入"
             >
               <IconTerminal size={11} />
-              <span>Pane 终端</span>
+              <span>Pane 画面</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={termMode === 'herdr-attach'}
+              disabled={!writable}
+              className={`dsh-fleet-tui-mode-btn dsh-fleet-tui-mode-btn--attach ${termMode === 'herdr-attach' ? 'dsh-fleet-tui-mode-btn--active' : ''}`}
+              onClick={() => handleModeChange('herdr-attach')}
+              title={writable
+                ? 'Herdr 附着 (真 PTY)：60fps 原生字节流与原生光标，适合重度 TUI/vim 交互'
+                : '只读模式下不可附着 Herdr 原生 PTY'}
+            >
+              <IconPlug size={11} />
+              <span>Herdr 附着</span>
             </button>
             <button
               type="button"
@@ -720,9 +859,9 @@ export function InteractiveTui({
               aria-selected={termMode === 'pty-shell'}
               className={`dsh-fleet-tui-mode-btn ${termMode === 'pty-shell' ? 'dsh-fleet-tui-mode-btn--active' : ''}`}
               onClick={() => handleModeChange('pty-shell')}
-              title="本机 Shell (PTY)：通过 DSH node-pty 在工作目录启动真交互本地 Shell"
+              title="交互 Shell (PTY)：通过 DSH node-pty 在工作目录启动真交互本地 Shell"
             >
-              <span>本机 Shell</span>
+              <span>交互 Shell</span>
             </button>
             {showSshTab && (
               <button
@@ -737,18 +876,33 @@ export function InteractiveTui({
                 <span>SSH 远程</span>
               </button>
             )}
+          </div>
+
+          {/* Compact Reflow text-wrap fallback toggle */}
+          <button
+            type="button"
+            className={`dsh-fleet-ghost-btn dsh-fleet-tui-reflow-btn ${termMode === 'reflow' ? 'dsh-fleet-ghost-btn--active' : ''}`}
+            aria-pressed={termMode === 'reflow'}
+            onClick={handleToggleReflow}
+            title="重排：切换无硬折行自动换行阅读模式"
+            aria-label="切换重排阅读模式"
+          >
+            <IconWrap size={12} />
+            <span>重排</span>
+          </button>
+
+          {/* Subtle Cursor Style Toggle in PTY mode (`bar` | `block` | `underline`) */}
+          {isPtyTab && (
             <button
               type="button"
-              role="tab"
-              aria-selected={termMode === 'reflow'}
-              className={`dsh-fleet-tui-mode-btn ${termMode === 'reflow' ? 'dsh-fleet-tui-mode-btn--active' : ''}`}
-              onClick={() => handleModeChange('reflow')}
-              title="流式重排：按无硬折行文本自动换行阅读（V5 文本重排视图）"
+              className="dsh-fleet-ghost-btn dsh-fleet-tui-cursor-btn"
+              onClick={handleCycleCursorStyle}
+              title={`当前：${CURSOR_STYLE_LABELS[cursorStyle]}，点击切换为${CURSOR_STYLE_LABELS[nextCursorStyle]}`}
+              aria-label={`切换光标样式（当前：${CURSOR_STYLE_LABELS[cursorStyle]}）`}
             >
-              <IconWrap size={11} />
-              <span>流式重排</span>
+              <CursorStyleGlyph style={cursorStyle} />
             </button>
-          </div>
+          )}
 
           {typeof onOpenOfficialTerminal === 'function' && (
             <button
@@ -758,7 +912,7 @@ export function InteractiveTui({
               title="在 DSH 原生右侧栏打开官方终端标签页"
             >
               <IconExternal size={11} />
-              <span>在 DSH 官方终端打开</span>
+              <span>官方终端</span>
             </button>
           )}
 
@@ -832,6 +986,7 @@ export function InteractiveTui({
             transport={transport}
             baseUrl={baseUrl}
             ptyConfig={ptyConfig}
+            cursorStyle={cursorStyle}
             writable={effectiveWritable}
             readOnlyReason={effectiveReadOnlyReason}
             onStatusChange={setPtyState}

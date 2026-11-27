@@ -1,5 +1,5 @@
 /**
- * Pure JS helpers for SmartComposer (V5 + V6 DSH MenuView / PopupSelectView / RiskConfirmation),
+ * Pure JS helpers for SmartComposer (V7 DSH MenuView / PopupSelectView / RiskConfirmation),
  * ComposerDock, Adaptive TUI Engine, and xterm.js v6 ANSI / key chord normalization.
  * ZERO React imports — safe to import directly from `node --test` and browser bundles.
  */
@@ -8,14 +8,12 @@ import { stripAnsi } from './ansi.js'
 const FLEET_SLASH_COMMANDS = Object.freeze([
   { id: 'fleet:diff', cmd: 'diff', name: 'diff', group: 'fleet', label: '/diff', description: '切换到变更 Diff 视图' },
   { id: 'fleet:tui', cmd: 'tui', name: 'tui', group: 'fleet', label: '/tui', description: '切换到交互 TUI 终端' },
-  { id: 'fleet:checks', cmd: 'checks', name: 'checks', group: 'fleet', label: '/checks', description: '查看门禁校验状态' },
   { id: 'fleet:handoff', cmd: 'handoff', name: 'handoff', group: 'fleet', label: '/handoff', description: '打开 Agent / Bot 转交面板' },
   { id: 'fleet:interrupt', cmd: 'interrupt', name: 'interrupt', group: 'fleet', label: '/interrupt', description: '中断当前正在执行的任务' },
   { id: 'fleet:compact', cmd: 'compact', name: 'compact', group: 'fleet', label: '/compact', description: '压缩当前会话上下文' },
 ])
 
 const V6_EXTRA_FLEET_SLASH_COMMANDS = Object.freeze([
-  { id: 'fleet:gate', cmd: 'gate', name: 'gate', group: 'fleet', label: '/gate', description: '运行门禁或注入约束预设', hasPopup: true },
   { id: 'fleet:ssh', cmd: 'ssh', name: 'ssh', group: 'fleet', label: '/ssh', description: '打开远程主机 SSH 交互终端', hasPopup: true },
 ])
 
@@ -63,14 +61,6 @@ export const SLASH_POPUP_COMMANDS = Object.freeze({
     noResultsText: '未找到匹配的 Agent 或 Bot',
     searchMode: 'substring',
   }),
-  gate: Object.freeze({
-    cmd: 'gate',
-    title: '门禁流水线与工程约束',
-    placeholder: '搜索门禁动作或约束提示词预设…',
-    emptyText: '暂无可用门禁项',
-    noResultsText: '未找到匹配的门禁或约束预设',
-    searchMode: 'substring',
-  }),
   ssh: Object.freeze({
     cmd: 'ssh',
     title: '打开交互式终端 / SSH',
@@ -88,51 +78,6 @@ export const SLASH_POPUP_COMMANDS = Object.freeze({
     searchMode: 'substring',
   }),
 })
-
-export const DEFAULT_GUARDRAIL_PRESETS = Object.freeze([
-  {
-    id: 'test-first',
-    title: '测试先行',
-    category: 'quality',
-    description: '改动必须附带单测验证并通过全量回归',
-    promptSnippet: '【工程约束·测试先行】所有逻辑改动必须补充或更新对应自动化单测，并在交付前运行完整测试套件确保 100% 通过。',
-  },
-  {
-    id: 'minimal-diff',
-    title: '最小变更边界',
-    category: 'scope',
-    description: '严禁顺手重构无关文件，保持 Diff 精炼聚焦',
-    promptSnippet: '【工程约束·最小变更】严格限定修改范围在任务指定文件内，严禁改动无关模块或做非必要格式化。',
-  },
-  {
-    id: 'security-hygiene',
-    title: '零敏感信息泄露',
-    category: 'security',
-    description: '禁止硬编码密钥、个人绝对路径与内网地址',
-    promptSnippet: '【工程约束·安全红线】严禁在代码、注释或测试中写入任何密钥、Token、个人主目录绝对路径或私有内网地址。',
-  },
-  {
-    id: 'strict-contract',
-    title: '契约向后兼容',
-    category: 'contract',
-    description: '保留既有 API/Props/导出签名不破坏现有调用方',
-    promptSnippet: '【工程约束·契约兼容】新增字段或参数必须保持可选并提供合理默认值，不得破坏现有 API 契约与既有测试。',
-  },
-  {
-    id: 'no-destructive-git',
-    title: '禁止破坏性 Git 操作',
-    category: 'safety',
-    description: '严禁 force push、reset --hard 或跳过 hook',
-    promptSnippet: '【工程约束·Git 安全】严禁执行 git push --force、git reset --hard 或跳过 pre-commit 校验钩子。',
-  },
-  {
-    id: 'ui-dsh-standards',
-    title: 'DSH 视觉与主题规范',
-    category: 'ui',
-    description: '双主题 CSS 令牌、零 UI Emoji、标准键盘和弦',
-    promptSnippet: '【工程约束·DSH UI 规范】遵循 DSH 浅色/暗色语义令牌，零 UI Emoji，所有键盘和弦统一使用加号分隔（如 ctrl+c）。',
-  },
-])
 
 const DESTRUCTIVE_COMMANDS = Object.freeze({
   interrupt: Object.freeze({
@@ -230,15 +175,15 @@ export function getSlashCommands(agentKind) {
 }
 
 /**
- * Return extended V6 `{ fleet, native }` slash commands including `/gate` and `/ssh`
+ * Return extended `{ fleet, native }` slash commands including `/ssh`
  * with `hasPopup` and `destructive` metadata for the DSH MenuView + PopupSelectView UI.
  */
 export function getV6SlashCommands(agentKind) {
   const base = getSlashCommands(agentKind)
   const fleet = [
-    ...base.fleet.slice(0, 3),
+    ...base.fleet.slice(0, 2),
     ...V6_EXTRA_FLEET_SLASH_COMMANDS.map((item) => ({ ...item })),
-    ...base.fleet.slice(3),
+    ...base.fleet.slice(2),
   ].map((item) => ({
     ...item,
     hasPopup: Boolean(item.hasPopup || Object.prototype.hasOwnProperty.call(SLASH_POPUP_COMMANDS, item.cmd)),
@@ -516,7 +461,6 @@ function buildFileTreeChildren(files) {
  *   files?: Array<string | { path: string, modified?: boolean }>,
  *   panes?: Array<object>,
  *   worktrees?: Array<object>,
- *   presets?: Array<object>,
  *   commits?: Array<object>,
  *   currentPaneId?: string,
  * }} [params]
@@ -525,13 +469,12 @@ export function buildMentionDrillRoot({
   files = [],
   panes = [],
   worktrees = [],
-  presets = [],
   commits = [],
   currentPaneId = '',
 } = {}) {
   const root = []
 
-  // 1. Context items (including drillable Git commits, Worktrees, and Checks/CI)
+  // 1. Context items (including drillable Git commits and Worktrees)
   root.push({
     id: 'ctx:diff',
     kind: 'diff',
@@ -605,36 +548,6 @@ export function buildMentionDrillRoot({
   })
 
   root.push({
-    id: 'ctx:checks',
-    kind: 'checks',
-    label: '门禁与 CI',
-    alias: '@checks',
-    description: '本地门禁结果与 GitHub CI 状态',
-    drill: true,
-    section: '上下文',
-    children: [
-      {
-        id: 'ctx:checks',
-        kind: 'checks',
-        label: '本地门禁结果',
-        alias: '@checks',
-        description: '门禁步骤耗时与失败摘录',
-        drill: false,
-        section: '门禁与 CI',
-      },
-      {
-        id: 'ctx:ci',
-        kind: 'ci',
-        label: 'GitHub Actions / PR',
-        alias: '@ci',
-        description: '当前分支远程 CI 与 PR Checks',
-        drill: false,
-        section: '门禁与 CI',
-      },
-    ],
-  })
-
-  root.push({
     id: 'ctx:context',
     kind: 'context',
     label: '最近对话上下文',
@@ -644,43 +557,13 @@ export function buildMentionDrillRoot({
     section: '上下文',
   })
 
-  // 2. Guardrail Presets drillable branch
-  if (Array.isArray(presets) && presets.length > 0) {
-    const presetChildren = presets.map((p) => {
-      const pid = String(p?.id || p?.title || '')
-      return {
-        id: `preset:${pid}`,
-        kind: 'preset',
-        presetId: pid,
-        label: String(p?.title || p?.label || pid),
-        alias: pid,
-        description: String(p?.description || ''),
-        promptSnippet: String(p?.promptSnippet || p?.prompt || p?.description || ''),
-        category: String(p?.category || 'guardrail'),
-        drill: false,
-        section: '约束预设',
-      }
-    })
-    root.push({
-      id: 'group:presets',
-      kind: 'guardrail-group',
-      containerOnly: true,
-      label: '工程约束预设',
-      alias: '@rules',
-      description: `${presetChildren.length} 套可注入约束`,
-      drill: true,
-      section: '约束与门禁',
-      children: presetChildren,
-    })
-  }
-
-  // 3. Workspace Folders & Files (hierarchical drillable tree)
+  // 2. Workspace Folders & Files (hierarchical drillable tree)
   const fileTreeItems = buildFileTreeChildren(files)
   for (const item of fileTreeItems) {
     root.push(item)
   }
 
-  // 4. Fleet Agents & Bots (with real V6 sessionTitle + drill into Diff / Screen / Summary)
+  // 3. Fleet Agents & Bots (with real sessionTitle + drill into Diff / Screen / Summary)
   if (Array.isArray(panes)) {
     for (const p of panes) {
       if (!p || !p.id || p.id === currentPaneId || p.agent === null) continue
@@ -775,8 +658,8 @@ function collectFlattenedSearchableItems(items, out = [], seen = new Set()) {
       out.push(item)
     }
     if (Array.isArray(item.children) && item.children.length > 0) {
-      // For deep file search and preset search, include leaf files, folders, presets, worktrees, commits
-      if (item.kind === 'folder' || item.kind === 'guardrail-group' || item.kind === 'worktree' || item.kind === 'git' || item.kind === 'checks') {
+      // For deep file/worktree/commit search, include leaf files, folders, worktrees, commits
+      if (item.kind === 'folder' || item.kind === 'worktree' || item.kind === 'git') {
         collectFlattenedSearchableItems(item.children, out, seen)
       }
     }
@@ -1095,25 +978,6 @@ export function summarizePaste(text) {
   }
 }
 
-function formatChecksContext(pane) {
-  const checks = pane?.checks
-  if (!checks || checks.gate === 'none') {
-    return '<checks gate="none">当前面板暂无门禁校验记录。</checks>'
-  }
-  const lines = [`<checks gate="${checks.gate}">`]
-  for (const step of checks.steps ?? []) {
-    lines.push(`- ${step.name}: ${step.status}${step.summary ? ` (${step.summary})` : ''}`)
-  }
-  if (checks.failure) {
-    lines.push(`失败步骤: ${checks.failure.step} — ${checks.failure.reason}`)
-    if (checks.failure.excerpt) {
-      lines.push(String(checks.failure.excerpt).slice(0, 1600))
-    }
-  }
-  lines.push('</checks>')
-  return lines.join('\n')
-}
-
 function formatRecentContext(pane, framesData) {
   const recent = (framesData?.frames ?? [])
     .filter((f) => f.kind === 'text' || f.kind === 'final')
@@ -1252,8 +1116,8 @@ async function formatAgentScreenExcerpt(paneId, baseUrl, fetchImpl) {
 }
 
 /**
- * Expand attached context chips (`file`, `folder`, `agent`, `agent-view`, `diff`, `checks`, `ci`,
- * `context`, `git`, `commit`, `worktree`, `preset`, `comment`, `paste`) and user text into the final prompt payload.
+ * Expand attached context chips (`file`, `folder`, `agent`, `agent-view`, `diff`,
+ * `context`, `git`, `commit`, `worktree`, `comment`, `paste`) and user text into the final prompt payload.
  */
 export async function buildExpandedPrompt(text, chips, opts = {}) {
   const {
@@ -1272,12 +1136,11 @@ export async function buildExpandedPrompt(text, chips, opts = {}) {
   const fileChips = chips.filter((c) => c?.kind === 'file' || c?.kind === 'folder')
   const agentChips = chips.filter((c) => c?.kind === 'agent')
   const agentViewChips = chips.filter((c) => c?.kind === 'agent-view')
-  const presetChips = chips.filter((c) => c?.kind === 'preset' || c?.kind === 'guardrail')
   const commitChips = chips.filter((c) => c?.kind === 'commit')
   const commentChips = chips.filter((c) => c?.kind === 'comment')
   const pasteChips = chips.filter((c) => c?.kind === 'paste')
   const ctxChips = chips.filter(
-    (c) => c?.kind === 'diff' || c?.kind === 'checks' || c?.kind === 'ci' || c?.kind === 'context' || c?.kind === 'git' || c?.kind === 'worktree',
+    (c) => c?.kind === 'diff' || c?.kind === 'context' || c?.kind === 'git' || c?.kind === 'worktree',
   )
 
   if (fileChips.length > 0) {
@@ -1300,10 +1163,6 @@ export async function buildExpandedPrompt(text, chips, opts = {}) {
       prefixBlocks.push(await formatGitChip(pane?.id, baseUrl, fetchImpl, cc.gitData ?? gitData))
     } else if (cc.kind === 'worktree') {
       prefixBlocks.push(await formatWorktreeChip(pane?.id, baseUrl, fetchImpl, cc.worktrees ?? worktreesData))
-    } else if (cc.kind === 'checks') {
-      prefixBlocks.push(formatChecksContext(pane))
-    } else if (cc.kind === 'ci') {
-      prefixBlocks.push('<ci>请结合当前分支的 GitHub Actions / PR Checks 运行状态与失败日志进行分析。</ci>')
     } else if (cc.kind === 'context') {
       prefixBlocks.push(formatRecentContext(pane, framesData))
     }
@@ -1336,15 +1195,6 @@ export async function buildExpandedPrompt(text, chips, opts = {}) {
     } else {
       prefixBlocks.push(`<agent_summary pane="${av.paneId}">${av.content || av.description || '暂无摘要'}</agent_summary>`)
     }
-  }
-
-  if (presetChips.length > 0) {
-    const lines = ['<engineering_guardrails>']
-    for (const pr of presetChips) {
-      lines.push(`- ${pr.promptSnippet || pr.description || pr.label}`)
-    }
-    lines.push('</engineering_guardrails>')
-    prefixBlocks.push(lines.join('\n'))
   }
 
   for (const cm of commentChips) {

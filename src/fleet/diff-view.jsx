@@ -1,14 +1,16 @@
 /**
- * V6 VS Code GitLens Pro + DSH Official FileDiff Viewer.
+ * V7 VS Code Source Control + GitLens Pro + DSH Official FileDiff Viewer.
  * - Backwards-compatible exports: `parseUnifiedDiff`, `computeWordDiff`,
- *   `computeDiffStatBlocks`, `buildDiffReviewPrompt`, `GitDiffView`.
- * - DSH Official FileDiff fidelity: `--dsw-alias-file-diff-{added,deleted}-{bg,gutter,marker}`,
- *   3px inset marker rail, lightweight zero-dep syntax highlighting (`highlightCodeLine`),
- *   and synchronized dual-column scroll in Split mode (`SplitColumns`).
- * - GitLens Pro features: Base selector (Working/Staged/HEAD~1/Main/Commit), `-w` whitespace
- *   toggle, collapsible File Tree sidebar with per-file Stage/Unstage & RiskConfirmation Discard,
- *   lazy inline Ghost Blame with floating Commit Card, File History drawer, Hunk toolbar
- *   (prev/next navigation, copy patch, single-hunk review), and inline `+` line review comments.
+ *   `computeDiffStatBlocks`, `buildDiffReviewPrompt`, `highlightCodeLine`,
+ *   `buildFileTree`, `buildHunkPatch`, `formatRelativeTime`, `GitDiffView`.
+ * - V7 upgrades:
+ *     1. Staged / Unstaged collapsible dual File Tree sections + batch `全部暂存` / `全部取消暂存`
+ *     2. Sticky file headers (`position: sticky; top: 0; z-index: 4`) inside the diff viewport
+ *     3. Expandable hidden context lines (`展开上下 20 行`) via `/plugin/fleet/git/context`
+ *     4. Right-edge clickable Diff Overview Minimap Rail (`.dsh-fleet-diff-minimap`)
+ *     5. Soft-wrap toggle (`自动换行`) + keyboard navigation (`j`/`k`/`[`/`]`/`c`)
+ *     6. Optional subtle read-only GitHub `#123 PR` badge in branch bar (hidden when absent)
+ *     7. Crisp single-row non-wrapping toolbar
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -20,17 +22,20 @@ import {
   IconChevronRight,
   IconClose,
   IconCopy,
+  IconExpand,
   IconFile,
   IconFolder,
   IconGitBranch,
   IconGitCommit,
   IconHistory,
+  IconLink,
   IconMessage,
   IconRefresh,
   IconSplit,
   IconTrash,
   IconWrap,
 } from './icons.jsx'
+import { computeDiffOverviewMarks } from './terminal-diff-helpers.js'
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/
 const WORD_TOKEN_RE = /[A-Za-z0-9_$]+|\s+|[^\sA-Za-z0-9_$]/g
@@ -38,12 +43,13 @@ const MAX_WORD_DIFF_LINE_CHARS = 400
 const MAX_WORD_DIFF_MATRIX_CELLS = 25_000
 const SPLIT_MIN_WIDTH_PX = 640
 const REVIEW_MAX_DIFF_BYTES = 6 * 1024
+const CONTEXT_STEP_LINES = 20
 
 const DIFF_BASES = [
   { id: 'working', label: '工作区' },
   { id: 'staged', label: '已暂存' },
-  { id: 'head1', label: 'vs HEAD~1' },
-  { id: 'main', label: 'vs 主分支' },
+  { id: 'head1', label: 'HEAD~1' },
+  { id: 'main', label: '主分支' },
 ]
 
 function stripDiffPrefix(rawPath) {
@@ -1100,6 +1106,151 @@ function InlineCommentComposer({ filePath, lineNo, codeText, onSubmit, onCancel 
   )
 }
 
+/* ------------------------------------------------------------------- V7 Context Expansion & PR Helpers */
+
+function sanitizeHttpUrl(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  return null
+}
+
+function computeHunkBounds(hunk) {
+  const lines = hunk?.rawLines || hunk?.unifiedLines || hunk?.lines || []
+  const oldStart = Number.isInteger(hunk?.oldStart) ? hunk.oldStart : 1
+  const newStart = Number.isInteger(hunk?.newStart) ? hunk.newStart : 1
+  let lastOld = oldStart - 1
+  let lastNew = newStart - 1
+  for (const row of lines) {
+    if (Number.isInteger(row?.oldNum)) lastOld = row.oldNum
+    if (Number.isInteger(row?.newNum)) lastNew = row.newNum
+  }
+  return {
+    oldStart,
+    oldEnd: Math.max(oldStart - 1, lastOld),
+    newStart,
+    newEnd: Math.max(newStart - 1, lastNew),
+  }
+}
+
+function buildContextGap(filePath, hunks, hunkIndex, expandedMap) {
+  const hunk = hunks[hunkIndex]
+  if (!hunk) return null
+  const curBounds = computeHunkBounds(hunk)
+  const gapKey = `${filePath}:gap:${hunkIndex}`
+  const state = expandedMap?.get(gapKey) ?? null
+  const loadedLines = Array.isArray(state?.lines) ? state.lines : []
+
+  if (hunkIndex === 0) {
+    if (curBounds.newStart <= 1) return null
+    const fullStart = 1
+    const fullEnd = curBounds.newStart - 1
+    const oldDelta = curBounds.oldStart - curBounds.newStart
+    // Top gap expands upward from `fullEnd` towards line 1
+    const loadedStart = loadedLines.length > 0 ? loadedLines[0].line : fullEnd + 1
+    const remainingEnd = loadedStart - 1
+    const remainingCount = Math.max(0, remainingEnd - fullStart + 1)
+    const nextEnd = remainingEnd
+    const nextStart = Math.max(fullStart, nextEnd - CONTEXT_STEP_LINES + 1)
+    return {
+      gapKey,
+      filePath,
+      hunkIndex,
+      direction: 'up',
+      oldDelta,
+      remainingCount,
+      nextStart,
+      nextEnd,
+      loadedLines,
+      loading: Boolean(state?.loading),
+      error: state?.error || null,
+    }
+  }
+
+  const prevBounds = computeHunkBounds(hunks[hunkIndex - 1])
+  const fullStart = prevBounds.newEnd + 1
+  const fullEnd = curBounds.newStart - 1
+  if (fullEnd < fullStart) return null
+  const oldDelta = prevBounds.oldEnd - prevBounds.newEnd
+  const loadedEnd = loadedLines.length > 0 ? loadedLines[loadedLines.length - 1].line : fullStart - 1
+  const remainingStart = loadedEnd + 1
+  const remainingCount = Math.max(0, fullEnd - remainingStart + 1)
+  const nextStart = remainingStart
+  const nextEnd = Math.min(fullEnd, nextStart + CONTEXT_STEP_LINES - 1)
+  return {
+    gapKey,
+    filePath,
+    hunkIndex,
+    direction: 'between',
+    oldDelta,
+    remainingCount,
+    nextStart,
+    nextEnd,
+    loadedLines,
+    loading: Boolean(state?.loading),
+    error: state?.error || null,
+  }
+}
+
+function ContextExpanderBar({ gap, onExpand, showButton = true }) {
+  if (!gap || gap.remainingCount <= 0) return null
+  const step = Math.min(CONTEXT_STEP_LINES, gap.remainingCount)
+  const label = gap.loading
+    ? '正在加载上下文…'
+    : gap.direction === 'up'
+      ? `展开上方 ${step} 行（隐藏 ${gap.remainingCount} 行）`
+      : `展开上下 ${step} 行（隐藏 ${gap.remainingCount} 行）`
+
+  return (
+    <div
+      className="dsh-fleet-diff-context-expander"
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+        minHeight: 24,
+        padding: '2px 10px',
+        background: 'color-mix(in srgb, var(--fleet-accent) 4%, var(--fleet-bg-subtle))',
+        borderTop: '0.5px solid var(--fleet-border)',
+        borderBottom: '0.5px solid var(--fleet-border)',
+        fontSize: 11,
+        color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-2))',
+      }}
+    >
+      {showButton ? (
+        <button
+          type="button"
+          className="dsh-fleet-diff-context-btn"
+          disabled={gap.loading}
+          onClick={() => onExpand?.(gap)}
+          title={`展开文件 ${gap.filePath} 第 ${gap.nextStart}-${gap.nextEnd} 行上下文`}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            border: 'none',
+            background: 'transparent',
+            color: 'inherit',
+            fontSize: 11,
+            cursor: gap.loading ? 'wait' : 'pointer',
+            padding: '1px 8px',
+            borderRadius: 4,
+          }}
+        >
+          <IconExpand size={11} />
+          <span>{label}</span>
+          {gap.error && (
+            <span style={{ color: 'var(--fleet-c-error)', marginLeft: 4 }}>({gap.error})</span>
+          )}
+        </button>
+      ) : (
+        <span style={{ opacity: 0.6 }}>{gap.loading ? '…' : `隐藏 ${gap.remainingCount} 行`}</span>
+      )}
+    </div>
+  )
+}
+
 /* ------------------------------------------------------------------- DSH Official SplitColumns Pattern */
 
 function SplitColumns({
@@ -1110,6 +1261,10 @@ function SplitColumns({
   blameByLine,
   activeLineKey,
   selectedLineKey,
+  activeHunkId,
+  expandedContext,
+  canExpandContext,
+  onExpandContext,
   onHoverLine,
   onSelectLine,
   onOpenBlameCard,
@@ -1149,6 +1304,9 @@ function SplitColumns({
         gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
         font: 'var(--dsw-font-markdown-code-block, 12px/22px var(--fleet-mono))',
         minWidth: 0,
+        borderBottomLeftRadius: 10,
+        borderBottomRightRadius: 10,
+        overflow: 'hidden',
       }}
     >
       {['left', 'right'].map((side) => (
@@ -1168,8 +1326,67 @@ function SplitColumns({
           {hunks.map((hunk, hi) => {
             const hunkId = `${file.path}#hunk-${hi}`
             const hunkCopied = copiedHunkKey === hunkId
+            const isHunkActive = activeHunkId === hunkId
+            const gap = canExpandContext ? buildContextGap(file.path, hunks, hi, expandedContext) : null
+
             return (
-              <section key={hi} data-hunk-id={side === 'left' ? hunkId : undefined} className="dsh-fleet-diff-hunk">
+              <section
+                key={hi}
+                data-hunk-id={side === 'left' ? hunkId : undefined}
+                className={`dsh-fleet-diff-hunk ${isHunkActive ? 'dsh-fleet-diff-hunk--active' : ''}`}
+              >
+                {gap && gap.direction === 'up' && (
+                  <ContextExpanderBar gap={gap} onExpand={onExpandContext} showButton={side === 'left'} />
+                )}
+
+                {gap && gap.loadedLines.length > 0 && gap.loadedLines.map((ctxRow) => {
+                  const ctxLineNo = side === 'left' ? Math.max(1, ctxRow.line + gap.oldDelta) : ctxRow.line
+                  return (
+                    <div
+                      key={`ctx-${side}-${hi}-${ctxRow.line}`}
+                      className="dsh-fleet-diff-side-line dsh-fleet-diff-line--ctx dsh-fleet-diff-line--ctx-expanded"
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '48px minmax(max-content, 1fr)',
+                        minWidth: '100%',
+                        width: wrap ? '100%' : 'max-content',
+                        minHeight: 22,
+                        lineHeight: '22px',
+                        background: 'color-mix(in srgb, var(--fleet-bg-subtle) 55%, transparent)',
+                        whiteSpace: wrap ? 'pre-wrap' : 'pre',
+                      }}
+                    >
+                      <span
+                        className="dsh-fleet-diff-gutter dsh-fleet-num"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'flex-end',
+                          paddingRight: 8,
+                          paddingLeft: 4,
+                          color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                          userSelect: 'none',
+                        }}
+                      >
+                        {ctxLineNo}
+                      </span>
+                      <span
+                        className="dsh-fleet-diff-code"
+                        style={{
+                          padding: '0 14px 0 8px',
+                          overflowWrap: wrap ? 'anywhere' : 'normal',
+                        }}
+                      >
+                        {renderSyntaxTokens(ctxRow.text, file.path, `sc-${ctxRow.line}`)}
+                      </span>
+                    </div>
+                  )
+                })}
+
+                {gap && gap.direction === 'between' && (
+                  <ContextExpanderBar gap={gap} onExpand={onExpandContext} showButton={side === 'left'} />
+                )}
+
                 <div
                   className="dsh-fleet-diff-hunk-header"
                   style={{
@@ -1179,7 +1396,9 @@ function SplitColumns({
                     gap: 8,
                     padding: '3px 10px',
                     minHeight: 26,
-                    background: 'color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg-subtle))',
+                    background: isHunkActive
+                      ? 'color-mix(in srgb, var(--fleet-accent) 14%, var(--fleet-bg-subtle))'
+                      : 'color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg-subtle))',
                     color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-2))',
                     borderTop: hi > 0 ? '0.5px solid var(--fleet-border)' : 'none',
                     borderBottom: '0.5px solid var(--fleet-border)',
@@ -1224,13 +1443,14 @@ function SplitColumns({
                   const isHovered = activeLineKey === rowKey || selectedLineKey === rowKey
                   const blameInfo = side === 'right' && blameEnabled && lineNo ? blameByLine?.get(lineNo) : null
                   const isCommenting = side === 'right' && commentTarget && commentTarget.file === file.path && commentTarget.line === lineNo && commentTarget.rowKey === rowKey
+                  const lineMeta = cell && lineNo ? { file: file.path, line: lineNo, code: cell.text, rowKey } : null
 
                   return (
                     <div key={ri}>
                       <div
                         className={`dsh-fleet-diff-side-line ${cell ? `dsh-fleet-diff-line--${cell.type}` : 'dsh-fleet-diff-line--empty'}`}
-                        onMouseEnter={() => onHoverLine(rowKey)}
-                        onClick={() => onSelectLine?.(rowKey)}
+                        onMouseEnter={() => onHoverLine(rowKey, lineMeta)}
+                        onClick={() => onSelectLine?.(rowKey, lineMeta)}
                         style={{
                           display: 'grid',
                           gridTemplateColumns: '48px minmax(max-content, 1fr)',
@@ -1262,7 +1482,7 @@ function SplitColumns({
                               type="button"
                               className="dsh-fleet-diff-line-add-comment"
                               onClick={() => onOpenComment({ file: file.path, line: lineNo, code: cell.text, rowKey })}
-                              title={`在第 ${lineNo} 行添加审查批注`}
+                              title={`在第 ${lineNo} 行添加审查批注 (c)`}
                               aria-label={`在第 ${lineNo} 行添加审查批注`}
                               style={{
                                 position: 'absolute',
@@ -1359,19 +1579,21 @@ function FileTreeBranch({
   onSelectFile,
   canStageActions,
   activeBase,
+  sectionMode = null,
   actionBusyPath,
   onGitAction,
   onRequestDiscard,
 }) {
   return nodes.map((node) => {
+    const dirKey = sectionMode ? `${sectionMode}:${node.path}` : node.path
     if (node.type === 'dir') {
-      const collapsed = collapsedDirs.has(node.path)
+      const collapsed = collapsedDirs.has(dirKey)
       return (
-        <div key={`dir:${node.path}`} className="dsh-fleet-diff-tree-dir">
+        <div key={`dir:${dirKey}`} className="dsh-fleet-diff-tree-dir">
           <button
             type="button"
             className="dsh-fleet-diff-tree-dir-row"
-            onClick={() => onToggleDir(node.path)}
+            onClick={() => onToggleDir(dirKey)}
             aria-expanded={!collapsed}
             style={{
               width: '100%',
@@ -1410,6 +1632,7 @@ function FileTreeBranch({
               onSelectFile={onSelectFile}
               canStageActions={canStageActions}
               activeBase={activeBase}
+              sectionMode={sectionMode}
               actionBusyPath={actionBusyPath}
               onGitAction={onGitAction}
               onRequestDiscard={onRequestDiscard}
@@ -1421,12 +1644,16 @@ function FileTreeBranch({
 
     const file = node.file
     const active = selectedPath === file.path
-    const rowBusy = actionBusyPath === file.path
-    const isStagedView = activeBase === 'staged' || (file.staged && !file.unstaged)
+    const rowBusy = actionBusyPath === file.path || actionBusyPath === '__all__'
+    const isStagedRow = sectionMode === 'staged'
+      ? true
+      : sectionMode === 'unstaged'
+        ? false
+        : (activeBase === 'staged' || (file.staged && !file.unstaged))
 
     return (
       <div
-        key={`file:${file.path}`}
+        key={`file:${sectionMode || 'all'}:${file.path}`}
         className={`dsh-fleet-diff-tree-file ${active ? 'dsh-fleet-diff-tree-file--active' : ''}`}
         role="listitem"
         style={{
@@ -1491,13 +1718,13 @@ function FileTreeBranch({
                 type="button"
                 className="dsh-fleet-ghost-btn dsh-fleet-diff-tree-act"
                 disabled={rowBusy}
-                onClick={() => onGitAction(isStagedView ? 'unstage' : 'stage', file.path)}
-                title={isStagedView ? `取消暂存 ${file.path}` : `暂存 ${file.path}`}
+                onClick={() => onGitAction(isStagedRow ? 'unstage' : 'stage', file.path)}
+                title={isStagedRow ? `取消暂存 ${file.path}` : `暂存 ${file.path}`}
                 style={{ padding: '1px 4px', fontSize: 10.5 }}
               >
-                {isStagedView ? '取消' : '暂存'}
+                {isStagedRow ? '取消' : '暂存'}
               </button>
-              {activeBase === 'working' && file.status !== '?' && (
+              {activeBase === 'working' && !isStagedRow && file.status !== '?' && (
                 <button
                   type="button"
                   className="dsh-fleet-ghost-btn dsh-fleet-diff-tree-act dsh-fleet-more-item--danger"
@@ -1528,6 +1755,7 @@ export function GitDiffView({
   writable = undefined,
   focusFile = null,
   initialBase = null,
+  prInfo = null,
   onRequestReview = null,
   onInsertComment = null,
   onNotice = null,
@@ -1544,6 +1772,8 @@ export function GitDiffView({
   const [wrapLines, setWrapLines] = useState(false)
   const [treeOpen, setTreeOpen] = useState(true)
   const [collapsedDirs, setCollapsedDirs] = useState(() => new Set())
+  const [stagedCollapsed, setStagedCollapsed] = useState(false)
+  const [unstagedCollapsed, setUnstagedCollapsed] = useState(false)
   const [blameEnabled, setBlameEnabled] = useState(true)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyScopeFile, setHistoryScopeFile] = useState(null)
@@ -1557,8 +1787,15 @@ export function GitDiffView({
   const blameInflightRef = useRef(new Set())
   const [activeLineKey, setActiveLineKey] = useState(null)
   const [selectedLineKey, setSelectedLineKey] = useState(null)
+  const [activeHunkId, setActiveHunkId] = useState(null)
   const [blameCard, setBlameCard] = useState(null) // { file, line, blame }
   const blameHoverTimerRef = useRef(null)
+
+  // V7 Expandable hidden context lines: Map<gapKey, { loading, error, lines: Array<{ line, text }> }>
+  const [expandedContext, setExpandedContext] = useState(() => new Map())
+
+  // V7 Optional subtle read-only PR badge (lazy fetch when `prInfo` prop is omitted)
+  const [fetchedPr, setFetchedPr] = useState(null)
 
   // File history state
   const [historyData, setHistoryData] = useState({ loading: false, error: null, commits: [], file: null })
@@ -1573,6 +1810,9 @@ export function GitDiffView({
   const [discardTarget, setDiscardTarget] = useState(null)
 
   const containerRef = useRef(null)
+  const diffScrollRef = useRef(null)
+  const activeLineMetaRef = useRef(null)
+  const activeHunkIdxRef = useRef(-1)
   const copyTimerRef = useRef(null)
 
   const paneId = pane?.id ?? ''
@@ -1681,22 +1921,27 @@ export function GitDiffView({
     setSelectedPath(focusFile || null)
     setFileFilter('')
     setCopiedKey(null)
-    setActiveBase('working')
+    setActiveBase(initialBase || 'working')
     setBlameCache(new Map())
     blameInflightRef.current.clear()
     setBlameCard(null)
     setSelectedLineKey(null)
+    setActiveHunkId(null)
+    activeLineMetaRef.current = null
+    activeHunkIdxRef.current = -1
+    setExpandedContext(new Map())
+    setFetchedPr(null)
     setCommentTarget(null)
     setCommentedLines(new Set())
     setHistoryOpen(false)
     setHistoryScopeFile(null)
-    prevQueryRef.current = { paneId, base: 'working', ws: ignoreWhitespace }
+    prevQueryRef.current = { paneId, base: initialBase || 'working', ws: ignoreWhitespace }
     if (fixtureDiff) {
       setGitData(fixtureDiff)
       setError(null)
       return
     }
-    void loadGit('working', ignoreWhitespace)
+    void loadGit(initialBase || 'working', ignoreWhitespace)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paneId, fixtureDiff])
 
@@ -1706,8 +1951,62 @@ export function GitDiffView({
     const prev = prevQueryRef.current
     if (prev.paneId === paneId && prev.base === activeBase && prev.ws === ignoreWhitespace) return
     prevQueryRef.current = { paneId, base: activeBase, ws: ignoreWhitespace }
+    setExpandedContext(new Map())
     void loadGit(activeBase, ignoreWhitespace)
   }, [paneId, activeBase, ignoreWhitespace, fixtureDiff, loadGit])
+
+  // Silent read-only PR metadata lookup when `prInfo` prop is not supplied
+  useEffect(() => {
+    if (prInfo !== null && prInfo !== undefined) return undefined
+    if (fixtureDiff) {
+      setFetchedPr(fixtureDiff?.pr ?? null)
+      return undefined
+    }
+    if (!paneId || !gitData?.isGit || !gitData?.branch) {
+      setFetchedPr(null)
+      return undefined
+    }
+    let cancelled = false
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    const probePr = async () => {
+      try {
+        let json = null
+        if (typeof transport?.getCiCd === 'function') {
+          json = await transport.getCiCd(paneId)
+        } else if (typeof globalThis.fetch === 'function') {
+          const params = new URLSearchParams({ pane: paneId })
+          const res = await globalThis.fetch(
+            `${apiOrigin}/plugin/fleet/cicd?${params.toString()}`,
+            { credentials: 'same-origin', ...(controller ? { signal: controller.signal } : {}) },
+          )
+          if (res.ok) json = await res.json().catch(() => null)
+        }
+        if (cancelled) return
+        const pr = json?.pr ?? null
+        setFetchedPr(pr && pr.number ? pr : null)
+      } catch {
+        if (!cancelled) setFetchedPr(null)
+      }
+    }
+    void probePr()
+    return () => {
+      cancelled = true
+      controller?.abort()
+    }
+  }, [prInfo, fixtureDiff, paneId, gitData?.isGit, gitData?.branch, transport, apiOrigin])
+
+  const resolvedPr = useMemo(() => {
+    const candidate = prInfo ?? fetchedPr
+    if (!candidate || typeof candidate !== 'object' || !candidate.number) return null
+    const state = String(candidate.state || 'OPEN').toUpperCase()
+    if (state === 'CLOSED') return null
+    return {
+      number: candidate.number,
+      title: String(candidate.title || ''),
+      url: sanitizeHttpUrl(candidate.url),
+      state,
+    }
+  }, [prInfo, fetchedPr])
 
   const parsedDiffFiles = useMemo(
     () => parseUnifiedDiff(gitData?.diff ?? ''),
@@ -1722,6 +2021,7 @@ export function GitDiffView({
         status: normalizeStatusBadge(df.status),
         staged: activeBase === 'staged',
         unstaged: activeBase === 'working',
+        untracked: false,
         added: df.added,
         removed: df.removed,
         isBinary: df.isBinary,
@@ -1743,6 +2043,7 @@ export function GitDiffView({
         status,
         staged: Boolean(f.staged ?? existing?.staged),
         unstaged: Boolean(f.unstaged ?? existing?.unstaged),
+        untracked: Boolean(f.untracked || status === '?'),
         added,
         removed,
         isBinary: existing?.isBinary ?? false,
@@ -1768,7 +2069,24 @@ export function GitDiffView({
     return mergedFiles.filter((f) => f.path.toLowerCase().includes(q))
   }, [mergedFiles, fileFilter])
 
+  const stagedFiles = useMemo(
+    () => (activeBase === 'staged'
+      ? filteredFiles
+      : filteredFiles.filter((f) => f.staged)),
+    [filteredFiles, activeBase],
+  )
+
+  const unstagedFiles = useMemo(
+    () => (activeBase === 'staged'
+      ? []
+      : filteredFiles.filter((f) => f.unstaged || f.untracked || f.status === '?' || !f.staged)),
+    [filteredFiles, activeBase],
+  )
+
   const fileTree = useMemo(() => buildFileTree(filteredFiles), [filteredFiles])
+  const stagedTree = useMemo(() => buildFileTree(stagedFiles), [stagedFiles])
+  const unstagedTree = useMemo(() => buildFileTree(unstagedFiles), [unstagedFiles])
+  const useDualSections = activeBase === 'working' || activeBase === 'staged'
 
   const visibleFiles = useMemo(() => {
     if (!selectedPath) return filteredFiles
@@ -1792,6 +2110,119 @@ export function GitDiffView({
     }
     return map
   }, [visibleFiles])
+
+  const overviewMarks = useMemo(
+    () => computeDiffOverviewMarks(visibleFiles, selectedPath),
+    [visibleFiles, selectedPath],
+  )
+
+  const flatHunks = useMemo(() => {
+    const list = []
+    for (const file of visibleFiles) {
+      const hunks = annotatedByPath.get(file.path) ?? []
+      for (let hi = 0; hi < hunks.length; hi += 1) {
+        const hunk = hunks[hi]
+        const firstChanged = hunk.unifiedLines.find((r) => r.type === 'add' || r.type === 'del')
+          ?? hunk.unifiedLines.find((r) => r.type !== 'meta')
+          ?? null
+        const rowIdx = firstChanged ? hunk.unifiedLines.indexOf(firstChanged) : 0
+        list.push({
+          filePath: file.path,
+          hunkIndex: hi,
+          hunkId: `${file.path}#hunk-${hi}`,
+          defaultLineMeta: firstChanged && (firstChanged.newNum ?? firstChanged.oldNum)
+            ? {
+                file: file.path,
+                line: firstChanged.newNum ?? firstChanged.oldNum,
+                code: firstChanged.text,
+                rowKey: `${file.path}:u:${hi}:${rowIdx}`,
+              }
+            : null,
+        })
+      }
+    }
+    return list
+  }, [visibleFiles, annotatedByPath])
+
+  // Expand hidden context lines around/between hunks via `/plugin/fleet/git/context`
+  const handleExpandContext = useCallback(async (gap) => {
+    if (!gap || gap.remainingCount <= 0 || gap.loading) return
+    const { gapKey, filePath, nextStart, nextEnd, direction } = gap
+
+    setExpandedContext((prev) => {
+      const next = new Map(prev)
+      const cur = next.get(gapKey) ?? { lines: [], loading: false, error: null }
+      next.set(gapKey, { ...cur, loading: true, error: null })
+      return next
+    })
+
+    try {
+      let json = null
+      if (fixtureDiff?.context?.[filePath]) {
+        const allLines = fixtureDiff.context[filePath]
+        const slice = []
+        for (let ln = nextStart; ln <= nextEnd; ln += 1) {
+          const rawEntry = allLines[ln - 1]
+          if (rawEntry !== undefined) {
+            slice.push(typeof rawEntry === 'string' ? { line: ln, text: rawEntry } : rawEntry)
+          }
+        }
+        json = { ok: true, lines: slice }
+      } else if (typeof transport?.getGitContext === 'function') {
+        json = await transport.getGitContext(paneId, filePath, nextStart, nextEnd)
+      } else if (typeof globalThis.fetch === 'function' && paneId) {
+        const params = new URLSearchParams({
+          pane: paneId,
+          file: filePath,
+          start: String(nextStart),
+          end: String(nextEnd),
+        })
+        const res = await globalThis.fetch(
+          `${apiOrigin}/plugin/fleet/git/context?${params.toString()}`,
+          { credentials: 'same-origin' },
+        )
+        json = await res.json().catch(() => null)
+      }
+
+      if (!json?.ok || !Array.isArray(json.lines)) {
+        const errMsg = json?.message || json?.error || '上下文接口暂不可用'
+        setExpandedContext((prev) => {
+          const next = new Map(prev)
+          const cur = next.get(gapKey) ?? { lines: [], loading: false, error: null }
+          next.set(gapKey, { ...cur, loading: false, error: errMsg })
+          return next
+        })
+        return
+      }
+
+      const normalized = json.lines
+        .map((entry, idx) => (typeof entry === 'string'
+          ? { line: nextStart + idx, text: entry }
+          : { line: Number(entry?.line ?? nextStart + idx), text: String(entry?.text ?? '') }))
+        .filter((item) => Number.isFinite(item.line) && item.line >= 1)
+
+      setExpandedContext((prev) => {
+        const next = new Map(prev)
+        const cur = next.get(gapKey) ?? { lines: [], loading: false, error: null }
+        const merged = direction === 'up'
+          ? [...normalized, ...cur.lines]
+          : [...cur.lines, ...normalized]
+        // Deduplicate & sort strictly by line number
+        const byLine = new Map()
+        for (const item of merged) byLine.set(item.line, item)
+        const sorted = [...byLine.values()].sort((a, b) => a.line - b.line)
+        next.set(gapKey, { lines: sorted, loading: false, error: null })
+        return next
+      })
+    } catch {
+      setExpandedContext((prev) => {
+        const next = new Map(prev)
+        const cur = next.get(gapKey) ?? { lines: [], loading: false, error: null }
+        next.set(gapKey, { ...cur, loading: false, error: '加载失败' })
+        return next
+      })
+    }
+  }, [fixtureDiff, transport, paneId, apiOrigin])
 
   // Lazy blame loader for a file
   const ensureBlame = useCallback(async (filePath) => {
@@ -1876,29 +2307,53 @@ export function GitDiffView({
     void loadHistory(historyScopeFile)
   }, [historyOpen, historyScopeFile, loadHistory])
 
-  const handleGitAction = useCallback(async (action, filePath, confirm = false) => {
+  const handleGitAction = useCallback(async (action, filePath = null, confirm = false) => {
     if (!canWrite || !paneId || fixtureDiff) return
-    const fetchFn = globalThis.fetch
-    if (typeof fetchFn !== 'function') return
-    setActionBusyPath(filePath)
+    const isBatch = action === 'stage-all' || action === 'unstage-all'
+    if (!isBatch && !filePath) return
+    setActionBusyPath(isBatch ? '__all__' : filePath)
     try {
-      const res = await fetchFn(`${apiOrigin}/plugin/fleet/git/action`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ pane: paneId, action, file: filePath, ...(confirm ? { confirm: true } : {}) }),
-      })
-      const json = await res.json().catch(() => null)
-      if (!res.ok || !json?.ok) {
+      let json = null
+      if (typeof transport?.gitAction === 'function') {
+        json = await transport.gitAction(paneId, {
+          action,
+          ...(filePath ? { file: filePath } : {}),
+          ...(confirm ? { confirm: true } : {}),
+        })
+      } else if (typeof globalThis.fetch === 'function') {
+        const res = await globalThis.fetch(`${apiOrigin}/plugin/fleet/git/action`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            pane: paneId,
+            action,
+            ...(filePath ? { file: filePath } : {}),
+            ...(confirm ? { confirm: true } : {}),
+          }),
+        })
+        json = await res.json().catch(() => null)
+        if (!res.ok && json) json = { ...json, ok: false }
+      }
+      if (!json?.ok) {
         const msg = json?.message || `Git ${action} 失败`
         onNotice?.({ tone: 'error', text: msg })
         setError(msg)
       } else {
-        const verbLabel = action === 'stage' ? '已暂存' : action === 'unstage' ? '已取消暂存' : '已丢弃修改'
-        onNotice?.({ tone: 'success', text: `${verbLabel}：${filePath}` })
+        const verbLabel = action === 'stage-all'
+          ? '已暂存全部变更'
+          : action === 'unstage-all'
+            ? '已取消暂存全部变更'
+            : action === 'stage'
+              ? `已暂存：${filePath}`
+              : action === 'unstage'
+                ? `已取消暂存：${filePath}`
+                : `已丢弃修改：${filePath}`
+        onNotice?.({ tone: 'success', text: verbLabel })
         setDiscardTarget(null)
         setBlameCache(new Map())
         blameInflightRef.current.clear()
+        setExpandedContext(new Map())
         await loadGit(activeBase, ignoreWhitespace)
       }
     } catch {
@@ -1906,7 +2361,7 @@ export function GitDiffView({
     } finally {
       setActionBusyPath(null)
     }
-  }, [canWrite, paneId, fixtureDiff, apiOrigin, onNotice, loadGit, activeBase, ignoreWhitespace])
+  }, [canWrite, paneId, fixtureDiff, transport, apiOrigin, onNotice, loadGit, activeBase, ignoreWhitespace])
 
   const handleRequestReview = useCallback(() => {
     if (typeof onRequestReview !== 'function' || mergedFiles.length === 0) return
@@ -1955,13 +2410,25 @@ export function GitDiffView({
     }
   }, [onInsertComment, onRequestReview, onNotice])
 
+  const handleHoverLine = useCallback((rowKey, lineMeta = null) => {
+    setActiveLineKey(rowKey)
+    if (lineMeta) activeLineMetaRef.current = lineMeta
+  }, [])
+
+  const handleSelectLine = useCallback((rowKey, lineMeta = null) => {
+    setSelectedLineKey(rowKey)
+    if (lineMeta) activeLineMetaRef.current = lineMeta
+  }, [])
+
   const handleJumpHunk = useCallback((filePath, totalHunks, delta) => {
     if (totalHunks <= 0) return
     const cur = hunkCursorByFile.get(filePath) ?? 0
     const nextIdx = (cur + delta + totalHunks) % totalHunks
     setHunkCursorByFile((prev) => new Map(prev).set(filePath, nextIdx))
+    const hunkId = `${filePath}#hunk-${nextIdx}`
+    setActiveHunkId(hunkId)
     const root = containerRef.current
-    const selector = `[data-hunk-id="${filePath.replace(/"/g, '\\"')}#hunk-${nextIdx}"]`
+    const selector = `[data-hunk-id="${hunkId.replace(/"/g, '\\"')}"]`
     const target = root?.querySelector?.(selector)
     target?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
   }, [hunkCursorByFile])
@@ -1975,9 +2442,89 @@ export function GitDiffView({
     })
   }, [])
 
+  const handleMinimapClick = useCallback((e, mark = null) => {
+    const scrollEl = diffScrollRef.current
+    if (scrollEl && scrollEl.scrollHeight > scrollEl.clientHeight + 4) {
+      let ratio = mark ? mark.position : 0
+      if (!mark) {
+        const rect = e.currentTarget.getBoundingClientRect()
+        if (rect.height > 0) {
+          ratio = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height))
+        }
+      }
+      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight)
+      if (typeof scrollEl.scrollTo === 'function') {
+        scrollEl.scrollTo({ top: Math.round(ratio * maxScroll), behavior: 'smooth' })
+      } else {
+        scrollEl.scrollTop = Math.round(ratio * maxScroll)
+      }
+      return
+    }
+    if (mark && mark.filePath) {
+      const hunkId = `${mark.filePath}#hunk-${mark.hunkIndex}`
+      const target = containerRef.current?.querySelector?.(`[data-hunk-id="${hunkId.replace(/"/g, '\\"')}"]`)
+      target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+    }
+  }, [])
+
+  // V7 Keyboard flow: j/k (next/prev hunk), [/] (prev/next file), c (comment on active line)
+  const handleDiffKeyDown = useCallback((e) => {
+    if (!e || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return
+    const tag = e.target?.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return
+
+    const key = e.key
+    if (key === 'j' || key === 'k') {
+      if (flatHunks.length === 0) return
+      e.preventDefault()
+      const delta = key === 'j' ? 1 : -1
+      const curIdx = activeHunkIdxRef.current
+      const nextIdx = curIdx < 0
+        ? (delta > 0 ? 0 : flatHunks.length - 1)
+        : (curIdx + delta + flatHunks.length) % flatHunks.length
+      activeHunkIdxRef.current = nextIdx
+      const item = flatHunks[nextIdx]
+      setActiveHunkId(item.hunkId)
+      setHunkCursorByFile((prev) => new Map(prev).set(item.filePath, item.hunkIndex))
+      if (item.defaultLineMeta) {
+        activeLineMetaRef.current = item.defaultLineMeta
+        setSelectedLineKey(item.defaultLineMeta.rowKey)
+      }
+      const target = containerRef.current?.querySelector?.(`[data-hunk-id="${item.hunkId.replace(/"/g, '\\"')}"]`)
+      target?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+      return
+    }
+
+    if (key === '[' || key === ']') {
+      if (filteredFiles.length === 0) return
+      e.preventDefault()
+      const curFileIdx = selectedPath ? filteredFiles.findIndex((f) => f.path === selectedPath) : -1
+      const delta = key === ']' ? 1 : -1
+      const nextFileIdx = curFileIdx < 0
+        ? (delta > 0 ? 0 : filteredFiles.length - 1)
+        : (curFileIdx + delta + filteredFiles.length) % filteredFiles.length
+      const nextFile = filteredFiles[nextFileIdx]
+      if (nextFile) {
+        setSelectedPath(nextFile.path)
+        activeHunkIdxRef.current = -1
+        setActiveHunkId(null)
+        if (diffScrollRef.current) diffScrollRef.current.scrollTop = 0
+      }
+      return
+    }
+
+    if (key === 'c') {
+      const targetMeta = activeLineMetaRef.current ?? flatHunks[Math.max(0, activeHunkIdxRef.current)]?.defaultLineMeta
+      if (!targetMeta) return
+      e.preventDefault()
+      setCommentTarget(targetMeta)
+    }
+  }, [flatHunks, filteredFiles, selectedPath])
+
   const isCustomCommitBase = !DIFF_BASES.some((b) => b.id === activeBase)
   const effectiveMode = isNarrow ? 'unified' : viewMode
   const canStageActions = canWrite && (activeBase === 'working' || activeBase === 'staged') && !fixtureDiff
+  const canExpandContext = Boolean(gitData?.isGit && (fixtureDiff?.context || paneId))
 
   if (!pane) {
     return (
@@ -1992,26 +2539,34 @@ export function GitDiffView({
     <div
       ref={containerRef}
       className="dsh-fleet-diff-root"
-      style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, flex: '1 1 auto' }}
+      tabIndex={0}
+      onKeyDown={handleDiffKeyDown}
+      style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, flex: '1 1 auto', outline: 'none' }}
     >
-      {/* Top GitLens Toolbar */}
+      {/* Top V7 Single-Row Non-Wrapping GitLens Toolbar */}
       <div
-        className="dsh-fleet-diff-toolbar"
+        className="dsh-fleet-diff-toolbar dsh-fleet-diff-toolbar--single-row"
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 8,
-          flexWrap: 'wrap',
+          gap: 6,
+          flexWrap: 'nowrap',
+          overflowX: 'auto',
+          scrollbarWidth: 'none',
           padding: '2px 0 4px',
         }}
       >
-        {/* Left: Branch + Base selector */}
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
+        {/* Left: Branch + optional PR badge + Base selector + totals */}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'nowrap', flexShrink: 0, whiteSpace: 'nowrap' }}>
           {gitData?.isGit && (
-            <span className="dsh-fleet-pill" style={{ fontFamily: 'var(--fleet-mono)', color: 'var(--fleet-text)' }}>
+            <span
+              className="dsh-fleet-pill"
+              style={{ fontFamily: 'var(--fleet-mono)', color: 'var(--fleet-text)', maxWidth: 138, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              title={gitData.branch || 'HEAD'}
+            >
               <IconGitBranch size={12} />
-              <span>{gitData.branch || 'HEAD'}</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{gitData.branch || 'HEAD'}</span>
             </span>
           )}
           {gitData?.isGit && ((gitData.ahead ?? 0) > 0 || (gitData.behind ?? 0) > 0) && (
@@ -2020,6 +2575,47 @@ export function GitDiffView({
               {(gitData.ahead ?? 0) > 0 && (gitData.behind ?? 0) > 0 ? ' ' : ''}
               {(gitData.behind ?? 0) > 0 ? `↓${gitData.behind}` : ''}
             </span>
+          )}
+
+          {/* Optional Subtle Read-Only PR Badge (visible only when an open PR exists) */}
+          {resolvedPr && (
+            resolvedPr.url ? (
+              <a
+                href={resolvedPr.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="dsh-fleet-pill dsh-fleet-diff-pr-badge"
+                title={resolvedPr.title ? `#${resolvedPr.number} ${resolvedPr.title}` : `Pull Request #${resolvedPr.number}`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  textDecoration: 'none',
+                  fontFamily: 'var(--fleet-mono)',
+                  fontSize: 10.5,
+                  color: 'var(--dsw-alias-state-business-primary, var(--fleet-accent))',
+                }}
+              >
+                <IconLink size={11} />
+                <span>#{resolvedPr.number} PR</span>
+              </a>
+            ) : (
+              <span
+                className="dsh-fleet-pill dsh-fleet-diff-pr-badge"
+                title={resolvedPr.title ? `#${resolvedPr.number} ${resolvedPr.title}` : `Pull Request #${resolvedPr.number}`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontFamily: 'var(--fleet-mono)',
+                  fontSize: 10.5,
+                  color: 'var(--dsw-alias-state-business-primary, var(--fleet-accent))',
+                }}
+              >
+                <IconLink size={11} />
+                <span>#{resolvedPr.number} PR</span>
+              </span>
+            )
           )}
 
           {/* GitLens Base Selector */}
@@ -2031,6 +2627,7 @@ export function GitDiffView({
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
+                flexWrap: 'nowrap',
                 padding: 2,
                 borderRadius: 7,
                 border: '0.5px solid var(--fleet-border)',
@@ -2048,7 +2645,7 @@ export function GitDiffView({
                     className={`dsh-fleet-diff-seg-btn ${active ? 'dsh-fleet-diff-seg-btn--active' : ''}`}
                     onClick={() => setActiveBase(b.id)}
                     style={{
-                      padding: '2px 7px',
+                      padding: '2px 6px',
                       borderRadius: 5,
                       border: 'none',
                       fontSize: 11,
@@ -2057,6 +2654,7 @@ export function GitDiffView({
                       color: active ? 'var(--fleet-text)' : 'var(--fleet-text-2)',
                       boxShadow: active ? '0 0.5px 1.5px rgba(0, 0, 0, 0.08)' : 'none',
                       cursor: 'pointer',
+                      whiteSpace: 'nowrap',
                     }}
                   >
                     {b.label}
@@ -2074,8 +2672,8 @@ export function GitDiffView({
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 4,
-                  padding: '2px 7px',
+                  gap: 3,
+                  padding: '2px 6px',
                   borderRadius: 5,
                   border: 'none',
                   fontSize: 11,
@@ -2084,24 +2682,25 @@ export function GitDiffView({
                   color: isCustomCommitBase ? 'var(--fleet-accent)' : 'var(--fleet-text-2)',
                   boxShadow: isCustomCommitBase ? '0 0.5px 1.5px rgba(0, 0, 0, 0.08)' : 'none',
                   cursor: 'pointer',
+                  whiteSpace: 'nowrap',
                 }}
               >
                 <IconGitCommit size={11} />
-                <span>{isCustomCommitBase ? activeBase.slice(0, 7) : '历史提交'}</span>
+                <span>{isCustomCommitBase ? activeBase.slice(0, 7) : '提交'}</span>
               </button>
             </div>
           )}
 
           {mergedFiles.length > 0 && (
-            <span className="dsh-fleet-num" style={{ fontSize: 11, fontFamily: 'var(--fleet-mono)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span className="dsh-fleet-num" style={{ fontSize: 11, fontFamily: 'var(--fleet-mono)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <span style={{ color: 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))' }}>+{totals.added}</span>
               <span style={{ color: 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))' }}>-{totals.removed}</span>
             </span>
           )}
         </div>
 
-        {/* Right: -w, Unified|Split, Wrap, Blame, History, Tree, Review, Refresh */}
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+        {/* Right: -w, Tree, Unified|Split, 自动换行, Blame, 历史, 审查, 刷新 */}
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'nowrap', flexShrink: 0, whiteSpace: 'nowrap' }}>
           {gitData?.isGit && (
             <>
               <button
@@ -2121,7 +2720,7 @@ export function GitDiffView({
                     className={`dsh-fleet-ghost-btn ${treeOpen ? 'dsh-fleet-ghost-btn--active' : ''}`}
                     aria-pressed={treeOpen}
                     onClick={() => setTreeOpen((v) => !v)}
-                    title="显示/折叠文件目录树"
+                    title="显示/折叠文件目录树 ([ / ] 切换文件)"
                   >
                     <IconFolder size={12} />
                     <span>文件树</span>
@@ -2146,7 +2745,7 @@ export function GitDiffView({
                       aria-pressed={effectiveMode === 'unified'}
                       onClick={() => setViewMode('unified')}
                       style={{
-                        padding: '2px 7px',
+                        padding: '2px 6px',
                         borderRadius: 4,
                         border: 'none',
                         fontSize: 11,
@@ -2168,7 +2767,7 @@ export function GitDiffView({
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: 3,
-                        padding: '2px 7px',
+                        padding: '2px 6px',
                         borderRadius: 4,
                         border: 'none',
                         fontSize: 11,
@@ -2188,12 +2787,13 @@ export function GitDiffView({
 
                   <button
                     type="button"
-                    className={`dsh-fleet-ghost-btn ${wrapLines ? 'dsh-fleet-ghost-btn--active' : ''}`}
+                    className={`dsh-fleet-ghost-btn dsh-fleet-diff-wrap-btn ${wrapLines ? 'dsh-fleet-ghost-btn--active' : ''}`}
                     aria-pressed={wrapLines}
                     onClick={() => setWrapLines((v) => !v)}
-                    title="自动折行"
+                    title="自动换行（长代码行软折行）"
                   >
                     <IconWrap size={12} />
+                    <span>自动换行</span>
                   </button>
 
                   <button
@@ -2229,8 +2829,9 @@ export function GitDiffView({
               type="button"
               className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary"
               onClick={handleRequestReview}
+              title="让 Agent 审查此 Diff（快捷键：j/k 切换区块 · [/] 切换文件 · c 行内批注）"
             >
-              让 Agent 审查此 Diff
+              审查 Diff
             </button>
           )}
 
@@ -2241,11 +2842,13 @@ export function GitDiffView({
             onClick={() => {
               setBlameCache(new Map())
               blameInflightRef.current.clear()
+              setExpandedContext(new Map())
               void loadGit(activeBase, ignoreWhitespace)
             }}
+            title={loading ? '正在刷新 Git 变更…' : '刷新 Git 变更'}
+            aria-label="刷新 Git 变更"
           >
             <IconRefresh size={12} />
-            <span>{loading ? '刷新中…' : '刷新'}</span>
           </button>
         </div>
       </div>
@@ -2374,7 +2977,7 @@ export function GitDiffView({
         </div>
       )}
 
-      {/* Main 3-Zone GitLens Workspace: [File Tree Sidebar] | [Diff Surface] | [File History Drawer] */}
+      {/* Main 3-Zone GitLens Workspace: [Staged/Unstaged File Tree] | [Sticky Diff + Overview Minimap] | [History Drawer] */}
       {(mergedFiles.length > 0 || historyOpen) && (() => {
         const showTreeSidebar = treeOpen && mergedFiles.length > 0 && !(historyOpen && isTightDualSide)
         return (
@@ -2383,7 +2986,7 @@ export function GitDiffView({
           style={{
             display: 'grid',
             gridTemplateColumns: [
-              showTreeSidebar && !isNarrow ? '220px' : null,
+              showTreeSidebar && !isNarrow ? '232px' : null,
               'minmax(0, 1fr)',
               historyOpen && !isNarrow ? '248px' : null,
             ].filter(Boolean).join(' '),
@@ -2393,7 +2996,7 @@ export function GitDiffView({
             flex: '1 1 auto',
           }}
         >
-          {/* Left: Collapsible File Tree Sidebar */}
+          {/* Left: Collapsible VS Code Source Control Dual-Section File Tree Sidebar */}
           {showTreeSidebar && (
             <aside
               className="dsh-fleet-diff-tree-sidebar"
@@ -2406,7 +3009,7 @@ export function GitDiffView({
                 borderRadius: 10,
                 border: '0.5px solid var(--fleet-border)',
                 background: 'var(--fleet-card)',
-                maxHeight: isNarrow ? 210 : '72vh',
+                maxHeight: isNarrow ? 220 : '72vh',
                 overflowY: 'auto',
                 minWidth: 0,
               }}
@@ -2474,12 +3077,150 @@ export function GitDiffView({
                 </button>
               )}
 
-              <div role="list" aria-label="变更文件列表" style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                {filteredFiles.length === 0 ? (
-                  <div style={{ padding: '8px', fontSize: 11.5, color: 'var(--fleet-text-3)' }}>
-                    无匹配文件
-                  </div>
-                ) : (
+              {filteredFiles.length === 0 ? (
+                <div style={{ padding: '8px', fontSize: 11.5, color: 'var(--fleet-text-3)' }}>
+                  无匹配文件
+                </div>
+              ) : useDualSections ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {/* Section 1: 已暂存 (N) */}
+                  {(stagedFiles.length > 0 || activeBase === 'staged') && (
+                    <div className="dsh-fleet-diff-tree-section dsh-fleet-diff-tree-section--staged">
+                      <div
+                        className="dsh-fleet-diff-tree-section-head"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 4,
+                          padding: '3px 4px',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          color: 'var(--fleet-text-2)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setStagedCollapsed((v) => !v)}
+                          aria-expanded={!stagedCollapsed}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            border: 'none',
+                            background: 'transparent',
+                            color: 'inherit',
+                            font: 'inherit',
+                            cursor: 'pointer',
+                            padding: 0,
+                          }}
+                        >
+                          {stagedCollapsed ? <IconChevronRight size={11} /> : <IconChevronDown size={11} />}
+                          <span>已暂存 ({stagedFiles.length})</span>
+                        </button>
+                        {canStageActions && stagedFiles.length > 0 && (
+                          <button
+                            type="button"
+                            className="dsh-fleet-ghost-btn dsh-fleet-diff-batch-btn"
+                            disabled={actionBusyPath === '__all__'}
+                            onClick={() => void handleGitAction('unstage-all', null, false)}
+                            title="取消暂存全部已暂存文件 (git reset HEAD)"
+                            style={{ padding: '1px 5px', fontSize: 10 }}
+                          >
+                            全部取消暂存
+                          </button>
+                        )}
+                      </div>
+                      {!stagedCollapsed && (
+                        <div role="list" aria-label="已暂存文件列表" style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                          <FileTreeBranch
+                            nodes={stagedTree}
+                            collapsedDirs={collapsedDirs}
+                            onToggleDir={handleToggleDir}
+                            selectedPath={selectedPath}
+                            onSelectFile={setSelectedPath}
+                            canStageActions={canStageActions}
+                            activeBase={activeBase}
+                            sectionMode="staged"
+                            actionBusyPath={actionBusyPath}
+                            onGitAction={(act, fp) => void handleGitAction(act, fp, false)}
+                            onRequestDiscard={(fp) => setDiscardTarget(fp)}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Section 2: 工作区变更 (N) */}
+                  {activeBase === 'working' && unstagedFiles.length > 0 && (
+                    <div className="dsh-fleet-diff-tree-section dsh-fleet-diff-tree-section--unstaged">
+                      <div
+                        className="dsh-fleet-diff-tree-section-head"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 4,
+                          padding: '3px 4px',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          color: 'var(--fleet-text-2)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setUnstagedCollapsed((v) => !v)}
+                          aria-expanded={!unstagedCollapsed}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            border: 'none',
+                            background: 'transparent',
+                            color: 'inherit',
+                            font: 'inherit',
+                            cursor: 'pointer',
+                            padding: 0,
+                          }}
+                        >
+                          {unstagedCollapsed ? <IconChevronRight size={11} /> : <IconChevronDown size={11} />}
+                          <span>工作区变更 ({unstagedFiles.length})</span>
+                        </button>
+                        {canStageActions && (
+                          <button
+                            type="button"
+                            className="dsh-fleet-ghost-btn dsh-fleet-diff-batch-btn"
+                            disabled={actionBusyPath === '__all__'}
+                            onClick={() => void handleGitAction('stage-all', null, false)}
+                            title="暂存全部工作区变更 (git add -A)"
+                            style={{ padding: '1px 5px', fontSize: 10 }}
+                          >
+                            全部暂存
+                          </button>
+                        )}
+                      </div>
+                      {!unstagedCollapsed && (
+                        <div role="list" aria-label="工作区变更文件列表" style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                          <FileTreeBranch
+                            nodes={unstagedTree}
+                            collapsedDirs={collapsedDirs}
+                            onToggleDir={handleToggleDir}
+                            selectedPath={selectedPath}
+                            onSelectFile={setSelectedPath}
+                            canStageActions={canStageActions}
+                            activeBase={activeBase}
+                            sectionMode="unstaged"
+                            actionBusyPath={actionBusyPath}
+                            onGitAction={(act, fp) => void handleGitAction(act, fp, false)}
+                            onRequestDiscard={(fp) => setDiscardTarget(fp)}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div role="list" aria-label="变更文件列表" style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                   <FileTreeBranch
                     nodes={fileTree}
                     collapsedDirs={collapsedDirs}
@@ -2492,414 +3233,572 @@ export function GitDiffView({
                     onGitAction={(act, fp) => void handleGitAction(act, fp, false)}
                     onRequestDiscard={(fp) => setDiscardTarget(fp)}
                   />
-                )}
-              </div>
+                </div>
+              )}
             </aside>
           )}
 
-          {/* Center: Per-file Diff Cards */}
-          <div className="dsh-fleet-diff-main" style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
-            {visibleFiles.map((file) => {
-              const hunks = annotatedByPath.get(file.path) ?? []
-              const isCopied = copiedKey === `path:${file.path}`
-              const fileBlame = blameCache.get(file.path)
-              const currentHunkIdx = hunkCursorByFile.get(file.path) ?? 0
-              const isStagedFile = activeBase === 'staged' || (file.staged && !file.unstaged)
+          {/* Center: Scrollable Diff Cards with Sticky File Headers + Right-Edge Overview Minimap Rail */}
+          <div
+            className="dsh-fleet-diff-stage-wrap"
+            style={{
+              position: 'relative',
+              display: 'flex',
+              alignItems: 'stretch',
+              gap: 4,
+              minWidth: 0,
+            }}
+          >
+            <div
+              ref={diffScrollRef}
+              className="dsh-fleet-diff-scroll-wrap"
+              style={{
+                flex: '1 1 auto',
+                minWidth: 0,
+                maxHeight: isNarrow ? undefined : '72vh',
+                overflowY: isNarrow ? 'visible' : 'auto',
+                paddingRight: overviewMarks.length > 0 ? 4 : 0,
+              }}
+            >
+              <div className="dsh-fleet-diff-main" style={{ display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
+                {visibleFiles.map((file) => {
+                  const hunks = annotatedByPath.get(file.path) ?? []
+                  const isCopied = copiedKey === `path:${file.path}`
+                  const fileBlame = blameCache.get(file.path)
+                  const currentHunkIdx = hunkCursorByFile.get(file.path) ?? 0
+                  const isStagedFile = activeBase === 'staged' || (file.staged && !file.unstaged)
 
-              return (
-                <section
-                  key={file.path}
-                  className="dsh-fleet-diff-file-card"
-                  onMouseEnter={() => {
-                    if (blameEnabled && file.status !== '?' && !file.isBinary && !blameCache.has(file.path)) {
-                      void ensureBlame(file.path)
-                    }
-                  }}
-                  style={{
-                    borderRadius: 10,
-                    border: '0.5px solid var(--fleet-border)',
-                    background: 'var(--fleet-bg)',
-                    overflow: 'hidden',
-                    minWidth: 0,
-                  }}
-                >
-                  {/* File Header */}
-                  <div
-                    className="dsh-fleet-diff-file-head"
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                      flexWrap: 'wrap',
-                      padding: '6px 10px',
-                      borderBottom: '0.5px solid var(--fleet-border)',
-                      background: 'var(--fleet-bg-elev)',
-                      fontSize: 11.5,
-                    }}
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                      <span
-                        style={{
-                          ...statusBadgeStyle(file.status),
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          width: 16,
-                          height: 16,
-                          borderRadius: 4,
-                          borderWidth: 0.5,
-                          borderStyle: 'solid',
-                          fontFamily: 'var(--fleet-mono)',
-                          fontSize: 10,
-                          fontWeight: 600,
-                          flexShrink: 0,
-                        }}
-                      >
-                        {file.status}
-                      </span>
-                      <span
-                        style={{
-                          fontFamily: 'var(--fleet-mono)',
-                          fontWeight: 560,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                        title={file.path}
-                      >
-                        {file.path}
-                      </span>
-                    </span>
-
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
-                      <span className="dsh-fleet-num" style={{ fontFamily: 'var(--fleet-mono)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                        <span style={{ color: 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))' }}>+{file.added}</span>
-                        <span style={{ color: 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))' }}>-{file.removed}</span>
-                        <DiffStatMicroBar added={file.added} removed={file.removed} />
-                      </span>
-
-                      {hunks.length > 1 && (
-                        <span className="dsh-fleet-diff-hunk-nav" style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
-                          <button
-                            type="button"
-                            className="dsh-fleet-ghost-btn"
-                            onClick={() => handleJumpHunk(file.path, hunks.length, -1)}
-                            title="上一处变更 (Prev Hunk)"
-                            aria-label="上一处变更"
-                          >
-                            <IconArrowUp size={11} />
-                          </button>
-                          <span className="dsh-fleet-num" style={{ fontSize: 10.5, color: 'var(--fleet-text-3)' }}>
-                            {currentHunkIdx + 1}/{hunks.length}
-                          </span>
-                          <button
-                            type="button"
-                            className="dsh-fleet-ghost-btn"
-                            onClick={() => handleJumpHunk(file.path, hunks.length, 1)}
-                            title="下一处变更 (Next Hunk)"
-                            aria-label="下一处变更"
-                          >
-                            <IconArrowDown size={11} />
-                          </button>
-                        </span>
-                      )}
-
-                      {canStageActions && (
-                        <>
-                          <button
-                            type="button"
-                            className="dsh-fleet-ghost-btn"
-                            disabled={actionBusyPath === file.path}
-                            onClick={() => void handleGitAction(isStagedFile ? 'unstage' : 'stage', file.path, false)}
-                          >
-                            <span>{isStagedFile ? '取消暂存' : '暂存'}</span>
-                          </button>
-                          {activeBase === 'working' && file.status !== '?' && (
-                            <button
-                              type="button"
-                              className="dsh-fleet-ghost-btn dsh-fleet-more-item--danger"
-                              disabled={actionBusyPath === file.path}
-                              onClick={() => setDiscardTarget(file.path)}
-                              title={`丢弃 ${file.path} 的未暂存修改`}
-                            >
-                              <IconTrash size={11} />
-                            </button>
-                          )}
-                        </>
-                      )}
-
-                      <button
-                        type="button"
-                        className="dsh-fleet-ghost-btn"
-                        onClick={() => {
-                          setHistoryScopeFile(file.path)
-                          setHistoryOpen(true)
-                        }}
-                        title={`查看 ${file.path} 的 Git 历史`}
-                      >
-                        <IconHistory size={11} />
-                      </button>
-
-                      <button
-                        type="button"
-                        className="dsh-fleet-ghost-btn"
-                        onClick={() => flashCopy(`path:${file.path}`, file.path)}
-                        title={`复制路径 ${file.path}`}
-                      >
-                        {isCopied ? <IconCheck size={12} /> : <IconCopy size={12} />}
-                        <span>{isCopied ? '已复制' : '复制'}</span>
-                      </button>
-                    </span>
-                  </div>
-
-                  {/* Diff Content Body */}
-                  {file.isBinary ? (
-                    <div style={{ padding: '10px 12px', fontSize: 12, color: 'var(--fleet-text-3)' }}>
-                      二进制文件变更，不支持文本 diff 预览。
-                    </div>
-                  ) : file.hunks.length === 0 ? (
-                    <div style={{ padding: '10px 12px', fontSize: 12, color: 'var(--fleet-text-3)' }}>
-                      {file.status === '?' ? '未跟踪的新文件（尚未 git add），暂未包含在 git diff 中。' : '无文本行变更。'}
-                    </div>
-                  ) : effectiveMode === 'split' ? (
-                    <SplitColumns
-                      file={file}
-                      hunks={hunks}
-                      wrap={wrapLines}
-                      blameEnabled={blameEnabled}
-                      blameByLine={fileBlame?.byLine}
-                      activeLineKey={activeLineKey}
-                      selectedLineKey={selectedLineKey}
-                      onHoverLine={setActiveLineKey}
-                      onSelectLine={setSelectedLineKey}
-                      onOpenBlameCard={setBlameCard}
-                      onHoverBlameStart={handleHoverBlameStart}
-                      onHoverBlameEnd={handleHoverBlameEnd}
-                      onOpenComment={setCommentTarget}
-                      commentTarget={commentTarget}
-                      onSubmitComment={handleSubmitLineComment}
-                      onCancelComment={() => setCommentTarget(null)}
-                      onCopyHunk={(fp, hk, hid) => flashCopy(hid, buildHunkPatch(fp, hk))}
-                      copiedHunkKey={copiedKey}
-                      onReviewHunk={onRequestReview ? handleReviewHunk : null}
-                    />
-                  ) : (
-                    <div
-                      className="dsh-fleet-diff-unified"
-                      data-diff-wrap={wrapLines ? '' : undefined}
+                  return (
+                    <section
+                      key={file.path}
+                      className="dsh-fleet-diff-file-card"
+                      onMouseEnter={() => {
+                        if (blameEnabled && file.status !== '?' && !file.isBinary && !blameCache.has(file.path)) {
+                          void ensureBlame(file.path)
+                        }
+                      }}
                       style={{
-                        overflowX: wrapLines ? 'hidden' : 'auto',
-                        font: 'var(--dsw-font-markdown-code-block, 12px/22px var(--fleet-mono))',
+                        borderRadius: 10,
+                        border: '0.5px solid var(--fleet-border)',
+                        background: 'var(--fleet-bg)',
+                        overflow: 'visible',
+                        minWidth: 0,
                       }}
                     >
-                      {hunks.map((hunk, hi) => {
-                        const hunkId = `${file.path}#hunk-${hi}`
-                        const hunkCopied = copiedKey === hunkId
-                        return (
-                          <section key={hi} data-hunk-id={hunkId} className="dsh-fleet-diff-hunk">
-                            <div
-                              className="dsh-fleet-diff-hunk-header"
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                gap: 8,
-                                padding: '3px 10px',
-                                minHeight: 26,
-                                background: 'color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg-subtle))',
-                                color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-2))',
-                                borderTop: hi > 0 ? '0.5px solid var(--fleet-border)' : 'none',
-                                borderBottom: '0.5px solid var(--fleet-border)',
-                                whiteSpace: 'pre',
-                                fontSize: 11,
-                              }}
-                            >
-                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{hunk.header}</span>
-                              <span className="dsh-fleet-diff-hunk-actions" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {/* Sticky File Header (pinned at top of diff scroll viewport) */}
+                      <div
+                        className="dsh-fleet-diff-file-head dsh-fleet-diff-file-head--sticky"
+                        style={{
+                          position: 'sticky',
+                          top: 0,
+                          zIndex: 4,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          flexWrap: 'wrap',
+                          padding: '6px 10px',
+                          borderTopLeftRadius: 10,
+                          borderTopRightRadius: 10,
+                          borderBottom: '0.5px solid var(--fleet-border)',
+                          background: 'var(--dsw-alias-bg-layer-1, var(--fleet-bg-elev))',
+                          fontSize: 11.5,
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <span
+                            style={{
+                              ...statusBadgeStyle(file.status),
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              width: 16,
+                              height: 16,
+                              borderRadius: 4,
+                              borderWidth: 0.5,
+                              borderStyle: 'solid',
+                              fontFamily: 'var(--fleet-mono)',
+                              fontSize: 10,
+                              fontWeight: 600,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {file.status}
+                          </span>
+                          <span
+                            style={{
+                              fontFamily: 'var(--fleet-mono)',
+                              fontWeight: 560,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title={file.path}
+                          >
+                            {file.path}
+                          </span>
+                        </span>
+
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
+                          <span className="dsh-fleet-num" style={{ fontFamily: 'var(--fleet-mono)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            <span style={{ color: 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))' }}>+{file.added}</span>
+                            <span style={{ color: 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))' }}>-{file.removed}</span>
+                            <DiffStatMicroBar added={file.added} removed={file.removed} />
+                          </span>
+
+                          {hunks.length > 1 && (
+                            <span className="dsh-fleet-diff-hunk-nav" style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                              <button
+                                type="button"
+                                className="dsh-fleet-ghost-btn"
+                                onClick={() => handleJumpHunk(file.path, hunks.length, -1)}
+                                title="上一处变更 (k)"
+                                aria-label="上一处变更"
+                              >
+                                <IconArrowUp size={11} />
+                              </button>
+                              <span className="dsh-fleet-num" style={{ fontSize: 10.5, color: 'var(--fleet-text-3)' }}>
+                                {currentHunkIdx + 1}/{hunks.length}
+                              </span>
+                              <button
+                                type="button"
+                                className="dsh-fleet-ghost-btn"
+                                onClick={() => handleJumpHunk(file.path, hunks.length, 1)}
+                                title="下一处变更 (j)"
+                                aria-label="下一处变更"
+                              >
+                                <IconArrowDown size={11} />
+                              </button>
+                            </span>
+                          )}
+
+                          {canStageActions && (
+                            <>
+                              <button
+                                type="button"
+                                className="dsh-fleet-ghost-btn"
+                                disabled={actionBusyPath === file.path || actionBusyPath === '__all__'}
+                                onClick={() => void handleGitAction(isStagedFile ? 'unstage' : 'stage', file.path, false)}
+                              >
+                                <span>{isStagedFile ? '取消暂存' : '暂存'}</span>
+                              </button>
+                              {activeBase === 'working' && file.status !== '?' && (
                                 <button
                                   type="button"
-                                  className="dsh-fleet-ghost-btn"
-                                  onClick={() => flashCopy(hunkId, buildHunkPatch(file.path, hunk))}
-                                  title="复制此 Hunk Patch"
+                                  className="dsh-fleet-ghost-btn dsh-fleet-more-item--danger"
+                                  disabled={actionBusyPath === file.path || actionBusyPath === '__all__'}
+                                  onClick={() => setDiscardTarget(file.path)}
+                                  title={`丢弃 ${file.path} 的未暂存修改`}
                                 >
-                                  {hunkCopied ? <IconCheck size={11} /> : <IconCopy size={11} />}
-                                  <span>{hunkCopied ? '已复制' : 'Patch'}</span>
+                                  <IconTrash size={11} />
                                 </button>
-                                {typeof onRequestReview === 'function' && (
-                                  <button
-                                    type="button"
-                                    className="dsh-fleet-ghost-btn"
-                                    onClick={() => handleReviewHunk(file.path, hunk)}
-                                    title="让 Agent 审查此 Hunk"
-                                  >
-                                    <IconMessage size={11} />
-                                    <span>审查此段</span>
-                                  </button>
+                              )}
+                            </>
+                          )}
+
+                          <button
+                            type="button"
+                            className="dsh-fleet-ghost-btn"
+                            onClick={() => {
+                              setHistoryScopeFile(file.path)
+                              setHistoryOpen(true)
+                            }}
+                            title={`查看 ${file.path} 的 Git 历史`}
+                          >
+                            <IconHistory size={11} />
+                          </button>
+
+                          <button
+                            type="button"
+                            className="dsh-fleet-ghost-btn"
+                            onClick={() => flashCopy(`path:${file.path}`, file.path)}
+                            title={`复制路径 ${file.path}`}
+                          >
+                            {isCopied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                            <span>{isCopied ? '已复制' : '复制'}</span>
+                          </button>
+                        </span>
+                      </div>
+
+                      {/* Diff Content Body */}
+                      {file.isBinary ? (
+                        <div style={{ padding: '10px 12px', fontSize: 12, color: 'var(--fleet-text-3)' }}>
+                          二进制文件变更，不支持文本 diff 预览。
+                        </div>
+                      ) : file.hunks.length === 0 ? (
+                        <div style={{ padding: '10px 12px', fontSize: 12, color: 'var(--fleet-text-3)' }}>
+                          {file.status === '?' ? '未跟踪的新文件（尚未 git add），暂未包含在 git diff 中。' : '无文本行变更。'}
+                        </div>
+                      ) : effectiveMode === 'split' ? (
+                        <SplitColumns
+                          file={file}
+                          hunks={hunks}
+                          wrap={wrapLines}
+                          blameEnabled={blameEnabled}
+                          blameByLine={fileBlame?.byLine}
+                          activeLineKey={activeLineKey}
+                          selectedLineKey={selectedLineKey}
+                          activeHunkId={activeHunkId}
+                          expandedContext={expandedContext}
+                          canExpandContext={canExpandContext && file.status !== 'D' && file.status !== '?'}
+                          onExpandContext={handleExpandContext}
+                          onHoverLine={handleHoverLine}
+                          onSelectLine={handleSelectLine}
+                          onOpenBlameCard={setBlameCard}
+                          onHoverBlameStart={handleHoverBlameStart}
+                          onHoverBlameEnd={handleHoverBlameEnd}
+                          onOpenComment={setCommentTarget}
+                          commentTarget={commentTarget}
+                          onSubmitComment={handleSubmitLineComment}
+                          onCancelComment={() => setCommentTarget(null)}
+                          onCopyHunk={(fp, hk, hid) => flashCopy(hid, buildHunkPatch(fp, hk))}
+                          copiedHunkKey={copiedKey}
+                          onReviewHunk={onRequestReview ? handleReviewHunk : null}
+                        />
+                      ) : (
+                        <div
+                          className="dsh-fleet-diff-unified"
+                          data-diff-wrap={wrapLines ? '' : undefined}
+                          style={{
+                            overflowX: wrapLines ? 'hidden' : 'auto',
+                            borderBottomLeftRadius: 10,
+                            borderBottomRightRadius: 10,
+                            font: 'var(--dsw-font-markdown-code-block, 12px/22px var(--fleet-mono))',
+                          }}
+                        >
+                          {hunks.map((hunk, hi) => {
+                            const hunkId = `${file.path}#hunk-${hi}`
+                            const hunkCopied = copiedKey === hunkId
+                            const isHunkActive = activeHunkId === hunkId
+                            const gap = (canExpandContext && file.status !== 'D' && file.status !== '?')
+                              ? buildContextGap(file.path, hunks, hi, expandedContext)
+                              : null
+
+                            return (
+                              <section
+                                key={hi}
+                                data-hunk-id={hunkId}
+                                className={`dsh-fleet-diff-hunk ${isHunkActive ? 'dsh-fleet-diff-hunk--active' : ''}`}
+                              >
+                                {gap && gap.direction === 'up' && (
+                                  <ContextExpanderBar gap={gap} onExpand={handleExpandContext} />
                                 )}
-                              </span>
-                            </div>
 
-                            {hunk.unifiedLines.map((row, ri) => {
-                              const vis = dshRowVisual(row.type)
-                              const sign = row.type === 'add' ? '+' : (row.type === 'del' ? '-' : ' ')
-                              const lineNo = row.newNum ?? row.oldNum
-                              const rowKey = `${file.path}:u:${hi}:${ri}`
-                              const isHovered = activeLineKey === rowKey || selectedLineKey === rowKey
-                              const blameInfo = blameEnabled && row.newNum ? fileBlame?.byLine?.get(row.newNum) : null
-                              const isCommenting = commentTarget && commentTarget.rowKey === rowKey
-                              const hasCommented = lineNo && commentedLines.has(`${file.path}:${lineNo}`)
-
-                              return (
-                                <div key={ri}>
-                                  <div
-                                    className={`dsh-fleet-diff-line dsh-fleet-diff-line--${row.type}`}
-                                    onMouseEnter={() => setActiveLineKey(rowKey)}
-                                    onClick={() => setSelectedLineKey(rowKey)}
-                                    style={{
-                                      display: 'grid',
-                                      gridTemplateColumns: '48px 42px 18px minmax(0, 1fr)',
-                                      minHeight: 22,
-                                      lineHeight: '22px',
-                                      background: vis.bg,
-                                      whiteSpace: wrapLines ? 'pre-wrap' : 'pre',
-                                      minWidth: wrapLines ? '100%' : 'max-content',
-                                    }}
-                                  >
-                                    <span
-                                      className="dsh-fleet-diff-gutter dsh-fleet-num"
+                                {gap && gap.loadedLines.length > 0 && gap.loadedLines.map((ctxRow) => {
+                                  const oldLineNum = Math.max(1, ctxRow.line + gap.oldDelta)
+                                  return (
+                                    <div
+                                      key={`ctx-u-${hi}-${ctxRow.line}`}
+                                      className="dsh-fleet-diff-line dsh-fleet-diff-line--ctx dsh-fleet-diff-line--ctx-expanded"
                                       style={{
-                                        position: 'relative',
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'flex-end',
-                                        paddingRight: 7,
-                                        background: vis.gutter,
-                                        color: (row.type === 'add' || row.type === 'del') ? vis.marker : 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
-                                        boxShadow: (row.type === 'add' || row.type === 'del') ? `inset 3px 0 0 ${vis.marker}` : 'none',
-                                        userSelect: 'none',
+                                        display: 'grid',
+                                        gridTemplateColumns: '48px 42px 18px minmax(0, 1fr)',
+                                        minHeight: 22,
+                                        lineHeight: '22px',
+                                        background: 'color-mix(in srgb, var(--fleet-bg-subtle) 55%, transparent)',
+                                        whiteSpace: wrapLines ? 'pre-wrap' : 'pre',
+                                        minWidth: wrapLines ? '100%' : 'max-content',
                                       }}
                                     >
-                                      {lineNo && row.type !== 'meta' && (
-                                        <button
-                                          type="button"
-                                          className="dsh-fleet-diff-line-add-comment"
-                                          onClick={() => setCommentTarget({ file: file.path, line: lineNo, code: row.text, rowKey })}
-                                          title={`在第 ${lineNo} 行添加审查批注`}
-                                          aria-label={`在第 ${lineNo} 行添加审查批注`}
-                                          style={{
-                                            position: 'absolute',
-                                            left: 4,
-                                            width: 15,
-                                            height: 15,
-                                            borderRadius: 4,
-                                            border: 'none',
-                                            background: 'var(--fleet-accent)',
-                                            color: 'var(--fleet-btn-primary-fg)',
-                                            fontSize: 11,
-                                            lineHeight: '15px',
-                                            padding: 0,
-                                            cursor: 'pointer',
-                                            opacity: isHovered ? 1 : 0,
-                                            pointerEvents: isHovered ? 'auto' : 'none',
-                                          }}
-                                        >
-                                          +
-                                        </button>
-                                      )}
-                                      <span>{row.oldNum ?? ''}</span>
-                                    </span>
+                                      <span
+                                        className="dsh-fleet-diff-gutter dsh-fleet-num"
+                                        style={{
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          justifyContent: 'flex-end',
+                                          paddingRight: 7,
+                                          color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                                          userSelect: 'none',
+                                        }}
+                                      >
+                                        {oldLineNum}
+                                      </span>
+                                      <span
+                                        className="dsh-fleet-diff-gutter dsh-fleet-num"
+                                        style={{
+                                          paddingRight: 7,
+                                          textAlign: 'right',
+                                          color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                                          userSelect: 'none',
+                                        }}
+                                      >
+                                        {ctxRow.line}
+                                      </span>
+                                      <span className="dsh-fleet-diff-sign" style={{ textAlign: 'center', color: 'var(--fleet-text-3)', userSelect: 'none' }}>
+                                        {' '}
+                                      </span>
+                                      <span
+                                        className="dsh-fleet-diff-code"
+                                        style={{
+                                          paddingRight: 16,
+                                          overflowWrap: wrapLines ? 'anywhere' : 'normal',
+                                        }}
+                                      >
+                                        {renderSyntaxTokens(ctxRow.text, file.path, `uc-${ctxRow.line}`)}
+                                      </span>
+                                    </div>
+                                  )
+                                })}
 
-                                    <span
-                                      className="dsh-fleet-diff-gutter dsh-fleet-num"
-                                      style={{
-                                        paddingRight: 7,
-                                        textAlign: 'right',
-                                        background: vis.gutter,
-                                        color: (row.type === 'add' || row.type === 'del') ? vis.marker : 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
-                                        userSelect: 'none',
-                                      }}
+                                {gap && gap.direction === 'between' && (
+                                  <ContextExpanderBar gap={gap} onExpand={handleExpandContext} />
+                                )}
+
+                                <div
+                                  className="dsh-fleet-diff-hunk-header"
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 8,
+                                    padding: '3px 10px',
+                                    minHeight: 26,
+                                    background: isHunkActive
+                                      ? 'color-mix(in srgb, var(--fleet-accent) 14%, var(--fleet-bg-subtle))'
+                                      : 'color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg-subtle))',
+                                    color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-2))',
+                                    borderTop: hi > 0 ? '0.5px solid var(--fleet-border)' : 'none',
+                                    borderBottom: '0.5px solid var(--fleet-border)',
+                                    whiteSpace: 'pre',
+                                    fontSize: 11,
+                                  }}
+                                >
+                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{hunk.header}</span>
+                                  <span className="dsh-fleet-diff-hunk-actions" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                    <button
+                                      type="button"
+                                      className="dsh-fleet-ghost-btn"
+                                      onClick={() => flashCopy(hunkId, buildHunkPatch(file.path, hunk))}
+                                      title="复制此 Hunk Patch"
                                     >
-                                      {row.newNum ?? ''}
-                                    </span>
-
-                                    <span
-                                      className="dsh-fleet-diff-sign"
-                                      style={{
-                                        textAlign: 'center',
-                                        color: vis.marker,
-                                        fontWeight: 600,
-                                        userSelect: 'none',
-                                      }}
-                                    >
-                                      {sign}
-                                    </span>
-
-                                    <span
-                                      className="dsh-fleet-diff-code"
-                                      style={{
-                                        paddingRight: 16,
-                                        overflowWrap: wrapLines ? 'anywhere' : 'normal',
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: 14,
-                                      }}
-                                    >
-                                      <span>{renderLineSegments(row.text, row.segments, row.type, file.path)}</span>
-                                      {hasCommented && (
-                                        <span className="dsh-fleet-pill" style={{ fontSize: 10, padding: '0 5px', height: 16 }}>
-                                          已批注
-                                        </span>
-                                      )}
-                                      {isHovered && blameInfo && (
-                                        <button
-                                          type="button"
-                                          className="dsh-fleet-diff-ghost-blame"
-                                          onMouseEnter={() => handleHoverBlameStart({ file: file.path, line: row.newNum, blame: blameInfo })}
-                                          onMouseLeave={handleHoverBlameEnd}
-                                          onClick={(e) => {
-                                            e.stopPropagation()
-                                            setBlameCard({ file: file.path, line: row.newNum, blame: blameInfo })
-                                          }}
-                                          title="点击查看提交详情或对比此提交"
-                                          style={{
-                                            border: 'none',
-                                            background: 'transparent',
-                                            padding: '0 4px',
-                                            fontFamily: 'inherit',
-                                            fontSize: 11,
-                                            color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
-                                            opacity: 0.78,
-                                            cursor: 'pointer',
-                                            whiteSpace: 'nowrap',
-                                          }}
-                                        >
-                                          {blameInfo.author}, {blameInfo.relativeTime || formatRelativeTime(blameInfo.timeMs)} · {blameInfo.summary}
-                                        </button>
-                                      )}
-                                    </span>
-                                  </div>
-
-                                  {isCommenting && (
-                                    <InlineCommentComposer
-                                      filePath={file.path}
-                                      lineNo={lineNo}
-                                      codeText={row.text}
-                                      onSubmit={handleSubmitLineComment}
-                                      onCancel={() => setCommentTarget(null)}
-                                    />
-                                  )}
+                                      {hunkCopied ? <IconCheck size={11} /> : <IconCopy size={11} />}
+                                      <span>{hunkCopied ? '已复制' : 'Patch'}</span>
+                                    </button>
+                                    {typeof onRequestReview === 'function' && (
+                                      <button
+                                        type="button"
+                                        className="dsh-fleet-ghost-btn"
+                                        onClick={() => handleReviewHunk(file.path, hunk)}
+                                        title="让 Agent 审查此 Hunk"
+                                      >
+                                        <IconMessage size={11} />
+                                        <span>审查此段</span>
+                                      </button>
+                                    )}
+                                  </span>
                                 </div>
-                              )
-                            })}
-                          </section>
-                        )
-                      })}
-                    </div>
-                  )}
-                </section>
-              )
-            })}
+
+                                {hunk.unifiedLines.map((row, ri) => {
+                                  const vis = dshRowVisual(row.type)
+                                  const sign = row.type === 'add' ? '+' : (row.type === 'del' ? '-' : ' ')
+                                  const lineNo = row.newNum ?? row.oldNum
+                                  const rowKey = `${file.path}:u:${hi}:${ri}`
+                                  const isHovered = activeLineKey === rowKey || selectedLineKey === rowKey
+                                  const blameInfo = blameEnabled && row.newNum ? fileBlame?.byLine?.get(row.newNum) : null
+                                  const isCommenting = commentTarget && commentTarget.rowKey === rowKey
+                                  const hasCommented = lineNo && commentedLines.has(`${file.path}:${lineNo}`)
+                                  const lineMeta = lineNo && row.type !== 'meta'
+                                    ? { file: file.path, line: lineNo, code: row.text, rowKey }
+                                    : null
+
+                                  return (
+                                    <div key={ri}>
+                                      <div
+                                        className={`dsh-fleet-diff-line dsh-fleet-diff-line--${row.type}`}
+                                        onMouseEnter={() => handleHoverLine(rowKey, lineMeta)}
+                                        onClick={() => handleSelectLine(rowKey, lineMeta)}
+                                        style={{
+                                          display: 'grid',
+                                          gridTemplateColumns: '48px 42px 18px minmax(0, 1fr)',
+                                          minHeight: 22,
+                                          lineHeight: '22px',
+                                          background: vis.bg,
+                                          whiteSpace: wrapLines ? 'pre-wrap' : 'pre',
+                                          minWidth: wrapLines ? '100%' : 'max-content',
+                                        }}
+                                      >
+                                        <span
+                                          className="dsh-fleet-diff-gutter dsh-fleet-num"
+                                          style={{
+                                            position: 'relative',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'flex-end',
+                                            paddingRight: 7,
+                                            background: vis.gutter,
+                                            color: (row.type === 'add' || row.type === 'del') ? vis.marker : 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                                            boxShadow: (row.type === 'add' || row.type === 'del') ? `inset 3px 0 0 ${vis.marker}` : 'none',
+                                            userSelect: 'none',
+                                          }}
+                                        >
+                                          {lineNo && row.type !== 'meta' && (
+                                            <button
+                                              type="button"
+                                              className="dsh-fleet-diff-line-add-comment"
+                                              onClick={() => setCommentTarget({ file: file.path, line: lineNo, code: row.text, rowKey })}
+                                              title={`在第 ${lineNo} 行添加审查批注 (c)`}
+                                              aria-label={`在第 ${lineNo} 行添加审查批注`}
+                                              style={{
+                                                position: 'absolute',
+                                                left: 4,
+                                                width: 15,
+                                                height: 15,
+                                                borderRadius: 4,
+                                                border: 'none',
+                                                background: 'var(--fleet-accent)',
+                                                color: 'var(--fleet-btn-primary-fg)',
+                                                fontSize: 11,
+                                                lineHeight: '15px',
+                                                padding: 0,
+                                                cursor: 'pointer',
+                                                opacity: isHovered ? 1 : 0,
+                                                pointerEvents: isHovered ? 'auto' : 'none',
+                                              }}
+                                            >
+                                              +
+                                            </button>
+                                          )}
+                                          <span>{row.oldNum ?? ''}</span>
+                                        </span>
+
+                                        <span
+                                          className="dsh-fleet-diff-gutter dsh-fleet-num"
+                                          style={{
+                                            paddingRight: 7,
+                                            textAlign: 'right',
+                                            background: vis.gutter,
+                                            color: (row.type === 'add' || row.type === 'del') ? vis.marker : 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                                            userSelect: 'none',
+                                          }}
+                                        >
+                                          {row.newNum ?? ''}
+                                        </span>
+
+                                        <span
+                                          className="dsh-fleet-diff-sign"
+                                          style={{
+                                            textAlign: 'center',
+                                            color: vis.marker,
+                                            fontWeight: 600,
+                                            userSelect: 'none',
+                                          }}
+                                        >
+                                          {sign}
+                                        </span>
+
+                                        <span
+                                          className="dsh-fleet-diff-code"
+                                          style={{
+                                            paddingRight: 16,
+                                            overflowWrap: wrapLines ? 'anywhere' : 'normal',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: 14,
+                                          }}
+                                        >
+                                          <span>{renderLineSegments(row.text, row.segments, row.type, file.path)}</span>
+                                          {hasCommented && (
+                                            <span className="dsh-fleet-pill" style={{ fontSize: 10, padding: '0 5px', height: 16 }}>
+                                              已批注
+                                            </span>
+                                          )}
+                                          {isHovered && blameInfo && (
+                                            <button
+                                              type="button"
+                                              className="dsh-fleet-diff-ghost-blame"
+                                              onMouseEnter={() => handleHoverBlameStart({ file: file.path, line: row.newNum, blame: blameInfo })}
+                                              onMouseLeave={handleHoverBlameEnd}
+                                              onClick={(e) => {
+                                                e.stopPropagation()
+                                                setBlameCard({ file: file.path, line: row.newNum, blame: blameInfo })
+                                              }}
+                                              title="点击查看提交详情或对比此提交"
+                                              style={{
+                                                border: 'none',
+                                                background: 'transparent',
+                                                padding: '0 4px',
+                                                fontFamily: 'inherit',
+                                                fontSize: 11,
+                                                color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                                                opacity: 0.78,
+                                                cursor: 'pointer',
+                                                whiteSpace: 'nowrap',
+                                              }}
+                                            >
+                                              {blameInfo.author}, {blameInfo.relativeTime || formatRelativeTime(blameInfo.timeMs)} · {blameInfo.summary}
+                                            </button>
+                                          )}
+                                        </span>
+                                      </div>
+
+                                      {isCommenting && (
+                                        <InlineCommentComposer
+                                          filePath={file.path}
+                                          lineNo={lineNo}
+                                          codeText={row.text}
+                                          onSubmit={handleSubmitLineComment}
+                                          onCancel={() => setCommentTarget(null)}
+                                        />
+                                      )}
+                                    </div>
+                                  )
+                                })}
+                              </section>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  )
+                })}
+              </div>
+            </div>
+
+            {/* Right-Edge Diff Overview Minimap Rail (6px clickable ruler) */}
+            {overviewMarks.length > 0 && !isNarrow && (
+              <div
+                className="dsh-fleet-diff-minimap"
+                role="navigation"
+                aria-label="变更概览缩略条"
+                title="点击快速滚动至对应变更位置"
+                onClick={(e) => handleMinimapClick(e, null)}
+                style={{
+                  position: 'relative',
+                  width: 6,
+                  flexShrink: 0,
+                  borderRadius: 3,
+                  background: 'color-mix(in srgb, var(--fleet-border) 42%, transparent)',
+                  cursor: 'pointer',
+                  minHeight: 120,
+                  maxHeight: '72vh',
+                  alignSelf: 'stretch',
+                }}
+              >
+                {overviewMarks.map((mark, idx) => (
+                  <span
+                    key={idx}
+                    className={`dsh-fleet-diff-minimap-mark dsh-fleet-diff-minimap-mark--${mark.kind}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      handleMinimapClick(e, mark)
+                    }}
+                    title={`${mark.filePath}${mark.lineNo ? `:${mark.lineNo}` : ''} (${mark.kind === 'add' ? '+' : '-'}${mark.lineCount})`}
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      top: `${(mark.position * 100).toFixed(2)}%`,
+                      height: `max(2px, ${(mark.height * 100).toFixed(2)}%)`,
+                      borderRadius: 1,
+                      background: mark.kind === 'add'
+                        ? 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))'
+                        : 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))',
+                      opacity: 0.85,
+                    }}
+                  />
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Right: File / Repo History Drawer */}

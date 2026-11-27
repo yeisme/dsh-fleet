@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Agent 舰队",
-    "description": "在 DSH 中统一编排本地与远程 Herdr 多机 Agent 舰队：实时对话与自适应交互 TUI、外部 Bot 托管、上下文与缓存命中遥测，以及安全审批控制。",
+    "description": "在 DSH 中统一编排本地与远程 Herdr 多机 Agent 舰队：agy Swarm 协作渲染与固定底部运行态坞、零卡顿 xterm/PTY 与 SSH 交互终端、GitLens Diff、交互树状导航及实时遥测大盘。",
     "detail": "docs/DETAIL.md"
   }
 }

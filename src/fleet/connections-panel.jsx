@@ -1,12 +1,12 @@
 /**
- * V6 Unified Connections Hub (`ConnectionsHub`):
+ * V7 Unified Connections Hub (`ConnectionsHub`):
  * 4 clean sections reusable across Fleet main view and DSH Plugin Config page:
  *  1. 本机 Herdr Daemon (status dot, socket, version/protocol, latency, reconnect)
  *  2. 远程 Herdr SSH 主机 (discovered + custom hosts, SVG LatencySparkline, transport pill,
  *     fleetEnabled & readOnly switches, 1-click「SSH 终端」, 1-click 4-step「诊断」,
  *     「从 ~/.ssh/config 导入」,「连接全部可达」, inline「+ 添加 SSH 主机」form)
  *  3. 外部 Bots & ACP (count, status, quick summary)
- *  4. CI/CD 工具链状态 (`gh` / `glab` / `git` installed & auth status pills)
+ *  4. Git / CLI 工具状态 (`git` / `gh` / `glab` installed & auth status pills)
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
@@ -16,12 +16,12 @@ import {
   IconCheck,
   IconClose,
   IconExternal,
+  IconGitBranch,
   IconLink,
   IconLock,
   IconPlug,
   IconRefresh,
   IconServer,
-  IconShield,
   IconSpinner,
   IconTerminal,
   IconTrash,
@@ -471,9 +471,9 @@ export function ConnectionsHub({
   const toolEntries = useMemo(() => {
     const raw = localTools && typeof localTools === 'object' ? localTools : {}
     return [
+      { id: 'git', label: 'Git', info: raw.git ?? null },
       { id: 'gh', label: 'GitHub CLI (gh)', info: raw.gh ?? null },
       { id: 'glab', label: 'GitLab CLI (glab)', info: raw.glab ?? null },
-      { id: 'git', label: 'Git', info: raw.git ?? null },
     ]
   }, [localTools])
 
@@ -1040,19 +1040,19 @@ export function ConnectionsHub({
         )}
       </section>
 
-      {/* ================================================================== 4. CI/CD Toolchain Status */}
-      <section className="dsh-fleet-cfg-card dsh-fleet-conn-card" aria-label="CI/CD 工具链状态">
+      {/* ================================================================== 4. Git & CLI Toolchain Status */}
+      <section className="dsh-fleet-cfg-card dsh-fleet-conn-card" aria-label="Git 与 CLI 工具状态">
         <div className="dsh-fleet-cfg-card-head">
           <span className="dsh-fleet-cfg-card-title">
-            <IconShield size={14} />
-            <strong>CI/CD 工具链状态</strong>
+            <IconGitBranch size={14} />
+            <strong>Git 与 CLI 工具状态</strong>
           </span>
           <button
             type="button"
             className="dsh-fleet-ghost-btn"
             disabled={toolsLoading}
             onClick={() => void loadCiTools()}
-            title="重新检测本机 gh / glab / git 工具状态"
+            title="重新检测本机 git / gh / glab 工具状态"
           >
             <IconRefresh size={12} />
             <span>{toolsLoading ? '检测中…' : '重新检测'}</span>

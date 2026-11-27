@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Agent Fleet",
-    "description": "Orchestrate local and remote Herdr multi-machine agent fleets inside DSH: live transcripts, adaptive interactive TUI, external bot hosting, context & cache hit telemetry, and safe approval controls.",
+    "description": "Orchestrate local and remote Herdr multi-machine agent fleets inside DSH: agy Swarm rendering with a pinned runtime status dock, smooth xterm/PTY & SSH interactive terminals, GitLens Diff, interactive tree navigation, and real-time telemetry.",
     "detail": "docs/DETAIL.md"
   }
 }

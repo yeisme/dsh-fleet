@@ -1,23 +1,22 @@
 /**
- * DSH-native SmartComposer V6 — 1:1 DSH Official `MenuView` + `PopupSelectView` + `RiskConfirmation`:
+ * DSH-native SmartComposer V7 — 1:1 DSH Official `MenuView` + `PopupSelectView` + `RiskConfirmation`:
  *  - Full-width bottom-anchored `@` & `/` overlays (`left: 0; right: 0; bottom: calc(100% + 4px); max-height: 400px`)
  *    with dynamic top-collision `maxHeight` clamping and `data-overflow-below` bottom fade mask.
  *  - Breadcrumb header (`crumbs`) + `Tab` / `▸` drill-down for folders (`src/fleet/...`), Agents (real `sessionTitle`
- *    + drill into Summary / Diff / Screen), Worktrees, Git Commits, and Guardrail Presets / CI.
+ *    + drill into Summary / Diff / Screen), Worktrees, Git Commits, `@diff`, `@git`, and `@context`.
  *  - Exact DSH 34px row geometry: `[14px Icon] [Name] [Alias] ...right-aligned... [Description] [Tab ▸]`,
  *    combobox focus retention (`onMouseDown` + `preventDefault`), shared single highlight via `onMouseMove`
  *    (never `mouseenter`), and breathing skeleton rows (`32%` / `48%`) during async file/worktree fetch.
- *  - Secondary `PopupSelectView` card for parameterized slash commands (`/handoff`, `/gate`, `/ssh`, `/diff`)
+ *  - Secondary `PopupSelectView` card for parameterized slash commands (`/handoff`, `/ssh`, `/diff`)
  *    with auto-focused search input, sticky group headers, and `Escape`/`Shift+Tab` back to composer.
  *  - DSH `RiskConfirmation` modal before executing destructive commands (`/interrupt`, `/discard`, `/clear`, etc.)
  *    requiring explicit acknowledge checkbox before confirmation.
- *  - Optional `externalInsert` prop for injecting Diff inline line comments or Guardrails constraints cleanly.
+ *  - Optional `externalInsert` prop for injecting Diff inline line comments cleanly.
  */
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   buildExpandedPrompt,
   buildMentionDrillRoot,
-  DEFAULT_GUARDRAIL_PRESETS,
   detectMentionTrigger,
   detectSlashTrigger,
   filterPopupOptions,
@@ -31,7 +30,6 @@ import {
 } from './composer-helpers.js'
 import {
   AgentGlyph,
-  IconActivity,
   IconAlert,
   IconArrowUp,
   IconAt,
@@ -46,7 +44,6 @@ import {
   IconGitCommit,
   IconHistory,
   IconServer,
-  IconShield,
   IconSlash,
   IconSpinner,
   IconStop,
@@ -70,10 +67,7 @@ function renderItemIcon(kind, size = 14) {
   if (kind === 'diff') return <IconDiff size={size} />
   if (kind === 'git' || kind === 'commit') return <IconGitCommit size={size} />
   if (kind === 'worktree') return <IconWorktree size={size} />
-  if (kind === 'checks') return <IconCheck size={size} />
-  if (kind === 'ci') return <IconActivity size={size} />
   if (kind === 'folder') return <IconFolder size={size} />
-  if (kind === 'preset' || kind === 'guardrail' || kind === 'guardrail-group') return <IconShield size={size} />
   if (kind === 'agent-view') return <IconHistory size={size} />
   if (kind === 'ssh' || kind === 'machine') return <IconServer size={size} />
   if (kind === 'terminal') return <IconTerminal size={size} />
@@ -222,10 +216,8 @@ export function SmartComposer({
   compact = false,
   baseUrl = '',
   machines = [],
-  guardrailPresets = null,
   onOpenSshTerminal = null,
   onSelectDiffBase = null,
-  onRunGate = null,
   onHandoff = null,
   externalInsert = null,
 }) {
@@ -243,7 +235,6 @@ export function SmartComposer({
   const [rawFiles, setRawFiles] = useState([])
   const [rawWorktrees, setRawWorktrees] = useState([])
   const [rawCommits, setRawCommits] = useState([])
-  const [fetchedPresets, setFetchedPresets] = useState(null)
   const [filesLoading, setFilesLoading] = useState(false)
 
   // Secondary DSH `PopupSelectView` card state
@@ -266,12 +257,6 @@ export function SmartComposer({
   const isBotPane = typeof paneId === 'string' && paneId.startsWith('bot:')
   const busy = Boolean(sending || submitting)
 
-  const effectivePresets = useMemo(() => {
-    if (Array.isArray(guardrailPresets) && guardrailPresets.length > 0) return guardrailPresets
-    if (Array.isArray(fetchedPresets) && fetchedPresets.length > 0) return fetchedPresets
-    return DEFAULT_GUARDRAIL_PRESETS
-  }, [guardrailPresets, fetchedPresets])
-
   // Reset ephemeral state and chips when switching panes
   useEffect(() => {
     setChips([])
@@ -288,7 +273,7 @@ export function SmartComposer({
     setRawCommits([])
   }, [paneId])
 
-  // Handle `externalInsert` prop (Diff inline line comments or Guardrails「注入约束」)
+  // Handle `externalInsert` prop (Diff inline line comments)
   useEffect(() => {
     if (!externalInsert || typeof externalInsert !== 'object') return
     const key = externalInsert.id ?? externalInsert
@@ -376,7 +361,7 @@ export function SmartComposer({
     })
   }, [popupOpen, riskState])
 
-  // Debounced workspace files + worktrees + git commits + guardrails fetch when `@` menu is open
+  // Debounced workspace files + worktrees + git commits fetch when `@` menu is open
   const mentionQuery = mentionTrigger?.query ?? ''
 
   useEffect(() => {
@@ -413,7 +398,7 @@ export function SmartComposer({
     }
   }, [mentionOpen, mentionQuery, paneId, baseUrl])
 
-  // Load worktrees, recent commits, and guardrail presets once per `@` menu open
+  // Load worktrees and recent commits once per `@` menu open
   useEffect(() => {
     if (!mentionOpen || !paneId) return undefined
     const fetchFn = globalThis.fetch
@@ -423,12 +408,9 @@ export function SmartComposer({
 
     void (async () => {
       try {
-        const [wtRes, gitRes, grRes] = await Promise.all([
+        const [wtRes, gitRes] = await Promise.all([
           fetchFn(`${baseUrl}/plugin/fleet/worktrees?pane=${encodeURIComponent(paneId)}`, signalOpt).catch(() => null),
           fetchFn(`${baseUrl}/plugin/fleet/git?pane=${encodeURIComponent(paneId)}`, signalOpt).catch(() => null),
-          !guardrailPresets
-            ? fetchFn(`${baseUrl}/plugin/fleet/guardrails?pane=${encodeURIComponent(paneId)}`, signalOpt).catch(() => null)
-            : Promise.resolve(null),
         ])
         if (wtRes?.ok) {
           const wtJson = await wtRes.json().catch(() => null)
@@ -438,19 +420,13 @@ export function SmartComposer({
           const gitJson = await gitRes.json().catch(() => null)
           if (gitJson?.ok && Array.isArray(gitJson.commits)) setRawCommits(gitJson.commits)
         }
-        if (grRes?.ok) {
-          const grJson = await grRes.json().catch(() => null)
-          if (grJson?.ok && Array.isArray(grJson.presets) && grJson.presets.length > 0) {
-            setFetchedPresets(grJson.presets)
-          }
-        }
       } catch { /* ignore transient workspace metadata errors */ }
     })()
 
     return () => { controller?.abort() }
-  }, [mentionOpen, paneId, baseUrl, guardrailPresets])
+  }, [mentionOpen, paneId, baseUrl])
 
-  // Build grouped V6 slash candidates
+  // Build grouped slash candidates
   const slashQuery = slashTrigger?.query ?? ''
   const { slashFlatItems, slashSections } = useMemo(() => {
     if (!slashOpen) return { slashFlatItems: [], slashSections: [] }
@@ -474,11 +450,10 @@ export function SmartComposer({
       files: rawFiles,
       panes,
       worktrees: rawWorktrees,
-      presets: effectivePresets,
       commits: rawCommits,
       currentPaneId: paneId,
     })
-  }, [mentionOpen, rawFiles, panes, rawWorktrees, effectivePresets, rawCommits, paneId])
+  }, [mentionOpen, rawFiles, panes, rawWorktrees, rawCommits, paneId])
 
   const mentionCrumbView = useMemo(() => {
     if (!mentionOpen) return { crumbs: [], items: [], activeNode: null }
@@ -596,46 +571,6 @@ export function SmartComposer({
       })
     }
 
-    if (cmd === 'gate') {
-      const actionGroup = { name: 'actions', label: '门禁操作' }
-      const presetGroup = { name: 'presets', label: '注入工程约束预设' }
-      return [
-        {
-          id: 'gate:run-local',
-          label: '运行本地质量门禁流水线',
-          badge: 'GATE',
-          detail: '执行构建与测试门禁并记录结果',
-          group: actionGroup,
-          action: 'run-gate',
-        },
-        {
-          id: 'gate:audit-diff',
-          label: '静态 Diff 护栏体检',
-          badge: 'AUDIT',
-          detail: '检查密钥泄露、个人路径与受保护文件',
-          group: actionGroup,
-          action: 'audit-diff',
-        },
-        {
-          id: 'gate:open-panel',
-          label: '打开三层门禁与 CI/CD 面板',
-          badge: 'CI/CD',
-          detail: '查看 GitHub Actions、PR Checks 与约束管理',
-          group: actionGroup,
-          action: 'open-checks',
-        },
-        ...effectivePresets.map((p) => ({
-          id: `gate:preset:${p.id}`,
-          label: p.title || p.id,
-          badge: p.category || 'RULE',
-          detail: p.description || '',
-          group: presetGroup,
-          action: 'inject-preset',
-          preset: p,
-        })),
-      ]
-    }
-
     if (cmd === 'ssh') {
       const remoteGroup = { name: 'remote', label: '远程 SSH 主机' }
       const localGroup = { name: 'local', label: '本机交互终端' }
@@ -703,32 +638,6 @@ export function SmartComposer({
         onHandoff(option.paneId, option.paneObj)
       } else if (typeof onFleetCommand === 'function') {
         onFleetCommand('handoff', { targetPaneId: option.paneId, option })
-      }
-      focusCursor()
-      return
-    }
-
-    if (cmd === 'gate') {
-      if (option.action === 'inject-preset' && option.preset) {
-        const p = option.preset
-        const chip = {
-          id: `preset:${p.id}`,
-          kind: 'preset',
-          presetId: p.id,
-          label: `约束 · ${p.title || p.id}`,
-          description: p.description || '',
-          promptSnippet: p.promptSnippet || p.description || '',
-        }
-        setChips((prev) => (prev.some((c) => c.id === chip.id) ? prev : [...prev, chip]))
-        focusCursor()
-        return
-      }
-      if (option.action === 'run-gate' && typeof onRunGate === 'function') {
-        onRunGate('run')
-      } else if (option.action === 'audit-diff' && typeof onRunGate === 'function') {
-        onRunGate('audit')
-      } else if (typeof onFleetCommand === 'function') {
-        onFleetCommand('checks', { action: option.action })
       }
       focusCursor()
       return
@@ -859,11 +768,9 @@ export function SmartComposer({
           ? `@${item.label}`
           : item.kind === 'agent-view'
             ? `${item.section || 'Agent'} · ${item.label}`
-            : item.kind === 'preset'
-              ? `约束 · ${item.label}`
-              : item.kind === 'commit'
-                ? `@${item.label}`
-                : (item.alias || item.label)
+            : item.kind === 'commit'
+              ? `@${item.label}`
+              : (item.alias || item.label)
 
     const chip = {
       ...item,
@@ -1399,7 +1306,7 @@ export function SmartComposer({
         </div>
       )}
 
-      {/* 1:1 DSH Official Secondary `PopupSelectView` Card (`/handoff`, `/gate`, `/ssh`, `/diff`) */}
+      {/* 1:1 DSH Official Secondary `PopupSelectView` Card (`/handoff`, `/ssh`, `/diff`) */}
       {popupOpen && popupState && (
         <div
           ref={popupCardRef}
@@ -1600,7 +1507,7 @@ export function SmartComposer({
           setArmedChipIndex(null)
           updateTriggersFromInput(e.target.value, e.target.selectionStart ?? e.target.value.length)
         }}
-        placeholder="发消息，输入 / 执行命令，或输入 @ 下钻引用文件、Agent、约束…"
+        placeholder="发消息，输入 / 执行命令，或输入 @ 下钻引用文件、Git 或 Agent…"
         rows={1}
         disabled={busy}
         aria-label="向 Agent 发送指令"
@@ -1614,7 +1521,7 @@ export function SmartComposer({
             className={`dsh-fleet-composer-circle-btn ${slashOpen || popupOpen ? 'dsh-fleet-composer-circle-btn--active' : ''}`}
             disabled={busy}
             onClick={handleTriggerSlashButton}
-            title="斜杠命令 (/diff /gate /ssh /handoff /tui …)"
+            title="斜杠命令 (/diff /ssh /handoff /tui /compact …)"
             aria-label="打开斜杠命令菜单"
           >
             <IconSlash size={14} />
@@ -1624,7 +1531,7 @@ export function SmartComposer({
             className={`dsh-fleet-composer-circle-btn ${mentionOpen ? 'dsh-fleet-composer-circle-btn--active' : ''}`}
             disabled={busy}
             onClick={handleTriggerAtButton}
-            title="引用 @diff / @git / @worktree / 目录 / Agent / 约束预设（Tab 下钻）"
+            title="引用 @diff / @git / @worktree / @context / 目录 / Agent（Tab 下钻）"
             aria-label="引用上下文、文件或 Agent"
           >
             <IconAt size={14} />

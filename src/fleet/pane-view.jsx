@@ -79,6 +79,7 @@ export function FleetPaneView({
   onOpenMain,
   onOpenPane,
   onHandoffContinue,
+  onRenamePane = null,
   onOpenOfficialTerminal = null,
   onOpenSshTerminal = null,
 }) {
@@ -266,6 +267,7 @@ export function FleetPaneView({
         onAct={handleAct}
         onHandoff={handleAgentHandoff}
         onHandoffContinue={handleContinue}
+        onRenamePane={onRenamePane || (typeof transport?.renamePane === 'function' ? (id, title) => transport.renamePane(id, title) : null)}
         inspectorOpen={false}
         onToggleInspector={null}
         compact={true}
@@ -293,7 +295,7 @@ export function FleetGuideCard({ onOpenMain, onOpenPane }) {
     ? `${summary.blocked} 个等审批 · ${summary.agents} 个在线`
     : summary.agents > 0
       ? `${summary.working} 运行中 · 共 ${summary.agents} 个 Agent/Bot`
-      : '打开全宽 Agent 舰队指挥部（派活 / 审批 / 门禁 / 外部 Bots）'
+      : '打开全宽 Agent 舰队指挥部（派活 / 审批 / 终端 / 外部 Bots）'
 
   return (
     <div className="dsh-fleet-guide-card">

@@ -1,7 +1,7 @@
 /**
- * DSH-native Portal Task Hover Card (V6).
+ * DSH-native Portal Task Hover Card (V7).
  * Displays real `sessionTitle`, `taskBrief`, coordinates (Host / Worktree / Workspace · Tab · Pane),
- * live telemetry mini-bar, recent actions trail, gate/CI verdict, and quick actions.
+ * live telemetry mini-bar, recent actions trail, compact Runtime & Swarm summary, and quick actions.
  *
  * Uses Portal rendering into `document.body` (SSR-safe), 220ms hover intent delay,
  * 120ms stay grace when moving pointer onto the card, and automatic viewport flip/clamp.
@@ -12,6 +12,7 @@ import { formatElapsed, isStalled } from '../../lib/fleet/attention.js'
 import {
   AgentGlyph,
   IconActivity,
+  IconAlert,
   IconDiff,
   IconFile,
   IconGitBranch,
@@ -19,7 +20,7 @@ import {
   IconLock,
   IconPlay,
   IconServer,
-  IconShield,
+  IconSliders,
   IconTerminal,
   IconWorktree,
 } from './icons.jsx'
@@ -67,14 +68,65 @@ const STATUS_META = {
   },
 }
 
-const GATE_LABELS = {
-  passed: '门禁通过',
-  failed: '门禁失败',
-  running: '门禁运行中',
-  stale: '门禁过期',
+const finite = (v) => typeof v === 'number' && Number.isFinite(v)
+
+const RUNTIME_MODE_COLORS = {
+  auto: 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #30d158))',
+  plan: 'var(--dsw-alias-state-business-primary, var(--fleet-c-working, #3964fe))',
+  bypass: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, var(--fleet-c-blocked, #ff9f0a)))',
 }
 
-const finite = (v) => typeof v === 'number' && Number.isFinite(v)
+/** Extract structured runtime summary (`auto · Gemini 4 Neon · xhigh`) from metrics or pane. */
+export function extractRuntimeBadge(pane, metricsProp = null) {
+  const src = (metricsProp && typeof metricsProp === 'object' ? metricsProp.runtime : null)
+    || (pane?.runtime && typeof pane.runtime === 'object' ? pane.runtime : null)
+    || (pane?.metrics?.runtime && typeof pane.metrics.runtime === 'object' ? pane.metrics.runtime : null)
+    || null
+  if (!src) return null
+
+  const mode = typeof src.mode === 'string' && src.mode.trim() ? src.mode.trim() : null
+  const profile = typeof src.profile === 'string' && src.profile.trim() ? src.profile.trim() : null
+  const model = typeof src.model === 'string' && src.model.trim()
+    ? src.model.trim()
+    : (typeof src.modelDisplay === 'string' && src.modelDisplay.trim() ? src.modelDisplay.trim() : null)
+  const effort = typeof src.effort === 'string' && src.effort.trim() ? src.effort.trim() : null
+  const parts = [mode, profile, model, effort].filter(Boolean)
+  const label = parts.length > 0
+    ? parts.join(' · ')
+    : (typeof src.raw === 'string' && src.raw.trim() ? src.raw.trim() : null)
+  if (!label) return null
+
+  const modeKey = (mode || '').toLowerCase()
+  const modeColor = RUNTIME_MODE_COLORS[modeKey] || 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))'
+  return { mode, profile, model, effort, label, raw: src.raw || label, modeColor }
+}
+
+/** Extract compact Swarm orchestration summary from metrics or pane. */
+export function extractSwarmSummary(pane, metricsProp = null) {
+  const src = (metricsProp && typeof metricsProp === 'object' ? metricsProp.swarm : null)
+    || (pane?.swarm && typeof pane.swarm === 'object' ? pane.swarm : null)
+    || (pane?.metrics?.swarm && typeof pane.metrics.swarm === 'object' ? pane.metrics.swarm : null)
+    || null
+  if (!src) return null
+
+  const workers = Array.isArray(src.workers) ? src.workers.filter(Boolean) : []
+  const title = typeof src.title === 'string' && src.title.trim() ? src.title.trim() : null
+  const state = typeof src.state === 'string' && src.state.trim() ? src.state.trim() : null
+  const posts = finite(src.posts) ? src.posts : (finite(src.postCount) ? src.postCount : null)
+  const activeWorkers = workers.filter((w) => w.state === 'working' || w.status === 'working').length
+  const doneWorkers = workers.filter((w) => w.state === 'done' || w.state === 'killed' || w.status === 'done').length
+  if (!title && !state && workers.length === 0 && posts === null) return null
+
+  return {
+    title: title || 'Swarm 编排',
+    state: state || (activeWorkers > 0 ? 'running' : doneWorkers > 0 ? 'done' : 'active'),
+    posts,
+    workers,
+    totalWorkers: workers.length,
+    activeWorkers,
+    doneWorkers,
+  }
+}
 
 /** Compute human-readable task title with V6 sessionTitle priority. */
 export function paneDisplayTitle(pane) {
@@ -194,7 +246,7 @@ function ActionKindIcon({ kind }) {
     case 'read':
       return <IconFile size={11} />
     case 'approval':
-      return <IconShield size={11} />
+      return <IconAlert size={11} />
     case 'think':
       return <IconActivity size={11} />
     default:
@@ -290,10 +342,9 @@ export function TaskHoverCard({
   const coords = [wsLabel, tabLabel, shortPaneId(pane.id)].filter(Boolean).join(' · ')
 
   const metricsRow = extractMetricsRow(pane, metrics)
+  const runtimeBadge = extractRuntimeBadge(pane, metrics)
+  const swarmSummary = extractSwarmSummary(pane, metrics)
   const recentActions = Array.isArray(pane.recentActions) ? pane.recentActions.slice(0, 3) : []
-  const gate = pane.checks?.gate
-  const hasGate = Boolean(gate && gate !== 'none')
-  const ciStatus = pane.checks?.ci?.conclusion || pane.checks?.ci?.status || pane.ci?.status || null
   const hasActions = Boolean(onSelect || onPinRight || onOpenTerminal)
 
   const handleAction = (fn) => (e) => {
@@ -575,46 +626,96 @@ export function TaskHoverCard({
         </div>
       )}
 
-      {/* Gate / CI Verdict Row */}
-      {(hasGate || ciStatus) && (
+      {/* Compact Runtime & Swarm Summary */}
+      {(runtimeBadge || swarmSummary) && (
         <div
-          className="dsh-fleet-hover-card-gate"
-          style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}
+          className="dsh-fleet-hover-card-runtime-wrap"
+          style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
         >
-          {hasGate && (
-            <span className={`dsh-fleet-pill dsh-fleet-pill--${gate}`}>
-              <IconShield size={11} />
-              <span>{GATE_LABELS[gate] || gate}</span>
-            </span>
-          )}
-          {ciStatus && (
-            <span
-              className={`dsh-fleet-pill${
-                ciStatus === 'success' || ciStatus === 'passed'
-                  ? ' dsh-fleet-pill--passed'
-                  : ciStatus === 'failure' || ciStatus === 'failed'
-                    ? ' dsh-fleet-pill--failed'
-                    : ' dsh-fleet-pill--running'
-              }`}
-            >
-              CI · {ciStatus}
-            </span>
-          )}
-          {pane.checks?.failure?.message && (
-            <span
+          {runtimeBadge && (
+            <div
+              className="dsh-fleet-hover-card-runtime"
+              title={runtimeBadge.raw}
               style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '4px 8px',
+                borderRadius: 7,
+                border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+                background: 'var(--dsw-alias-bg-layer-1, var(--fleet-bg-elev, rgba(0, 0, 0, 0.03)))',
                 fontSize: 11,
-                color: 'var(--dsw-alias-state-error-primary, var(--fleet-c-error))',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                flex: '1 1 auto',
+                color: 'var(--fleet-text-2)',
                 minWidth: 0,
               }}
-              title={pane.checks.failure.message}
             >
-              {pane.checks.failure.message}
-            </span>
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: runtimeBadge.modeColor,
+                  flexShrink: 0,
+                }}
+              />
+              <IconSliders size={11} style={{ color: 'var(--fleet-text-3)', flexShrink: 0 }} />
+              <span
+                style={{
+                  fontFamily: 'var(--fleet-mono)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {runtimeBadge.label}
+              </span>
+            </div>
+          )}
+
+          {swarmSummary && (
+            <div
+              className="dsh-fleet-hover-card-swarm dsh-fleet-num"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                padding: '4px 8px',
+                borderRadius: 7,
+                border: '0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 28%, var(--fleet-border))',
+                background: 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 6%, transparent)',
+                fontSize: 11,
+                color: 'var(--fleet-text-2)',
+                minWidth: 0,
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                <span
+                  className={
+                    swarmSummary.state === 'done'
+                      ? 'dsh-fleet-dot dsh-fleet-dot--done'
+                      : 'dsh-fleet-dot dsh-fleet-dot--working'
+                  }
+                />
+                <strong
+                  style={{
+                    fontWeight: 580,
+                    color: 'var(--fleet-text)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  Swarm · {swarmSummary.title}
+                </strong>
+              </span>
+              <span style={{ color: 'var(--fleet-text-3)', flexShrink: 0 }}>
+                {swarmSummary.totalWorkers > 0
+                  ? `${swarmSummary.activeWorkers > 0 ? `${swarmSummary.activeWorkers} 运行 / ` : ''}${swarmSummary.totalWorkers} 成员`
+                  : swarmSummary.state}
+                {swarmSummary.posts !== null ? ` · ${swarmSummary.posts} 帖` : ''}
+              </span>
+            </div>
           )}
         </div>
       )}

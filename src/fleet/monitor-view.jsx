@@ -1,10 +1,10 @@
 /**
- * Mission Control Monitoring & 12-Chart Visualization Suite for Fleet Control Room (V6).
+ * Mission Control Monitoring & 12-Chart Visualization Suite for Fleet Control Room (V7).
  * Integrates all 12 zero-dependency DSH SVG charts (`./charts.jsx`):
- *   V5 Core 6:
- *     - FleetStatusDonut, ActivityAreaChart, GateHealthStrip,
+ *   Core 6:
+ *     - FleetStatusDonut, ActivityAreaChart, FleetVelocityStrip,
  *       TokenCacheBarChart, MachineLoadChart, FleetSwimlaneChart
- *   V6 Advanced 6:
+ *   Advanced 6:
  *     - TokenFlowSankey, AgentRadarChart, ActivityHeatmapChart,
  *       ToolMixTreemap, LatencyHistogramChart, ContextPressureMatrix
  *
@@ -27,7 +27,7 @@ import {
   ContextPressureMatrix,
   FleetStatusDonut,
   FleetSwimlaneChart,
-  GateHealthStrip,
+  FleetVelocityStrip,
   LatencyHistogramChart,
   MachineLoadChart,
   TokenCacheBarChart,
@@ -70,18 +70,16 @@ const STATUS_LABELS = {
 const EVENT_FILTERS = [
   { key: 'all', label: '全部' },
   { key: 'approval', label: '审批' },
-  { key: 'gate', label: '门禁' },
+  { key: 'completion', label: '完成' },
   { key: 'anomaly', label: '异常' },
 ]
 
 const EVENT_META = {
   blocked: { label: '审批触发', category: 'approval', color: CHART_COLORS.blocked },
-  'gate-passed': { label: '门禁通过', category: 'gate', color: CHART_COLORS.done },
-  'gate-failed': { label: '门禁失败', category: 'gate', color: CHART_COLORS.stalled },
-  'gate-running': { label: '门禁运行', category: 'gate', color: CHART_COLORS.working },
   stalled: { label: '响应停滞', category: 'anomaly', color: CHART_COLORS.stalled },
   error: { label: '异常告警', category: 'anomaly', color: CHART_COLORS.stalled },
-  done: { label: '任务完成', category: 'status', color: CHART_COLORS.done },
+  done: { label: '任务完成', category: 'completion', color: CHART_COLORS.done },
+  swarm: { label: 'Swarm 编排', category: 'status', color: CHART_COLORS.working },
   'status-change': { label: '状态跃迁', category: 'status', color: CHART_COLORS.working },
   'bot-heartbeat': { label: 'Bot 心跳', category: 'status', color: CHART_COLORS.working },
 }
@@ -358,37 +356,16 @@ function buildFallbackEvents(agentPanes, now) {
       })
     }
 
-    const gate = pane.checks?.gate
-    if (gate === 'failed') {
+    const sw = pane.swarm || pane.metrics?.swarm
+    if (sw && typeof sw === 'object' && sw.state) {
       events.push({
-        id: `fb-gate-failed-${pane.id}`,
-        type: 'gate-failed',
+        id: `fb-swarm-${pane.id}`,
+        type: 'swarm',
         paneId: pane.id,
         title,
         workspaceLabel: ws,
-        message: pane.checks?.failure?.message || pane.checks?.failure?.summary || '门禁校验失败，需修复后重试',
-        at: finite(pane.checks?.startedAt) ? pane.checks.startedAt : baseAt + 1000,
-      })
-    } else if (gate === 'passed') {
-      const dur = finite(pane.checks?.durationMs) ? ` (${formatElapsed(pane.checks.durationMs)})` : ''
-      events.push({
-        id: `fb-gate-passed-${pane.id}`,
-        type: 'gate-passed',
-        paneId: pane.id,
-        title,
-        workspaceLabel: ws,
-        message: `门禁校验通过${dur}`,
-        at: baseAt + 500,
-      })
-    } else if (gate === 'running') {
-      events.push({
-        id: `fb-gate-running-${pane.id}`,
-        type: 'gate-running',
-        paneId: pane.id,
-        title,
-        workspaceLabel: ws,
-        message: '门禁校验运行中…',
-        at: finite(pane.checks?.startedAt) ? pane.checks.startedAt : now,
+        message: `Swarm · ${sw.title || '协作编排'}（${sw.state}）`,
+        at: finite(pane.outputAt) ? pane.outputAt : baseAt + 200,
       })
     }
 
@@ -413,7 +390,11 @@ function normalizeEvents(rawEvents, agentPanes, paneById, now) {
     return buildFallbackEvents(agentPanes, now)
   }
   return rawEvents
-    .filter((ev) => ev && typeof ev === 'object')
+    .filter((ev) => {
+      if (!ev || typeof ev !== 'object') return false
+      const t = String(ev.type || ev.kind || '').toLowerCase()
+      return !t.startsWith('gate')
+    })
     .map((ev, idx) => {
       const pane = paneById.get(ev.paneId)
       const type = ev.type || ev.kind || 'status-change'
@@ -435,7 +416,7 @@ function eventCategory(ev) {
   if (meta) return meta.category
   const t = String(ev?.type || '').toLowerCase()
   if (t.includes('block') || t.includes('approv') || t.includes('perm')) return 'approval'
-  if (t.includes('gate') || t.includes('check')) return 'gate'
+  if (t.includes('done') || t.includes('complet')) return 'completion'
   if (t.includes('stall') || t.includes('err') || t.includes('fail')) return 'anomaly'
   return 'status'
 }
@@ -453,10 +434,6 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
   let stalled = 0
   let idle = 0
   let longestBlockedMs = 0
-  let gatePassed = 0
-  let gateFailed = 0
-  let gateRunning = 0
-  let gateUnknown = 0
 
   for (const pane of agentPanes) {
     const st = effectiveStatus(pane, now)
@@ -472,12 +449,6 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
     } else {
       idle += 1
     }
-
-    const g = pane.checks?.gate
-    if (g === 'passed') gatePassed += 1
-    else if (g === 'failed') gateFailed += 1
-    else if (g === 'running') gateRunning += 1
-    else if (g && g !== 'none') gateUnknown += 1
   }
 
   const series = buildFallbackSeries(agentPanes, now, WINDOW_MS_DEFAULT)
@@ -519,8 +490,6 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
       done,
       stalled,
       longestBlockedMs,
-      gatePassed,
-      gateFailed,
     },
     statusCounts: {
       working,
@@ -534,13 +503,6 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
     sparkline: series,
     machines: buildFallbackMachines(agentPanes, state, now),
     usageLeaders: buildFallbackUsageLeaders(agentPanes),
-    gateStats: {
-      passed: gatePassed,
-      failed: gateFailed,
-      running: gateRunning,
-      unknown: gateUnknown,
-      maxApprovalWaitSec: Math.round(longestBlockedMs / 1000),
-    },
     lanes: agentPanes.map((pane) => ({
       paneId: pane.id,
       segments: buildFallbackSegments(pane, now, WINDOW_MS_DEFAULT),
@@ -598,8 +560,6 @@ export function MonitorView({
       longestBlockedMs: finite(rawKpis.longestBlockedMs)
         ? rawKpis.longestBlockedMs
         : fallback.kpis.longestBlockedMs,
-      gatePassed: finite(rawKpis.gatePassed) ? rawKpis.gatePassed : fallback.kpis.gatePassed,
-      gateFailed: finite(rawKpis.gateFailed) ? rawKpis.gateFailed : fallback.kpis.gateFailed,
     }
 
     const statusCounts = telemetry?.statusCounts && typeof telemetry.statusCounts === 'object'
@@ -635,23 +595,6 @@ export function MonitorView({
         })
       : fallback.usageLeaders
 
-    const gateStats = telemetry?.gateStats && typeof telemetry.gateStats === 'object'
-      ? {
-          passed: finite(telemetry.gateStats.passed) ? telemetry.gateStats.passed : kpis.gatePassed,
-          failed: finite(telemetry.gateStats.failed) ? telemetry.gateStats.failed : kpis.gateFailed,
-          running: finite(telemetry.gateStats.running) ? telemetry.gateStats.running : fallback.gateStats.running,
-          unknown: finite(telemetry.gateStats.unknown) ? telemetry.gateStats.unknown : fallback.gateStats.unknown,
-          maxApprovalWaitSec: finite(telemetry.gateStats.maxApprovalWaitSec)
-            ? telemetry.gateStats.maxApprovalWaitSec
-            : Math.round(kpis.longestBlockedMs / 1000),
-        }
-      : {
-          ...fallback.gateStats,
-          passed: kpis.gatePassed,
-          failed: kpis.gateFailed,
-          maxApprovalWaitSec: Math.round(kpis.longestBlockedMs / 1000),
-        }
-
     const botCount = agentPanes.filter(isBotPane).length
     const remoteCount = agentPanes.filter(isRemotePane).length
     const laneMap = extractLaneSegmentsMap(telemetry)
@@ -665,11 +608,14 @@ export function MonitorView({
 
     const events = normalizeEvents(telemetry?.events, agentPanes, paneById, now)
 
-    // Enrich V6 radarSeries / contextMatrix labels with real sessionTitle
+    // Enrich V7 radarSeries / contextMatrix labels with real sessionTitle
     const rawRadar = telemetry?.radarSeries || null
     const radarSeries = rawRadar && Array.isArray(rawRadar.agents)
       ? {
           ...rawRadar,
+          axes: Array.isArray(rawRadar.axes)
+            ? rawRadar.axes.map((ax, idx) => (idx === 3 ? '完成度' : ax))
+            : undefined,
           agents: rawRadar.agents.map((a) => {
             const p = paneById.get(a.paneId)
             return { ...a, label: p ? paneDisplayTitle(p) : (a.sessionTitle || a.label || a.paneId) }
@@ -700,7 +646,6 @@ export function MonitorView({
       series,
       machines,
       usageLeaders: rawLeaders,
-      gateStats,
       botCount,
       remoteCount,
       lanes,
@@ -757,7 +702,7 @@ export function MonitorView({
   const showTreemap = section === 'tools' || section === 'all'
   const showContextMatrix = section === 'overview' || section === 'tools' || section === 'all'
   const showTokenAndMachine = section === 'tools' || section === 'all'
-  const showGate = section === 'overview' || section === 'all'
+  const showVelocity = section === 'overview' || section === 'all'
   const showSwimlane = section === 'overview' || section === 'all'
   const showEvents = section === 'overview' || section === 'all'
 
@@ -1101,10 +1046,10 @@ export function MonitorView({
         </section>
       )}
 
-      {/* Gate Health & Approval SLA Strip */}
-      {showGate && (
-        <section aria-label="门禁健康与审批 SLA" className="dsh-fleet-monitor-card" style={panelStyle}>
-          <GateHealthStrip gateStats={model.gateStats} />
+      {/* Fleet Velocity, Cache Efficiency & Completion Health Strip */}
+      {showVelocity && (
+        <section aria-label="舰队吞吐与完成健康" className="dsh-fleet-monitor-card" style={panelStyle}>
+          <FleetVelocityStrip panes={model.agentPanes} telemetry={telemetry || model} now={now} />
         </section>
       )}
 

@@ -1,12 +1,14 @@
 /**
- * Center Stage of the Fleet Control Room:
- *  - DSH-native borderless underline tabs (`对话`, `交互 TUI`, `变更 Diff`, `门禁`)
+ * Center Stage of the Fleet Control Room (V7):
+ *  - DSH-native borderless underline tabs (`对话`, `交互终端`, `变更 Diff`)
  *  - De-boxed editorial dialogue stream: bare assistant prose on `--fleet-bg`,
  *    DSH right-aligned soft-blue user bubbles (`--dsw-specific-bubble`),
- *    quiet borderless collapsible reasoning & tool steps
- *  - Live Screen Interactive TUI with integrated toolbar (zero redundant bottom bar)
+ *    quiet borderless collapsible reasoning & tool steps, CompactionCard, SwarmMissionCard,
+ *    windowed long-transcript rendering, and Live Working Presence Bar
+ *  - Zero-lag xterm.js Interactive TUI with Herdr PTY attach
  *  - Blocked Approval Fast-Path with strict expectRevision (refreshes & warns on 409, NEVER auto-retries)
  *  - DSH-native SmartComposer when writable && status !== 'blocked'; ZERO textarea/input when read-only/offline
+ *  - Fixed bottom Runtime Status & Telemetry Dock (`.dsh-fleet-dock--fixed`) pinned at Stage bottom
  *  - Secondary actions (`转交`, `新会话继续`, `复制上下文`, `重启`, `关闭`) unified in header `更多` menu
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -15,7 +17,6 @@ import { stripAnsi } from './ansi.js'
 import { ComposerDock, DockNoticeStrip } from './composer-dock.jsx'
 import { SmartComposer } from './composer.jsx'
 import { GitDiffView } from './diff-view.jsx'
-import { GatesPanel } from './gates-panel.jsx'
 import { paneDisplayTitle, paneWorkBrief } from './hover-card.jsx'
 import {
   AgentGlyph,
@@ -40,7 +41,13 @@ import {
 import { InteractiveTui } from './interactive-tui.jsx'
 import { RichMarkdown, RichToolCard } from './rich-render.jsx'
 import { dotClassFor, isBotPane, machineKeyOf, statusLabelFor } from './roster.jsx'
-import { parseScreenDigest } from './screen-digest.js'
+import {
+  extractRuntimeFooter,
+  mergeRuntimeInfo,
+  parseCompactionSystemText,
+  parseScreenDigest,
+} from './screen-digest.js'
+import { CompactionCard, SwarmMissionCard } from './swarm-card.jsx'
 
 const WRITABLE_REASON_TEXT = {
   'not-an-agent': '该面板为普通终端（非 Agent），仅支持只读查看',
@@ -68,7 +75,7 @@ const APPROVAL_KEYS = [
 
 /* ------------------------------------------------------------------- Frame rendering (DSH Editorial Style) */
 
-function FrameItem({ frame, now }) {
+function FrameItem({ frame, now, onOpenFile = null }) {
   if (frame.kind === 'session') {
     return (
       <div className="dsh-fleet-frame-session">
@@ -84,7 +91,7 @@ function FrameItem({ frame, now }) {
       return (
         <div className="dsh-fleet-user-turn">
           <div className="dsh-fleet-user-bubble">
-            <RichMarkdown text={frame.text} />
+            <RichMarkdown text={frame.text} onOpenFile={onOpenFile} />
           </div>
           {typeof frame.at === 'number' && (
             <span className="dsh-fleet-turn-time dsh-fleet-num">
@@ -94,12 +101,27 @@ function FrameItem({ frame, now }) {
         </div>
       )
     }
+    if (frame.role === 'system') {
+      const compaction = parseCompactionSystemText(frame.text)
+      if (compaction) {
+        return (
+          <CompactionCard
+            title={compaction.title}
+            stats={compaction.stats}
+            summary={compaction.summary}
+            renderSummary={(summaryText) => (
+              <RichMarkdown text={summaryText} onOpenFile={onOpenFile} />
+            )}
+          />
+        )
+      }
+    }
     return (
       <article className="dsh-fleet-frame-prose">
         {frame.role === 'system' && (
           <div className="dsh-fleet-prose-tag">系统消息</div>
         )}
-        <RichMarkdown text={frame.text} />
+        <RichMarkdown text={frame.text} onOpenFile={onOpenFile} />
       </article>
     )
   }
@@ -111,13 +133,13 @@ function FrameItem({ frame, now }) {
           <span>思考过程</span>
         </summary>
         <div className="dsh-fleet-reasoning-body">
-          <RichMarkdown text={frame.text} />
+          <RichMarkdown text={frame.text} onOpenFile={onOpenFile} />
         </div>
       </details>
     )
   }
   if (frame.kind === 'work') {
-    return <RichToolCard frame={frame} />
+    return <RichToolCard frame={frame} onOpenFile={onOpenFile} />
   }
   if (frame.kind === 'final') {
     return (
@@ -128,7 +150,7 @@ function FrameItem({ frame, now }) {
             <span className="dsh-fleet-num">，用时 {formatElapsed(frame.ms)}</span>
           )}
         </div>
-        <RichMarkdown text={frame.text} />
+        <RichMarkdown text={frame.text} onOpenFile={onOpenFile} />
       </div>
     )
   }
@@ -163,12 +185,10 @@ export function formatAgentHandoffMessage(pane, frames) {
     ?? [...relevant].reverse().find((f) => f.kind === 'text')
   const rawSummary = latestFinal?.text || latestText?.text || pane.summary || '（暂无摘要）'
   const summary = rawSummary.length > 1200 ? `${rawSummary.slice(0, 1200)}…` : rawSummary
-  const gate = pane.checks?.gate ?? 'none'
   const lines = [
     `<来自 ${sourceName} 的交接>`,
     `来源：${pane.title || pane.id} (${pane.id})`,
     `目录：${pane.cwd || '—'}`,
-    `门禁状态：${gate}`,
     '',
     '最新进展：',
     summary,
@@ -184,7 +204,7 @@ export function formatAgentHandoffMessage(pane, frames) {
 
 /* ------------------------------------------------------------------- Live Screen Structured Digest (De-boxed) */
 
-function LiveScreenDigest({ blocks, onSwitchToScreen }) {
+function LiveScreenDigest({ blocks, onSwitchToScreen, onOpenFile = null }) {
   return (
     <div className="dsh-fleet-digest-stream">
       <div className="dsh-fleet-digest-bar">
@@ -203,14 +223,14 @@ function LiveScreenDigest({ blocks, onSwitchToScreen }) {
         if (block.kind === 'thought') {
           const hasDetail = Boolean(block.body && block.body !== block.title)
           return (
-            <details key={idx} className="dsh-fleet-frame-reasoning">
+            <details key={idx} className="dsh-fleet-frame-reasoning dsh-fleet-frame-enter">
               <summary>
                 <IconChevronRight size={12} className="dsh-fleet-reasoning-chev" />
                 <span>{block.title || '思考过程'}</span>
               </summary>
               {hasDetail && (
                 <div className="dsh-fleet-reasoning-body">
-                  <RichMarkdown text={block.body} />
+                  <RichMarkdown text={block.body} onOpenFile={onOpenFile} />
                 </div>
               )}
             </details>
@@ -218,7 +238,7 @@ function LiveScreenDigest({ blocks, onSwitchToScreen }) {
         }
         if (block.kind === 'tool') {
           return (
-            <div key={idx} className="dsh-fleet-digest-tool">
+            <div key={idx} className="dsh-fleet-digest-tool dsh-fleet-frame-enter">
               <span className="dsh-fleet-dot dsh-fleet-dot--done" style={{ marginTop: 6 }} />
               <span className="dsh-fleet-digest-tool-verb">{block.title || 'Tool'}</span>
               <span className="dsh-fleet-digest-tool-body">{block.body}</span>
@@ -234,16 +254,16 @@ function LiveScreenDigest({ blocks, onSwitchToScreen }) {
         }
         if (block.kind === 'prompt') {
           return (
-            <div key={idx} className="dsh-fleet-user-turn">
+            <div key={idx} className="dsh-fleet-user-turn dsh-fleet-frame-enter">
               <div className="dsh-fleet-user-bubble">
-                <RichMarkdown text={block.body} />
+                <RichMarkdown text={block.body} onOpenFile={onOpenFile} />
               </div>
             </div>
           )
         }
         return (
-          <article key={idx} className="dsh-fleet-frame-prose">
-            <RichMarkdown text={block.body} />
+          <article key={idx} className="dsh-fleet-frame-prose dsh-fleet-frame-enter">
+            <RichMarkdown text={block.body} onOpenFile={onOpenFile} />
           </article>
         )
       })}
@@ -276,10 +296,11 @@ export function Stage({
   transport = null,
   baseUrl = '',
   machines = [],
-  guardrailPresets = null,
   onOpenMachines = null,
   onOpenOfficialTerminal = null,
   onOpenSshTerminal = null,
+  onRenamePane = null,
+  onMetricsChange = null,
   terminalInitialMode = null,
   sshMachine = null,
   onTerminalSourceChange = null,
@@ -298,6 +319,8 @@ export function Stage({
   const [keysOpen, setKeysOpen] = useState(false)
   const [metrics, setMetrics] = useState(null)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const [hasUnreadBelow, setHasUnreadBelow] = useState(false)
+  const [visibleFrameLimit, setVisibleFrameLimit] = useState(80)
   const [diffFocusFile, setDiffFocusFile] = useState(null)
   const [diffBase, setDiffBase] = useState(null)
   const [externalInsert, setExternalInsert] = useState(null)
@@ -305,6 +328,7 @@ export function Stage({
   const moreRef = useRef(null)
   const scrollRef = useRef(null)
   const stickToBottomRef = useRef(true)
+  const prevFrameMetaRef = useRef({ paneId: null, count: 0, lastId: null })
 
   const originBase = useMemo(
     () => (baseUrl || (transport?.baseUrl ?? '')).replace(/\/plugin\/fleet\/?$/, ''),
@@ -324,15 +348,19 @@ export function Stage({
     setDiffFocusFile(null)
     setDiffBase(null)
     setExternalInsert(null)
+    setVisibleFrameLimit(80)
+    setHasUnreadBelow(false)
     stickToBottomRef.current = true
+    prevFrameMetaRef.current = { paneId: pane?.id ?? null, count: 0, lastId: null }
     setShowScrollBottom(false)
   }, [pane?.id])
 
-  // Fetch per-pane telemetry metrics for ComposerDock when pane / revision / status updates
+  // Fetch per-pane telemetry metrics for ComposerDock & Inspector when pane / revision / status updates
   useEffect(() => {
     const paneId = pane?.id
     if (!paneId || !pane?.agent || pane?.status === 'offline') {
       setMetrics(null)
+      onMetricsChange?.(paneId ?? null, null)
       return undefined
     }
     let cancelled = false
@@ -341,7 +369,11 @@ export function Stage({
       try {
         if (typeof transport?.getMetrics === 'function') {
           const res = await transport.getMetrics(paneId)
-          if (!cancelled) setMetrics(res?.ok && res.available ? res : null)
+          if (!cancelled) {
+            const next = res?.ok && res.available ? res : null
+            setMetrics(next)
+            onMetricsChange?.(paneId, next)
+          }
           return
         }
         const fetchFn = globalThis.fetch
@@ -351,9 +383,16 @@ export function Stage({
           { credentials: 'same-origin', ...(controller ? { signal: controller.signal } : {}) },
         )
         const json = await res.json().catch(() => null)
-        if (!cancelled) setMetrics(res.ok && json?.ok && json.available ? json : null)
+        if (!cancelled) {
+          const next = res.ok && json?.ok && json.available ? json : null
+          setMetrics(next)
+          onMetricsChange?.(paneId, next)
+        }
       } catch {
-        if (!cancelled) setMetrics(null)
+        if (!cancelled) {
+          setMetrics(null)
+          onMetricsChange?.(paneId, null)
+        }
       }
     }
     void fetchMetrics()
@@ -361,7 +400,7 @@ export function Stage({
       cancelled = true
       controller?.abort()
     }
-  }, [transport, originBase, pane?.id, pane?.revision, pane?.status, Boolean(pane?.agent)])
+  }, [transport, originBase, pane?.id, pane?.revision, pane?.status, Boolean(pane?.agent), onMetricsChange])
 
   // Smart auto-scroll for dialogue stream
   const handleStageScroll = useCallback(() => {
@@ -371,7 +410,9 @@ export function Stage({
       return
     }
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight
-    stickToBottomRef.current = dist <= 80
+    const atBottom = dist <= 80
+    stickToBottomRef.current = atBottom
+    if (atBottom) setHasUnreadBelow(false)
     setShowScrollBottom(dist > 120)
   }, [activeTab])
 
@@ -380,6 +421,7 @@ export function Stage({
     if (!el) return
     stickToBottomRef.current = true
     setShowScrollBottom(false)
+    setHasUnreadBelow(false)
     if (typeof el.scrollTo === 'function') {
       el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
     } else {
@@ -391,11 +433,19 @@ export function Stage({
   const lastFrameId = frameCount > 0 ? framesData.frames[frameCount - 1]?.id : null
 
   useEffect(() => {
+    const prev = prevFrameMetaRef.current
+    const samePane = prev.paneId === (pane?.id ?? null)
+    const arrivedNew = samePane && prev.count > 0 && (frameCount > prev.count || (lastFrameId && lastFrameId !== prev.lastId))
+    prevFrameMetaRef.current = { paneId: pane?.id ?? null, count: frameCount, lastId: lastFrameId }
+
     if (activeTab !== 'transcript') {
       setShowScrollBottom(false)
       return
     }
-    if (!stickToBottomRef.current) return
+    if (!stickToBottomRef.current) {
+      if (arrivedNew) setHasUnreadBelow(true)
+      return
+    }
     const raf = globalThis.requestAnimationFrame ?? ((cb) => setTimeout(cb, 0))
     const cancelRaf = globalThis.cancelAnimationFrame ?? clearTimeout
     const id = raf(() => {
@@ -403,6 +453,7 @@ export function Stage({
       if (!el || !stickToBottomRef.current) return
       el.scrollTop = el.scrollHeight
       setShowScrollBottom(false)
+      setHasUnreadBelow(false)
     })
     return () => cancelRaf(id)
   }, [activeTab, pane?.id, frameCount, lastFrameId])
@@ -450,6 +501,29 @@ export function Stage({
     if (!screenData?.ok || !screenData.text) return []
     return parseScreenDigest(screenData.text)
   }, [screenData?.ok, screenData?.text])
+
+  const screenFooter = useMemo(
+    () => extractRuntimeFooter(screenData?.ansi || screenData?.text || ''),
+    [screenData?.ansi, screenData?.text],
+  )
+
+  const runtimeInfo = useMemo(
+    () => mergeRuntimeInfo(screenFooter.runtime, metrics?.runtime ?? pane?.runtime ?? null),
+    [screenFooter.runtime, metrics?.runtime, pane?.runtime],
+  )
+
+  const swarmInfo = useMemo(
+    () => metrics?.swarm || screenFooter.swarm || pane?.swarm || null,
+    [metrics?.swarm, screenFooter.swarm, pane?.swarm],
+  )
+
+  const liveActivity = screenFooter.liveActivity
+
+  const handleOpenDiffFile = useCallback((target) => {
+    const file = typeof target === 'string' ? target : target?.file
+    if (file) setDiffFocusFile(file)
+    onTabChange('diff')
+  }, [onTabChange])
 
   const machineKey = pane ? machineKeyOf(pane) : 'local'
   const isRemotePane = Boolean(pane && (pane.isRemote || machineKey !== 'local'))
@@ -500,7 +574,6 @@ export function Stage({
   }
 
   const label = statusLabelFor(pane, now, seen)
-  const checks = pane.checks ?? { gate: 'none', steps: [], failure: null, durationMs: null, baseRevision: null, headRevision: null }
 
   async function dispatchAct(req) {
     setSending(true)
@@ -543,8 +616,6 @@ export function Stage({
       onTabChange('diff')
     } else if (cmd === 'tui') {
       onTabChange('screen')
-    } else if (cmd === 'checks' || cmd === 'gate') {
-      onTabChange('checks')
     } else if (cmd === 'handoff') {
       if (pane.agent && pane.writable && pane.status !== 'offline') {
         if (!handoffOpen) handleToggleHandoff()
@@ -595,67 +666,11 @@ export function Stage({
     onTabChange('transcript')
   }
 
-  function handleGatesSendPrompt(promptText) {
-    const clean = String(promptText ?? '').trim()
-    if (!clean) return
-    setExternalInsert({
-      id: `ins-${insertSeqRef.current++}`,
-      text: clean,
-      focus: true,
-    })
-    onTabChange('transcript')
-  }
-
-  function handleOpenDiffFile(target) {
-    const file = typeof target === 'string' ? target : target?.file
-    if (file) setDiffFocusFile(file)
-    onTabChange('diff')
-  }
-
   function handleSelectDiffBase(base) {
     if (typeof base === 'string' && base.trim()) {
       setDiffBase(base.trim())
     }
     onTabChange('diff')
-  }
-
-  async function handleRunGate(targetPaneOrAction) {
-    const targetId = typeof targetPaneOrAction === 'object' && targetPaneOrAction?.id
-      ? targetPaneOrAction.id
-      : pane.id
-    if (typeof targetPaneOrAction === 'string' && targetPaneOrAction === 'audit') {
-      onTabChange('checks')
-      return { ok: true }
-    }
-    if (typeof transport?.runGate === 'function') {
-      const res = await transport.runGate(targetId)
-      if (res?.ok) {
-        handleStageNotice({ tone: 'success', text: '已触发本地质量门禁流水线' })
-      } else {
-        handleStageNotice({ tone: 'error', text: res?.message || '触发本地门禁失败' })
-      }
-      return res
-    }
-    if (typeof globalThis.fetch === 'function') {
-      try {
-        const res = await globalThis.fetch(`${originBase}/plugin/fleet/gate/run`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ pane: targetId }),
-        })
-        const json = await res.json().catch(() => null)
-        if (!res.ok || !json?.ok) {
-          handleStageNotice({ tone: 'error', text: json?.message || '触发本地门禁失败' })
-        } else {
-          handleStageNotice({ tone: 'success', text: '已触发本地质量门禁流水线' })
-        }
-        return json
-      } catch {
-        handleStageNotice({ tone: 'error', text: '无法连接本地门禁接口' })
-      }
-    }
-    return { ok: false }
   }
 
   function handleComposerHandoff(target) {
@@ -759,8 +774,11 @@ export function Stage({
   const showComposer = activeTab !== 'screen' && canWritePane && pane.status !== 'blocked'
   const showReadonlyBar = activeTab !== 'screen' && !canWritePane
   const showHandoffDrawer = Boolean(pane.agent && canWritePane && handoffOpen)
-  const showDock = activeTab !== 'screen' && pane.agent !== null
-  const showFooter = showComposer || showReadonlyBar || showHandoffDrawer || (activeTab !== 'screen' && Boolean(dockNotice || (showDock && (metrics || isRemotePane))))
+  const showFooter = showComposer || showReadonlyBar || showHandoffDrawer || (activeTab !== 'screen' && Boolean(dockNotice))
+  const allFrames = framesData?.frames ?? []
+  const hiddenLocalCount = allFrames.length > 100 ? Math.max(0, allFrames.length - visibleFrameLimit) : 0
+  const visibleFrames = hiddenLocalCount > 0 ? allFrames.slice(-visibleFrameLimit) : allFrames
+  const workingPresenceLabel = liveActivity?.label || displayBrief || '正在处理中…'
 
   return (
     <main
@@ -1001,7 +1019,7 @@ export function Stage({
         </div>
       )}
 
-      {/* DSH-Native Borderless Underline Tabs */}
+      {/* DSH-Native Borderless Underline Tabs (3 crisp tabs: 对话 | 交互终端 | 变更 Diff) */}
       <nav className="dsh-fleet-tabs" role="tablist">
         <button
           type="button"
@@ -1029,18 +1047,6 @@ export function Stage({
           onClick={() => onTabChange('diff')}
         >
           变更 Diff
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'checks'}
-          className={`dsh-fleet-tab ${activeTab === 'checks' ? 'dsh-fleet-tab--active' : ''}`}
-          onClick={() => onTabChange('checks')}
-        >
-          <span>门禁</span>
-          {checks.gate !== 'none' && (
-            <span className={`dsh-fleet-pill dsh-fleet-pill--${checks.gate}`}>{checks.gate}</span>
-          )}
         </button>
       </nav>
 
@@ -1127,15 +1133,32 @@ export function Stage({
         >
           {activeTab === 'transcript' && (
             <div className="dsh-fleet-dialogue">
-              {framesData?.hasEarlier && (
+              {hiddenLocalCount > 0 ? (
                 <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: 4 }}>
                   <button
                     type="button"
-                    className="dsh-fleet-btn dsh-fleet-btn--sm"
-                    disabled={framesLoading}
-                    onClick={() => onLoadEarlier(framesData.cursor?.start)}
+                    className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-load-earlier-btn"
+                    onClick={() => {
+                      stickToBottomRef.current = false
+                      setVisibleFrameLimit((n) => n + 50)
+                    }}
                   >
-                    {framesLoading ? '加载中…' : '加载更早记录'}
+                    加载更早记录 (+{Math.min(50, hiddenLocalCount)} 条)
+                  </button>
+                </div>
+              ) : framesData?.hasEarlier && (
+                <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: 4 }}>
+                  <button
+                    type="button"
+                    className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-load-earlier-btn"
+                    disabled={framesLoading}
+                    onClick={() => {
+                      stickToBottomRef.current = false
+                      setVisibleFrameLimit((n) => n + 80)
+                      onLoadEarlier(framesData.cursor?.start)
+                    }}
+                  >
+                    {framesLoading ? '加载中…' : '加载更早记录 (+50 条)'}
                   </button>
                 </div>
               )}
@@ -1151,6 +1174,7 @@ export function Stage({
                   <LiveScreenDigest
                     blocks={digestBlocks}
                     onSwitchToScreen={() => onTabChange('screen')}
+                    onOpenFile={handleOpenDiffFile}
                   />
                 ) : (
                   <div className="dsh-fleet-empty">
@@ -1167,15 +1191,34 @@ export function Stage({
                 )
               ) : (
                 <>
-                  {(framesData?.frames ?? []).map((frame) => (
-                    <FrameItem key={frame.id} frame={frame} now={now} />
+                  {visibleFrames.map((frame) => (
+                    <div key={frame.id} className="dsh-fleet-frame-enter">
+                      <FrameItem frame={frame} now={now} onOpenFile={handleOpenDiffFile} />
+                    </div>
                   ))}
-                  {!framesLoading && (framesData?.frames?.length ?? 0) === 0 && (
+                  {!framesLoading && allFrames.length === 0 && (
                     <div className="dsh-fleet-empty">
                       <span>暂无对话帧</span>
                     </div>
                   )}
                 </>
+              )}
+
+              {swarmInfo && (
+                <SwarmMissionCard swarm={swarmInfo} compact={compact} />
+              )}
+
+              {pane.status === 'working' && (
+                <div className="dsh-fleet-live-presence" role="status" aria-live="polite">
+                  <span className="dsh-fleet-live-presence-shimmer" aria-hidden="true" />
+                  <span className="dsh-fleet-dot dsh-fleet-dot--working" />
+                  <span className="dsh-fleet-live-presence-label" title={workingPresenceLabel}>
+                    {workingPresenceLabel}
+                  </span>
+                  <span className="dsh-fleet-live-presence-elapsed dsh-fleet-num">
+                    {formatElapsed(Math.max(0, now - (pane.stateSince ?? now)))}
+                  </span>
+                </div>
               )}
 
               {(framesData?.unknownFrames ?? 0) > 0 && (
@@ -1228,19 +1271,6 @@ export function Stage({
               onNotice={handleStageNotice}
             />
           )}
-
-          {activeTab === 'checks' && (
-            <GatesPanel
-              pane={pane}
-              transport={transport}
-              baseUrl={originBase}
-              writable={canWritePane}
-              onRunGate={handleRunGate}
-              onSendPrompt={handleGatesSendPrompt}
-              onOpenDiff={handleOpenDiffFile}
-              onNotice={handleStageNotice}
-            />
-          )}
         </div>
 
         {/* Floating Circular Back-to-Bottom Button (when scrolled > 120px up in dialogue) */}
@@ -1250,9 +1280,12 @@ export function Stage({
             className="dsh-fleet-scroll-bottom-btn"
             onClick={() => scrollToBottom(true)}
             aria-label="回到底部"
-            title="回到底部"
+            title={hasUnreadBelow ? '有新消息，点击回到底部' : '回到底部'}
           >
             <IconArrowDown size={15} />
+            {hasUnreadBelow && (
+              <span className="dsh-fleet-scroll-bottom-dot" aria-label="有新消息" />
+            )}
           </button>
         )}
       </div>
@@ -1267,7 +1300,7 @@ export function Stage({
         </div>
       )}
 
-      {/* Footer: DockNoticeStrip + Floating DSH-Native SmartComposer + ComposerDock (ZERO inputs when read-only/offline) */}
+      {/* Footer: DockNoticeStrip + Floating DSH-Native SmartComposer (ZERO inputs when read-only/offline) */}
       {showFooter && (
         <footer className={`dsh-fleet-footer ${showComposer ? 'dsh-fleet-footer--composer' : ''}`}>
           {dockNotice && (
@@ -1359,13 +1392,11 @@ export function Stage({
               panes={panes}
               framesData={framesData}
               machines={machines}
-              guardrailPresets={guardrailPresets}
               onSend={handleSendPromptText}
               onFleetCommand={handleFleetCommand}
               onInterrupt={() => { void dispatchAct({ verb: 'interrupt', pane: pane.id }) }}
               onOpenSshTerminal={onOpenSshTerminal}
               onSelectDiffBase={handleSelectDiffBase}
-              onRunGate={handleRunGate}
               onHandoff={handleComposerHandoff}
               externalInsert={externalInsert}
               sending={sending}
@@ -1380,18 +1411,20 @@ export function Stage({
               <span>{WRITABLE_REASON_TEXT[pane.writableReason] ?? '该面板只读，不提供输入框'}</span>
             </div>
           )}
-
-          {showDock && (
-            <ComposerDock
-              pane={pane}
-              metrics={metrics}
-              machineInfo={machineInfo}
-              onRunSlash={canWritePane ? (cmd) => { void handleSendPromptText(cmd) } : null}
-              onOpenMachines={onOpenMachines}
-            />
-          )}
         </footer>
       )}
+
+      {/* Fixed Bottom Runtime Status & Telemetry Dock (always pinned at bottom of Stage) */}
+      <ComposerDock
+        pane={pane}
+        metrics={metrics}
+        runtimeInfo={runtimeInfo}
+        swarmInfo={swarmInfo}
+        machineInfo={machineInfo}
+        onRunSlash={canWritePane ? (cmd) => { void handleSendPromptText(cmd) } : null}
+        onOpenMachines={onOpenMachines}
+        compact={compact}
+      />
     </main>
   )
 }

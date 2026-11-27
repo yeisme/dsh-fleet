@@ -35,7 +35,7 @@ describe('detectSlashTrigger & getSlashCommands', () => {
 
   it('returns fleet instant commands and agent-kind-specific native commands', () => {
     const agy = getSlashCommands('agy')
-    assert.deepEqual(agy.fleet.map((c) => c.label), ['/diff', '/tui', '/checks', '/handoff', '/interrupt', '/compact'])
+    assert.deepEqual(agy.fleet.map((c) => c.label), ['/diff', '/tui', '/handoff', '/interrupt', '/compact'])
     assert.deepEqual(agy.native.map((c) => c.label), ['/plan', '/swarm', '/goal', '/grill-me', '/compact'])
 
     assert.deepEqual(getSlashCommands('antigravity').native.map((c) => c.label), ['/plan', '/swarm', '/goal', '/grill-me', '/compact'])
@@ -124,7 +124,7 @@ describe('Smart Paste Folding & buildExpandedPrompt', () => {
     assert.equal(summary.preview, 'first meaningful line with spaces')
   })
 
-  it('expands @file, @agent, @git, @worktree, @checks, @context, and paste chips cleanly', async () => {
+  it('expands @file, @agent, @git, @worktree, @context, and paste chips cleanly', async () => {
     const fakeFetch = async (url) => {
       if (url.includes('/plugin/fleet/git')) {
         return {
@@ -163,13 +163,12 @@ describe('Smart Paste Folding & buildExpandedPrompt', () => {
     const pane = {
       id: 'w1:p1',
       summary: 'running tests',
-      checks: { gate: 'passed', steps: [{ name: 'unit', status: 'passed', summary: 'ok' }] },
     }
     const chips = [
       { id: 'file:src/a.js', kind: 'file', path: 'src/a.js', modified: true },
       { id: 'ctx:git', kind: 'git', label: '@git' },
       { id: 'ctx:worktree', kind: 'worktree', label: '@worktree' },
-      { id: 'ctx:checks', kind: 'checks', label: '@checks' },
+      { id: 'ctx:context', kind: 'context', label: '@context' },
       { id: 'agent:w1:p2', kind: 'agent', paneId: 'w1:p2', label: '@reviewer', status: 'idle', summary: 'ready' },
       { id: 'paste:1', kind: 'paste', text: 'line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8' },
     ]
@@ -179,7 +178,7 @@ describe('Smart Paste Folding & buildExpandedPrompt', () => {
     assert.match(out, /<git branch="feat\/v5" status="dirty \(1 files\)" ahead="2" behind="0">/)
     assert.match(out, /abc1234 add adaptive tui/)
     assert.match(out, /<worktrees count="2">[\s\S]*\/tmp\/demo\/repo-wt \[feat\/v5\] @2222222/)
-    assert.match(out, /<checks gate="passed">[\s\S]*- unit: passed/)
+    assert.match(out, /<context pane="w1:p1">running tests<\/context>/)
     assert.match(out, /<mentioned_agents>[\s\S]*- @reviewer \(pane=w1:p2, status=idle\): ready/)
     assert.match(out, /<pasted_snippet lines="8"/)
     assert.ok(out.endsWith('请检查这些改动'))

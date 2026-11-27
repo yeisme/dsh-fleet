@@ -15514,6 +15514,15 @@ class LiveTransport {
     const params = new URLSearchParams({ pane: paneId, file });
     return await this._json(`${this.baseUrl}/git/blame?${params.toString()}`);
   }
+  async getGitContext(paneId, file, start = 1, end = 40) {
+    const params = new URLSearchParams({
+      pane: paneId,
+      file,
+      start: String(start),
+      end: String(end)
+    });
+    return await this._json(`${this.baseUrl}/git/context?${params.toString()}`);
+  }
   async getGitHistory(paneId, { file, limit = 20 } = {}) {
     const params = new URLSearchParams({ pane: paneId, limit: String(limit) });
     if (file)
@@ -15524,7 +15533,19 @@ class LiveTransport {
     return await this._json(`${this.baseUrl}/git/action`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pane: paneId, action, file, ...confirm2 ? { confirm: true } : {} })
+      body: JSON.stringify({
+        pane: paneId,
+        action,
+        ...file ? { file } : {},
+        ...confirm2 ? { confirm: true } : {}
+      })
+    });
+  }
+  async renamePane(paneId, title) {
+    return await this._json(`${this.baseUrl}/pane/rename`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ pane: paneId, title })
     });
   }
   async getGuardrails(paneId) {
@@ -15804,11 +15825,20 @@ class FixtureTransport {
     const cacheHitPercent = cacheDenom > 0 ? Math.round(cacheReadTokens / cacheDenom * 1000) / 10 : null;
     const windowTokens = 200000;
     const usedTokens = uncachedInputTokens + cacheReadTokens + cacheWriteTokens;
+    const kind = String(pane.agent.kind || "agent").toLowerCase();
+    const modelLabel = kind === "claude" ? "Claude Sonnet 4.5" : kind === "codex" ? "GPT-5 Codex" : kind === "pi" ? "Pi Runtime" : "Gemini 4 Neon";
     return {
       ok: true,
       paneId,
       available: true,
       model: `${pane.agent.kind}-demo`,
+      runtime: {
+        mode: "auto",
+        profile: kind === "agy" ? "Orchestrator" : null,
+        model: modelLabel,
+        modelId: `${pane.agent.kind}-demo`,
+        effort: kind === "agy" ? "xhigh" : "high"
+      },
       activity: {
         turns,
         steps,
@@ -16005,10 +16035,15 @@ $ `,
   async getGitBlame(paneId, file) {
     return { ok: true, paneId, file, lines: [] };
   }
+  async getGitContext(paneId, file, start = 1, end = 40) {
+    const s = Number.isFinite(Number(start)) ? Math.max(1, Math.floor(Number(start))) : 1;
+    const e = Number.isFinite(Number(end)) ? Math.max(s, Math.floor(Number(end))) : s + 19;
+    return { ok: true, paneId, file, start: s, end: e, totalLines: e, lines: [] };
+  }
   async getGitHistory(paneId, { file = null } = {}) {
     return { ok: true, paneId, file, commits: [] };
   }
-  async gitAction(paneId, { action, file, confirm: confirm2 = false } = {}) {
+  async gitAction(paneId, { action, file = null, confirm: confirm2 = false } = {}) {
     if (this._state.policy.write === "read-only") {
       return { ok: false, status: 403, reason: "policy-denied", message: "只读策略下禁止执行 Git 写操作" };
     }
@@ -16016,6 +16051,32 @@ $ `,
       return { ok: false, status: 400, reason: "confirm-required", message: "discard 需要 confirm: true" };
     }
     return { ok: true, paneId, action, file };
+  }
+  async renamePane(paneId, title) {
+    if (typeof title !== "string") {
+      return { ok: false, status: 400, reason: "invalid-request", message: "标题不能为空" };
+    }
+    const clean = title.trim();
+    if (!clean || [...clean].length > 80 || /[\u0000-\u001F\u007F-\u009F]/.test(clean)) {
+      return { ok: false, status: 400, reason: "invalid-request", message: "标题需为 1..80 字符的单行文本" };
+    }
+    if (this._state.policy.write === "read-only") {
+      return { ok: false, status: 403, reason: "policy-denied", message: "只读策略下禁止重命名会话" };
+    }
+    const pane = this._state.panes.find((p) => p.id === paneId);
+    if (!pane) {
+      return { ok: false, status: 404, reason: "unknown-pane", message: `pane 不存在：${paneId}` };
+    }
+    if (pane.writable === false && pane.writableReason !== "not-an-agent") {
+      return { ok: false, status: 403, reason: "policy-denied", message: "当前面板只读，无法重命名" };
+    }
+    pane.sessionTitle = clean;
+    pane.title = clean;
+    pane.revision += 1;
+    this._state.now = this._now();
+    this._state.revision += 1;
+    this._notify();
+    return { ok: true, pane: paneId, title: clean, applied: true };
   }
   async getGuardrails(paneId) {
     const cfg = this._guardrails ?? {
@@ -16066,7 +16127,7 @@ $ `,
   }
   async runGate(paneId) {
     if (this._state.policy.write === "read-only") {
-      return { ok: false, status: 403, reason: "policy-denied", message: "只读策略下禁止触发门禁" };
+      return { ok: false, status: 403, reason: "policy-denied", message: "只读策略下禁止执行检查流水线" };
     }
     return { ok: true, paneId, started: true };
   }
@@ -22046,7 +22107,7 @@ var FLEET_CSS = `
   border-radius: 10px;
   border: 0.5px solid var(--dsw-alias-border-l2, var(--fleet-border));
   background: var(--dsw-alias-bg-base, var(--fleet-bg));
-  overflow: hidden;
+  overflow: visible;
 }
 
 .dsh-fleet-diff-file-head {
@@ -22259,224 +22320,6 @@ var FLEET_CSS = `
 .dsh-fleet-syn-attr { color: var(--fleet-syn-attr); }
 .dsh-fleet-syn-heading { color: var(--fleet-syn-heading); font-weight: 600; }
 
-/* ---- V6 3-Layer Guardrails, Local Gate & CI/CD Panel ---- */
-.dsh-fleet-gates-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-width: 0;
-}
-
-.dsh-fleet-gates-section {
-  min-width: 0;
-}
-
-.dsh-fleet-gates-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.dsh-fleet-guard-project-files {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.dsh-fleet-guard-file-chip {
-  transition: background 100ms ease-out, border-color 100ms ease-out;
-}
-
-.dsh-fleet-guard-file-chip--active {
-  border-color: var(--dsw-alias-state-business-primary, var(--fleet-accent));
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 10%, transparent);
-}
-
-.dsh-fleet-guard-file-excerpt {
-  font-family: var(--fleet-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 0.5px solid var(--dsw-alias-border-l2, var(--fleet-border));
-  background: var(--dsw-alias-bg-l2, var(--fleet-bg-subtle));
-  overflow: auto;
-  max-height: 180px;
-}
-
-.dsh-fleet-guard-preset-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 8px;
-}
-
-.dsh-fleet-guard-preset {
-  transition: border-color 120ms ease-out, background 120ms ease-out;
-}
-
-.dsh-fleet-guard-preset:hover {
-  border-color: var(--dsw-alias-border-l3, var(--fleet-border-strong));
-}
-
-.dsh-fleet-guard-preset--active {
-  border-color: var(--dsw-alias-state-business-primary, var(--fleet-accent));
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 8%, var(--fleet-bg));
-}
-
-.dsh-fleet-guard-custom {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.dsh-fleet-guard-custom-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.dsh-fleet-guard-audit {
-  border-radius: 9px;
-  border: 0.5px solid var(--dsw-alias-border-l2, var(--fleet-border));
-  padding: 10px 12px;
-  background: var(--dsw-alias-bg-layer-1, var(--fleet-bg-elev));
-}
-
-.dsh-fleet-guard-verdict--pass {
-  color: var(--dsw-alias-state-success-primary, var(--fleet-c-success));
-}
-
-.dsh-fleet-guard-verdict--warn {
-  color: var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked));
-}
-
-.dsh-fleet-guard-verdict--fail {
-  color: var(--dsw-alias-state-error-primary, var(--fleet-c-error));
-}
-
-.dsh-fleet-guard-findings {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.dsh-fleet-guard-finding {
-  transition: background 100ms ease-out, border-color 100ms ease-out;
-}
-
-.dsh-fleet-guard-finding:hover {
-  background: var(--dsw-alias-interactive-bg-hover, var(--fleet-bg-hover));
-}
-
-.dsh-fleet-gate-timeline {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.dsh-fleet-gate-step {
-  padding: 7px 10px;
-  border-radius: 8px;
-  border: 0.5px solid var(--dsw-alias-border-l2, var(--fleet-border));
-  background: var(--dsw-alias-bg-base, var(--fleet-bg));
-}
-
-.dsh-fleet-gate-step--passed {
-  border-left: 3px solid var(--dsw-alias-state-success-primary, var(--fleet-c-success));
-}
-
-.dsh-fleet-gate-step--failed,
-.dsh-fleet-gate-step--error {
-  border-left: 3px solid var(--dsw-alias-state-error-primary, var(--fleet-c-error));
-}
-
-.dsh-fleet-gate-step--running {
-  border-left: 3px solid var(--dsw-alias-state-business-primary, var(--fleet-accent));
-}
-
-.dsh-fleet-gate-step--pending,
-.dsh-fleet-gate-step--skipped {
-  border-left: 3px solid var(--dsw-alias-border-l3, var(--fleet-border-strong));
-}
-
-.dsh-fleet-gate-bar-track {
-  height: 5px;
-  border-radius: 999px;
-  background: var(--dsw-alias-bg-l2, var(--fleet-bg-subtle));
-  overflow: hidden;
-}
-
-.dsh-fleet-gate-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--dsw-alias-state-business-primary, var(--fleet-accent));
-}
-
-.dsh-fleet-gate-failure {
-  border-radius: 8px;
-  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-error-primary, var(--fleet-c-error)) 35%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, var(--fleet-c-error)) 6%, var(--fleet-bg));
-  padding: 9px 11px;
-}
-
-.dsh-fleet-cicd-workflows {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.dsh-fleet-cicd-wf-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.dsh-fleet-cicd-pr-card {
-  border-radius: 9px;
-  border: 0.5px solid var(--dsw-alias-border-l2, var(--fleet-border));
-  background: var(--dsw-alias-bg-base, var(--fleet-bg));
-  padding: 9px 11px;
-}
-
-.dsh-fleet-cicd-rollup {
-  display: flex;
-  height: 6px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--dsw-alias-bg-l2, var(--fleet-bg-subtle));
-}
-
-.dsh-fleet-cicd-runs {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.dsh-fleet-cicd-run-row {
-  border-radius: 8px;
-  border: 0.5px solid var(--dsw-alias-border-l2, var(--fleet-border));
-  background: var(--dsw-alias-bg-base, var(--fleet-bg));
-  padding: 8px 10px;
-}
-
-.dsh-fleet-cicd-run-row--success {
-  border-left: 3px solid var(--dsw-alias-state-success-primary, var(--fleet-c-success));
-}
-
-.dsh-fleet-cicd-run-row--error {
-  border-left: 3px solid var(--dsw-alias-state-error-primary, var(--fleet-c-error));
-}
-
-.dsh-fleet-cicd-run-row--working {
-  border-left: 3px solid var(--dsw-alias-state-business-primary, var(--fleet-accent));
-}
-
-.dsh-fleet-cicd-run-row--idle {
-  border-left: 3px solid var(--dsw-alias-border-l3, var(--fleet-border-strong));
-}
-
 /* ---- V6 Connections Hub ---- */
 .dsh-fleet-conn-hub {
   display: flex;
@@ -22596,13 +22439,1543 @@ var FLEET_CSS = `
   background: var(--dsw-alias-bg-base, var(--fleet-bg));
 }
 
+/* ---- V7 Smooth Accordion, CompactionCard, SwarmMissionCard, RichMarkdown, Fixed Runtime Dock, Terminal, Pro Diff, Roster & Trees ---- */
+
+@keyframes dsh-fleet-shimmer-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+@keyframes dsh-fleet-frame-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.dsh-fleet-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.dsh-fleet-accordion--open {
+  grid-template-rows: 1fr;
+}
+
+.dsh-fleet-accordion-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Main Chat Dynamic Motion & Performance */
+.dsh-fleet-frame-enter {
+  animation: dsh-fleet-frame-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.dsh-fleet-load-earlier-btn {
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 11.5px;
+  color: var(--fleet-text-2);
+  background: var(--fleet-bg-elev);
+  border: 0.5px solid var(--fleet-border);
+  transition: background 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+}
+
+.dsh-fleet-load-earlier-btn:hover:not(:disabled) {
+  background: var(--fleet-bg-hover);
+  border-color: var(--fleet-border-strong);
+  color: var(--fleet-text);
+}
+
+.dsh-fleet-scroll-bottom-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-business-primary, var(--fleet-accent));
+  box-shadow: 0 0 0 1.5px var(--dsw-specific-menu, var(--fleet-bg));
+}
+
+.dsh-fleet-live-presence {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-top: 4px;
+  border-radius: 10px;
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 22%, var(--fleet-border));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 4%, var(--fleet-bg-elev));
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--fleet-text-2);
+}
+
+.dsh-fleet-live-presence-shimmer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 36%;
+  height: 1.5px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--dsw-alias-state-business-primary, var(--fleet-accent)),
+    transparent
+  );
+  animation: dsh-fleet-shimmer-slide 1.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.dsh-fleet-live-presence-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fleet-text);
+  font-weight: 480;
+}
+
+.dsh-fleet-live-presence-elapsed {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--fleet-text-3);
+}
+
+/* CompactionCard */
+.dsh-fleet-compaction {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.dsh-fleet-compaction-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.dsh-fleet-compaction-line {
+  flex: 1 1 auto;
+  height: 0.5px;
+  background: var(--fleet-border);
+}
+
+.dsh-fleet-compaction-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 0.5px solid var(--fleet-border);
+  background: var(--fleet-bg-elev);
+  color: var(--fleet-text-2);
+  font-size: 11.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+  max-width: 100%;
+  transition: background 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+}
+
+.dsh-fleet-compaction-pill--interactive {
+  cursor: pointer;
+}
+
+.dsh-fleet-compaction-pill--interactive:hover {
+  background: var(--fleet-bg-hover);
+  border-color: var(--fleet-border-strong);
+  color: var(--fleet-text);
+}
+
+.dsh-fleet-compaction--open .dsh-fleet-compaction-pill {
+  border-color: color-mix(in srgb, var(--fleet-accent) 34%, var(--fleet-border));
+  color: var(--fleet-text);
+}
+
+.dsh-fleet-compaction-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fleet-accent);
+  flex-shrink: 0;
+}
+
+.dsh-fleet-compaction-title {
+  font-weight: 540;
+}
+
+.dsh-fleet-compaction-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--fleet-text-3);
+  font-size: 11px;
+}
+
+.dsh-fleet-compaction-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dsh-fleet-compaction-dot {
+  opacity: 0.65;
+}
+
+.dsh-fleet-compaction-chev {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fleet-text-3);
+  transition: transform 160ms ease-out;
+}
+
+.dsh-fleet-compaction-chev--open {
+  transform: rotate(90deg);
+}
+
+.dsh-fleet-compaction-body {
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 0.5px solid var(--fleet-border);
+  background: var(--fleet-bg-elev);
+}
+
+.dsh-fleet-compaction-md {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--fleet-text-2);
+}
+
+/* SwarmMissionCard */
+.dsh-fleet-swarm-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 11px;
+  border: 0.5px solid var(--fleet-border);
+  background: var(--fleet-bg-elev);
+  overflow: hidden;
+  transition: border-color 140ms ease-out;
+}
+
+.dsh-fleet-swarm-card--working {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 32%, var(--fleet-border));
+}
+
+.dsh-fleet-swarm-card--done {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, var(--fleet-c-success)) 30%, var(--fleet-border));
+}
+
+.dsh-fleet-swarm-card--error {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, var(--fleet-c-error)) 34%, var(--fleet-border));
+}
+
+.dsh-fleet-swarm-card--waiting,
+.dsh-fleet-swarm-card--idle {
+  border-color: var(--fleet-border);
+}
+
+.dsh-fleet-swarm-card--compact {
+  border-radius: 9px;
+}
+
+.dsh-fleet-swarm-card--open {
+  border-color: color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 38%, var(--fleet-border-strong));
+}
+
+.dsh-fleet-swarm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 11px;
+  border: none;
+  background: transparent;
+  color: var(--fleet-text);
+  text-align: left;
+  font-size: 12.5px;
+}
+
+.dsh-fleet-swarm-head--interactive {
+  cursor: pointer;
+  transition: background 120ms ease-out;
+}
+
+.dsh-fleet-swarm-head--interactive:hover {
+  background: var(--fleet-bg-hover);
+}
+
+.dsh-fleet-swarm-head-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.dsh-fleet-swarm-glyph {
+  display: inline-flex;
+  align-items: center;
+  color: var(--dsw-alias-chart-tools, #8b5cf6);
+  flex-shrink: 0;
+}
+
+.dsh-fleet-swarm-kicker {
+  font-size: 10.5px;
+  font-weight: 620;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  color: var(--dsw-alias-chart-tools, #8b5cf6);
+  background: color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 12%, transparent);
+  flex-shrink: 0;
+}
+
+.dsh-fleet-swarm-title {
+  font-weight: 560;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-fleet-swarm-head-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--fleet-text-3);
+}
+
+.dsh-fleet-swarm-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 520;
+  background: var(--fleet-bg-subtle);
+  color: var(--fleet-text-2);
+}
+
+.dsh-fleet-swarm-state--working {
+  color: var(--dsw-alias-state-business-primary, var(--fleet-accent));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 10%, transparent);
+}
+
+.dsh-fleet-swarm-state--done {
+  color: var(--dsw-alias-state-success-primary, var(--fleet-c-success));
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, var(--fleet-c-success)) 10%, transparent);
+}
+
+.dsh-fleet-swarm-state--error {
+  color: var(--dsw-alias-state-error-primary, var(--fleet-c-error));
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, var(--fleet-c-error)) 10%, transparent);
+}
+
+.dsh-fleet-swarm-state--waiting,
+.dsh-fleet-swarm-state--idle {
+  color: var(--fleet-text-3);
+}
+
+.dsh-fleet-swarm-posts {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--fleet-text-3);
+}
+
+.dsh-fleet-swarm-chev {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fleet-text-3);
+  transition: transform 160ms ease-out;
+}
+
+.dsh-fleet-swarm-chev--open {
+  transform: rotate(90deg);
+}
+
+.dsh-fleet-swarm-workers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 0 11px 9px;
+}
+
+.dsh-fleet-swarm-worker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 0.5px solid var(--fleet-border);
+  background: var(--fleet-bg);
+  font-size: 11px;
+  color: var(--fleet-text-2);
+  max-width: 180px;
+}
+
+.dsh-fleet-swarm-worker--working {
+  border-color: color-mix(in srgb, var(--fleet-accent) 34%, var(--fleet-border));
+  color: var(--fleet-text);
+}
+
+.dsh-fleet-swarm-worker--done {
+  border-color: color-mix(in srgb, var(--fleet-c-success) 30%, var(--fleet-border));
+}
+
+.dsh-fleet-swarm-worker--error {
+  border-color: color-mix(in srgb, var(--fleet-c-error) 34%, var(--fleet-border));
+  color: var(--fleet-c-error);
+}
+
+.dsh-fleet-swarm-worker--killed,
+.dsh-fleet-swarm-worker--waiting,
+.dsh-fleet-swarm-worker--idle {
+  opacity: 0.78;
+}
+
+.dsh-fleet-swarm-worker-name {
+  font-family: var(--fleet-mono);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-fleet-swarm-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 11px 10px;
+  border-top: 0.5px solid var(--fleet-border);
+  background: color-mix(in srgb, var(--fleet-bg) 70%, transparent);
+}
+
+.dsh-fleet-swarm-threads,
+.dsh-fleet-swarm-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dsh-fleet-swarm-thread {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.5px;
+}
+
+.dsh-fleet-swarm-thread .dsh-fleet-dot {
+  margin-top: 5px;
+}
+
+.dsh-fleet-swarm-thread-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.dsh-fleet-swarm-thread-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dsh-fleet-swarm-thread-title {
+  font-weight: 540;
+  color: var(--fleet-text);
+}
+
+.dsh-fleet-swarm-thread-owner {
+  font-family: var(--fleet-mono);
+  font-size: 10.5px;
+  color: var(--fleet-accent);
+}
+
+.dsh-fleet-swarm-thread-goal {
+  font-size: 11px;
+  color: var(--fleet-text-3);
+  line-height: 1.4;
+}
+
+.dsh-fleet-swarm-event {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fleet-text-2);
+  min-width: 0;
+}
+
+.dsh-fleet-swarm-seq {
+  font-family: var(--fleet-mono);
+  font-size: 10.5px;
+  color: var(--fleet-text-3);
+  flex-shrink: 0;
+}
+
+.dsh-fleet-swarm-actor {
+  font-family: var(--fleet-mono);
+  font-size: 10.5px;
+  font-weight: 560;
+  color: var(--fleet-text);
+  flex-shrink: 0;
+}
+
+.dsh-fleet-swarm-event-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* RichMarkdown GitHub Alerts, Tasklists, File Links & RichToolCard V7 */
+.dsh-fleet-md-alert {
+  margin: 8px 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 0.5px solid var(--fleet-border);
+  border-left: 3px solid var(--fleet-accent);
+  background: var(--fleet-bg-elev);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dsh-fleet-md-alert--note {
+  border-left-color: var(--dsw-alias-state-business-primary, var(--fleet-accent));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 6%, var(--fleet-bg));
+}
+
+.dsh-fleet-md-alert--tip {
+  border-left-color: var(--dsw-alias-state-success-primary, var(--fleet-c-success));
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, var(--fleet-c-success)) 6%, var(--fleet-bg));
+}
+
+.dsh-fleet-md-alert--important {
+  border-left-color: var(--dsw-alias-chart-tools, #8b5cf6);
+  background: color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 6%, var(--fleet-bg));
+}
+
+.dsh-fleet-md-alert--warning {
+  border-left-color: var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked));
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked)) 7%, var(--fleet-bg));
+}
+
+.dsh-fleet-md-alert--caution {
+  border-left-color: var(--dsw-alias-state-error-primary, var(--fleet-c-error));
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, var(--fleet-c-error)) 7%, var(--fleet-bg));
+}
+
+.dsh-fleet-md-alert-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fleet-text);
+}
+
+.dsh-fleet-md-alert--note .dsh-fleet-md-alert-head { color: var(--dsw-alias-state-business-primary, var(--fleet-accent)); }
+.dsh-fleet-md-alert--tip .dsh-fleet-md-alert-head { color: var(--dsw-alias-state-success-primary, var(--fleet-c-success)); }
+.dsh-fleet-md-alert--important .dsh-fleet-md-alert-head { color: var(--dsw-alias-chart-tools, #8b5cf6); }
+.dsh-fleet-md-alert--warning .dsh-fleet-md-alert-head { color: var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked)); }
+.dsh-fleet-md-alert--caution .dsh-fleet-md-alert-head { color: var(--dsw-alias-state-error-primary, var(--fleet-c-error)); }
+
+.dsh-fleet-md-alert-body {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--fleet-text);
+}
+
+.dsh-fleet-md-tasklist {
+  list-style: none;
+  padding-left: 2px;
+  margin: 6px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dsh-fleet-md-task-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  line-height: 1.5;
+}
+
+.dsh-fleet-md-checkbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+  border-radius: 4px;
+  border: 1px solid var(--fleet-border-strong);
+  background: var(--fleet-bg);
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.dsh-fleet-md-checkbox--checked {
+  border-color: var(--dsw-alias-state-success-primary, var(--fleet-c-success));
+  background: var(--dsw-alias-state-success-primary, var(--fleet-c-success));
+}
+
+.dsh-fleet-md-task-label {
+  min-width: 0;
+}
+
+.dsh-fleet-md-task-done {
+  color: var(--fleet-text-3);
+  text-decoration: line-through;
+}
+
+.dsh-fleet-md-file-link {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  color: var(--dsw-alias-state-business-primary, var(--fleet-accent));
+  cursor: pointer;
+  font: inherit;
+  text-decoration: none;
+}
+
+.dsh-fleet-md-file-link:hover code {
+  text-decoration: underline;
+  background: color-mix(in srgb, var(--fleet-accent) 12%, transparent);
+}
+
+.dsh-fleet-codeblock-line {
+  display: block;
+  min-height: 1.45em;
+}
+
+.dsh-fleet-frame-work--explored {
+  opacity: 0.92;
+}
+
+.dsh-fleet-frame-work--swarm {
+  border-left: 2px solid color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 45%, transparent);
+  padding-left: 8px;
+}
+
+.dsh-fleet-frame-work--open .dsh-fleet-work-chev,
+.dsh-fleet-work-chev--open {
+  transform: rotate(90deg);
+}
+
+.dsh-fleet-work-tag--explored {
+  color: var(--fleet-text-3);
+  background: var(--fleet-bg-subtle);
+}
+
+.dsh-fleet-work-tag--swarm {
+  color: var(--dsw-alias-chart-tools, #8b5cf6);
+  background: color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 11%, transparent);
+}
+
+.dsh-fleet-work-list--swarm {
+  gap: 4px;
+}
+
+.dsh-fleet-work-row--swarm {
+  align-items: center;
+}
+
+.dsh-fleet-work-obj--files {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dsh-fleet-work-obj--swarm {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dsh-fleet-work-obj-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-fleet-work-obj-note {
+  font-size: 11px;
+  color: var(--fleet-text-3);
+}
+
+.dsh-fleet-work-swarm-tag {
+  font-family: var(--fleet-mono);
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: var(--dsw-alias-chart-tools, #8b5cf6);
+  background: color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 10%, transparent);
+  flex-shrink: 0;
+}
+
+.dsh-fleet-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 0.5px solid var(--fleet-border);
+  background: var(--fleet-bg-elev);
+  color: var(--fleet-text);
+  font-family: var(--fleet-mono);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  max-width: 280px;
+  transition: border-color 110ms ease-out, background 110ms ease-out, color 110ms ease-out;
+}
+
+.dsh-fleet-file-chip:hover {
+  border-color: var(--fleet-accent);
+  color: var(--fleet-accent);
+  background: color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg));
+}
+
+.dsh-fleet-file-chip-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-fleet-work-extra {
+  font-size: 10.5px;
+  color: var(--fleet-text-3);
+  padding: 0 4px;
+}
+
+.dsh-fleet-work-diffstat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--fleet-mono);
+  font-size: 10.5px;
+  margin-left: 4px;
+}
+
+.dsh-fleet-work-diffstat-add {
+  color: var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success));
+}
+
+.dsh-fleet-work-diffstat-del {
+  color: var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error));
+}
+
+/* Fixed Bottom Runtime Status & Telemetry Dock */
+.dsh-fleet-dock--fixed {
+  max-width: none;
+  margin: 0;
+  padding: 4px 14px;
+  min-height: 28px;
+  border-top: 0.5px solid var(--fleet-border);
+  background: color-mix(in srgb, var(--fleet-bg) 94%, var(--fleet-bg-elev));
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+
+.dsh-fleet-dock--compact {
+  padding: 3px 8px;
+  min-height: 26px;
+}
+
+.dsh-fleet-dock-portal-popover {
+  position: fixed;
+  z-index: 1200;
+  width: 296px;
+  max-width: calc(100vw - 24px);
+  padding: 11px 13px;
+  border-radius: var(--dsw-radius-lg, 12px);
+  border: 0.5px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.14));
+  background: var(--dsw-specific-menu, var(--fleet-menu-bg, #ffffff));
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  color: var(--dsw-alias-label-primary, var(--fleet-text, #1d1d1f));
+  box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0, 0, 0, 0.16));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: dsh-fleet-pop-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.dsh-fleet-runtime-bar {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.dsh-fleet-runtime-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 0.5px solid transparent;
+  background: transparent;
+  color: var(--fleet-text-2);
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 100%;
+  transition: background 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+}
+
+.dsh-fleet-runtime-trigger:hover,
+.dsh-fleet-runtime-trigger--active {
+  background: var(--fleet-bg-hover);
+  border-color: var(--fleet-border);
+  color: var(--fleet-text);
+}
+
+.dsh-fleet-runtime-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dsh-fleet-runtime-sep {
+  color: var(--fleet-text-3);
+  opacity: 0.65;
+  user-select: none;
+}
+
+.dsh-fleet-runtime-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.dsh-fleet-runtime-dot--success { background: var(--dsw-alias-state-success-primary, var(--fleet-c-success)); }
+.dsh-fleet-runtime-dot--info { background: var(--dsw-alias-state-business-primary, var(--fleet-accent)); }
+.dsh-fleet-runtime-dot--warn { background: var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked)); }
+.dsh-fleet-runtime-dot--neutral { background: var(--fleet-text-3); }
+
+.dsh-fleet-runtime-mode {
+  font-family: var(--fleet-mono);
+  font-size: 11px;
+  font-weight: 560;
+}
+
+.dsh-fleet-runtime-mode--success { color: var(--dsw-alias-state-success-primary, var(--fleet-c-success)); }
+.dsh-fleet-runtime-mode--info { color: var(--dsw-alias-state-business-primary, var(--fleet-accent)); }
+.dsh-fleet-runtime-mode--warn { color: var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked)); }
+.dsh-fleet-runtime-mode--neutral { color: var(--fleet-text-2); }
+
+.dsh-fleet-runtime-profile {
+  color: var(--fleet-text-2);
+  font-weight: 480;
+}
+
+.dsh-fleet-runtime-model {
+  color: var(--fleet-text);
+  font-weight: 560;
+}
+
+.dsh-fleet-runtime-effort {
+  font-family: var(--fleet-mono);
+  font-size: 10px;
+  font-weight: 580;
+  padding: 1px 5px;
+  border-radius: 4px;
+  margin-left: 2px;
+}
+
+.dsh-fleet-runtime-effort--high {
+  color: var(--dsw-alias-chart-tools, #8b5cf6);
+  background: color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 13%, transparent);
+}
+
+.dsh-fleet-runtime-effort--mid {
+  color: var(--dsw-alias-state-business-primary, var(--fleet-accent));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 11%, transparent);
+}
+
+.dsh-fleet-runtime-effort--low {
+  color: var(--fleet-text-3);
+  background: var(--fleet-bg-subtle);
+}
+
+.dsh-fleet-runtime-swarm-inline {
+  color: var(--dsw-alias-chart-tools, #8b5cf6);
+  font-weight: 540;
+}
+
+.dsh-fleet-runtime-swarm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  margin-left: 2px;
+  background: color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 12%, transparent);
+  color: var(--dsw-alias-chart-tools, #8b5cf6);
+}
+
+.dsh-fleet-runtime-swarm-chip--working {
+  color: var(--dsw-alias-state-business-primary, var(--fleet-accent));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 12%, transparent);
+}
+
+.dsh-fleet-runtime-swarm-chip--done {
+  color: var(--dsw-alias-state-success-primary, var(--fleet-c-success));
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, var(--fleet-c-success)) 12%, transparent);
+}
+
+.dsh-fleet-runtime-swarm-chip--error {
+  color: var(--dsw-alias-state-error-primary, var(--fleet-c-error));
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, var(--fleet-c-error)) 12%, transparent);
+}
+
+.dsh-fleet-runtime-swarm-chip--waiting,
+.dsh-fleet-runtime-swarm-chip--idle {
+  opacity: 0.8;
+}
+
+.dsh-fleet-runtime-popover-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dsh-fleet-runtime-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-family: var(--fleet-mono);
+  font-size: 10.5px;
+  font-weight: 560;
+  background: var(--fleet-bg-subtle);
+}
+
+.dsh-fleet-runtime-badge--success {
+  color: var(--dsw-alias-state-success-primary, var(--fleet-c-success));
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary, var(--fleet-c-success)) 12%, transparent);
+}
+
+.dsh-fleet-runtime-badge--info {
+  color: var(--dsw-alias-state-business-primary, var(--fleet-accent));
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 12%, transparent);
+}
+
+.dsh-fleet-runtime-badge--warn {
+  color: var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked));
+  background: color-mix(in srgb, var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked)) 12%, transparent);
+}
+
+.dsh-fleet-runtime-badge--neutral {
+  color: var(--fleet-text-2);
+}
+
+.dsh-fleet-runtime-mono {
+  font-family: var(--fleet-mono);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 175px;
+}
+
+.dsh-fleet-runtime-kv-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dsh-fleet-runtime-cwd {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dsh-fleet-runtime-swarm-box {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 0.5px solid var(--fleet-border);
+  background: var(--fleet-bg-elev);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dsh-fleet-runtime-swarm-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.dsh-fleet-runtime-swarm-box-title {
+  font-size: 12px;
+  font-weight: 540;
+  color: var(--fleet-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-fleet-runtime-swarm-box-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--fleet-text-3);
+}
+
+/* Terminal V7: Herdr Attach, Reflow & Cursor Style */
+.dsh-fleet-tui-mode-btn--attach.dsh-fleet-tui-mode-btn--active {
+  color: var(--dsw-alias-state-success-primary, var(--fleet-c-success));
+}
+
+.dsh-fleet-tui-reflow-btn,
+.dsh-fleet-tui-cursor-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 0.5px solid var(--fleet-border);
+  background: transparent;
+  color: var(--fleet-text-2);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 110ms ease-out, border-color 110ms ease-out, color 110ms ease-out;
+}
+
+.dsh-fleet-tui-reflow-btn:hover,
+.dsh-fleet-tui-cursor-btn:hover {
+  background: var(--fleet-bg-hover);
+  border-color: var(--fleet-border-strong);
+  color: var(--fleet-text);
+}
+
+.dsh-fleet-tui-cursor-glyph {
+  display: inline-block;
+  flex-shrink: 0;
+  background: currentColor;
+}
+
+.dsh-fleet-tui-cursor-glyph--bar {
+  width: 2px;
+  height: 11px;
+  border-radius: 1px;
+}
+
+.dsh-fleet-tui-cursor-glyph--block {
+  width: 7px;
+  height: 11px;
+  border-radius: 1.5px;
+}
+
+.dsh-fleet-tui-cursor-glyph--underline {
+  width: 8px;
+  height: 2px;
+  margin-top: 8px;
+  border-radius: 1px;
+}
+
+/* Diff V7: Single-row toolbar, PR badge, Staged/Unstaged tree, Sticky headers, Context Expander, Minimap */
+.dsh-fleet-diff-toolbar--single-row {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.dsh-fleet-diff-toolbar--single-row::-webkit-scrollbar {
+  display: none;
+}
+
+.dsh-fleet-diff-pr-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 35%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 9%, transparent);
+  color: var(--dsw-alias-state-business-primary, var(--fleet-accent));
+  font-family: var(--fleet-mono);
+  font-size: 11px;
+  font-weight: 560;
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.dsh-fleet-diff-pr-badge:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 16%, transparent);
+}
+
+.dsh-fleet-diff-wrap-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.dsh-fleet-diff-tree-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.dsh-fleet-diff-tree-section--staged .dsh-fleet-diff-tree-section-head {
+  color: var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success));
+}
+
+.dsh-fleet-diff-tree-section--unstaged .dsh-fleet-diff-tree-section-head {
+  color: var(--fleet-c-blocked);
+}
+
+.dsh-fleet-diff-tree-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dsh-fleet-diff-batch-btn {
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 0.5px solid var(--fleet-border);
+  background: var(--fleet-bg);
+  color: var(--fleet-text-2);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 110ms ease-out, border-color 110ms ease-out, color 110ms ease-out;
+}
+
+.dsh-fleet-diff-batch-btn:hover:not(:disabled) {
+  background: var(--fleet-bg-hover);
+  border-color: var(--fleet-border-strong);
+  color: var(--fleet-text);
+}
+
+.dsh-fleet-diff-stage-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.dsh-fleet-diff-scroll-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-y: auto;
+  padding-right: 10px;
+}
+
+.dsh-fleet-diff-file-head--sticky {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  border-radius: 10px 10px 0 0;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.dsh-fleet-diff-hunk--active {
+  box-shadow: inset 2px 0 0 var(--dsw-alias-state-business-primary, var(--fleet-accent));
+}
+
+.dsh-fleet-diff-context-expander {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 3px 8px;
+  border-top: 0.5px dashed var(--fleet-border);
+  border-bottom: 0.5px dashed var(--fleet-border);
+  background: color-mix(in srgb, var(--fleet-bg-subtle) 75%, transparent);
+}
+
+.dsh-fleet-diff-context-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 0.5px solid var(--fleet-border);
+  background: var(--fleet-bg);
+  color: var(--fleet-text-2);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 110ms ease-out, color 110ms ease-out, border-color 110ms ease-out;
+}
+
+.dsh-fleet-diff-context-btn:hover:not(:disabled) {
+  background: var(--fleet-bg-hover);
+  border-color: var(--fleet-accent);
+  color: var(--fleet-accent);
+}
+
+.dsh-fleet-diff-line--ctx-expanded {
+  background: color-mix(in srgb, var(--fleet-bg-subtle) 55%, transparent);
+}
+
+.dsh-fleet-diff-minimap {
+  position: sticky;
+  top: 6px;
+  align-self: flex-start;
+  width: 6px;
+  height: calc(100vh - 260px);
+  min-height: 160px;
+  max-height: 520px;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fleet-border) 32%, transparent);
+  flex-shrink: 0;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.dsh-fleet-diff-minimap-mark {
+  position: absolute;
+  left: 0;
+  right: 0;
+  min-height: 2px;
+  border-radius: 1px;
+}
+
+.dsh-fleet-diff-minimap-mark--add {
+  background: var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success));
+}
+
+.dsh-fleet-diff-minimap-mark--del {
+  background: var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error));
+}
+
+/* Roster V7: 2-line rows, inline rename, pin star, hide-shells & hover quick actions */
+.dsh-fleet-group--pinned {
+  padding-bottom: 6px;
+  margin-bottom: 4px;
+  border-bottom: 0.5px solid var(--fleet-border);
+}
+
+.dsh-fleet-hide-shells-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--fleet-text-3);
+  background: transparent;
+  border: 0.5px solid transparent;
+  border-radius: 6px;
+  padding: 2px 6px;
+  cursor: pointer;
+  transition: background 110ms ease-out, color 110ms ease-out, border-color 110ms ease-out;
+}
+
+.dsh-fleet-hide-shells-btn:hover {
+  background: var(--fleet-bg-hover);
+  color: var(--fleet-text);
+}
+
+.dsh-fleet-row--pinned {
+  border-left: 2px solid color-mix(in srgb, var(--fleet-accent) 45%, transparent);
+}
+
+.dsh-fleet-row-rename-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--fleet-accent);
+  background: var(--fleet-bg);
+  color: var(--fleet-text);
+  font-size: 12.5px;
+  font-weight: 540;
+  outline: none;
+}
+
+.dsh-fleet-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.dsh-fleet-row-pin-btn,
+.dsh-fleet-row-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fleet-text-3);
+  cursor: pointer;
+  transition: opacity 110ms ease-out, background 110ms ease-out, color 110ms ease-out;
+}
+
+.dsh-fleet-row-pin-btn {
+  opacity: 0;
+}
+
+.dsh-fleet-row:hover .dsh-fleet-row-pin-btn,
+.dsh-fleet-row:focus-within .dsh-fleet-row-pin-btn,
+.dsh-fleet-row-pin-btn--pinned {
+  opacity: 1;
+}
+
+.dsh-fleet-row-pin-btn--pinned {
+  color: var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked));
+}
+
+.dsh-fleet-row-pin-btn:hover,
+.dsh-fleet-row-quick-btn:hover {
+  background: var(--fleet-bg-hover);
+  color: var(--fleet-text);
+}
+
+.dsh-fleet-row-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms ease-out;
+}
+
+.dsh-fleet-row:hover .dsh-fleet-row-quick-actions,
+.dsh-fleet-row:focus-within .dsh-fleet-row-quick-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.dsh-fleet-row-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 14px;
+}
+
+.dsh-fleet-row-brief {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--fleet-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-fleet-row-inline-tags {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.dsh-fleet-row-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-family: var(--fleet-mono);
+  background: var(--fleet-bg-subtle);
+  color: var(--fleet-text-3);
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dsh-fleet-row-tag--bot {
+  color: var(--dsw-alias-chart-tools, #8b5cf6);
+  background: color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 11%, transparent);
+}
+
+.dsh-fleet-row-tag--branch {
+  color: var(--fleet-text-2);
+}
+
+.dsh-fleet-row-tag--remote {
+  color: var(--dsw-alias-chart-system, #5856d6);
+  background: color-mix(in srgb, var(--dsw-alias-chart-system, #5856d6) 11%, transparent);
+}
+
+/* Interactive Trees V7: 1px hover-highlighted indent guides, focus ring, collapsed rollups */
+.dsh-fleet-tree-guides {
+  position: relative;
+}
+
+.dsh-fleet-tree-branch {
+  position: relative;
+  border-left: 1px solid var(--dsw-alias-border-l1, var(--fleet-border));
+  transition: border-color 120ms ease-out;
+}
+
+.dsh-fleet-tree-branch:hover,
+.dsh-fleet-tree-branch--active {
+  border-left-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--fleet-accent)) 55%, var(--fleet-border-strong));
+}
+
+.dsh-fleet-tree-node {
+  outline: none;
+  border-radius: 7px;
+  transition: box-shadow 110ms ease-out, background 110ms ease-out;
+}
+
+.dsh-fleet-tree-node--focused,
+.dsh-fleet-tree-node:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--dsw-alias-state-business-primary, var(--fleet-accent));
+}
+
+.dsh-fleet-tree-rollup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--fleet-text-3);
+  flex-shrink: 0;
+}
+
+.dsh-fleet-tree-rollup-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.dsh-fleet-tree-rollup-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--fleet-bg-subtle);
+  color: var(--fleet-text-3);
+  font-size: 10.5px;
+}
+
+.dsh-fleet-roster-tree-toggle--tab {
+  font-size: 11px;
+  color: var(--fleet-text-3);
+  padding: 3px 6px;
+}
+
+/* Hover Card, Inspector, Topology & Velocity Chart V7 */
+.dsh-fleet-hover-card-runtime-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-l2, var(--fleet-bg-subtle));
+}
+
+.dsh-fleet-hover-card-runtime {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--dsw-alias-label-primary, var(--fleet-text));
+}
+
+.dsh-fleet-hover-card-swarm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--dsw-alias-chart-tools, #8b5cf6);
+}
+
+.dsh-fleet-inspector-identity {
+  min-width: 0;
+}
+
+.dsh-fleet-inspector-swarm {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 28%, var(--fleet-border));
+  background: color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 6%, var(--fleet-bg));
+  margin-top: 6px;
+}
+
+.dsh-fleet-inspector-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dsh-fleet-topology-swarm-node {
+  border-color: color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 34%, var(--fleet-border));
+  background: color-mix(in srgb, var(--dsw-alias-chart-tools, #8b5cf6) 5%, var(--fleet-bg));
+}
+
+.dsh-fleet-chart-velocity-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
 /* Quartz Dark Portal Overrides (outside .dsh-fleet-root) */
 @media (prefers-color-scheme: dark) {
   .dsh-fleet-hover-card,
   .dsh-fleet-palette-surface,
   .dsh-fleet-risk-dialog,
   .dsh-fleet-risk-modal,
-  .dsh-fleet-context-menu {
+  .dsh-fleet-context-menu,
+  .dsh-fleet-dock-portal-popover {
     background: var(--dsw-specific-menu, #1e1f24);
     border-color: var(--dsw-alias-border-l3, rgba(255, 255, 255, 0.14));
     color: var(--dsw-alias-label-primary, #f2f2f7);
@@ -22627,7 +24000,9 @@ var FLEET_CSS = `
 [data-theme="dark"] .dsh-fleet-risk-modal,
 .dark .dsh-fleet-risk-modal,
 [data-theme="dark"] .dsh-fleet-context-menu,
-.dark .dsh-fleet-context-menu {
+.dark .dsh-fleet-context-menu,
+[data-theme="dark"] .dsh-fleet-dock-portal-popover,
+.dark .dsh-fleet-dock-portal-popover {
   background: var(--dsw-specific-menu, #1e1f24);
   border-color: var(--dsw-alias-border-l3, rgba(255, 255, 255, 0.14));
   color: var(--dsw-alias-label-primary, #f2f2f7);
@@ -22674,7 +24049,10 @@ var FLEET_CSS = `
   .dsh-fleet-risk-dialog,
   .dsh-fleet-risk-modal,
   .dsh-fleet-hover-card,
-  .dsh-fleet-palette-surface {
+  .dsh-fleet-palette-surface,
+  .dsh-fleet-dock-portal-popover,
+  .dsh-fleet-frame-enter,
+  .dsh-fleet-live-presence-shimmer {
     animation: none;
   }
   .dsh-fleet-btn,
@@ -22727,7 +24105,26 @@ var FLEET_CSS = `
   .dsh-fleet-wt-pane-row,
   .dsh-fleet-blueprint-cell,
   .dsh-fleet-tier-pane,
-  .dsh-fleet-conn-machine-row {
+  .dsh-fleet-conn-machine-row,
+  .dsh-fleet-accordion,
+  .dsh-fleet-compaction-pill,
+  .dsh-fleet-compaction-chev,
+  .dsh-fleet-swarm-card,
+  .dsh-fleet-swarm-head--interactive,
+  .dsh-fleet-swarm-chev,
+  .dsh-fleet-file-chip,
+  .dsh-fleet-runtime-trigger,
+  .dsh-fleet-load-earlier-btn,
+  .dsh-fleet-tui-reflow-btn,
+  .dsh-fleet-tui-cursor-btn,
+  .dsh-fleet-diff-batch-btn,
+  .dsh-fleet-diff-context-btn,
+  .dsh-fleet-hide-shells-btn,
+  .dsh-fleet-row-pin-btn,
+  .dsh-fleet-row-quick-btn,
+  .dsh-fleet-row-quick-actions,
+  .dsh-fleet-tree-branch,
+  .dsh-fleet-tree-node {
     transition: none;
   }
 }
@@ -23793,20 +25190,6 @@ function IconWifiOff({ size = 14, ...props }) {
     ]
   });
 }
-function IconShield({ size = 14, ...props }) {
-  return /* @__PURE__ */ jsx_runtime3.jsxs(Svg, {
-    size,
-    ...props,
-    children: [
-      /* @__PURE__ */ jsx_runtime3.jsx("path", {
-        d: "M8 2.1L13 4.2v3.65c0 3.05-2.08 5.45-5 6.3-2.92-.85-5-3.25-5-6.3V4.2L8 2.1Z"
-      }),
-      /* @__PURE__ */ jsx_runtime3.jsx("path", {
-        d: "M5.75 8.15L7.35 9.75L10.5 6.45"
-      })
-    ]
-  });
-}
 function IconHistory({ size = 14, ...props }) {
   return /* @__PURE__ */ jsx_runtime3.jsxs(Svg, {
     size,
@@ -24236,13 +25619,50 @@ var STATUS_META = {
     dot: "dsh-fleet-dot dsh-fleet-dot--unknown"
   }
 };
-var GATE_LABELS = {
-  passed: "门禁通过",
-  failed: "门禁失败",
-  running: "门禁运行中",
-  stale: "门禁过期"
-};
 var finite2 = (v) => typeof v === "number" && Number.isFinite(v);
+var RUNTIME_MODE_COLORS = {
+  auto: "var(--dsw-alias-state-success-primary, var(--fleet-c-success, #30d158))",
+  plan: "var(--dsw-alias-state-business-primary, var(--fleet-c-working, #3964fe))",
+  bypass: "var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, var(--fleet-c-blocked, #ff9f0a)))"
+};
+function extractRuntimeBadge(pane, metricsProp = null) {
+  const src = (metricsProp && typeof metricsProp === "object" ? metricsProp.runtime : null) || (pane?.runtime && typeof pane.runtime === "object" ? pane.runtime : null) || (pane?.metrics?.runtime && typeof pane.metrics.runtime === "object" ? pane.metrics.runtime : null) || null;
+  if (!src)
+    return null;
+  const mode = typeof src.mode === "string" && src.mode.trim() ? src.mode.trim() : null;
+  const profile = typeof src.profile === "string" && src.profile.trim() ? src.profile.trim() : null;
+  const model = typeof src.model === "string" && src.model.trim() ? src.model.trim() : typeof src.modelDisplay === "string" && src.modelDisplay.trim() ? src.modelDisplay.trim() : null;
+  const effort = typeof src.effort === "string" && src.effort.trim() ? src.effort.trim() : null;
+  const parts = [mode, profile, model, effort].filter(Boolean);
+  const label = parts.length > 0 ? parts.join(" · ") : typeof src.raw === "string" && src.raw.trim() ? src.raw.trim() : null;
+  if (!label)
+    return null;
+  const modeKey = (mode || "").toLowerCase();
+  const modeColor = RUNTIME_MODE_COLORS[modeKey] || "var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))";
+  return { mode, profile, model, effort, label, raw: src.raw || label, modeColor };
+}
+function extractSwarmSummary(pane, metricsProp = null) {
+  const src = (metricsProp && typeof metricsProp === "object" ? metricsProp.swarm : null) || (pane?.swarm && typeof pane.swarm === "object" ? pane.swarm : null) || (pane?.metrics?.swarm && typeof pane.metrics.swarm === "object" ? pane.metrics.swarm : null) || null;
+  if (!src)
+    return null;
+  const workers = Array.isArray(src.workers) ? src.workers.filter(Boolean) : [];
+  const title = typeof src.title === "string" && src.title.trim() ? src.title.trim() : null;
+  const state = typeof src.state === "string" && src.state.trim() ? src.state.trim() : null;
+  const posts = finite2(src.posts) ? src.posts : finite2(src.postCount) ? src.postCount : null;
+  const activeWorkers = workers.filter((w) => w.state === "working" || w.status === "working").length;
+  const doneWorkers = workers.filter((w) => w.state === "done" || w.state === "killed" || w.status === "done").length;
+  if (!title && !state && workers.length === 0 && posts === null)
+    return null;
+  return {
+    title: title || "Swarm 编排",
+    state: state || (activeWorkers > 0 ? "running" : doneWorkers > 0 ? "done" : "active"),
+    posts,
+    workers,
+    totalWorkers: workers.length,
+    activeWorkers,
+    doneWorkers
+  };
+}
 function paneDisplayTitle(pane) {
   if (!pane)
     return "未命名会话";
@@ -24358,7 +25778,7 @@ function ActionKindIcon({ kind }) {
         size: 11
       });
     case "approval":
-      return /* @__PURE__ */ jsx_runtime4.jsx(IconShield, {
+      return /* @__PURE__ */ jsx_runtime4.jsx(IconAlert, {
         size: 11
       });
     case "think":
@@ -24446,10 +25866,9 @@ function TaskHoverCard({
   const tabLabel = typeof pane.tabLabel === "string" && pane.tabLabel.trim() || pane.tabId || "";
   const coords = [wsLabel, tabLabel, shortPaneId(pane.id)].filter(Boolean).join(" · ");
   const metricsRow = extractMetricsRow(pane, metrics);
+  const runtimeBadge = extractRuntimeBadge(pane, metrics);
+  const swarmSummary = extractSwarmSummary(pane, metrics);
   const recentActions = Array.isArray(pane.recentActions) ? pane.recentActions.slice(0, 3) : [];
-  const gate = pane.checks?.gate;
-  const hasGate = Boolean(gate && gate !== "none");
-  const ciStatus = pane.checks?.ci?.conclusion || pane.checks?.ci?.status || pane.ci?.status || null;
   const hasActions = Boolean(onSelect || onPinRight || onOpenTerminal);
   const handleAction = (fn) => (e) => {
     e.stopPropagation();
@@ -24761,40 +26180,95 @@ function TaskHoverCard({
           }, `${act.kind || "act"}-${idx}`))
         ]
       }),
-      (hasGate || ciStatus) && /* @__PURE__ */ jsx_runtime4.jsxs("div", {
-        className: "dsh-fleet-hover-card-gate",
-        style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" },
+      (runtimeBadge || swarmSummary) && /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+        className: "dsh-fleet-hover-card-runtime-wrap",
+        style: { display: "flex", flexDirection: "column", gap: 5 },
         children: [
-          hasGate && /* @__PURE__ */ jsx_runtime4.jsxs("span", {
-            className: `dsh-fleet-pill dsh-fleet-pill--${gate}`,
+          runtimeBadge && /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+            className: "dsh-fleet-hover-card-runtime",
+            title: runtimeBadge.raw,
+            style: {
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "4px 8px",
+              borderRadius: 7,
+              border: "0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))",
+              background: "var(--dsw-alias-bg-layer-1, var(--fleet-bg-elev, rgba(0, 0, 0, 0.03)))",
+              fontSize: 11,
+              color: "var(--fleet-text-2)",
+              minWidth: 0
+            },
             children: [
-              /* @__PURE__ */ jsx_runtime4.jsx(IconShield, {
-                size: 11
+              /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                style: {
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  background: runtimeBadge.modeColor,
+                  flexShrink: 0
+                }
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsx(IconSliders, {
+                size: 11,
+                style: { color: "var(--fleet-text-3)", flexShrink: 0 }
               }),
               /* @__PURE__ */ jsx_runtime4.jsx("span", {
-                children: GATE_LABELS[gate] || gate
+                style: {
+                  fontFamily: "var(--fleet-mono)",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap"
+                },
+                children: runtimeBadge.label
               })
             ]
           }),
-          ciStatus && /* @__PURE__ */ jsx_runtime4.jsxs("span", {
-            className: `dsh-fleet-pill${ciStatus === "success" || ciStatus === "passed" ? " dsh-fleet-pill--passed" : ciStatus === "failure" || ciStatus === "failed" ? " dsh-fleet-pill--failed" : " dsh-fleet-pill--running"}`,
-            children: [
-              "CI · ",
-              ciStatus
-            ]
-          }),
-          pane.checks?.failure?.message && /* @__PURE__ */ jsx_runtime4.jsx("span", {
+          swarmSummary && /* @__PURE__ */ jsx_runtime4.jsxs("div", {
+            className: "dsh-fleet-hover-card-swarm dsh-fleet-num",
             style: {
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 6,
+              padding: "4px 8px",
+              borderRadius: 7,
+              border: "0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 28%, var(--fleet-border))",
+              background: "color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 6%, transparent)",
               fontSize: 11,
-              color: "var(--dsw-alias-state-error-primary, var(--fleet-c-error))",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-              flex: "1 1 auto",
+              color: "var(--fleet-text-2)",
               minWidth: 0
             },
-            title: pane.checks.failure.message,
-            children: pane.checks.failure.message
+            children: [
+              /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+                style: { display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime4.jsx("span", {
+                    className: swarmSummary.state === "done" ? "dsh-fleet-dot dsh-fleet-dot--done" : "dsh-fleet-dot dsh-fleet-dot--working"
+                  }),
+                  /* @__PURE__ */ jsx_runtime4.jsxs("strong", {
+                    style: {
+                      fontWeight: 580,
+                      color: "var(--fleet-text)",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap"
+                    },
+                    children: [
+                      "Swarm · ",
+                      swarmSummary.title
+                    ]
+                  })
+                ]
+              }),
+              /* @__PURE__ */ jsx_runtime4.jsxs("span", {
+                style: { color: "var(--fleet-text-3)", flexShrink: 0 },
+                children: [
+                  swarmSummary.totalWorkers > 0 ? `${swarmSummary.activeWorkers > 0 ? `${swarmSummary.activeWorkers} 运行 / ` : ""}${swarmSummary.totalWorkers} 成员` : swarmSummary.state,
+                  swarmSummary.posts !== null ? ` · ${swarmSummary.posts} 帖` : ""
+                ]
+              })
+            ]
           })
         ]
       }),
@@ -25058,8 +26532,28 @@ function buildPaletteItems({ panes = [], machines = [], worktrees = [], now = Da
       subtitle: "优先处理阻塞中的审批或确认请求",
       keywords: "blocked approval next 审批 阻塞 跳转",
       badge: blockedCount > 0 ? String(blockedCount) : null,
-      iconKind: "shield",
+      iconKind: "alert",
       actionType: "jump-blocked"
+    },
+    {
+      id: "act:rename-pane",
+      group: "actions",
+      groupLabel: "快捷操作",
+      title: "重命名当前会话",
+      subtitle: "为当前选中的会话设置清晰的左侧标题与别名",
+      keywords: "rename title session alias 重命名 改名 标题 会话",
+      iconKind: "sliders",
+      actionType: "rename-pane"
+    },
+    {
+      id: "act:toggle-roster-mode",
+      group: "actions",
+      groupLabel: "快捷操作",
+      title: "切换树状/注意力名册",
+      subtitle: "在注意力分组与交互式结构树之间切换左侧名册视图",
+      keywords: "roster tree attention mode sidebar toggle 切换 树状 注意力 名册 结构树",
+      iconKind: "layout",
+      actionType: "toggle-roster-mode"
     },
     {
       id: "act:spawn",
@@ -25111,7 +26605,7 @@ function buildPaletteItems({ panes = [], machines = [], worktrees = [], now = Da
       group: "views",
       groupLabel: "视图切换",
       title: "协作工作台 (Workspace)",
-      subtitle: "名册、对话、真交互终端、GitLens Diff 与门禁",
+      subtitle: "名册、对话、零卡顿交互终端与 GitLens Diff",
       keywords: "workspace stage diff terminal chat 工作台 对话 终端",
       iconKind: "terminal",
       actionType: "view",
@@ -25122,8 +26616,8 @@ function buildPaletteItems({ panes = [], machines = [], worktrees = [], now = Da
       group: "views",
       groupLabel: "视图切换",
       title: "连接管理中心 (Connections)",
-      subtitle: "本机 Herdr、SSH 远程主机诊断、外部 Bots 与 CI 工具链",
-      keywords: "connections ssh machines remote bots cicd 连接 主机 远程",
+      subtitle: "本机 Herdr、SSH 远程主机诊断、外部 Bots 与 Git/CLI 状态",
+      keywords: "connections ssh machines remote bots git cli 连接 主机 远程",
       iconKind: "server",
       actionType: "view",
       viewKey: "connections"
@@ -25251,10 +26745,15 @@ function PaletteItemIcon({ item }) {
     });
   }
   switch (item.iconKind) {
-    case "shield":
-      return /* @__PURE__ */ jsx_runtime5.jsx(IconShield, {
+    case "alert":
+      return /* @__PURE__ */ jsx_runtime5.jsx(IconAlert, {
         size: 14,
         style: { color: "var(--fleet-c-blocked)" }
+      });
+    case "sliders":
+      return /* @__PURE__ */ jsx_runtime5.jsx(IconSliders, {
+        size: 14,
+        style: { color: "var(--fleet-accent)" }
       });
     case "play":
       return /* @__PURE__ */ jsx_runtime5.jsx(IconPlay, {
@@ -25306,6 +26805,8 @@ function FleetCommandPalette({
   onOpenSsh,
   onOpenSpawn,
   onJumpNextBlocked,
+  onRenameCurrentPane = null,
+  onToggleRosterMode = null,
   onRunAction
 }) {
   const [query, setQuery] = import_react5.useState("");
@@ -25386,6 +26887,18 @@ function FleetCommandPalette({
       case "jump-blocked":
         onJumpNextBlocked?.();
         break;
+      case "rename-pane":
+        if (typeof onRenameCurrentPane === "function")
+          onRenameCurrentPane();
+        else
+          onRunAction?.("rename-pane", item);
+        break;
+      case "toggle-roster-mode":
+        if (typeof onToggleRosterMode === "function")
+          onToggleRosterMode();
+        else
+          onRunAction?.("toggle-roster-mode", item);
+        break;
       case "worktree":
         if (item.residentPaneId)
           onSelectPane?.(item.residentPaneId);
@@ -25399,7 +26912,7 @@ function FleetCommandPalette({
         onRunAction?.(item.actionName || item.id, item);
         break;
     }
-  }, [onClose, onSelectPane, onSwitchView, onOpenSsh, onOpenSpawn, onJumpNextBlocked, onRunAction]);
+  }, [onClose, onSelectPane, onSwitchView, onOpenSsh, onOpenSpawn, onJumpNextBlocked, onRenameCurrentPane, onToggleRosterMode, onRunAction]);
   const handleKeyDown = (e) => {
     const len = filtered.flat.length;
     if (e.key === "Escape") {
@@ -26163,9 +27676,9 @@ function ConnectionsHub({
   const toolEntries = import_react6.useMemo(() => {
     const raw = localTools && typeof localTools === "object" ? localTools : {};
     return [
+      { id: "git", label: "Git", info: raw.git ?? null },
       { id: "gh", label: "GitHub CLI (gh)", info: raw.gh ?? null },
-      { id: "glab", label: "GitLab CLI (glab)", info: raw.glab ?? null },
-      { id: "git", label: "Git", info: raw.git ?? null }
+      { id: "glab", label: "GitLab CLI (glab)", info: raw.glab ?? null }
     ];
   }, [localTools]);
   return /* @__PURE__ */ jsx_runtime6.jsxs("div", {
@@ -27038,7 +28551,7 @@ function ConnectionsHub({
       }),
       /* @__PURE__ */ jsx_runtime6.jsxs("section", {
         className: "dsh-fleet-cfg-card dsh-fleet-conn-card",
-        "aria-label": "CI/CD 工具链状态",
+        "aria-label": "Git 与 CLI 工具状态",
         children: [
           /* @__PURE__ */ jsx_runtime6.jsxs("div", {
             className: "dsh-fleet-cfg-card-head",
@@ -27046,11 +28559,11 @@ function ConnectionsHub({
               /* @__PURE__ */ jsx_runtime6.jsxs("span", {
                 className: "dsh-fleet-cfg-card-title",
                 children: [
-                  /* @__PURE__ */ jsx_runtime6.jsx(IconShield, {
+                  /* @__PURE__ */ jsx_runtime6.jsx(IconGitBranch, {
                     size: 14
                   }),
                   /* @__PURE__ */ jsx_runtime6.jsx("strong", {
-                    children: "CI/CD 工具链状态"
+                    children: "Git 与 CLI 工具状态"
                   })
                 ]
               }),
@@ -27059,7 +28572,7 @@ function ConnectionsHub({
                 className: "dsh-fleet-ghost-btn",
                 disabled: toolsLoading,
                 onClick: () => void loadCiTools(),
-                title: "重新检测本机 gh / glab / git 工具状态",
+                title: "重新检测本机 git / gh / glab 工具状态",
                 children: [
                   /* @__PURE__ */ jsx_runtime6.jsx(IconRefresh, {
                     size: 12
@@ -27140,65 +28653,1392 @@ function ConnectionsHub({
 
 // src/fleet/inspector.jsx
 var import_react7 = require("react");
-var jsx_runtime7 = require("react/jsx-runtime");
-var AGENT_NAME_RE2 = /^[a-z][a-z0-9_-]{0,31}$/;
-var GATE_LABELS2 = {
-  none: "未配置",
-  running: "运行中",
-  passed: "通过",
-  failed: "失败",
-  stale: "已过期（代码已变更）"
-};
-function renderStepIcon(status) {
-  if (status === "passed")
-    return /* @__PURE__ */ jsx_runtime7.jsx(IconCheck, {
-      size: 12,
-      style: { color: "var(--fleet-c-success)" }
+
+// src/fleet/ansi.js
+var STANDARD_COLORS = [
+  "var(--fleet-ansi-black, #24292f)",
+  "var(--fleet-ansi-red, #cf222e)",
+  "var(--fleet-ansi-green, #1a7f37)",
+  "var(--fleet-ansi-yellow, #9a6700)",
+  "var(--fleet-ansi-blue, #0969da)",
+  "var(--fleet-ansi-magenta, #8250df)",
+  "var(--fleet-ansi-cyan, #1b7c83)",
+  "var(--fleet-ansi-white, #57606a)"
+];
+var BRIGHT_COLORS = [
+  "var(--fleet-ansi-bright-black, #6e7781)",
+  "var(--fleet-ansi-bright-red, #a40e26)",
+  "var(--fleet-ansi-bright-green, #116329)",
+  "var(--fleet-ansi-bright-yellow, #7d4e00)",
+  "var(--fleet-ansi-bright-blue, #0550ae)",
+  "var(--fleet-ansi-bright-magenta, #6639ba)",
+  "var(--fleet-ansi-bright-cyan, #136066)",
+  "var(--fleet-ansi-bright-white, #1f2328)"
+];
+var CUBE_LEVELS = [0, 95, 135, 175, 215, 255];
+function color256(index) {
+  if (!Number.isInteger(index) || index < 0 || index > 255)
+    return null;
+  if (index < 8)
+    return STANDARD_COLORS[index];
+  if (index < 16)
+    return BRIGHT_COLORS[index - 8];
+  if (index < 232) {
+    const n = index - 16;
+    const r = CUBE_LEVELS[Math.floor(n / 36)];
+    const g = CUBE_LEVELS[Math.floor(n % 36 / 6)];
+    const b = CUBE_LEVELS[n % 6];
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  const gray = 8 + (index - 232) * 10;
+  return `rgb(${gray}, ${gray}, ${gray})`;
+}
+function clampByte(n) {
+  if (!Number.isFinite(n))
+    return 0;
+  return Math.max(0, Math.min(255, Math.round(n)));
+}
+function emptyState() {
+  return {
+    bold: false,
+    dim: false,
+    italic: false,
+    underline: false,
+    inverse: false,
+    fg: null,
+    bg: null
+  };
+}
+function cloneState(s) {
+  return {
+    bold: s.bold,
+    dim: s.dim,
+    italic: s.italic,
+    underline: s.underline,
+    inverse: s.inverse,
+    fg: s.fg,
+    bg: s.bg
+  };
+}
+function applySgr(state, rawParams) {
+  const parts = rawParams === "" ? [0] : rawParams.split(";").map((p) => p === "" ? 0 : Number.parseInt(p, 10));
+  for (let i = 0;i < parts.length; i++) {
+    const code = parts[i];
+    if (!Number.isFinite(code))
+      continue;
+    if (code === 0) {
+      Object.assign(state, emptyState());
+    } else if (code === 1) {
+      state.bold = true;
+    } else if (code === 2) {
+      state.dim = true;
+    } else if (code === 3) {
+      state.italic = true;
+    } else if (code === 4) {
+      state.underline = true;
+    } else if (code === 7) {
+      state.inverse = true;
+    } else if (code === 22) {
+      state.bold = false;
+      state.dim = false;
+    } else if (code === 23) {
+      state.italic = false;
+    } else if (code === 24) {
+      state.underline = false;
+    } else if (code === 27) {
+      state.inverse = false;
+    } else if (code >= 30 && code <= 37) {
+      state.fg = STANDARD_COLORS[code - 30];
+    } else if (code === 39) {
+      state.fg = null;
+    } else if (code >= 40 && code <= 47) {
+      state.bg = STANDARD_COLORS[code - 40];
+    } else if (code === 49) {
+      state.bg = null;
+    } else if (code >= 90 && code <= 97) {
+      state.fg = BRIGHT_COLORS[code - 90];
+    } else if (code >= 100 && code <= 107) {
+      state.bg = BRIGHT_COLORS[code - 100];
+    } else if (code === 38 || code === 48) {
+      const target = code === 38 ? "fg" : "bg";
+      const mode = parts[i + 1];
+      if (mode === 5 && i + 2 < parts.length) {
+        state[target] = color256(parts[i + 2]);
+        i += 2;
+      } else if (mode === 2 && i + 4 < parts.length) {
+        const r = clampByte(parts[i + 2]);
+        const g = clampByte(parts[i + 3]);
+        const b = clampByte(parts[i + 4]);
+        state[target] = `rgb(${r}, ${g}, ${b})`;
+        i += 4;
+      }
+    }
+  }
+}
+var ANSI_TOKEN_RE = /\u001b\[([0-9;:<=>?]*)([ -/]*)([@-~])|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
+function parseAnsi(input) {
+  const source = typeof input === "string" ? input.replace(/\r\n/g, `
+`) : "";
+  const lines = [[]];
+  const state = emptyState();
+  const pushText = (chunk) => {
+    if (!chunk)
+      return;
+    const parts = chunk.split(`
+`);
+    for (let i = 0;i < parts.length; i++) {
+      if (i > 0)
+        lines.push([]);
+      const segment = parts[i];
+      if (segment.length > 0) {
+        lines[lines.length - 1].push({ text: segment, style: cloneState(state) });
+      }
+    }
+  };
+  let lastIndex = 0;
+  ANSI_TOKEN_RE.lastIndex = 0;
+  let match;
+  while ((match = ANSI_TOKEN_RE.exec(source)) !== null) {
+    if (match.index > lastIndex) {
+      pushText(source.slice(lastIndex, match.index));
+    }
+    const params = match[1];
+    const intermediates = match[2];
+    const finalByte = match[3];
+    if (finalByte === "m" && intermediates === "" && /^[0-9;]*$/.test(params)) {
+      applySgr(state, params);
+    }
+    lastIndex = ANSI_TOKEN_RE.lastIndex;
+  }
+  if (lastIndex < source.length) {
+    pushText(source.slice(lastIndex));
+  }
+  return lines;
+}
+function stripAnsi(input) {
+  if (typeof input !== "string")
+    return "";
+  return input.replace(/\r\n/g, `
+`).replace(ANSI_TOKEN_RE, "");
+}
+function spanToReactStyle(style) {
+  if (!style)
+    return;
+  const out = {};
+  let hasAny = false;
+  if (style.bold) {
+    out.fontWeight = 600;
+    hasAny = true;
+  }
+  if (style.dim) {
+    out.opacity = 0.72;
+    hasAny = true;
+  }
+  if (style.italic) {
+    out.fontStyle = "italic";
+    hasAny = true;
+  }
+  if (style.underline) {
+    out.textDecoration = "underline";
+    hasAny = true;
+  }
+  if (style.inverse) {
+    out.color = style.bg ?? "var(--fleet-bg, var(--dsw-alias-bg-base, #ffffff))";
+    out.backgroundColor = style.fg ?? "var(--fleet-text, var(--dsw-alias-label-primary, #1d1d1f))";
+    hasAny = true;
+  } else {
+    if (style.fg) {
+      out.color = style.fg;
+      hasAny = true;
+    }
+    if (style.bg) {
+      out.backgroundColor = style.bg;
+      hasAny = true;
+    }
+  }
+  return hasAny ? out : undefined;
+}
+
+// src/fleet/composer-helpers.js
+var FLEET_SLASH_COMMANDS = Object.freeze([
+  { id: "fleet:diff", cmd: "diff", name: "diff", group: "fleet", label: "/diff", description: "切换到变更 Diff 视图" },
+  { id: "fleet:tui", cmd: "tui", name: "tui", group: "fleet", label: "/tui", description: "切换到交互 TUI 终端" },
+  { id: "fleet:handoff", cmd: "handoff", name: "handoff", group: "fleet", label: "/handoff", description: "打开 Agent / Bot 转交面板" },
+  { id: "fleet:interrupt", cmd: "interrupt", name: "interrupt", group: "fleet", label: "/interrupt", description: "中断当前正在执行的任务" },
+  { id: "fleet:compact", cmd: "compact", name: "compact", group: "fleet", label: "/compact", description: "压缩当前会话上下文" }
+]);
+var V6_EXTRA_FLEET_SLASH_COMMANDS = Object.freeze([
+  { id: "fleet:ssh", cmd: "ssh", name: "ssh", group: "fleet", label: "/ssh", description: "打开远程主机 SSH 交互终端", hasPopup: true }
+]);
+var NATIVE_SLASH_COMMANDS_BY_KIND = Object.freeze({
+  agy: Object.freeze([
+    { id: "native:agy:plan", cmd: "plan", name: "plan", group: "native", label: "/plan", description: "制定分步实施计划" },
+    { id: "native:agy:swarm", cmd: "swarm", name: "swarm", group: "native", label: "/swarm", description: "启动多 Agent 编队协同" },
+    { id: "native:agy:goal", cmd: "goal", name: "goal", group: "native", label: "/goal", description: "设定持续推进目标" },
+    { id: "native:agy:grill-me", cmd: "grill-me", name: "grill-me", group: "native", label: "/grill-me", description: "交互式深入评审方案细节" },
+    { id: "native:agy:compact", cmd: "compact", name: "compact", group: "native", label: "/compact", description: "压缩当前对话上下文" }
+  ]),
+  claude: Object.freeze([
+    { id: "native:claude:plan", cmd: "plan", name: "plan", group: "native", label: "/plan", description: "进入只读规划模式" },
+    { id: "native:claude:compact", cmd: "compact", name: "compact", group: "native", label: "/compact", description: "压缩对话历史释放上下文" },
+    { id: "native:claude:clear", cmd: "clear", name: "clear", group: "native", label: "/clear", description: "清空当前会话记录" },
+    { id: "native:claude:cost", cmd: "cost", name: "cost", group: "native", label: "/cost", description: "查看本次会话 Token 与费用" },
+    { id: "native:claude:review", cmd: "review", name: "review", group: "native", label: "/review", description: "审查当前代码变更" }
+  ]),
+  codex: Object.freeze([
+    { id: "native:codex:review", cmd: "review", name: "review", group: "native", label: "/review", description: "审查当前分支与未提交修改" },
+    { id: "native:codex:compact", cmd: "compact", name: "compact", group: "native", label: "/compact", description: "压缩当前上下文窗口" },
+    { id: "native:codex:model", cmd: "model", name: "model", group: "native", label: "/model", description: "切换推理模型与档位" },
+    { id: "native:codex:status", cmd: "status", name: "status", group: "native", label: "/status", description: "查看当前会话与配额状态" }
+  ]),
+  pi: Object.freeze([
+    { id: "native:pi:compact", cmd: "compact", name: "compact", group: "native", label: "/compact", description: "压缩当前会话上下文" },
+    { id: "native:pi:model", cmd: "model", name: "model", group: "native", label: "/model", description: "切换模型配置" },
+    { id: "native:pi:clear", cmd: "clear", name: "clear", group: "native", label: "/clear", description: "清空当前对话历史" }
+  ]),
+  default: Object.freeze([
+    { id: "native:default:compact", cmd: "compact", name: "compact", group: "native", label: "/compact", description: "压缩当前会话上下文" },
+    { id: "native:default:clear", cmd: "clear", name: "clear", group: "native", label: "/clear", description: "清空当前对话历史" }
+  ])
+});
+var SLASH_POPUP_COMMANDS = Object.freeze({
+  handoff: Object.freeze({
+    cmd: "handoff",
+    title: "转交给 Agent / Bot",
+    placeholder: "搜索目标 Agent、Session 或 Bot…",
+    emptyText: "暂无其他可写的 Agent 或 Bot",
+    noResultsText: "未找到匹配的 Agent 或 Bot",
+    searchMode: "substring"
+  }),
+  ssh: Object.freeze({
+    cmd: "ssh",
+    title: "打开交互式终端 / SSH",
+    placeholder: "搜索远程主机标签、地址或本机 Shell…",
+    emptyText: "暂无可用终端主机",
+    noResultsText: "未找到匹配的终端主机",
+    searchMode: "substring"
+  }),
+  diff: Object.freeze({
+    cmd: "diff",
+    title: "选择 Diff 对比基准",
+    placeholder: "搜索对比基准（Working / Staged / HEAD~1 / Main）…",
+    emptyText: "暂无可用对比基准",
+    noResultsText: "未找到匹配的对比基准",
+    searchMode: "substring"
+  })
+});
+var DESTRUCTIVE_COMMANDS = Object.freeze({
+  interrupt: Object.freeze({
+    cmd: "interrupt",
+    severity: "high",
+    title: "确认中断当前 Agent 执行？",
+    description: "将向当前运行中的 Agent 立即发送中断信号，正在进行的工具调用或回复生成会被终止。",
+    acknowledgeLabel: "我了解中断可能导致当前步骤停在中间状态",
+    confirmLabel: "确认中断",
+    cancelLabel: "取消"
+  }),
+  discard: Object.freeze({
+    cmd: "discard",
+    severity: "high",
+    title: "确认丢弃工作区未提交更改？",
+    description: "将永久丢弃目标文件尚未提交的本地修改，该操作不可通过 Git 恢复。",
+    acknowledgeLabel: "我已确认不再需要这些未提交更改",
+    confirmLabel: "确认丢弃",
+    cancelLabel: "取消"
+  }),
+  close: Object.freeze({
+    cmd: "close",
+    severity: "high",
+    title: "确认关闭当前面板？",
+    description: "将终止该面板内进程并关闭面板，未保存的终端状态将丢失。",
+    acknowledgeLabel: "我确认要关闭该终端面板",
+    confirmLabel: "确认关闭",
+    cancelLabel: "取消"
+  }),
+  restart: Object.freeze({
+    cmd: "restart",
+    severity: "medium",
+    title: "确认重启当前面板？",
+    description: "将重新拉起面板进程；若当前仍有任务在执行，建议先确认其进度。",
+    acknowledgeLabel: "我确认需要重启该面板",
+    confirmLabel: "确认重启",
+    cancelLabel: "取消"
+  }),
+  clear: Object.freeze({
+    cmd: "clear",
+    severity: "medium",
+    title: "确认清空当前会话上下文？",
+    description: "将向 Agent 发送 /clear 以重置当前会话上下文窗口。",
+    acknowledgeLabel: "我确认要清空当前对话上下文",
+    confirmLabel: "确认清空",
+    cancelLabel: "取消"
+  })
+});
+var PASTE_FOLD_MIN_LINES = 8;
+var PASTE_FOLD_MIN_CHARS = 600;
+function detectSlashTrigger(value, cursor) {
+  if (typeof value !== "string")
+    return null;
+  const rawCursor = cursor === undefined ? value.length : cursor;
+  if (typeof rawCursor !== "number" || !Number.isFinite(rawCursor))
+    return null;
+  const safeCursor = Math.max(0, Math.min(Math.floor(rawCursor), value.length));
+  const before = value.slice(0, safeCursor);
+  const lineStart = before.lastIndexOf(`
+`) + 1;
+  const lineBefore = before.slice(lineStart);
+  const match = lineBefore.match(/^([ \t]*)\/([^\s/]*)$/);
+  if (!match)
+    return null;
+  const slashIndex = lineStart + match[1].length;
+  return {
+    start: slashIndex,
+    end: safeCursor,
+    query: match[2]
+  };
+}
+function getSlashCommands(agentKind) {
+  const normalized = String(agentKind ?? "").trim().toLowerCase();
+  const key = normalized === "antigravity" ? "agy" : Object.prototype.hasOwnProperty.call(NATIVE_SLASH_COMMANDS_BY_KIND, normalized) ? normalized : "default";
+  return {
+    fleet: FLEET_SLASH_COMMANDS.map((item) => ({ ...item })),
+    native: NATIVE_SLASH_COMMANDS_BY_KIND[key].map((item) => ({ ...item }))
+  };
+}
+function getV6SlashCommands(agentKind) {
+  const base = getSlashCommands(agentKind);
+  const fleet = [
+    ...base.fleet.slice(0, 2),
+    ...V6_EXTRA_FLEET_SLASH_COMMANDS.map((item) => ({ ...item })),
+    ...base.fleet.slice(2)
+  ].map((item) => ({
+    ...item,
+    hasPopup: Boolean(item.hasPopup || Object.prototype.hasOwnProperty.call(SLASH_POPUP_COMMANDS, item.cmd)),
+    destructive: isDestructiveCommand(item.cmd) !== null
+  }));
+  const native = base.native.map((item) => ({
+    ...item,
+    hasPopup: false,
+    destructive: isDestructiveCommand(item.cmd) !== null
+  }));
+  return { fleet, native };
+}
+function fuzzyMatchFields(query, ...fields) {
+  const q = String(query ?? "").trim().toLowerCase();
+  if (!q)
+    return true;
+  const haystack = fields.filter(Boolean).join(" ").toLowerCase();
+  if (haystack.includes(q))
+    return true;
+  let qi = 0;
+  for (let i = 0;i < haystack.length && qi < q.length; i += 1) {
+    if (haystack[i] === q[qi])
+      qi += 1;
+  }
+  return qi === q.length;
+}
+function filterV6SlashCommands(agentKind, query = "") {
+  const { fleet, native } = getV6SlashCommands(agentKind);
+  const q = String(query ?? "").trim().toLowerCase();
+  if (!q)
+    return { fleet, native };
+  return {
+    fleet: fleet.filter((item) => fuzzyMatchFields(q, item.cmd, item.label, item.description)),
+    native: native.filter((item) => fuzzyMatchFields(q, item.cmd, item.label, item.description))
+  };
+}
+function isDestructiveCommand(cmd) {
+  const raw = typeof cmd === "object" && cmd !== null ? cmd.cmd ?? cmd.name ?? "" : cmd ?? "";
+  const normalized = String(raw).trim().replace(/^\/+/, "").toLowerCase();
+  if (!normalized)
+    return null;
+  if (!Object.prototype.hasOwnProperty.call(DESTRUCTIVE_COMMANDS, normalized))
+    return null;
+  return { ...DESTRUCTIVE_COMMANDS[normalized] };
+}
+function detectMentionTrigger(value, cursor) {
+  if (typeof value !== "string" || typeof cursor !== "number" || !Number.isFinite(cursor))
+    return null;
+  const safeCursor = Math.max(0, Math.min(Math.floor(cursor), value.length));
+  const before = value.slice(0, safeCursor);
+  const match = before.match(/(^|[\s([（，、])@([^\s@]*)$/);
+  if (!match)
+    return null;
+  const atIndex = safeCursor - match[2].length - 1;
+  return {
+    start: atIndex,
+    end: safeCursor,
+    query: match[2]
+  };
+}
+function scoreFuzzySubsequence(text, query) {
+  let qi = 0;
+  let consecutive = 0;
+  let maxConsecutive = 0;
+  let boundaryHits = 0;
+  let firstMatch = -1;
+  for (let i = 0;i < text.length && qi < query.length; i += 1) {
+    if (text[i] === query[qi]) {
+      if (firstMatch === -1)
+        firstMatch = i;
+      consecutive += 1;
+      if (consecutive > maxConsecutive)
+        maxConsecutive = consecutive;
+      if (i === 0 || text[i - 1] === "/" || text[i - 1] === "-" || text[i - 1] === "_" || text[i - 1] === ".") {
+        boundaryHits += 1;
+      }
+      qi += 1;
+    } else {
+      consecutive = 0;
+    }
+  }
+  if (qi !== query.length)
+    return -1;
+  const compactness = Math.max(0, 20 - Math.min(20, firstMatch));
+  return Math.min(120, 40 + maxConsecutive * 8 + boundaryHits * 6 + compactness);
+}
+function buildFileTreeChildren(files) {
+  if (!Array.isArray(files) || files.length === 0)
+    return [];
+  const rootNode = { dirs: new Map, files: [] };
+  for (const raw of files) {
+    const rawPath = typeof raw === "string" ? raw : raw?.path;
+    if (typeof rawPath !== "string")
+      continue;
+    const cleanPath = rawPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!cleanPath)
+      continue;
+    const modified = typeof raw === "object" && raw !== null ? Boolean(raw.modified) : false;
+    const segments = cleanPath.split("/").filter(Boolean);
+    if (segments.length === 0)
+      continue;
+    let cursor = rootNode;
+    for (let i = 0;i < segments.length - 1; i += 1) {
+      const seg = segments[i];
+      if (!cursor.dirs.has(seg)) {
+        cursor.dirs.set(seg, {
+          name: seg,
+          path: segments.slice(0, i + 1).join("/"),
+          dirs: new Map,
+          files: [],
+          modifiedCount: 0,
+          totalFiles: 0
+        });
+      }
+      const nextDir = cursor.dirs.get(seg);
+      nextDir.totalFiles += 1;
+      if (modified)
+        nextDir.modifiedCount += 1;
+      cursor = nextDir;
+    }
+    const fileName = segments[segments.length - 1];
+    cursor.files.push({
+      path: cleanPath,
+      dir: segments.slice(0, -1).join("/"),
+      name: fileName,
+      modified
     });
-  if (status === "failed")
-    return /* @__PURE__ */ jsx_runtime7.jsx(IconClose, {
-      size: 12,
-      style: { color: "var(--fleet-c-error)" }
+  }
+  function serializeNode(node, sectionLabel) {
+    const dirItems = [...node.dirs.values()].sort((a, b) => b.modifiedCount - a.modifiedCount || a.name.localeCompare(b.name)).map((dir) => ({
+      id: `folder:${dir.path}`,
+      kind: "folder",
+      path: dir.path,
+      name: dir.name,
+      label: dir.name,
+      alias: `${dir.path}/`,
+      description: dir.modifiedCount > 0 ? `${dir.totalFiles} 文件 · ${dir.modifiedCount} 已改` : `${dir.totalFiles} 文件`,
+      modified: dir.modifiedCount > 0,
+      drill: true,
+      section: sectionLabel,
+      children: serializeNode(dir, `${dir.path}/`)
+    }));
+    const fileItems = [...node.files].sort((a, b) => Number(b.modified) - Number(a.modified) || a.name.localeCompare(b.name)).map((file) => ({
+      id: `file:${file.path}`,
+      kind: "file",
+      path: file.path,
+      dir: file.dir,
+      name: file.name,
+      label: file.name,
+      alias: file.dir ? `${file.dir}/` : "",
+      description: file.modified ? "已修改" : file.dir || "根目录",
+      modified: file.modified,
+      drill: false,
+      section: sectionLabel
+    }));
+    return [...dirItems, ...fileItems];
+  }
+  return serializeNode(rootNode, "工作区文件");
+}
+function buildMentionDrillRoot({
+  files = [],
+  panes = [],
+  worktrees = [],
+  commits = [],
+  currentPaneId = ""
+} = {}) {
+  const root = [];
+  root.push({
+    id: "ctx:diff",
+    kind: "diff",
+    label: "工作区 Diff",
+    alias: "@diff",
+    description: "当前未提交 Diff 摘要",
+    drill: false,
+    section: "上下文"
+  });
+  const commitChildren = Array.isArray(commits) ? commits.slice(0, 12).map((c, idx) => {
+    const sha = String(c?.sha || c?.hash || "").trim();
+    const shortSha = sha ? sha.slice(0, 7) : `HEAD~${idx}`;
+    const subject = String(c?.subject || c?.message || "提交记录");
+    return {
+      id: `commit:${sha || idx}`,
+      kind: "commit",
+      sha: sha || shortSha,
+      label: shortSha,
+      alias: c?.author ? String(c.author) : "",
+      description: subject,
+      drill: false,
+      section: "最近提交"
+    };
+  }) : [];
+  root.push({
+    id: "ctx:git",
+    kind: "git",
+    label: "Git 状态与提交",
+    alias: "@git",
+    description: commitChildren.length > 0 ? `分支与最近 ${commitChildren.length} 次提交` : "当前分支、提交与状态",
+    drill: commitChildren.length > 0,
+    section: "上下文",
+    ...commitChildren.length > 0 ? { children: commitChildren } : {}
+  });
+  const wtChildren = Array.isArray(worktrees) ? worktrees.slice(0, 20).map((wt, idx) => {
+    const pathStr = String(wt?.path || "");
+    const base = pathStr.split("/").filter(Boolean).pop() || `worktree-${idx + 1}`;
+    const branch = wt?.branch || (wt?.bare ? "bare" : "detached");
+    const head = wt?.head ? String(wt.head).slice(0, 7) : "";
+    return {
+      id: `worktree:${pathStr || idx}`,
+      kind: "worktree",
+      path: pathStr,
+      branch,
+      head,
+      worktrees: [wt],
+      label: branch,
+      alias: head ? `@${head}` : base,
+      description: pathStr || base,
+      drill: false,
+      section: "Git Worktrees"
+    };
+  }) : [];
+  root.push({
+    id: "ctx:worktree",
+    kind: "worktree",
+    label: "Worktrees",
+    alias: "@worktree",
+    description: wtChildren.length > 0 ? `${wtChildren.length} 个工作树` : "仓库全部 Worktree 状态",
+    drill: wtChildren.length > 0,
+    section: "上下文",
+    ...wtChildren.length > 0 ? { children: wtChildren } : {}
+  });
+  root.push({
+    id: "ctx:context",
+    kind: "context",
+    label: "最近对话上下文",
+    alias: "@context",
+    description: "当前会话最近对话摘要",
+    drill: false,
+    section: "上下文"
+  });
+  const fileTreeItems = buildFileTreeChildren(files);
+  for (const item of fileTreeItems) {
+    root.push(item);
+  }
+  if (Array.isArray(panes)) {
+    for (const p of panes) {
+      if (!p || !p.id || p.id === currentPaneId || p.agent === null)
+        continue;
+      const displayTitle = String(p.sessionTitle || p.agent?.name || p.agent?.display || p.title || p.id);
+      const shortHandle = p.agent?.name ? `@${p.agent.name}` : p.agent?.kind ? String(p.agent.kind) : "agent";
+      const desc = String(p.taskBrief || p.summary || p.status || "");
+      const isBot = Boolean(p.isBot || String(p.id).startsWith("bot:"));
+      const isRemote = Boolean(p.isRemote || String(p.id).startsWith("m:"));
+      const agentKind = String(p.agent?.kind || "agent");
+      root.push({
+        id: `agent:${p.id}`,
+        kind: "agent",
+        paneId: p.id,
+        paneObj: p,
+        agentKind,
+        status: p.status,
+        summary: p.taskBrief || p.summary || "",
+        isBot,
+        isRemote,
+        label: displayTitle,
+        alias: shortHandle,
+        description: isBot && desc ? `Bot · ${desc}` : desc || (isBot ? "外部 Bot" : agentKind),
+        drill: true,
+        section: "舰队 Agents & Bots",
+        children: [
+          {
+            id: `agent-view:${p.id}:summary`,
+            kind: "agent-view",
+            view: "summary",
+            paneId: p.id,
+            paneObj: p,
+            agentKind,
+            status: p.status,
+            isBot,
+            isRemote,
+            label: "引用任务摘要",
+            alias: "@summary",
+            description: desc || "附加该 Agent 最新工作进展",
+            content: desc,
+            drill: false,
+            section: displayTitle
+          },
+          {
+            id: `agent-view:${p.id}:diff`,
+            kind: "agent-view",
+            view: "diff",
+            paneId: p.id,
+            paneObj: p,
+            agentKind,
+            status: p.status,
+            isBot,
+            isRemote,
+            label: "引用工作区 Diff",
+            alias: "@diff",
+            description: "附加该 Agent 当前未提交变更",
+            drill: false,
+            section: displayTitle
+          },
+          {
+            id: `agent-view:${p.id}:screen`,
+            kind: "agent-view",
+            view: "screen",
+            paneId: p.id,
+            paneObj: p,
+            agentKind,
+            status: p.status,
+            isBot,
+            isRemote,
+            label: "引用实时终端输出",
+            alias: "@screen",
+            description: "附加该 Agent 最近屏幕摘要",
+            drill: false,
+            section: displayTitle
+          }
+        ]
+      });
+    }
+  }
+  return root;
+}
+function collectFlattenedSearchableItems(items, out = [], seen = new Set) {
+  if (!Array.isArray(items))
+    return out;
+  for (const item of items) {
+    if (!item)
+      continue;
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      out.push(item);
+    }
+    if (Array.isArray(item.children) && item.children.length > 0) {
+      if (item.kind === "folder" || item.kind === "worktree" || item.kind === "git") {
+        collectFlattenedSearchableItems(item.children, out, seen);
+      }
+    }
+  }
+  return out;
+}
+function scoreMentionCandidate(item, query) {
+  const q = String(query ?? "").trim().toLowerCase();
+  if (!q)
+    return 0;
+  const label = String(item.label ?? "").toLowerCase();
+  const alias = String(item.alias ?? "").toLowerCase();
+  const path = String(item.path ?? "").toLowerCase();
+  const desc = String(item.description ?? "").toLowerCase();
+  const modBoost = item.modified ? 1000 : 0;
+  if (label === q || alias === q || alias === `@${q}`)
+    return modBoost + 600;
+  if (label.startsWith(q) || alias.startsWith(q) || alias.startsWith(`@${q}`))
+    return modBoost + 450;
+  if (path && path.startsWith(q))
+    return modBoost + 340;
+  if (label.includes(q) || alias.includes(q))
+    return modBoost + 240;
+  if (path && path.includes(q))
+    return modBoost + 180;
+  if (desc.includes(q))
+    return modBoost + 120;
+  const fuzzy = scoreFuzzySubsequence(`${label} ${alias} ${path} ${desc}`, q);
+  return fuzzy >= 0 ? modBoost + fuzzy : -1;
+}
+function resolveMentionCrumbView(rootItems, crumbs = [], query = "") {
+  const safeRoot = Array.isArray(rootItems) ? rootItems : [];
+  const crumbIds = Array.isArray(crumbs) ? crumbs.map((c) => typeof c === "string" ? c : c?.value).filter(Boolean) : [];
+  let currentList = safeRoot;
+  let activeNode = null;
+  const resolvedSteps = [];
+  for (const crumbId of crumbIds) {
+    const found = currentList.find((item) => item?.id === crumbId);
+    if (!found || !Array.isArray(found.children))
+      break;
+    activeNode = found;
+    resolvedSteps.push({
+      label: found.label,
+      value: found.id,
+      current: false
     });
-  return /* @__PURE__ */ jsx_runtime7.jsx("span", {
-    style: { color: "var(--fleet-text-3)" },
-    children: "·"
+    currentList = found.children;
+  }
+  const trail = resolvedSteps.length > 0 ? [
+    { label: "全部", value: "", current: false },
+    ...resolvedSteps.map((step, idx) => ({
+      ...step,
+      current: idx === resolvedSteps.length - 1
+    }))
+  ] : [];
+  const q = String(query ?? "").trim();
+  if (!q) {
+    return {
+      crumbs: trail,
+      items: currentList,
+      activeNode
+    };
+  }
+  const searchPool = resolvedSteps.length === 0 ? collectFlattenedSearchableItems(safeRoot) : collectFlattenedSearchableItems(currentList);
+  const scored = [];
+  for (const item of searchPool) {
+    if (item.containerOnly)
+      continue;
+    const score = scoreMentionCandidate(item, q);
+    if (score >= 0) {
+      scored.push({ item, score });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || String(a.item.label || "").localeCompare(String(b.item.label || "")));
+  return {
+    crumbs: trail,
+    items: scored.map((entry) => entry.item),
+    activeNode
+  };
+}
+function normalizeOptionGroup(group) {
+  if (!group)
+    return;
+  if (typeof group === "string")
+    return { name: group, label: group };
+  if (typeof group === "object" && typeof group.name === "string") {
+    return { name: group.name, label: String(group.label ?? group.name) };
+  }
+  return;
+}
+function groupPopupOptions(options) {
+  if (!Array.isArray(options) || options.length === 0)
+    return [];
+  const groups = new Map;
+  for (const option of options) {
+    if (!option)
+      continue;
+    const normGroup = normalizeOptionGroup(option.group);
+    const key = normGroup?.name;
+    const existing = groups.get(key);
+    if (existing !== undefined) {
+      existing.rows.push(option);
+    } else {
+      groups.set(key, { group: normGroup, rows: [option] });
+    }
+  }
+  return [...groups.values()];
+}
+function filterPopupOptions(options, search = "", mode = "substring") {
+  if (!Array.isArray(options) || options.length === 0)
+    return [];
+  const groups = groupPopupOptions(options);
+  const hasNamedGroup = groups.some((g) => g.group !== undefined);
+  const ordered = hasNamedGroup ? groups.flatMap((g) => g.rows) : [...options];
+  const query = String(search ?? "").trim().toLowerCase();
+  if (query === "")
+    return ordered;
+  if (mode === "fuzzy-label") {
+    return groups.flatMap((group) => {
+      const scored = [];
+      for (const option of group.rows) {
+        const label = String(option.label ?? "").toLowerCase();
+        if (label.includes(query)) {
+          scored.push({ option, score: label.startsWith(query) ? 500 : 300 });
+        } else {
+          const fuzzy = scoreFuzzySubsequence(label, query);
+          if (fuzzy >= 0)
+            scored.push({ option, score: fuzzy });
+        }
+      }
+      scored.sort((a, b) => b.score - a.score);
+      return scored.map((entry) => entry.option);
+    });
+  }
+  return ordered.filter((o) => {
+    const label = String(o.label ?? "").toLowerCase();
+    const detail = String(o.detail ?? "").toLowerCase();
+    const badge = String(o.badge ?? "").toLowerCase();
+    return label.includes(query) || detail.includes(query) || badge.includes(query);
   });
 }
-function Inspector({ pane, now, onAct, onClose }) {
-  const [nameInput, setNameInput] = import_react7.useState(pane?.agent?.name ?? "");
+function parseOscColor(value) {
+  if (typeof value !== "string")
+    return;
+  const rgb = /^rgb:([\da-f]{1,4})\/([\da-f]{1,4})\/([\da-f]{1,4})$/iu.exec(value);
+  let channels;
+  if (rgb !== null) {
+    channels = rgb.slice(1);
+    if (!channels.every((channel) => channel.length === channels[0].length))
+      return;
+  } else {
+    if (!/^#(?:[\da-f]{3}){1,4}$/iu.test(value))
+      return;
+    const width = (value.length - 1) / 3;
+    channels = [value.slice(1, width + 1), value.slice(width + 1, 2 * width + 1), value.slice(2 * width + 1)];
+  }
+  return `#${channels.map((channel) => {
+    const n = rgb === null ? Number.parseInt(channel.padEnd(2, "0").slice(0, 2), 16) : Math.round(Number.parseInt(channel, 16) * 255 / (16 ** channel.length - 1));
+    return n.toString(16).padStart(2, "0");
+  }).join("")}`;
+}
+var XTERM_ESCAPE_TO_CHORD = Object.freeze({
+  "\r": "enter",
+  "": "backspace",
+  "\b": "backspace",
+  "\t": "tab",
+  "\x1B[Z": "shift+tab",
+  "\x1B": "esc",
+  "\x1B[A": "up",
+  "\x1BOA": "up",
+  "\x1B[B": "down",
+  "\x1BOB": "down",
+  "\x1B[C": "right",
+  "\x1BOC": "right",
+  "\x1B[D": "left",
+  "\x1BOD": "left",
+  "\x1B[H": "home",
+  "\x1BOH": "home",
+  "\x1B[1~": "home",
+  "\x1B[F": "end",
+  "\x1BOF": "end",
+  "\x1B[4~": "end",
+  "\x1B[5~": "pageup",
+  "\x1B[6~": "pagedown",
+  "\x1B[3~": "delete",
+  " ": "space"
+});
+var XTERM_FOCUS_REPORTS = new Set(["\x1B[I", "\x1B[O"]);
+function mapXtermDataToHerdrPayload(data) {
+  if (typeof data !== "string" || data.length === 0)
+    return null;
+  if (XTERM_FOCUS_REPORTS.has(data))
+    return null;
+  if (Object.prototype.hasOwnProperty.call(XTERM_ESCAPE_TO_CHORD, data)) {
+    return { type: "keys", keys: [XTERM_ESCAPE_TO_CHORD[data]] };
+  }
+  if (data.length === 1) {
+    const code = data.charCodeAt(0);
+    if (code >= 1 && code <= 26) {
+      const letter = String.fromCharCode(96 + code);
+      return { type: "keys", keys: [`ctrl+${letter}`] };
+    }
+  }
+  if (data.startsWith("\x1B[") || data.startsWith("\x1B]")) {
+    return null;
+  }
+  return { type: "text", text: data.replace(/\r\n?/g, `
+`) };
+}
+function shouldFoldPaste(text) {
+  if (typeof text !== "string" || text.length === 0)
+    return false;
+  const normalized = text.replace(/\r\n?/g, `
+`);
+  const lines = normalized.split(`
+`).length;
+  return lines >= PASTE_FOLD_MIN_LINES || text.length >= PASTE_FOLD_MIN_CHARS;
+}
+function summarizePaste(text) {
+  const normalized = String(text ?? "").replace(/\r\n?/g, `
+`);
+  if (normalized.length === 0) {
+    return { lines: 0, chars: 0, preview: "" };
+  }
+  const split = normalized.split(`
+`);
+  const firstNonEmpty = split.find((line) => line.trim().length > 0) ?? split[0] ?? "";
+  const compactLine = firstNonEmpty.trim().replace(/\s+/g, " ");
+  const preview = compactLine.length > 80 ? `${compactLine.slice(0, 79)}…` : compactLine;
+  return {
+    lines: split.length,
+    chars: normalized.length,
+    preview
+  };
+}
+function formatRecentContext(pane, framesData) {
+  const recent = (framesData?.frames ?? []).filter((f) => f.kind === "text" || f.kind === "final").slice(-10);
+  if (recent.length === 0) {
+    return `<context pane="${pane?.id ?? ""}">${pane?.summary || "暂无对话摘要"}</context>`;
+  }
+  const lines = [`<context pane="${pane?.id ?? ""}">`];
+  for (const f of recent) {
+    const role = f.kind === "final" ? "assistant" : f.role || "assistant";
+    const body = String(f.text ?? "").slice(0, 500);
+    lines.push(`[${role}] ${body}`);
+  }
+  lines.push("</context>");
+  const joined = lines.join(`
+`);
+  return joined.length > 3600 ? `${joined.slice(0, 3560)}
+…（已截断）
+</context>` : joined;
+}
+async function fetchGitReport(paneId, baseUrl, fetchImpl, preloaded) {
+  if (preloaded && typeof preloaded === "object")
+    return preloaded;
+  const fetchFn = fetchImpl ?? globalThis.fetch;
+  if (typeof fetchFn !== "function" || !paneId)
+    return null;
+  try {
+    const res = await fetchFn(`${baseUrl}/plugin/fleet/git?pane=${encodeURIComponent(paneId)}`);
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok)
+      return null;
+    return json;
+  } catch {
+    return null;
+  }
+}
+async function formatDiffChip(paneId, baseUrl, fetchImpl, preloaded) {
+  const json = await fetchGitReport(paneId, baseUrl, fetchImpl, preloaded);
+  if (!json) {
+    return "<diff>请结合当前工作区未提交的 Git 变更进行分析。</diff>";
+  }
+  if (!json.isGit) {
+    return "<diff>当前目录无可用 Git Diff 信息。</diff>";
+  }
+  const files = (json.files ?? []).map((f) => `${f.status || "M"} ${f.path || f.file}`).slice(0, 30);
+  const rawDiff = typeof json.diff === "string" ? json.diff : "";
+  const excerpt = rawDiff.length > 3500 ? `${rawDiff.slice(0, 3500)}
+…（已截断）` : rawDiff;
+  const lines = [
+    `<diff branch="${json.branch || "HEAD"}" files="${files.length}">`,
+    files.length > 0 ? files.join(`
+`) : "（工作区干净）"
+  ];
+  if (excerpt.trim())
+    lines.push("", excerpt);
+  lines.push("</diff>");
+  return lines.join(`
+`);
+}
+async function formatGitChip(paneId, baseUrl, fetchImpl, preloaded) {
+  const json = await fetchGitReport(paneId, baseUrl, fetchImpl, preloaded);
+  if (!json) {
+    return "<git>请结合当前 Git 分支、最近提交与变更摘要进行分析。</git>";
+  }
+  if (!json.isGit) {
+    return "<git>当前目录不是 Git 仓库。</git>";
+  }
+  const branch = json.branch || "HEAD";
+  const files = (json.files ?? []).map((f) => `${f.status || "M"} ${f.path || f.file}`).slice(0, 20);
+  const commits = Array.isArray(json.commits) ? json.commits.slice(0, 5) : [];
+  const stateLabel = files.length === 0 ? "clean" : `dirty (${files.length} files)`;
+  const aheadBehind = typeof json.ahead === "number" || typeof json.behind === "number" ? ` ahead="${json.ahead ?? 0}" behind="${json.behind ?? 0}"` : "";
+  const lines = [`<git branch="${branch}" status="${stateLabel}"${aheadBehind}>`];
+  if (commits.length > 0) {
+    lines.push("最近提交:");
+    for (const c of commits) {
+      if (typeof c === "string") {
+        lines.push(`- ${c}`);
+      } else {
+        const sha = String(c.sha || c.hash || "").slice(0, 7);
+        const subject = c.subject || c.message || "";
+        lines.push(`- ${sha ? `${sha} ` : ""}${subject}`.trim());
+      }
+    }
+  }
+  if (files.length > 0) {
+    lines.push("变更文件:");
+    for (const file of files)
+      lines.push(`- ${file}`);
+  } else {
+    lines.push("工作区干净，无未提交变更。");
+  }
+  lines.push("</git>");
+  return lines.join(`
+`);
+}
+async function formatWorktreeChip(paneId, baseUrl, fetchImpl, preloaded) {
+  let worktrees = Array.isArray(preloaded) ? preloaded : null;
+  if (worktrees === null) {
+    const fetchFn = fetchImpl ?? globalThis.fetch;
+    if (typeof fetchFn === "function" && paneId) {
+      try {
+        const res = await fetchFn(`${baseUrl}/plugin/fleet/worktrees?pane=${encodeURIComponent(paneId)}`);
+        const json = await res.json().catch(() => null);
+        if (res.ok && json?.ok && Array.isArray(json.worktrees)) {
+          worktrees = json.worktrees;
+        }
+      } catch {
+        worktrees = null;
+      }
+    }
+  }
+  if (!worktrees) {
+    return "<worktrees>请结合当前仓库的 Git Worktree 状态进行分析。</worktrees>";
+  }
+  if (worktrees.length === 0) {
+    return '<worktrees count="0">当前仓库未检测到额外的 Worktree。</worktrees>';
+  }
+  const lines = [`<worktrees count="${worktrees.length}">`];
+  for (const wt of worktrees.slice(0, 20)) {
+    const branch = wt.branch || (wt.bare ? "bare" : "detached");
+    const head = wt.head ? ` @${String(wt.head).slice(0, 7)}` : "";
+    lines.push(`- ${wt.path} [${branch}]${head}`);
+  }
+  lines.push("</worktrees>");
+  return lines.join(`
+`);
+}
+async function formatAgentScreenExcerpt(paneId, baseUrl, fetchImpl) {
+  const fetchFn = fetchImpl ?? globalThis.fetch;
+  if (typeof fetchFn !== "function" || !paneId)
+    return "";
+  try {
+    const res = await fetchFn(`${baseUrl}/plugin/fleet/screen?pane=${encodeURIComponent(paneId)}`);
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok || typeof json.text !== "string")
+      return "";
+    const plain = stripAnsi(json.text).trim();
+    const lines = plain.split(`
+`).slice(-24);
+    return lines.join(`
+`).slice(0, 2000);
+  } catch {
+    return "";
+  }
+}
+async function buildExpandedPrompt(text, chips, opts = {}) {
+  const {
+    pane = null,
+    framesData = null,
+    baseUrl = "",
+    fetchImpl = null,
+    gitData = null,
+    worktreesData = null
+  } = opts ?? {};
+  const trimmed = String(text ?? "").trim();
+  if (!Array.isArray(chips) || chips.length === 0)
+    return trimmed;
+  const prefixBlocks = [];
+  const fileChips = chips.filter((c) => c?.kind === "file" || c?.kind === "folder");
+  const agentChips = chips.filter((c) => c?.kind === "agent");
+  const agentViewChips = chips.filter((c) => c?.kind === "agent-view");
+  const commitChips = chips.filter((c) => c?.kind === "commit");
+  const commentChips = chips.filter((c) => c?.kind === "comment");
+  const pasteChips = chips.filter((c) => c?.kind === "paste");
+  const ctxChips = chips.filter((c) => c?.kind === "diff" || c?.kind === "context" || c?.kind === "git" || c?.kind === "worktree");
+  if (fileChips.length > 0) {
+    const lines = ["<attached_files>"];
+    for (const fc of fileChips) {
+      if (fc.kind === "folder") {
+        lines.push(`- ${fc.path}/ (directory)`);
+      } else {
+        lines.push(`- ${fc.path}${fc.modified ? " (modified)" : ""}`);
+      }
+    }
+    lines.push("</attached_files>");
+    prefixBlocks.push(lines.join(`
+`));
+  }
+  for (const cc of ctxChips) {
+    if (cc.kind === "diff") {
+      prefixBlocks.push(await formatDiffChip(pane?.id, baseUrl, fetchImpl, cc.gitData ?? gitData));
+    } else if (cc.kind === "git") {
+      prefixBlocks.push(await formatGitChip(pane?.id, baseUrl, fetchImpl, cc.gitData ?? gitData));
+    } else if (cc.kind === "worktree") {
+      prefixBlocks.push(await formatWorktreeChip(pane?.id, baseUrl, fetchImpl, cc.worktrees ?? worktreesData));
+    } else if (cc.kind === "context") {
+      prefixBlocks.push(formatRecentContext(pane, framesData));
+    }
+  }
+  if (commitChips.length > 0) {
+    const lines = ["<referenced_commits>"];
+    for (const cm of commitChips) {
+      lines.push(`- ${cm.sha || cm.label}${cm.description ? `: ${cm.description}` : ""}`);
+    }
+    lines.push("</referenced_commits>");
+    prefixBlocks.push(lines.join(`
+`));
+  }
+  if (agentChips.length > 0) {
+    const lines = ["<mentioned_agents>"];
+    for (const ac of agentChips) {
+      lines.push(`- ${ac.label} (pane=${ac.paneId}, status=${ac.status || "unknown"})${ac.summary ? `: ${ac.summary}` : ""}`);
+    }
+    lines.push("</mentioned_agents>");
+    prefixBlocks.push(lines.join(`
+`));
+  }
+  for (const av of agentViewChips) {
+    if (av.view === "diff") {
+      prefixBlocks.push(await formatDiffChip(av.paneId, baseUrl, fetchImpl, null));
+    } else if (av.view === "screen") {
+      const excerpt = await formatAgentScreenExcerpt(av.paneId, baseUrl, fetchImpl);
+      prefixBlocks.push(`<agent_screen pane="${av.paneId}">
+${excerpt || av.description || "（无可用屏幕输出）"}
+</agent_screen>`);
+    } else {
+      prefixBlocks.push(`<agent_summary pane="${av.paneId}">${av.content || av.description || "暂无摘要"}</agent_summary>`);
+    }
+  }
+  for (const cm of commentChips) {
+    const loc = cm.line ? `${cm.file || "file"}:${cm.line}` : cm.file || "diff";
+    const codeLine = cm.code ? `
+代码行: ${cm.code}` : "";
+    prefixBlocks.push(`<review_comment location="${loc}">${codeLine}
+批注: ${cm.comment || cm.text || ""}
+</review_comment>`);
+  }
+  for (const pc of pasteChips) {
+    const body = String(pc.text ?? pc.content ?? "");
+    if (!body)
+      continue;
+    const summary = summarizePaste(body);
+    prefixBlocks.push(`<pasted_snippet lines="${summary.lines}" chars="${summary.chars}">
+${body}
+</pasted_snippet>`);
+  }
+  if (prefixBlocks.length === 0)
+    return trimmed;
+  if (!trimmed)
+    return prefixBlocks.join(`
+
+`);
+  return `${prefixBlocks.join(`
+
+`)}
+
+${trimmed}`;
+}
+function isZeroWidthCodePoint(cp) {
+  return cp < 32 || cp >= 127 && cp <= 159 || cp >= 768 && cp <= 879 || cp >= 6832 && cp <= 6911 || cp >= 7616 && cp <= 7679 || cp >= 8203 && cp <= 8207 || cp === 8288 || cp >= 8400 && cp <= 8447 || cp >= 65024 && cp <= 65039 || cp >= 65056 && cp <= 65071 || cp === 65279;
+}
+function isFullwidthCodePoint(cp) {
+  return cp >= 4352 && cp <= 4447 || cp === 9001 || cp === 9002 || cp >= 11904 && cp <= 12350 || cp >= 12353 && cp <= 13311 || cp >= 13312 && cp <= 19903 || cp >= 19968 && cp <= 42191 || cp >= 43360 && cp <= 43388 || cp >= 44032 && cp <= 55203 || cp >= 63744 && cp <= 64255 || cp >= 65040 && cp <= 65049 || cp >= 65072 && cp <= 65135 || cp >= 65281 && cp <= 65376 || cp >= 65504 && cp <= 65510 || cp >= 110592 && cp <= 110847 || cp >= 127744 && cp <= 129791 || cp >= 131072 && cp <= 196605 || cp >= 196608 && cp <= 262141;
+}
+function measureDisplayCols(text) {
+  if (typeof text !== "string" || text.length === 0)
+    return 0;
+  const plain = stripAnsi(text);
+  let maxCols = 0;
+  for (const line of plain.split(`
+`)) {
+    let cols = 0;
+    for (const ch of line) {
+      const cp = ch.codePointAt(0);
+      if (cp === undefined)
+        continue;
+      if (cp === 9) {
+        cols += 8 - cols % 8;
+      } else if (isZeroWidthCodePoint(cp)) {
+        continue;
+      } else if (isFullwidthCodePoint(cp)) {
+        cols += 2;
+      } else {
+        cols += 1;
+      }
+    }
+    if (cols > maxCols)
+      maxCols = cols;
+  }
+  return maxCols;
+}
+function computeAutoFitMetrics({
+  containerWidth,
+  containerHeight = 0,
+  cols,
+  rows = 24,
+  charAspect = 0.6,
+  minFont = 9.5,
+  maxFont = 14.5
+} = {}) {
+  const safeCols = Number.isFinite(cols) && cols > 0 ? Math.max(1, Math.round(cols)) : 80;
+  const safeRows = Number.isFinite(rows) && rows > 0 ? Math.max(1, Math.round(rows)) : 24;
+  const safeAspect = Number.isFinite(charAspect) && charAspect > 0.2 && charAspect < 1.5 ? charAspect : 0.6;
+  const safeMin = Number.isFinite(minFont) && minFont > 4 ? minFont : 9.5;
+  const safeMax = Number.isFinite(maxFont) && maxFont >= safeMin ? maxFont : Math.max(safeMin, 14.5);
+  const safeW = Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : 0;
+  const safeH = Number.isFinite(containerHeight) && containerHeight > 0 ? containerHeight : 0;
+  if (safeW <= 0) {
+    return {
+      fontSize: 12,
+      lineHeight: 1.45,
+      scale: 1,
+      cols: safeCols,
+      rows: safeRows,
+      clipped: false
+    };
+  }
+  const idealFont = safeW / (safeCols * safeAspect);
+  const floored = Math.floor(idealFont * 10) / 10;
+  const fontSize = Math.max(safeMin, Math.min(safeMax, floored));
+  const requiredWidth = fontSize * safeAspect * safeCols;
+  const clipped = requiredWidth > safeW + 0.5;
+  let lineHeight = 1.45;
+  if (safeH > 0 && safeRows > 0) {
+    const idealRatio = safeH / (safeRows * fontSize);
+    lineHeight = Math.round(Math.max(1.25, Math.min(1.48, idealRatio)) * 100) / 100;
+  }
+  const scale = Math.round(fontSize / 12 * 100) / 100;
+  return {
+    fontSize,
+    lineHeight,
+    scale,
+    cols: safeCols,
+    rows: safeRows,
+    clipped
+  };
+}
+function formatTokensCompact(n) {
+  if (!Number.isFinite(n) || n <= 0)
+    return "0";
+  if (n < 1000)
+    return String(Math.round(n));
+  if (n < 1e6) {
+    const k = n / 1000;
+    if (k >= 999.95)
+      return "1M";
+    if (k >= 100)
+      return `${Math.round(k)}K`;
+    return `${k.toFixed(1).replace(/\.0$/, "")}K`;
+  }
+  if (n < 1e9) {
+    const m = n / 1e6;
+    if (m >= 999.95)
+      return "1B";
+    if (m >= 100)
+      return `${Math.round(m)}M`;
+    return `${m.toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  const b = n / 1e9;
+  return `${b.toFixed(1).replace(/\.0$/, "")}B`;
+}
+function formatDurationCompact(ms) {
+  if (!Number.isFinite(ms) || ms <= 0)
+    return "0ms";
+  if (ms < 1000)
+    return `${Math.round(ms)}ms`;
+  if (ms < 60000) {
+    const sec = ms / 1000;
+    if (sec >= 59.95)
+      return "1m";
+    return `${sec < 10 ? sec.toFixed(1).replace(/\.0$/, "") : Math.round(sec)}s`;
+  }
+  if (ms < 3600000) {
+    const mins = Math.floor(ms / 60000);
+    const secs = Math.round(ms % 60000 / 1000);
+    if (secs === 60) {
+      return mins + 1 >= 60 ? "1h" : `${mins + 1}m`;
+    }
+    return secs === 0 ? `${mins}m` : `${mins}m ${secs}s`;
+  }
+  const hours = Math.floor(ms / 3600000);
+  const mins = Math.round(ms % 3600000 / 60000);
+  if (mins === 60)
+    return `${hours + 1}h`;
+  return mins === 0 ? `${hours}h` : `${hours}h ${mins}m`;
+}
+
+// src/fleet/inspector.jsx
+var jsx_runtime7 = require("react/jsx-runtime");
+var AGENT_NAME_RE2 = /^[a-z][a-z0-9_-]{0,31}$/;
+var finite4 = (v) => typeof v === "number" && Number.isFinite(v);
+function resolveMetricsSummary(pane, metricsProp) {
+  const src = metricsProp && typeof metricsProp === "object" ? metricsProp : pane?.metrics && typeof pane.metrics === "object" ? pane.metrics : null;
+  const usage = src?.usage || pane?.usage || null;
+  const context = src?.context || pane?.context || null;
+  const turns = finite4(src?.turns) ? src.turns : finite4(usage?.turns) ? usage.turns : finite4(pane?.turns) ? pane.turns : null;
+  const totalTokens = finite4(usage?.totalTokens) ? usage.totalTokens : finite4(src?.totalTokens) ? src.totalTokens : null;
+  let cacheHitPercent = null;
+  if (finite4(usage?.cacheHitPercent)) {
+    cacheHitPercent = Math.round(usage.cacheHitPercent);
+  } else if (finite4(src?.cacheHitPercent)) {
+    cacheHitPercent = Math.round(src.cacheHitPercent);
+  } else if (usage) {
+    const cr = finite4(usage.cacheReadTokens) ? usage.cacheReadTokens : 0;
+    const uc = finite4(usage.uncachedInputTokens) ? usage.uncachedInputTokens : 0;
+    const cw = finite4(usage.cacheWriteTokens) ? usage.cacheWriteTokens : 0;
+    const denom = cr + uc + cw;
+    if (denom > 0)
+      cacheHitPercent = Math.round(cr / denom * 100);
+  }
+  let contextPercent = null;
+  if (finite4(context?.percent))
+    contextPercent = Math.round(context.percent);
+  else if (finite4(context?.usedPercent))
+    contextPercent = Math.round(context.usedPercent);
+  else if (finite4(src?.contextPercent))
+    contextPercent = Math.round(src.contextPercent);
+  else if (finite4(pane?.contextPercent))
+    contextPercent = Math.round(pane.contextPercent);
+  const latencyP50Ms = finite4(src?.latencyP50Ms) ? Math.round(src.latencyP50Ms) : null;
+  const tokensPerSec = finite4(src?.tokensPerSec) ? Math.round(src.tokensPerSec * 10) / 10 : finite4(usage?.tokensPerSec) ? Math.round(usage.tokensPerSec * 10) / 10 : null;
+  const hasAny = turns !== null || totalTokens !== null || cacheHitPercent !== null || contextPercent !== null || latencyP50Ms !== null || tokensPerSec !== null;
+  return hasAny ? { turns, totalTokens, cacheHitPercent, contextPercent, latencyP50Ms, tokensPerSec } : null;
+}
+function isBotPane3(pane) {
+  return Boolean(pane && (pane.id?.startsWith("bot:") || pane.workspaceId === "bots"));
+}
+function Inspector({ pane, now, metrics = null, onAct, onRenamePane = null, onClose }) {
+  const initialTitle = pane ? typeof onRenamePane === "function" ? paneDisplayTitle(pane) : pane.agent?.name ?? "" : "";
+  const [nameInput, setNameInput] = import_react7.useState(initialTitle);
   const [renaming, setRenaming] = import_react7.useState(false);
   const [renameMsg, setRenameMsg] = import_react7.useState("");
   import_react7.useEffect(() => {
-    setNameInput(pane?.agent?.name ?? "");
+    const nextVal = pane ? typeof onRenamePane === "function" ? paneDisplayTitle(pane) : pane.agent?.name ?? "" : "";
+    setNameInput(nextVal);
     setRenameMsg("");
-  }, [pane?.id, pane?.agent?.name]);
+  }, [pane?.id, pane?.sessionTitle, pane?.title, pane?.agent?.name, onRenamePane]);
   if (!pane)
     return null;
-  const checks = pane.checks ?? {
-    gate: "none",
-    startedAt: null,
-    durationMs: null,
-    baseRevision: null,
-    headRevision: null,
-    steps: [],
-    failure: null
-  };
+  const title = paneDisplayTitle(pane);
+  const brief = paneWorkBrief(pane);
+  const machine = paneMachineKey(pane);
+  const isRemote = Boolean(pane.isRemote || machine !== "local");
+  const isBot = isBotPane3(pane);
+  const isShell = pane.agent === null;
+  const runtime = extractRuntimeBadge(pane, metrics);
+  const swarm = extractSwarmSummary(pane, metrics);
+  const metricsSummary = resolveMetricsSummary(pane, metrics);
+  const supportsTitleRename = typeof onRenamePane === "function";
   async function handleRename(e) {
     e.preventDefault();
     const next = nameInput.trim();
-    if (!AGENT_NAME_RE2.test(next)) {
+    if (!next) {
+      setRenameMsg("名称不能为空");
+      return;
+    }
+    if (!supportsTitleRename && !AGENT_NAME_RE2.test(next)) {
       setRenameMsg("名称需匹配 ^[a-z][a-z0-9_-]{0,31}$");
       return;
     }
     setRenaming(true);
     setRenameMsg("");
     try {
-      const res = await onAct({ verb: "rename", pane: pane.id, name: next });
-      if (res?.ok)
+      const res = supportsTitleRename ? await onRenamePane(pane.id, next) : await onAct?.({ verb: "rename", pane: pane.id, name: next });
+      if (!res || res.ok !== false)
         setRenameMsg("已更新名称");
       else
-        setRenameMsg(res?.message || res?.reason || "重命名失败");
+        setRenameMsg(res.message || res.reason || "重命名失败");
     } finally {
       setRenaming(false);
     }
@@ -27230,11 +30070,307 @@ function Inspector({ pane, now, onAct, onClose }) {
         children: [
           /* @__PURE__ */ jsx_runtime7.jsx("div", {
             className: "dsh-fleet-section-title",
-            children: "位置与状态"
+            children: "会话身份"
+          }),
+          /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+            className: "dsh-fleet-inspector-identity",
+            style: { display: "flex", alignItems: "flex-start", gap: 8 },
+            children: [
+              /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                style: { paddingTop: 2, flexShrink: 0 },
+                children: isShell ? /* @__PURE__ */ jsx_runtime7.jsx(IconTerminal, {
+                  size: 15,
+                  style: { color: "var(--fleet-text-3)" }
+                }) : /* @__PURE__ */ jsx_runtime7.jsx(AgentGlyph, {
+                  kind: pane.agent?.kind,
+                  isBot,
+                  isRemote,
+                  size: 16
+                })
+              }),
+              /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+                style: { minWidth: 0, flex: "1 1 auto", display: "flex", flexDirection: "column", gap: 2 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("strong", {
+                    style: { fontSize: 13, fontWeight: 600, wordBreak: "break-word" },
+                    children: title
+                  }),
+                  brief && /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    style: { fontSize: 11.5, color: "var(--fleet-text-2)", lineHeight: 1.4 },
+                    children: brief
+                  })
+                ]
+              })
+            ]
           }),
           /* @__PURE__ */ jsx_runtime7.jsxs("div", {
             className: "dsh-fleet-kv",
             children: [
+              /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                className: "dsh-fleet-kv-k",
+                children: "类型"
+              }),
+              /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                className: "dsh-fleet-kv-v",
+                children: isShell ? "Shell 终端" : isBot ? "外部 Bot" : pane.agent.kind
+              }),
+              pane.agent?.display && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-k",
+                    children: "展示名"
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-v",
+                    children: pane.agent.display
+                  })
+                ]
+              }),
+              pane.agent?.name && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-k",
+                    children: "标识"
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+                    className: "dsh-fleet-kv-v",
+                    style: { fontFamily: "var(--fleet-mono)", fontSize: 11 },
+                    children: [
+                      "@",
+                      pane.agent.name
+                    ]
+                  })
+                ]
+              }),
+              pane.agent?.session && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-k",
+                    children: "会话来源"
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+                    className: "dsh-fleet-kv-v",
+                    children: [
+                      pane.agent.session.source,
+                      " (",
+                      pane.agent.session.kind,
+                      ")"
+                    ]
+                  })
+                ]
+              }),
+              /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                className: "dsh-fleet-kv-k",
+                children: "写权限"
+              }),
+              /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+                className: "dsh-fleet-kv-v",
+                style: { display: "inline-flex", alignItems: "center", gap: 4 },
+                children: [
+                  !pane.writable && /* @__PURE__ */ jsx_runtime7.jsx(IconLock, {
+                    size: 10
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    children: pane.writable ? "可写" : `只读 (${pane.writableReason ?? "unknown"})`
+                  })
+                ]
+              })
+            ]
+          }),
+          (supportsTitleRename || pane.agent && pane.writable) && /* @__PURE__ */ jsx_runtime7.jsxs("form", {
+            onSubmit: handleRename,
+            style: { display: "flex", flexDirection: "column", gap: 6, marginTop: 6 },
+            children: [
+              /* @__PURE__ */ jsx_runtime7.jsx("label", {
+                className: "dsh-fleet-section-title",
+                htmlFor: `fleet-rename-${pane.id}`,
+                children: supportsTitleRename ? "重命名会话标题" : "重命名 Agent"
+              }),
+              /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+                style: { display: "flex", gap: 6 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("input", {
+                    id: `fleet-rename-${pane.id}`,
+                    type: "text",
+                    className: "dsh-fleet-approval-input",
+                    value: nameInput,
+                    onChange: (e) => setNameInput(e.target.value),
+                    placeholder: supportsTitleRename ? "输入会话名称…" : "my-agent-name",
+                    disabled: renaming
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsx("button", {
+                    type: "submit",
+                    className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                    disabled: renaming,
+                    children: "保存"
+                  })
+                ]
+              }),
+              renameMsg && /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                style: { fontSize: 11, color: "var(--fleet-text-2)" },
+                children: renameMsg
+              })
+            ]
+          })
+        ]
+      }),
+      (runtime || swarm || pane.agent) && /* @__PURE__ */ jsx_runtime7.jsxs("section", {
+        className: "dsh-fleet-section",
+        children: [
+          /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+            className: "dsh-fleet-section-title",
+            style: { display: "inline-flex", alignItems: "center", gap: 5 },
+            children: [
+              /* @__PURE__ */ jsx_runtime7.jsx(IconSliders, {
+                size: 11
+              }),
+              /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                children: "运行态与模型"
+              })
+            ]
+          }),
+          runtime ? /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+            className: "dsh-fleet-kv",
+            children: [
+              runtime.mode && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-k",
+                    children: "模式"
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+                    className: "dsh-fleet-kv-v",
+                    style: { display: "inline-flex", alignItems: "center", gap: 5 },
+                    children: [
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        style: { width: 6, height: 6, borderRadius: "50%", background: runtime.modeColor }
+                      }),
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        style: { fontFamily: "var(--fleet-mono)", fontSize: 11.5 },
+                        children: runtime.mode
+                      })
+                    ]
+                  })
+                ]
+              }),
+              runtime.profile && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-k",
+                    children: "角色"
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-v",
+                    children: runtime.profile
+                  })
+                ]
+              }),
+              runtime.model && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-k",
+                    children: "模型"
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-v",
+                    style: { fontFamily: "var(--fleet-mono)", fontSize: 11.5 },
+                    children: runtime.model
+                  })
+                ]
+              }),
+              runtime.effort && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-k",
+                    children: "推理强度"
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-v",
+                    children: /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                      className: "dsh-fleet-pill",
+                      style: { fontFamily: "var(--fleet-mono)", fontSize: 10.5 },
+                      children: runtime.effort
+                    })
+                  })
+                ]
+              })
+            ]
+          }) : /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+            className: "dsh-fleet-kv",
+            children: [
+              /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                className: "dsh-fleet-kv-k",
+                children: "交互就绪"
+              }),
+              /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                className: "dsh-fleet-kv-v",
+                children: pane.agent?.interactiveReady === null || pane.agent?.interactiveReady === undefined ? "未知" : pane.agent.interactiveReady ? "是" : "否"
+              })
+            ]
+          }),
+          swarm && /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+            className: "dsh-fleet-inspector-swarm dsh-fleet-num",
+            style: {
+              marginTop: 6,
+              padding: "7px 9px",
+              borderRadius: 8,
+              border: "0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 28%, var(--fleet-border))",
+              background: "color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 6%, transparent)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 4
+            },
+            children: [
+              /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+                style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 11.5 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("strong", {
+                    style: { fontWeight: 580 },
+                    children: swarm.title
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-pill",
+                    children: swarm.state
+                  })
+                ]
+              }),
+              /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+                style: { fontSize: 11, color: "var(--fleet-text-2)" },
+                children: [
+                  swarm.totalWorkers > 0 ? `成员 ${swarm.totalWorkers}（运行 ${swarm.activeWorkers} · 完成 ${swarm.doneWorkers}）` : "Swarm 协作会话",
+                  swarm.posts !== null ? ` · Board ${swarm.posts} 帖` : ""
+                ]
+              })
+            ]
+          })
+        ]
+      }),
+      /* @__PURE__ */ jsx_runtime7.jsxs("section", {
+        className: "dsh-fleet-section",
+        children: [
+          /* @__PURE__ */ jsx_runtime7.jsx("div", {
+            className: "dsh-fleet-section-title",
+            children: "工作区与分支"
+          }),
+          /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+            className: "dsh-fleet-kv",
+            children: [
+              /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                className: "dsh-fleet-kv-k",
+                children: "主机"
+              }),
+              /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+                className: "dsh-fleet-kv-v",
+                style: { display: "inline-flex", alignItems: "center", gap: 4 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx(IconServer, {
+                    size: 11
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    children: isRemote ? machine : "本机"
+                  })
+                ]
+              }),
               /* @__PURE__ */ jsx_runtime7.jsx("span", {
                 className: "dsh-fleet-kv-k",
                 children: "工作区"
@@ -27245,6 +30381,46 @@ function Inspector({ pane, now, onAct, onClose }) {
                   pane.workspaceLabel,
                   " / ",
                   pane.tabLabel
+                ]
+              }),
+              pane.branch && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-k",
+                    children: "分支"
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+                    className: "dsh-fleet-kv-v",
+                    style: { display: "inline-flex", alignItems: "center", gap: 4, fontFamily: "var(--fleet-mono)", fontSize: 11 },
+                    children: [
+                      /* @__PURE__ */ jsx_runtime7.jsx(IconGitBranch, {
+                        size: 11
+                      }),
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        children: pane.branch
+                      })
+                    ]
+                  })
+                ]
+              }),
+              pane.worktree && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                    className: "dsh-fleet-kv-k",
+                    children: "Worktree"
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+                    className: "dsh-fleet-kv-v",
+                    style: { display: "inline-flex", alignItems: "center", gap: 4, fontFamily: "var(--fleet-mono)", fontSize: 11 },
+                    children: [
+                      /* @__PURE__ */ jsx_runtime7.jsx(IconWorktree, {
+                        size: 11
+                      }),
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        children: pane.worktree
+                      })
+                    ]
+                  })
                 ]
               }),
               /* @__PURE__ */ jsx_runtime7.jsx("span", {
@@ -27293,104 +30469,6 @@ function Inspector({ pane, now, onAct, onClose }) {
                   "#",
                   pane.revision
                 ]
-              }),
-              /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                className: "dsh-fleet-kv-k",
-                children: "写权限"
-              }),
-              /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                className: "dsh-fleet-kv-v",
-                children: pane.writable ? "可写" : `只读 (${pane.writableReason ?? "unknown"})`
-              })
-            ]
-          })
-        ]
-      }),
-      pane.agent && /* @__PURE__ */ jsx_runtime7.jsxs("section", {
-        className: "dsh-fleet-section",
-        children: [
-          /* @__PURE__ */ jsx_runtime7.jsx("div", {
-            className: "dsh-fleet-section-title",
-            children: "Agent 元数据"
-          }),
-          /* @__PURE__ */ jsx_runtime7.jsxs("div", {
-            className: "dsh-fleet-kv",
-            children: [
-              /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                className: "dsh-fleet-kv-k",
-                children: "类型"
-              }),
-              /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                className: "dsh-fleet-kv-v",
-                children: pane.agent.kind
-              }),
-              /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                className: "dsh-fleet-kv-k",
-                children: "展示名"
-              }),
-              /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                className: "dsh-fleet-kv-v",
-                children: pane.agent.display
-              }),
-              /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                className: "dsh-fleet-kv-k",
-                children: "交互就绪"
-              }),
-              /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                className: "dsh-fleet-kv-v",
-                children: pane.agent.interactiveReady === null ? "未知" : pane.agent.interactiveReady ? "是" : "否"
-              }),
-              pane.agent.session && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
-                children: [
-                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                    className: "dsh-fleet-kv-k",
-                    children: "会话来源"
-                  }),
-                  /* @__PURE__ */ jsx_runtime7.jsxs("span", {
-                    className: "dsh-fleet-kv-v",
-                    children: [
-                      pane.agent.session.source,
-                      " (",
-                      pane.agent.session.kind,
-                      ")"
-                    ]
-                  })
-                ]
-              })
-            ]
-          }),
-          pane.writable && /* @__PURE__ */ jsx_runtime7.jsxs("form", {
-            onSubmit: handleRename,
-            style: { display: "flex", flexDirection: "column", gap: 6, marginTop: 6 },
-            children: [
-              /* @__PURE__ */ jsx_runtime7.jsx("label", {
-                className: "dsh-fleet-section-title",
-                htmlFor: `fleet-rename-${pane.id}`,
-                children: "重命名 Agent"
-              }),
-              /* @__PURE__ */ jsx_runtime7.jsxs("div", {
-                style: { display: "flex", gap: 6 },
-                children: [
-                  /* @__PURE__ */ jsx_runtime7.jsx("input", {
-                    id: `fleet-rename-${pane.id}`,
-                    type: "text",
-                    className: "dsh-fleet-approval-input",
-                    value: nameInput,
-                    onChange: (e) => setNameInput(e.target.value),
-                    placeholder: "my-agent-name",
-                    disabled: renaming
-                  }),
-                  /* @__PURE__ */ jsx_runtime7.jsx("button", {
-                    type: "submit",
-                    className: "dsh-fleet-btn dsh-fleet-btn--sm",
-                    disabled: renaming,
-                    children: "保存"
-                  })
-                ]
-              }),
-              renameMsg && /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                style: { fontSize: 11, color: "var(--fleet-text-2)" },
-                children: renameMsg
               })
             ]
           })
@@ -27399,114 +30477,124 @@ function Inspector({ pane, now, onAct, onClose }) {
       /* @__PURE__ */ jsx_runtime7.jsxs("section", {
         className: "dsh-fleet-section",
         children: [
-          /* @__PURE__ */ jsx_runtime7.jsxs("div", {
-            style: { display: "flex", alignItems: "center", justifyContent: "space-between" },
-            children: [
-              /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                className: "dsh-fleet-section-title",
-                children: "门禁 Checks"
-              }),
-              /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                className: `dsh-fleet-pill ${checks.gate !== "none" ? `dsh-fleet-pill--${checks.gate}` : ""}`,
-                children: GATE_LABELS2[checks.gate] ?? checks.gate
-              })
-            ]
+          /* @__PURE__ */ jsx_runtime7.jsx("div", {
+            className: "dsh-fleet-section-title",
+            children: "会话遥测摘要"
           }),
-          (checks.baseRevision || checks.headRevision || checks.durationMs !== null) && /* @__PURE__ */ jsx_runtime7.jsxs("div", {
-            className: "dsh-fleet-kv",
-            children: [
-              checks.baseRevision && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
-                children: [
-                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                    className: "dsh-fleet-kv-k",
-                    children: "Base"
-                  }),
-                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                    className: "dsh-fleet-kv-v",
-                    style: { fontFamily: "var(--fleet-mono)", fontSize: 11 },
-                    children: checks.baseRevision
-                  })
-                ]
-              }),
-              checks.headRevision && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
-                children: [
-                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                    className: "dsh-fleet-kv-k",
-                    children: "Head"
-                  }),
-                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                    className: "dsh-fleet-kv-v",
-                    style: { fontFamily: "var(--fleet-mono)", fontSize: 11 },
-                    children: checks.headRevision
-                  })
-                ]
-              }),
-              checks.durationMs !== null && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
-                children: [
-                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                    className: "dsh-fleet-kv-k",
-                    children: "耗时"
-                  }),
-                  /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                    className: "dsh-fleet-kv-v dsh-fleet-num",
-                    children: formatElapsed(checks.durationMs)
-                  })
-                ]
-              })
-            ]
-          }),
-          checks.steps.length > 0 ? /* @__PURE__ */ jsx_runtime7.jsx("div", {
-            style: { display: "flex", flexDirection: "column", gap: 5 },
-            children: checks.steps.map((step, i) => /* @__PURE__ */ jsx_runtime7.jsxs("div", {
-              className: "dsh-fleet-check-step",
-              children: [
-                /* @__PURE__ */ jsx_runtime7.jsxs("div", {
-                  style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 },
-                  children: [
-                    /* @__PURE__ */ jsx_runtime7.jsxs("strong", {
-                      style: { display: "inline-flex", alignItems: "center", gap: 5 },
-                      children: [
-                        renderStepIcon(step.status),
-                        /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                          children: step.name
-                        })
-                      ]
-                    }),
-                    /* @__PURE__ */ jsx_runtime7.jsxs("span", {
-                      className: "dsh-fleet-row-time dsh-fleet-num",
-                      children: [
-                        step.durationMs,
-                        " ms"
-                      ]
-                    })
-                  ]
-                }),
-                step.summary && /* @__PURE__ */ jsx_runtime7.jsx("span", {
-                  style: { fontSize: 11, color: "var(--fleet-text-2)" },
-                  children: step.summary
-                })
-              ]
-            }, `${step.name}-${i}`))
-          }) : /* @__PURE__ */ jsx_runtime7.jsx("span", {
-            style: { fontSize: 12, color: "var(--fleet-text-3)" },
-            children: "暂无门禁步骤记录"
-          }),
-          checks.failure && /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+          metricsSummary ? /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+            className: "dsh-fleet-inspector-metrics dsh-fleet-num",
+            style: { display: "flex", flexDirection: "column", gap: 8 },
             children: [
               /* @__PURE__ */ jsx_runtime7.jsxs("div", {
-                style: { fontSize: 11, color: "var(--fleet-c-error)", fontWeight: 560 },
+                className: "dsh-fleet-kv",
                 children: [
-                  "失败步骤：",
-                  checks.failure.step,
-                  " — ",
-                  checks.failure.reason
+                  metricsSummary.turns !== null && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                    children: [
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        className: "dsh-fleet-kv-k",
+                        children: "轮次"
+                      }),
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        className: "dsh-fleet-kv-v",
+                        children: metricsSummary.turns
+                      })
+                    ]
+                  }),
+                  metricsSummary.totalTokens !== null && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                    children: [
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        className: "dsh-fleet-kv-k",
+                        children: "Token 总量"
+                      }),
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        className: "dsh-fleet-kv-v",
+                        children: formatTokensCompact(metricsSummary.totalTokens)
+                      })
+                    ]
+                  }),
+                  metricsSummary.cacheHitPercent !== null && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                    children: [
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        className: "dsh-fleet-kv-k",
+                        children: "缓存命中"
+                      }),
+                      /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+                        className: "dsh-fleet-kv-v",
+                        style: {
+                          color: metricsSummary.cacheHitPercent >= 70 ? "var(--dsw-alias-state-success-primary, var(--fleet-c-success))" : "var(--fleet-text)"
+                        },
+                        children: [
+                          metricsSummary.cacheHitPercent,
+                          "%"
+                        ]
+                      })
+                    ]
+                  }),
+                  metricsSummary.tokensPerSec !== null && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                    children: [
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        className: "dsh-fleet-kv-k",
+                        children: "生成速率"
+                      }),
+                      /* @__PURE__ */ jsx_runtime7.jsxs("span", {
+                        className: "dsh-fleet-kv-v",
+                        children: [
+                          metricsSummary.tokensPerSec,
+                          " tok/s"
+                        ]
+                      })
+                    ]
+                  }),
+                  metricsSummary.latencyP50Ms !== null && /* @__PURE__ */ jsx_runtime7.jsxs(jsx_runtime7.Fragment, {
+                    children: [
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        className: "dsh-fleet-kv-k",
+                        children: "P50 响应"
+                      }),
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        className: "dsh-fleet-kv-v",
+                        children: formatElapsed(metricsSummary.latencyP50Ms)
+                      })
+                    ]
+                  })
                 ]
               }),
-              checks.failure.excerpt && /* @__PURE__ */ jsx_runtime7.jsx("pre", {
-                className: "dsh-fleet-check-excerpt",
-                children: checks.failure.excerpt
+              metricsSummary.contextPercent !== null && /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+                style: { display: "flex", flexDirection: "column", gap: 4 },
+                children: [
+                  /* @__PURE__ */ jsx_runtime7.jsxs("div", {
+                    style: { display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--fleet-text-2)" },
+                    children: [
+                      /* @__PURE__ */ jsx_runtime7.jsx("span", {
+                        children: "上下文窗口占用"
+                      }),
+                      /* @__PURE__ */ jsx_runtime7.jsxs("strong", {
+                        style: {
+                          color: metricsSummary.contextPercent >= 80 ? "var(--dsw-alias-state-error-primary, var(--fleet-c-error))" : metricsSummary.contextPercent >= 65 ? "var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked))" : "var(--fleet-text)"
+                        },
+                        children: [
+                          metricsSummary.contextPercent,
+                          "%"
+                        ]
+                      })
+                    ]
+                  }),
+                  /* @__PURE__ */ jsx_runtime7.jsx("div", {
+                    style: { height: 4, borderRadius: 999, background: "var(--fleet-border)", overflow: "hidden" },
+                    children: /* @__PURE__ */ jsx_runtime7.jsx("div", {
+                      style: {
+                        height: "100%",
+                        width: `${Math.max(2, Math.min(100, metricsSummary.contextPercent))}%`,
+                        background: metricsSummary.contextPercent >= 80 ? "var(--dsw-alias-state-error-primary, var(--fleet-c-error))" : metricsSummary.contextPercent >= 65 ? "var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked))" : "var(--dsw-alias-state-business-primary, var(--fleet-accent))"
+                      }
+                    })
+                  })
+                ]
               })
             ]
+          }) : /* @__PURE__ */ jsx_runtime7.jsx("span", {
+            style: { fontSize: 12, color: "var(--fleet-text-3)" },
+            children: "等待会话遥测样本"
           })
         ]
       })
@@ -27561,12 +30649,12 @@ var STATUS_COLOR_MAP = {
   offline: CHART_COLORS.offline,
   unknown: CHART_COLORS.idle
 };
-var finite4 = (v) => typeof v === "number" && Number.isFinite(v);
+var finite5 = (v) => typeof v === "number" && Number.isFinite(v);
 function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
 function formatCompactTokens(n) {
-  if (!finite4(n) || n <= 0)
+  if (!finite5(n) || n <= 0)
     return "0";
   if (n >= 1e6)
     return `${(n / 1e6).toFixed(1)}M`;
@@ -27577,12 +30665,12 @@ function formatCompactTokens(n) {
   return String(Math.round(n));
 }
 function formatExactTokens(n) {
-  if (!finite4(n) || n <= 0)
+  if (!finite5(n) || n <= 0)
     return "0";
   return Math.round(n).toLocaleString("en-US");
 }
 function formatClock(ts, withSeconds = false) {
-  if (!finite4(ts))
+  if (!finite5(ts))
     return "—";
   const d = new Date(ts);
   const hh = String(d.getHours()).padStart(2, "0");
@@ -27592,7 +30680,7 @@ function formatClock(ts, withSeconds = false) {
   const ss = String(d.getSeconds()).padStart(2, "0");
   return `${hh}:${mm}:${ss}`;
 }
-function isBotPane3(pane) {
+function isBotPane4(pane) {
   return Boolean(pane && (pane.id?.startsWith("bot:") || pane.workspaceId === "bots"));
 }
 function extractMachineLabel(pane) {
@@ -27692,12 +30780,12 @@ function FleetStatusDonut({
   const counts = import_react8.useMemo(() => {
     if (statusCounts && typeof statusCounts === "object") {
       return {
-        working: finite4(statusCounts.working) ? Math.max(0, statusCounts.working) : 0,
-        blocked: finite4(statusCounts.blocked) ? Math.max(0, statusCounts.blocked) : 0,
-        done: finite4(statusCounts.done) ? Math.max(0, statusCounts.done) : 0,
-        stalled: finite4(statusCounts.stalled) ? Math.max(0, statusCounts.stalled) : 0,
-        idle: finite4(statusCounts.idle) ? Math.max(0, statusCounts.idle) : 0,
-        offline: finite4(statusCounts.offline) ? Math.max(0, statusCounts.offline) : 0
+        working: finite5(statusCounts.working) ? Math.max(0, statusCounts.working) : 0,
+        blocked: finite5(statusCounts.blocked) ? Math.max(0, statusCounts.blocked) : 0,
+        done: finite5(statusCounts.done) ? Math.max(0, statusCounts.done) : 0,
+        stalled: finite5(statusCounts.stalled) ? Math.max(0, statusCounts.stalled) : 0,
+        idle: finite5(statusCounts.idle) ? Math.max(0, statusCounts.idle) : 0,
+        offline: finite5(statusCounts.offline) ? Math.max(0, statusCounts.offline) : 0
       };
     }
     return deriveStatusCountsFromPanes(panes);
@@ -27973,12 +31061,12 @@ function ActivityAreaChart({ series = [], width = 560, height = 168 }) {
       if (typeof item === "number") {
         return { idx, at: null, working: Math.max(0, item), blocked: 0, done: 0 };
       }
-      const blocked = finite4(item?.blocked) ? Math.max(0, item.blocked) : 0;
-      const done = finite4(item?.done) ? Math.max(0, item.done) : 0;
-      const working = finite4(item?.working) ? Math.max(0, item.working) : finite4(item?.active) ? Math.max(0, item.active - blocked) : 0;
+      const blocked = finite5(item?.blocked) ? Math.max(0, item.blocked) : 0;
+      const done = finite5(item?.done) ? Math.max(0, item.done) : 0;
+      const working = finite5(item?.working) ? Math.max(0, item.working) : finite5(item?.active) ? Math.max(0, item.active - blocked) : 0;
       return {
         idx,
-        at: finite4(item?.at) ? item.at : finite4(item?.from) ? item.from : null,
+        at: finite5(item?.at) ? item.at : finite5(item?.from) ? item.from : null,
         working,
         blocked,
         done
@@ -28054,7 +31142,7 @@ function ActivityAreaChart({ series = [], width = 560, height = 168 }) {
     const fallback = ["-60m", "-45m", "-30m", "-15m", "现在"];
     return indices.map((idx, pos) => {
       const at = normalized[idx]?.at;
-      const label = pos === 4 ? "现在" : finite4(at) ? formatClock(at) : fallback[pos];
+      const label = pos === 4 ? "现在" : finite5(at) ? formatClock(at) : fallback[pos];
       return { x: layout.xFor(idx), label, anchor: pos === 0 ? "start" : pos === 4 ? "end" : "middle" };
     });
   })();
@@ -28266,7 +31354,7 @@ function ActivityAreaChart({ series = [], width = 560, height = 168 }) {
         children: [
           /* @__PURE__ */ jsx_runtime8.jsx("div", {
             style: { fontWeight: 600, marginBottom: 3, color: CHART_COLORS.textPrimary },
-            children: finite4(hovered.at) ? formatClock(hovered.at) : `时段 #${hovered.idx + 1}`
+            children: finite5(hovered.at) ? formatClock(hovered.at) : `时段 #${hovered.idx + 1}`
           }),
           /* @__PURE__ */ jsx_runtime8.jsxs("div", {
             style: { display: "flex", flexDirection: "column", gap: 2 },
@@ -28318,16 +31406,16 @@ function normalizeUsageLeader(item, idx) {
   if (!item || typeof item !== "object")
     return null;
   const u = item.usage && typeof item.usage === "object" ? item.usage : item;
-  const cacheRead = finite4(u.cacheReadTokens) ? Math.max(0, u.cacheReadTokens) : finite4(u.cacheRead) ? Math.max(0, u.cacheRead) : 0;
-  const uncachedInput = finite4(u.uncachedInputTokens) ? Math.max(0, u.uncachedInputTokens) : finite4(u.uncachedInput) ? Math.max(0, u.uncachedInput) : 0;
-  const cacheWrite = finite4(u.cacheWriteTokens) ? Math.max(0, u.cacheWriteTokens) : finite4(u.cacheWrite) ? Math.max(0, u.cacheWrite) : 0;
-  const output = finite4(u.outputTokens) ? Math.max(0, u.outputTokens) : finite4(u.output) ? Math.max(0, u.output) : 0;
+  const cacheRead = finite5(u.cacheReadTokens) ? Math.max(0, u.cacheReadTokens) : finite5(u.cacheRead) ? Math.max(0, u.cacheRead) : 0;
+  const uncachedInput = finite5(u.uncachedInputTokens) ? Math.max(0, u.uncachedInputTokens) : finite5(u.uncachedInput) ? Math.max(0, u.uncachedInput) : 0;
+  const cacheWrite = finite5(u.cacheWriteTokens) ? Math.max(0, u.cacheWriteTokens) : finite5(u.cacheWrite) ? Math.max(0, u.cacheWrite) : 0;
+  const output = finite5(u.outputTokens) ? Math.max(0, u.outputTokens) : finite5(u.output) ? Math.max(0, u.output) : 0;
   const sum = cacheRead + uncachedInput + cacheWrite + output;
-  const total = finite4(u.totalTokens) ? Math.max(sum, u.totalTokens) : sum;
+  const total = finite5(u.totalTokens) ? Math.max(sum, u.totalTokens) : sum;
   if (total <= 0)
     return null;
   const denom = uncachedInput + cacheRead + cacheWrite;
-  const cacheHitPercent = finite4(u.cacheHitPercent) ? u.cacheHitPercent : denom > 0 ? Math.round(cacheRead / denom * 1000) / 10 : null;
+  const cacheHitPercent = finite5(u.cacheHitPercent) ? u.cacheHitPercent : denom > 0 ? Math.round(cacheRead / denom * 1000) / 10 : null;
   const paneId = item.paneId || item.id || `usage-${idx}`;
   return {
     paneId,
@@ -28615,16 +31703,16 @@ function normalizeMachine(m, idx) {
   const rawLabel = m.label || m.id || (isLocal ? "本机" : `host-${idx + 1}`);
   const displayLabel = isLocal && rawLabel === "local" ? "本机" : rawLabel;
   const key = isLocal ? "local" : rawLabel;
-  const total = finite4(m.total) ? m.total : finite4(m.paneCount) ? m.paneCount : 0;
-  const working = finite4(m.working) ? m.working : finite4(m.activeCount) ? m.activeCount : 0;
-  const blocked = finite4(m.blocked) ? m.blocked : 0;
+  const total = finite5(m.total) ? m.total : finite5(m.paneCount) ? m.paneCount : 0;
+  const working = finite5(m.working) ? m.working : finite5(m.activeCount) ? m.activeCount : 0;
+  const blocked = finite5(m.blocked) ? m.blocked : 0;
   const status = m.status || (isLocal ? "connected" : m.reachable === false ? "offline" : "connected");
   return {
     key,
     label: displayLabel,
     isLocal,
     status,
-    latencyMs: finite4(m.latencyMs) ? Math.round(m.latencyMs) : null,
+    latencyMs: finite5(m.latencyMs) ? Math.round(m.latencyMs) : null,
     total: Math.max(0, total),
     working: Math.max(0, working),
     blocked: Math.max(0, blocked),
@@ -28836,42 +31924,82 @@ function MachineLoadChart({
     ]
   });
 }
-function GateHealthStrip({ gateStats = null, gates = null }) {
+function FleetVelocityStrip({ panes = [], telemetry = null, now = Date.now() }) {
   const [hoveredSeg, setHoveredSeg] = import_react8.useState(null);
-  const stats = import_react8.useMemo(() => {
-    if (gateStats && typeof gateStats === "object") {
-      const passed = finite4(gateStats.passed) ? Math.max(0, gateStats.passed) : 0;
-      const failed = finite4(gateStats.failed) ? Math.max(0, gateStats.failed) : 0;
-      const running = finite4(gateStats.running) ? Math.max(0, gateStats.running) : 0;
-      const unknown = finite4(gateStats.unknown) ? Math.max(0, gateStats.unknown) : 0;
-      const maxApprovalWaitMs = finite4(gateStats.maxApprovalWaitSec) ? Math.max(0, gateStats.maxApprovalWaitSec * 1000) : finite4(gateStats.longestBlockedMs) ? Math.max(0, gateStats.longestBlockedMs) : 0;
-      return { passed, failed, running, unknown, maxApprovalWaitMs };
-    }
-    let passed = 0;
-    let failed = 0;
-    let running = 0;
-    let unknown = 0;
-    if (Array.isArray(gates)) {
-      for (const g of gates) {
-        const val = typeof g === "string" ? g : g?.gate || g?.status;
-        if (val === "passed")
-          passed += 1;
-        else if (val === "failed")
-          failed += 1;
-        else if (val === "running")
-          running += 1;
-        else if (val && val !== "none")
-          unknown += 1;
+  const summary = import_react8.useMemo(() => {
+    const agentPanes = (Array.isArray(panes) ? panes : []).filter((p) => p && p.agent !== null);
+    const derived = deriveStatusCountsFromPanes(agentPanes, now);
+    const sc = telemetry?.statusCounts && typeof telemetry.statusCounts === "object" ? telemetry.statusCounts : null;
+    const working = finite5(sc?.working) ? Math.max(0, sc.working) : derived.working;
+    const blocked = finite5(sc?.blocked) ? Math.max(0, sc.blocked) : derived.blocked;
+    const done = finite5(sc?.done) ? Math.max(0, sc.done) : derived.done;
+    const stalled = finite5(sc?.stalled) ? Math.max(0, sc.stalled) : derived.stalled;
+    const idle = finite5(sc?.idle) ? Math.max(0, sc.idle) : derived.idle;
+    const total = working + blocked + done + stalled + idle;
+    let maxBlockedMs = finite5(telemetry?.kpis?.longestBlockedMs) ? Math.max(0, telemetry.kpis.longestBlockedMs) : 0;
+    if (maxBlockedMs === 0) {
+      for (const p of agentPanes) {
+        if (p.status === "blocked" && finite5(p.stateSince)) {
+          maxBlockedMs = Math.max(maxBlockedMs, Math.max(0, now - p.stateSince));
+        }
       }
     }
-    return { passed, failed, running, unknown, maxApprovalWaitMs: 0 };
-  }, [gateStats, gates]);
+    let cacheReadSum = 0;
+    let cacheDenomSum = 0;
+    let totalTurns = 0;
+    let swarmCount = 0;
+    let swarmWorkersTotal = 0;
+    const leaders = Array.isArray(telemetry?.usageLeaders) && telemetry.usageLeaders.length > 0 ? telemetry.usageLeaders : agentPanes.map((p) => ({ usage: p.metrics?.usage || p.usage || null, turns: p.metrics?.turns }));
+    for (const item of leaders) {
+      const u = item?.usage && typeof item.usage === "object" ? item.usage : item;
+      if (!u || typeof u !== "object")
+        continue;
+      const cr = finite5(u.cacheReadTokens) ? Math.max(0, u.cacheReadTokens) : finite5(u.cacheRead) ? Math.max(0, u.cacheRead) : 0;
+      const uc = finite5(u.uncachedInputTokens) ? Math.max(0, u.uncachedInputTokens) : finite5(u.uncachedInput) ? Math.max(0, u.uncachedInput) : 0;
+      const cw = finite5(u.cacheWriteTokens) ? Math.max(0, u.cacheWriteTokens) : finite5(u.cacheWrite) ? Math.max(0, u.cacheWrite) : 0;
+      cacheReadSum += cr;
+      cacheDenomSum += cr + uc + cw;
+      if (finite5(item.turns))
+        totalTurns += Math.max(0, item.turns);
+      else if (finite5(u.turns))
+        totalTurns += Math.max(0, u.turns);
+    }
+    for (const p of agentPanes) {
+      const sw = p.swarm || p.metrics?.swarm;
+      if (sw && typeof sw === "object") {
+        swarmCount += 1;
+        if (Array.isArray(sw.workers))
+          swarmWorkersTotal += sw.workers.length;
+      }
+      if (totalTurns === 0 && finite5(p.completionSeq) && p.completionSeq > 0) {
+        totalTurns += p.completionSeq;
+      }
+    }
+    const cacheEfficiencyPct = cacheDenomSum > 0 ? Math.round(cacheReadSum / cacheDenomSum * 100) : null;
+    const healthyCount = done + working + idle;
+    const healthScore = total > 0 ? Math.round(healthyCount / total * 100) : null;
+    return {
+      total,
+      working,
+      blocked,
+      done,
+      stalled,
+      idle,
+      maxBlockedMs,
+      cacheEfficiencyPct,
+      totalTurns,
+      swarmCount,
+      swarmWorkersTotal,
+      healthScore
+    };
+  }, [panes, telemetry, now]);
   const segments = import_react8.useMemo(() => {
     const raw = [
-      { key: "passed", label: "门禁通过", count: stats.passed, color: CHART_COLORS.done },
-      { key: "running", label: "运行中", count: stats.running, color: CHART_COLORS.working },
-      { key: "failed", label: "门禁失败", count: stats.failed, color: CHART_COLORS.stalled },
-      { key: "unknown", label: "未验证/过期", count: stats.unknown, color: CHART_COLORS.idle }
+      { key: "done", label: "已完成", count: summary.done, color: CHART_COLORS.done },
+      { key: "working", label: "运行中", count: summary.working, color: CHART_COLORS.working },
+      { key: "blocked", label: "待审批", count: summary.blocked, color: CHART_COLORS.blocked },
+      { key: "stalled", label: "停滞", count: summary.stalled, color: CHART_COLORS.stalled },
+      { key: "idle", label: "空闲", count: summary.idle, color: CHART_COLORS.idle }
     ];
     const total = raw.reduce((acc, s) => acc + s.count, 0);
     let cursor = 0;
@@ -28882,13 +32010,11 @@ function GateHealthStrip({ gateStats = null, gates = null }) {
       return seg;
     });
     return { items: laid, total };
-  }, [stats]);
-  const decided = stats.passed + stats.failed;
-  const passRate = decided > 0 ? Math.round(stats.passed / decided * 100) : null;
-  const hasSlaWait = stats.maxApprovalWaitMs > 0;
+  }, [summary]);
+  const hasWait = summary.maxBlockedMs > 0;
   const hoveredItem = hoveredSeg ? segments.items.find((s) => s.key === hoveredSeg) : null;
   return /* @__PURE__ */ jsx_runtime8.jsxs("div", {
-    className: "dsh-fleet-chart-gate-strip",
+    className: "dsh-fleet-chart-velocity-strip",
     style: { position: "relative", display: "flex", flexDirection: "column", gap: 8 },
     children: [
       /* @__PURE__ */ jsx_runtime8.jsxs("div", {
@@ -28899,32 +32025,53 @@ function GateHealthStrip({ gateStats = null, gates = null }) {
             children: [
               /* @__PURE__ */ jsx_runtime8.jsx("span", {
                 style: { fontSize: 12, fontWeight: 600, color: CHART_COLORS.textPrimary },
-                children: "门禁健康与审批 SLA"
+                children: "舰队吞吐与完成健康"
               }),
               /* @__PURE__ */ jsx_runtime8.jsx("span", {
                 className: "dsh-fleet-num",
                 style: {
                   fontSize: 12.5,
                   fontWeight: 620,
-                  color: passRate === null ? CHART_COLORS.textTertiary : passRate >= 80 ? CHART_COLORS.done : passRate >= 50 ? CHART_COLORS.blocked : CHART_COLORS.stalled
+                  color: summary.healthScore === null ? CHART_COLORS.textTertiary : summary.healthScore >= 80 ? CHART_COLORS.done : summary.healthScore >= 55 ? CHART_COLORS.blocked : CHART_COLORS.stalled
                 },
-                children: passRate === null ? "暂无门禁判定" : `通过率 ${passRate}%`
+                children: summary.healthScore === null ? "暂无活跃会话" : `健康度 ${summary.healthScore}%`
               }),
               /* @__PURE__ */ jsx_runtime8.jsxs("span", {
                 className: "dsh-fleet-num",
                 style: { fontSize: 11.5, color: CHART_COLORS.textSecondary },
                 children: [
-                  "通过 ",
-                  stats.passed,
-                  " · 失败 ",
-                  stats.failed,
-                  stats.running > 0 ? ` · 运行 ${stats.running}` : ""
+                  "活跃吞吐 ",
+                  summary.working,
+                  "/",
+                  summary.total,
+                  summary.done > 0 ? ` · 完成 ${summary.done}` : "",
+                  summary.totalTurns > 0 ? ` · ${summary.totalTurns} 轮` : ""
+                ]
+              }),
+              summary.cacheEfficiencyPct !== null && /* @__PURE__ */ jsx_runtime8.jsxs("span", {
+                className: "dsh-fleet-pill dsh-fleet-num",
+                style: {
+                  color: summary.cacheEfficiencyPct >= 70 ? CHART_COLORS.done : CHART_COLORS.textSecondary,
+                  borderColor: summary.cacheEfficiencyPct >= 70 ? `color-mix(in srgb, ${CHART_COLORS.done} 36%, transparent)` : CHART_COLORS.grid
+                },
+                children: [
+                  "缓存效率 ",
+                  summary.cacheEfficiencyPct,
+                  "%"
+                ]
+              }),
+              summary.swarmCount > 0 && /* @__PURE__ */ jsx_runtime8.jsxs("span", {
+                className: "dsh-fleet-pill dsh-fleet-pill--running dsh-fleet-num",
+                children: [
+                  "Swarm ",
+                  summary.swarmCount,
+                  summary.swarmWorkersTotal > 0 ? ` · ${summary.swarmWorkersTotal} 成员` : ""
                 ]
               })
             ]
           }),
           /* @__PURE__ */ jsx_runtime8.jsxs("span", {
-            className: `dsh-fleet-chart-sla-badge dsh-fleet-num${hasSlaWait ? " dsh-fleet-chart-sla-badge--warn" : ""}`,
+            className: `dsh-fleet-chart-sla-badge dsh-fleet-num${hasWait ? " dsh-fleet-chart-sla-badge--warn" : ""}`,
             style: {
               display: "inline-flex",
               alignItems: "center",
@@ -28933,9 +32080,9 @@ function GateHealthStrip({ gateStats = null, gates = null }) {
               borderRadius: 999,
               fontSize: 11,
               fontWeight: 540,
-              color: hasSlaWait ? CHART_COLORS.blocked : CHART_COLORS.done,
-              border: `0.5px solid color-mix(in srgb, ${hasSlaWait ? CHART_COLORS.blocked : CHART_COLORS.done} 38%, transparent)`,
-              background: `color-mix(in srgb, ${hasSlaWait ? CHART_COLORS.blocked : CHART_COLORS.done} 8%, transparent)`
+              color: hasWait ? CHART_COLORS.blocked : CHART_COLORS.done,
+              border: `0.5px solid color-mix(in srgb, ${hasWait ? CHART_COLORS.blocked : CHART_COLORS.done} 38%, transparent)`,
+              background: `color-mix(in srgb, ${hasWait ? CHART_COLORS.blocked : CHART_COLORS.done} 8%, transparent)`
             },
             children: [
               /* @__PURE__ */ jsx_runtime8.jsx("span", {
@@ -28943,11 +32090,11 @@ function GateHealthStrip({ gateStats = null, gates = null }) {
                   width: 6,
                   height: 6,
                   borderRadius: "50%",
-                  background: hasSlaWait ? CHART_COLORS.blocked : CHART_COLORS.done
+                  background: hasWait ? CHART_COLORS.blocked : CHART_COLORS.done
                 }
               }),
               /* @__PURE__ */ jsx_runtime8.jsx("span", {
-                children: hasSlaWait ? `审批最长等待 ${formatElapsed(stats.maxApprovalWaitMs)}` : "审批 SLA 正常 · 无阻塞"
+                children: hasWait ? `待审批最长等待 ${formatElapsed(summary.maxBlockedMs)}` : "响应通畅 · 无阻塞"
               })
             ]
           })
@@ -28959,7 +32106,7 @@ function GateHealthStrip({ gateStats = null, gates = null }) {
         height: "8",
         preserveAspectRatio: "none",
         role: "img",
-        "aria-label": passRate === null ? "暂无门禁数据" : `门禁通过率 ${passRate}%`,
+        "aria-label": summary.healthScore === null ? "暂无活跃会话数据" : `舰队完成健康度 ${summary.healthScore}%`,
         style: {
           display: "block",
           borderRadius: 999,
@@ -28975,7 +32122,7 @@ function GateHealthStrip({ gateStats = null, gates = null }) {
             width: seg.width.toFixed(2),
             height: "8",
             fill: seg.color,
-            fillOpacity: hoveredSeg && hoveredSeg !== seg.key ? 0.35 : 0.9,
+            fillOpacity: hoveredSeg && hoveredSeg !== seg.key ? 0.35 : seg.key === "idle" ? 0.38 : 0.9,
             onMouseEnter: () => setHoveredSeg(seg.key),
             onMouseLeave: () => setHoveredSeg(null),
             style: { transition: "fill-opacity 120ms ease", cursor: "pointer" }
@@ -28995,7 +32142,7 @@ function GateHealthStrip({ gateStats = null, gates = null }) {
             children: [
               " · ",
               hoveredItem.count,
-              " 项（",
+              " 个 Agent（",
               hoveredItem.percent,
               "%）"
             ]
@@ -29040,7 +32187,7 @@ function FleetSwimlaneChart({
   onOpenTerminal
 }) {
   const [hoveredTip, setHoveredTip] = import_react8.useState(null);
-  const windowStart = finite4(propWindowStart) ? propWindowStart : now - windowMs;
+  const windowStart = finite5(propWindowStart) ? propWindowStart : now - windowMs;
   const span = Math.max(1, windowMs);
   const entries = import_react8.useMemo(() => normalizeSwimlaneEntries(lanes, panes, now, windowMs), [lanes, panes, now, windowMs]);
   if (entries.length === 0) {
@@ -29104,7 +32251,7 @@ function FleetSwimlaneChart({
         const title = paneDisplayTitle(pane);
         const brief = paneWorkBrief(pane);
         const elapsed = formatElapsed(Math.max(0, now - (pane.stateSince ?? now)));
-        const bot = isBotPane3(pane);
+        const bot = isBotPane4(pane);
         const remote = isRemotePane(pane);
         const machine = extractMachineLabel(pane);
         const svgW = 600;
@@ -29452,7 +32599,7 @@ function normalizeSankeyModel(sankeyFlows, panes, usageLeaders) {
     }
     const validLinks = [];
     for (const lk of linksRaw) {
-      const val = finite4(lk?.value) ? lk.value : 0;
+      const val = finite5(lk?.value) ? lk.value : 0;
       if (val <= 0)
         continue;
       const src = nodeById.get(lk.from) || nodeById.get(String(lk.from || "").replace(/^(host|agent|bucket):/, ""));
@@ -29469,7 +32616,7 @@ function normalizeSankeyModel(sankeyFlows, panes, usageLeaders) {
   const agentMap = new Map;
   const linkMap = new Map;
   const addLink = (from, to, value) => {
-    if (!finite4(value) || value <= 0)
+    if (!finite5(value) || value <= 0)
       return;
     const key = `${from}=>${to}`;
     linkMap.set(key, (linkMap.get(key) || 0) + value);
@@ -29488,9 +32635,9 @@ function normalizeSankeyModel(sankeyFlows, panes, usageLeaders) {
     const pane = paneById.get(item.paneId || item.id);
     const hostKey = item.machine || (pane ? paneMachineKey(pane) : "local");
     const agentKey = String(item.agentKind || item.kind || pane?.agent?.kind || "agent").toLowerCase();
-    const cr = finite4(u.cacheReadTokens) ? Math.max(0, u.cacheReadTokens) : 0;
-    const uc = (finite4(u.uncachedInputTokens) ? Math.max(0, u.uncachedInputTokens) : 0) + (finite4(u.cacheWriteTokens) ? Math.max(0, u.cacheWriteTokens) : 0);
-    const out = finite4(u.outputTokens) ? Math.max(0, u.outputTokens) : 0;
+    const cr = finite5(u.cacheReadTokens) ? Math.max(0, u.cacheReadTokens) : 0;
+    const uc = (finite5(u.uncachedInputTokens) ? Math.max(0, u.uncachedInputTokens) : 0) + (finite5(u.cacheWriteTokens) ? Math.max(0, u.cacheWriteTokens) : 0);
+    const out = finite5(u.outputTokens) ? Math.max(0, u.outputTokens) : 0;
     const sum = cr + uc + out;
     if (sum <= 0)
       continue;
@@ -29848,7 +32995,7 @@ function TokenFlowSankey({
     ]
   });
 }
-var DEFAULT_RADAR_AXES = ["速度", "缓存", "余量", "门禁", "流畅"];
+var DEFAULT_RADAR_AXES = ["速度", "缓存", "余量", "完成度", "流畅"];
 function deriveFallbackRadar(panes) {
   const agentPanes = (Array.isArray(panes) ? panes : []).filter((p) => p && p.agent !== null);
   if (agentPanes.length === 0)
@@ -29856,17 +33003,18 @@ function deriveFallbackRadar(panes) {
   const agents = agentPanes.slice(0, 10).map((p) => {
     const usage = p.metrics?.usage || p.usage || {};
     const ctx = p.metrics?.context || p.context || {};
-    const cache = finite4(usage.cacheHitPercent) ? clamp(Math.round(usage.cacheHitPercent), 0, 100) : 55;
-    const ctxUsed = finite4(ctx.percent) ? ctx.percent : finite4(p.contextPercent) ? p.contextPercent : 35;
+    const cache = finite5(usage.cacheHitPercent) ? clamp(Math.round(usage.cacheHitPercent), 0, 100) : 55;
+    const ctxUsed = finite5(ctx.percent) ? ctx.percent : finite5(p.contextPercent) ? p.contextPercent : 35;
     const headroom = clamp(Math.round(100 - ctxUsed), 5, 100);
-    const gate = p.checks?.gate === "passed" ? 96 : p.checks?.gate === "failed" ? 28 : p.checks?.gate === "running" ? 72 : 65;
+    const seqBoost = finite5(p.completionSeq) ? Math.min(18, Math.max(0, p.completionSeq) * 6) : 0;
+    const completion = p.status === "done" ? 96 : p.stalled ? 24 : p.status === "blocked" ? 48 : p.status === "working" ? clamp(74 + seqBoost, 60, 92) : seqBoost > 0 ? 84 : 68;
     const fluency = p.status === "blocked" ? 42 : p.stalled ? 24 : p.status === "working" ? 88 : 78;
-    const speed = finite4(p.metrics?.latencyP50Ms) ? clamp(Math.round(100 - p.metrics.latencyP50Ms / 100), 18, 98) : p.stalled ? 32 : 76;
+    const speed = finite5(p.metrics?.latencyP50Ms) ? clamp(Math.round(100 - p.metrics.latencyP50Ms / 100), 18, 98) : p.stalled ? 32 : 76;
     return {
       paneId: p.id,
       label: paneDisplayTitle(p),
       agentKind: p.agent?.kind || null,
-      values: [speed, cache, headroom, gate, fluency]
+      values: [speed, cache, headroom, completion, fluency]
     };
   });
   const baseline = DEFAULT_RADAR_AXES.map((_, idx) => Math.round(agents.reduce((acc, a) => acc + a.values[idx], 0) / agents.length));
@@ -29884,8 +33032,8 @@ function AgentRadarChart({
   const data = import_react8.useMemo(() => {
     if (radarSeries && Array.isArray(radarSeries.axes) && radarSeries.axes.length >= 3 && Array.isArray(radarSeries.baseline)) {
       return {
-        axes: radarSeries.axes.slice(0, 5),
-        baseline: radarSeries.baseline.slice(0, 5).map((v) => clamp(finite4(v) ? v : 0, 0, 100)),
+        axes: radarSeries.axes.slice(0, 5).map((label, idx) => idx === 3 ? "完成度" : label),
+        baseline: radarSeries.baseline.slice(0, 5).map((v) => clamp(finite5(v) ? v : 0, 0, 100)),
         agents: Array.isArray(radarSeries.agents) ? radarSeries.agents : []
       };
     }
@@ -30128,31 +33276,31 @@ function ActivityHeatmapChart({
     }));
     if (Array.isArray(heatmap24h) && heatmap24h.length > 0) {
       for (const item of heatmap24h) {
-        if (!item || !finite4(item.hour))
+        if (!item || !finite5(item.hour))
           continue;
         const h = clamp(Math.floor(item.hour), 0, 23);
         base[h] = {
           hour: h,
           label: item.label || `${String(h).padStart(2, "0")}:00`,
-          activeSamples: finite4(item.activeSamples) ? Math.max(0, item.activeSamples) : 0,
-          events: finite4(item.events) ? Math.max(0, item.events) : 0,
-          tokens: finite4(item.tokens) ? Math.max(0, item.tokens) : 0
+          activeSamples: finite5(item.activeSamples) ? Math.max(0, item.activeSamples) : 0,
+          events: finite5(item.events) ? Math.max(0, item.events) : 0,
+          tokens: finite5(item.tokens) ? Math.max(0, item.tokens) : 0
         };
       }
       return base;
     }
     for (const ev of Array.isArray(events) ? events : []) {
-      if (finite4(ev?.at))
+      if (finite5(ev?.at))
         base[new Date(ev.at).getHours()].events += 1;
     }
     for (const p of Array.isArray(panes) ? panes : []) {
       if (!p || p.agent === null)
         continue;
-      const ts = finite4(p.outputAt) ? p.outputAt : finite4(p.stateSince) ? p.stateSince : now;
+      const ts = finite5(p.outputAt) ? p.outputAt : finite5(p.stateSince) ? p.stateSince : now;
       const h = new Date(ts).getHours();
       base[h].activeSamples += 1;
       const tot = p.metrics?.usage?.totalTokens ?? p.usage?.totalTokens ?? 0;
-      if (finite4(tot))
+      if (finite5(tot))
         base[h].tokens += tot;
     }
     return base;
@@ -30400,7 +33548,7 @@ function ToolMixTreemap({ toolMix = null, panes = [], width = 440, height = 192 
     const srcTotals = toolMix?.totals && typeof toolMix.totals === "object" ? toolMix.totals : toolMix;
     if (srcTotals && typeof srcTotals === "object") {
       for (const cat of TOOL_CATEGORY_META) {
-        if (finite4(srcTotals[cat.key]))
+        if (finite5(srcTotals[cat.key]))
           totals[cat.key] = Math.max(0, srcTotals[cat.key]);
       }
     }
@@ -30410,7 +33558,7 @@ function ToolMixTreemap({ toolMix = null, panes = [], width = 440, height = 192 
         const pm = p?.metrics?.toolMix;
         if (pm && typeof pm === "object") {
           for (const cat of TOOL_CATEGORY_META) {
-            if (finite4(pm[cat.key]))
+            if (finite5(pm[cat.key]))
               totals[cat.key] += Math.max(0, pm[cat.key]);
           }
         } else if (Array.isArray(p?.recentActions)) {
@@ -30593,7 +33741,7 @@ var DEFAULT_LATENCY_BINS = [
   { label: "10s+", minMs: 1e4, maxMs: 30000 }
 ];
 function formatLatencyMs(ms) {
-  if (!finite4(ms) || ms < 0)
+  if (!finite5(ms) || ms < 0)
     return "—";
   if (ms < 1000)
     return `${Math.round(ms)}ms`;
@@ -30612,18 +33760,18 @@ function LatencyHistogramChart({ latencyStats = null, panes = [], width = 440, h
     if (Array.isArray(rawBuckets) && rawBuckets.length > 0) {
       const buckets = rawBuckets.map((b, i) => ({
         label: b.label || `#${i + 1}`,
-        minMs: finite4(b.minMs) ? b.minMs : i * 1000,
-        maxMs: finite4(b.maxMs) ? b.maxMs : (i + 1) * 1000,
-        count: finite4(b.count) ? Math.max(0, b.count) : 0
+        minMs: finite5(b.minMs) ? b.minMs : i * 1000,
+        maxMs: finite5(b.maxMs) ? b.maxMs : (i + 1) * 1000,
+        count: finite5(b.count) ? Math.max(0, b.count) : 0
       }));
       const total = buckets.reduce((a, b) => a + b.count, 0);
       if (total > 0) {
         return {
           buckets,
           total,
-          p50Ms: finite4(latencyStats.p50Ms) ? latencyStats.p50Ms : null,
-          p90Ms: finite4(latencyStats.p90Ms) ? latencyStats.p90Ms : null,
-          p99Ms: finite4(latencyStats.p99Ms) ? latencyStats.p99Ms : null
+          p50Ms: finite5(latencyStats.p50Ms) ? latencyStats.p50Ms : null,
+          p90Ms: finite5(latencyStats.p90Ms) ? latencyStats.p90Ms : null,
+          p99Ms: finite5(latencyStats.p99Ms) ? latencyStats.p99Ms : null
         };
       }
     }
@@ -30631,12 +33779,12 @@ function LatencyHistogramChart({ latencyStats = null, panes = [], width = 440, h
     for (const p of Array.isArray(panes) ? panes : []) {
       if (Array.isArray(p?.metrics?.stepLatenciesMs)) {
         for (const ms of p.metrics.stepLatenciesMs) {
-          if (finite4(ms) && ms >= 0)
+          if (finite5(ms) && ms >= 0)
             samples.push(ms);
         }
       }
-      if (finite4(p?.checks?.durationMs) && p.checks.durationMs > 0) {
-        samples.push(p.checks.durationMs);
+      if (finite5(p?.metrics?.lastTurnMs) && p.metrics.lastTurnMs > 0) {
+        samples.push(p.metrics.lastTurnMs);
       }
     }
     if (samples.length === 0)
@@ -30658,7 +33806,7 @@ function LatencyHistogramChart({ latencyStats = null, panes = [], width = 440, h
     return /* @__PURE__ */ jsx_runtime8.jsx("div", {
       className: "dsh-fleet-chart-empty",
       style: { padding: "28px 12px", textAlign: "center", fontSize: 12, color: CHART_COLORS.textTertiary },
-      children: "暂无步骤耗时样本，产生工具执行或门禁耗时后将自动呈现 P50 / P90 / P99 分布直方图。"
+      children: "暂无步骤耗时样本，产生模型推理或工具执行耗时后将自动呈现 P50 / P90 / P99 分布直方图。"
     });
   }
   const padL = 28;
@@ -30672,11 +33820,11 @@ function LatencyHistogramChart({ latencyStats = null, panes = [], width = 440, h
   const slotW = innerW / n;
   const barW = Math.max(12, slotW * 0.62);
   const xForMs = (ms) => {
-    if (!finite4(ms))
+    if (!finite5(ms))
       return null;
     for (let i = 0;i < n; i += 1) {
       const b = model.buckets[i];
-      const hi = finite4(b.maxMs) && b.maxMs > b.minMs ? b.maxMs : b.minMs + 1e4;
+      const hi = finite5(b.maxMs) && b.maxMs > b.minMs ? b.maxMs : b.minMs + 1e4;
       if (ms <= hi || i === n - 1) {
         const frac = clamp((ms - b.minMs) / Math.max(1, hi - b.minMs), 0.1, 0.92);
         return padL + i * slotW + frac * slotW;
@@ -30688,7 +33836,7 @@ function LatencyHistogramChart({ latencyStats = null, panes = [], width = 440, h
     { key: "P50", ms: model.p50Ms, color: CHART_COLORS.done },
     { key: "P90", ms: model.p90Ms, color: CHART_COLORS.blocked },
     { key: "P99", ms: model.p99Ms, color: CHART_COLORS.stalled }
-  ].filter((m) => finite4(m.ms));
+  ].filter((m) => finite5(m.ms));
   const hovered = hoveredIdx !== null ? model.buckets[hoveredIdx] : null;
   return /* @__PURE__ */ jsx_runtime8.jsxs("div", {
     className: "dsh-fleet-chart-latency",
@@ -30862,7 +34010,7 @@ function LatencyHistogramChart({ latencyStats = null, panes = [], width = 440, h
   });
 }
 function bubbleColorForCache(cacheHitPercent) {
-  if (!finite4(cacheHitPercent))
+  if (!finite5(cacheHitPercent))
     return CHART_COLORS.idle;
   if (cacheHitPercent >= 70)
     return CHART_COLORS.done;
@@ -30889,10 +34037,10 @@ function ContextPressureMatrix({
           label: item.sessionTitle || (pane ? paneDisplayTitle(pane) : null) || item.label || item.paneId,
           brief: pane ? paneWorkBrief(pane) : "",
           agentKind: item.agentKind || pane?.agent?.kind || null,
-          turns: finite4(item.turns) ? Math.max(0, item.turns) : 1,
-          contextPercent: finite4(item.contextPercent) ? clamp(item.contextPercent, 0, 100) : 0,
-          totalTokens: finite4(item.totalTokens) ? Math.max(0, item.totalTokens) : 0,
-          cacheHitPercent: finite4(item.cacheHitPercent) ? clamp(item.cacheHitPercent, 0, 100) : null,
+          turns: finite5(item.turns) ? Math.max(0, item.turns) : 1,
+          contextPercent: finite5(item.contextPercent) ? clamp(item.contextPercent, 0, 100) : 0,
+          totalTokens: finite5(item.totalTokens) ? Math.max(0, item.totalTokens) : 0,
+          cacheHitPercent: finite5(item.cacheHitPercent) ? clamp(item.cacheHitPercent, 0, 100) : null,
           pane
         };
       });
@@ -30900,10 +34048,10 @@ function ContextPressureMatrix({
     return (Array.isArray(panes) ? panes : []).filter((p) => p && p.agent !== null).map((p) => {
       const usage = p.metrics?.usage || p.usage || {};
       const ctx = p.metrics?.context || p.context || {};
-      const turns = finite4(p.metrics?.turns) ? p.metrics.turns : finite4(usage.turns) ? usage.turns : Math.max(1, (p.completionSeq || 0) + (p.stateChangeSeq || 0));
-      const contextPercent = finite4(ctx.percent) ? clamp(ctx.percent, 0, 100) : finite4(p.contextPercent) ? clamp(p.contextPercent, 0, 100) : clamp(turns * 4, 4, 72);
-      const totalTokens = finite4(usage.totalTokens) ? Math.max(0, usage.totalTokens) : turns * 4000;
-      const cacheHitPercent = finite4(usage.cacheHitPercent) ? usage.cacheHitPercent : null;
+      const turns = finite5(p.metrics?.turns) ? p.metrics.turns : finite5(usage.turns) ? usage.turns : Math.max(1, (p.completionSeq || 0) + (p.stateChangeSeq || 0));
+      const contextPercent = finite5(ctx.percent) ? clamp(ctx.percent, 0, 100) : finite5(p.contextPercent) ? clamp(p.contextPercent, 0, 100) : clamp(turns * 4, 4, 72);
+      const totalTokens = finite5(usage.totalTokens) ? Math.max(0, usage.totalTokens) : turns * 4000;
+      const cacheHitPercent = finite5(usage.cacheHitPercent) ? usage.cacheHitPercent : null;
       return {
         paneId: p.id,
         label: paneDisplayTitle(p),
@@ -31191,22 +34339,20 @@ var STATUS_LABELS = {
 var EVENT_FILTERS = [
   { key: "all", label: "全部" },
   { key: "approval", label: "审批" },
-  { key: "gate", label: "门禁" },
+  { key: "completion", label: "完成" },
   { key: "anomaly", label: "异常" }
 ];
 var EVENT_META = {
   blocked: { label: "审批触发", category: "approval", color: CHART_COLORS.blocked },
-  "gate-passed": { label: "门禁通过", category: "gate", color: CHART_COLORS.done },
-  "gate-failed": { label: "门禁失败", category: "gate", color: CHART_COLORS.stalled },
-  "gate-running": { label: "门禁运行", category: "gate", color: CHART_COLORS.working },
   stalled: { label: "响应停滞", category: "anomaly", color: CHART_COLORS.stalled },
   error: { label: "异常告警", category: "anomaly", color: CHART_COLORS.stalled },
-  done: { label: "任务完成", category: "status", color: CHART_COLORS.done },
+  done: { label: "任务完成", category: "completion", color: CHART_COLORS.done },
+  swarm: { label: "Swarm 编排", category: "status", color: CHART_COLORS.working },
   "status-change": { label: "状态跃迁", category: "status", color: CHART_COLORS.working },
   "bot-heartbeat": { label: "Bot 心跳", category: "status", color: CHART_COLORS.working }
 };
-var finite5 = (v) => typeof v === "number" && Number.isFinite(v);
-function isBotPane4(pane) {
+var finite6 = (v) => typeof v === "number" && Number.isFinite(v);
+function isBotPane5(pane) {
   return Boolean(pane && (pane.id?.startsWith("bot:") || pane.workspaceId === "bots"));
 }
 function isRemotePane2(pane) {
@@ -31228,7 +34374,7 @@ function clamp2(v, lo, hi) {
 function buildFallbackSegments(pane, now, windowMs) {
   const windowStart = now - windowMs;
   const status = effectiveStatus(pane, now);
-  const rawSince = finite5(pane?.stateSince) ? pane.stateSince : now - 300000;
+  const rawSince = finite6(pane?.stateSince) ? pane.stateSince : now - 300000;
   const since = clamp2(rawSince, windowStart, now);
   const segments = [];
   if (since > windowStart + 60000) {
@@ -31263,8 +34409,8 @@ function normalizeSegments(rawSegments, pane, now, windowMs) {
   for (const seg of rawSegments) {
     if (!seg || typeof seg !== "object")
       continue;
-    const from = clamp2(finite5(seg.from) ? seg.from : windowStart, windowStart, now);
-    const to = clamp2(finite5(seg.to) ? seg.to : now, from, now);
+    const from = clamp2(finite6(seg.from) ? seg.from : windowStart, windowStart, now);
+    const to = clamp2(finite6(seg.to) ? seg.to : now, from, now);
     if (to <= from && cleaned.length > 0)
       continue;
     cleaned.push({
@@ -31344,13 +34490,13 @@ function normalizeSeries(rawSeries, agentPanes, now, windowMs) {
     if (typeof item === "number") {
       return { idx, at: null, working: Math.max(0, item), active: Math.max(0, item), blocked: 0, done: 0, idle: 0 };
     }
-    const blocked = finite5(item?.blocked) ? Math.max(0, item.blocked) : 0;
-    const done = finite5(item?.done) ? Math.max(0, item.done) : 0;
-    const working = finite5(item?.working) ? Math.max(0, item.working) : finite5(item?.active) ? Math.max(0, item.active - blocked) : 0;
-    const idle = finite5(item?.idle) ? Math.max(0, item.idle) : 0;
+    const blocked = finite6(item?.blocked) ? Math.max(0, item.blocked) : 0;
+    const done = finite6(item?.done) ? Math.max(0, item.done) : 0;
+    const working = finite6(item?.working) ? Math.max(0, item.working) : finite6(item?.active) ? Math.max(0, item.active - blocked) : 0;
+    const idle = finite6(item?.idle) ? Math.max(0, item.idle) : 0;
     return {
       idx,
-      at: finite5(item?.at) ? item.at : finite5(item?.from) ? item.from : null,
+      at: finite6(item?.at) ? item.at : finite6(item?.from) ? item.from : null,
       from: item?.from ?? item?.at,
       active: working + blocked,
       working,
@@ -31411,7 +34557,7 @@ function buildFallbackUsageLeaders(agentPanes) {
       sessionTitle: pane.sessionTitle || null,
       label: paneDisplayTitle(pane),
       kind: pane.agent?.kind || null,
-      isBot: isBotPane4(pane),
+      isBot: isBotPane5(pane),
       isRemote: isRemotePane2(pane),
       machine: paneMachineKey(pane),
       usage
@@ -31426,7 +34572,7 @@ function buildFallbackEvents(agentPanes, now) {
     const brief = paneWorkBrief(pane);
     const ws = pane.workspaceLabel || "default";
     const status = effectiveStatus(pane, now);
-    const baseAt = finite5(pane.stateSince) ? pane.stateSince : now;
+    const baseAt = finite6(pane.stateSince) ? pane.stateSince : now;
     if (status === "blocked") {
       events.push({
         id: `fb-blocked-${pane.id}`,
@@ -31438,7 +34584,7 @@ function buildFallbackEvents(agentPanes, now) {
         at: baseAt
       });
     } else if (status === "stalled") {
-      const silentMs = finite5(pane.outputAt) ? now - pane.outputAt : now - baseAt;
+      const silentMs = finite6(pane.outputAt) ? now - pane.outputAt : now - baseAt;
       events.push({
         id: `fb-stalled-${pane.id}`,
         type: "stalled",
@@ -31446,7 +34592,7 @@ function buildFallbackEvents(agentPanes, now) {
         title,
         workspaceLabel: ws,
         message: `输出停滞 ${formatElapsed(silentMs)}，建议检查终端状态`,
-        at: finite5(pane.outputAt) ? pane.outputAt : baseAt
+        at: finite6(pane.outputAt) ? pane.outputAt : baseAt
       });
     } else if (status === "done") {
       events.push({
@@ -31466,43 +34612,22 @@ function buildFallbackEvents(agentPanes, now) {
         title,
         workspaceLabel: ws,
         message: brief || "正在执行任务",
-        at: finite5(pane.outputAt) ? pane.outputAt : baseAt
+        at: finite6(pane.outputAt) ? pane.outputAt : baseAt
       });
     }
-    const gate = pane.checks?.gate;
-    if (gate === "failed") {
+    const sw = pane.swarm || pane.metrics?.swarm;
+    if (sw && typeof sw === "object" && sw.state) {
       events.push({
-        id: `fb-gate-failed-${pane.id}`,
-        type: "gate-failed",
+        id: `fb-swarm-${pane.id}`,
+        type: "swarm",
         paneId: pane.id,
         title,
         workspaceLabel: ws,
-        message: pane.checks?.failure?.message || pane.checks?.failure?.summary || "门禁校验失败，需修复后重试",
-        at: finite5(pane.checks?.startedAt) ? pane.checks.startedAt : baseAt + 1000
-      });
-    } else if (gate === "passed") {
-      const dur = finite5(pane.checks?.durationMs) ? ` (${formatElapsed(pane.checks.durationMs)})` : "";
-      events.push({
-        id: `fb-gate-passed-${pane.id}`,
-        type: "gate-passed",
-        paneId: pane.id,
-        title,
-        workspaceLabel: ws,
-        message: `门禁校验通过${dur}`,
-        at: baseAt + 500
-      });
-    } else if (gate === "running") {
-      events.push({
-        id: `fb-gate-running-${pane.id}`,
-        type: "gate-running",
-        paneId: pane.id,
-        title,
-        workspaceLabel: ws,
-        message: "门禁校验运行中…",
-        at: finite5(pane.checks?.startedAt) ? pane.checks.startedAt : now
+        message: `Swarm · ${sw.title || "协作编排"}（${sw.state}）`,
+        at: finite6(pane.outputAt) ? pane.outputAt : baseAt + 200
       });
     }
-    if (isBotPane4(pane)) {
+    if (isBotPane5(pane)) {
       events.push({
         id: `fb-bot-${pane.id}`,
         type: "bot-heartbeat",
@@ -31510,7 +34635,7 @@ function buildFallbackEvents(agentPanes, now) {
         title,
         workspaceLabel: ws,
         message: `外部 Bot 在线心跳 · ${pane.agent?.kind || "bot"}`,
-        at: finite5(pane.outputAt) ? pane.outputAt : now
+        at: finite6(pane.outputAt) ? pane.outputAt : now
       });
     }
   }
@@ -31520,7 +34645,12 @@ function normalizeEvents(rawEvents, agentPanes, paneById, now) {
   if (!Array.isArray(rawEvents) || rawEvents.length === 0) {
     return buildFallbackEvents(agentPanes, now);
   }
-  return rawEvents.filter((ev) => ev && typeof ev === "object").map((ev, idx) => {
+  return rawEvents.filter((ev) => {
+    if (!ev || typeof ev !== "object")
+      return false;
+    const t = String(ev.type || ev.kind || "").toLowerCase();
+    return !t.startsWith("gate");
+  }).map((ev, idx) => {
     const pane = paneById.get(ev.paneId);
     const type = ev.type || ev.kind || "status-change";
     return {
@@ -31530,7 +34660,7 @@ function normalizeEvents(rawEvents, agentPanes, paneById, now) {
       title: (pane ? paneDisplayTitle(pane) : null) || ev.sessionTitle || ev.title || ev.label || ev.paneId || "系统事件",
       workspaceLabel: ev.workspaceLabel || pane?.workspaceLabel || "",
       message: ev.message || ev.summary || ev.detail || (pane ? paneWorkBrief(pane) : "") || EVENT_META[type]?.label || type,
-      at: finite5(ev.at) ? ev.at : finite5(ev.ts) ? ev.ts : now
+      at: finite6(ev.at) ? ev.at : finite6(ev.ts) ? ev.ts : now
     };
   }).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
 }
@@ -31541,8 +34671,8 @@ function eventCategory(ev) {
   const t = String(ev?.type || "").toLowerCase();
   if (t.includes("block") || t.includes("approv") || t.includes("perm"))
     return "approval";
-  if (t.includes("gate") || t.includes("check"))
-    return "gate";
+  if (t.includes("done") || t.includes("complet"))
+    return "completion";
   if (t.includes("stall") || t.includes("err") || t.includes("fail"))
     return "anomaly";
   return "status";
@@ -31556,10 +34686,6 @@ function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
   let stalled = 0;
   let idle = 0;
   let longestBlockedMs = 0;
-  let gatePassed = 0;
-  let gateFailed = 0;
-  let gateRunning = 0;
-  let gateUnknown = 0;
   for (const pane of agentPanes) {
     const st = effectiveStatus(pane, now);
     if (st === "working")
@@ -31568,7 +34694,7 @@ function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
       stalled += 1;
     else if (st === "blocked") {
       blocked += 1;
-      if (finite5(pane.stateSince)) {
+      if (finite6(pane.stateSince)) {
         longestBlockedMs = Math.max(longestBlockedMs, Math.max(0, now - pane.stateSince));
       }
     } else if (st === "done") {
@@ -31576,15 +34702,6 @@ function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
     } else {
       idle += 1;
     }
-    const g = pane.checks?.gate;
-    if (g === "passed")
-      gatePassed += 1;
-    else if (g === "failed")
-      gateFailed += 1;
-    else if (g === "running")
-      gateRunning += 1;
-    else if (g && g !== "none")
-      gateUnknown += 1;
   }
   const series = buildFallbackSeries(agentPanes, now, WINDOW_MS_DEFAULT);
   const events = buildFallbackEvents(agentPanes, now);
@@ -31598,17 +34715,17 @@ function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
   const curHour = new Date(now).getHours();
   heatmap24h[curHour].activeSamples += Math.max(working + blocked, agentPanes.length > 0 ? 1 : 0);
   for (const ev of events) {
-    if (finite5(ev.at)) {
+    if (finite6(ev.at)) {
       const h = new Date(ev.at).getHours();
       heatmap24h[h].events += 1;
     }
   }
   for (const pane of agentPanes) {
-    const ts = finite5(pane.outputAt) ? pane.outputAt : finite5(pane.stateSince) ? pane.stateSince : now;
+    const ts = finite6(pane.outputAt) ? pane.outputAt : finite6(pane.stateSince) ? pane.stateSince : now;
     const h = new Date(ts).getHours();
     heatmap24h[h].activeSamples += 1;
     const tot = pane.metrics?.usage?.totalTokens ?? pane.usage?.totalTokens ?? 0;
-    if (finite5(tot))
+    if (finite6(tot))
       heatmap24h[h].tokens += tot;
   }
   return {
@@ -31622,9 +34739,7 @@ function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
       blocked,
       done,
       stalled,
-      longestBlockedMs,
-      gatePassed,
-      gateFailed
+      longestBlockedMs
     },
     statusCounts: {
       working,
@@ -31638,13 +34753,6 @@ function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
     sparkline: series,
     machines: buildFallbackMachines(agentPanes, state, now),
     usageLeaders: buildFallbackUsageLeaders(agentPanes),
-    gateStats: {
-      passed: gatePassed,
-      failed: gateFailed,
-      running: gateRunning,
-      unknown: gateUnknown,
-      maxApprovalWaitSec: Math.round(longestBlockedMs / 1000)
-    },
     lanes: agentPanes.map((pane) => ({
       paneId: pane.id,
       segments: buildFallbackSegments(pane, now, WINDOW_MS_DEFAULT)
@@ -31682,25 +34790,23 @@ function MonitorView({
     const paneById = new Map(agentPanes.map((p) => [p.id, p]));
     const fallback = buildFallbackTelemetry(state, now, seen);
     const isLiveTelemetry = Boolean(telemetry && typeof telemetry === "object");
-    const windowMs = finite5(telemetry?.windowMs) && telemetry.windowMs > 0 ? telemetry.windowMs : WINDOW_MS_DEFAULT;
+    const windowMs = finite6(telemetry?.windowMs) && telemetry.windowMs > 0 ? telemetry.windowMs : WINDOW_MS_DEFAULT;
     const rawKpis = telemetry?.kpis || {};
     const kpis = {
-      agents: finite5(rawKpis.agents) ? rawKpis.agents : fallback.kpis.agents,
-      working: finite5(rawKpis.working) ? rawKpis.working : fallback.kpis.working,
-      blocked: finite5(rawKpis.blocked) ? rawKpis.blocked : fallback.kpis.blocked,
-      done: finite5(rawKpis.done) ? rawKpis.done : fallback.kpis.done,
-      stalled: finite5(rawKpis.stalled) ? rawKpis.stalled : fallback.kpis.stalled,
-      longestBlockedMs: finite5(rawKpis.longestBlockedMs) ? rawKpis.longestBlockedMs : fallback.kpis.longestBlockedMs,
-      gatePassed: finite5(rawKpis.gatePassed) ? rawKpis.gatePassed : fallback.kpis.gatePassed,
-      gateFailed: finite5(rawKpis.gateFailed) ? rawKpis.gateFailed : fallback.kpis.gateFailed
+      agents: finite6(rawKpis.agents) ? rawKpis.agents : fallback.kpis.agents,
+      working: finite6(rawKpis.working) ? rawKpis.working : fallback.kpis.working,
+      blocked: finite6(rawKpis.blocked) ? rawKpis.blocked : fallback.kpis.blocked,
+      done: finite6(rawKpis.done) ? rawKpis.done : fallback.kpis.done,
+      stalled: finite6(rawKpis.stalled) ? rawKpis.stalled : fallback.kpis.stalled,
+      longestBlockedMs: finite6(rawKpis.longestBlockedMs) ? rawKpis.longestBlockedMs : fallback.kpis.longestBlockedMs
     };
     const statusCounts = telemetry?.statusCounts && typeof telemetry.statusCounts === "object" ? {
-      working: finite5(telemetry.statusCounts.working) ? telemetry.statusCounts.working : fallback.statusCounts.working,
-      blocked: finite5(telemetry.statusCounts.blocked) ? telemetry.statusCounts.blocked : fallback.statusCounts.blocked,
-      done: finite5(telemetry.statusCounts.done) ? telemetry.statusCounts.done : fallback.statusCounts.done,
-      stalled: finite5(telemetry.statusCounts.stalled) ? telemetry.statusCounts.stalled : fallback.statusCounts.stalled,
-      idle: finite5(telemetry.statusCounts.idle) ? telemetry.statusCounts.idle : fallback.statusCounts.idle,
-      offline: finite5(telemetry.statusCounts.offline) ? telemetry.statusCounts.offline : 0
+      working: finite6(telemetry.statusCounts.working) ? telemetry.statusCounts.working : fallback.statusCounts.working,
+      blocked: finite6(telemetry.statusCounts.blocked) ? telemetry.statusCounts.blocked : fallback.statusCounts.blocked,
+      done: finite6(telemetry.statusCounts.done) ? telemetry.statusCounts.done : fallback.statusCounts.done,
+      stalled: finite6(telemetry.statusCounts.stalled) ? telemetry.statusCounts.stalled : fallback.statusCounts.stalled,
+      idle: finite6(telemetry.statusCounts.idle) ? telemetry.statusCounts.idle : fallback.statusCounts.idle,
+      offline: finite6(telemetry.statusCounts.offline) ? telemetry.statusCounts.offline : 0
     } : fallback.statusCounts;
     const rawSeries = telemetry?.series || telemetry?.timeline || telemetry?.sparkline;
     const series = normalizeSeries(rawSeries, agentPanes, now, windowMs);
@@ -31712,24 +34818,12 @@ function MonitorView({
         sessionTitle: item.sessionTitle || pane?.sessionTitle || null,
         label: (pane ? paneDisplayTitle(pane) : null) || item.sessionTitle || item.label || item.title || item.paneId,
         kind: item.agentKind || item.kind || pane?.agent?.kind || null,
-        isBot: item.isBot ?? (pane ? isBotPane4(pane) : false),
+        isBot: item.isBot ?? (pane ? isBotPane5(pane) : false),
         isRemote: item.isRemote ?? (pane ? isRemotePane2(pane) : false),
         machine: item.machine || (pane ? paneMachineKey(pane) : "local")
       };
     }) : fallback.usageLeaders;
-    const gateStats = telemetry?.gateStats && typeof telemetry.gateStats === "object" ? {
-      passed: finite5(telemetry.gateStats.passed) ? telemetry.gateStats.passed : kpis.gatePassed,
-      failed: finite5(telemetry.gateStats.failed) ? telemetry.gateStats.failed : kpis.gateFailed,
-      running: finite5(telemetry.gateStats.running) ? telemetry.gateStats.running : fallback.gateStats.running,
-      unknown: finite5(telemetry.gateStats.unknown) ? telemetry.gateStats.unknown : fallback.gateStats.unknown,
-      maxApprovalWaitSec: finite5(telemetry.gateStats.maxApprovalWaitSec) ? telemetry.gateStats.maxApprovalWaitSec : Math.round(kpis.longestBlockedMs / 1000)
-    } : {
-      ...fallback.gateStats,
-      passed: kpis.gatePassed,
-      failed: kpis.gateFailed,
-      maxApprovalWaitSec: Math.round(kpis.longestBlockedMs / 1000)
-    };
-    const botCount = agentPanes.filter(isBotPane4).length;
+    const botCount = agentPanes.filter(isBotPane5).length;
     const remoteCount = agentPanes.filter(isRemotePane2).length;
     const laneMap = extractLaneSegmentsMap(telemetry);
     const lanes = agentPanes.map((pane) => ({
@@ -31742,6 +34836,7 @@ function MonitorView({
     const rawRadar = telemetry?.radarSeries || null;
     const radarSeries = rawRadar && Array.isArray(rawRadar.agents) ? {
       ...rawRadar,
+      axes: Array.isArray(rawRadar.axes) ? rawRadar.axes.map((ax, idx) => idx === 3 ? "完成度" : ax) : undefined,
       agents: rawRadar.agents.map((a) => {
         const p = paneById.get(a.paneId);
         return { ...a, label: p ? paneDisplayTitle(p) : a.sessionTitle || a.label || a.paneId };
@@ -31767,7 +34862,6 @@ function MonitorView({
       series,
       machines,
       usageLeaders: rawLeaders,
-      gateStats,
       botCount,
       remoteCount,
       lanes,
@@ -31823,7 +34917,7 @@ function MonitorView({
   const showTreemap = section === "tools" || section === "all";
   const showContextMatrix = section === "overview" || section === "tools" || section === "all";
   const showTokenAndMachine = section === "tools" || section === "all";
-  const showGate = section === "overview" || section === "all";
+  const showVelocity = section === "overview" || section === "all";
   const showSwimlane = section === "overview" || section === "all";
   const showEvents = section === "overview" || section === "all";
   return /* @__PURE__ */ jsx_runtime9.jsxs("div", {
@@ -32285,12 +35379,14 @@ function MonitorView({
           })
         ]
       }),
-      showGate && /* @__PURE__ */ jsx_runtime9.jsx("section", {
-        "aria-label": "门禁健康与审批 SLA",
+      showVelocity && /* @__PURE__ */ jsx_runtime9.jsx("section", {
+        "aria-label": "舰队吞吐与完成健康",
         className: "dsh-fleet-monitor-card",
         style: panelStyle,
-        children: /* @__PURE__ */ jsx_runtime9.jsx(GateHealthStrip, {
-          gateStats: model.gateStats
+        children: /* @__PURE__ */ jsx_runtime9.jsx(FleetVelocityStrip, {
+          panes: model.agentPanes,
+          telemetry: telemetry || model,
+          now
         })
       }),
       showTokenAndMachine && /* @__PURE__ */ jsx_runtime9.jsxs("section", {
@@ -32509,7 +35605,7 @@ function MonitorView({
                     children: [
                       pane && /* @__PURE__ */ jsx_runtime9.jsx(AgentGlyph, {
                         kind: pane.agent?.kind,
-                        isBot: isBotPane4(pane),
+                        isBot: isBotPane5(pane),
                         isRemote: isRemotePane2(pane),
                         size: 13
                       }),
@@ -32598,7 +35694,55 @@ var SOURCE_FILTERS = [
   { key: "herdr", label: "Herdr" },
   { key: "bots", label: "Bots" }
 ];
-function isBotPane5(pane) {
+var PINNED_STORAGE_KEY = "dsh-fleet:pinned-panes";
+var HIDE_SHELLS_STORAGE_KEY = "dsh-fleet:hide-shells";
+function loadPinnedSet() {
+  try {
+    const raw = globalThis.localStorage?.getItem(PINNED_STORAGE_KEY);
+    if (!raw)
+      return new Set;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed))
+      return new Set(parsed.filter((id) => typeof id === "string" && id.trim()));
+  } catch {}
+  return new Set;
+}
+function savePinnedSet(set) {
+  try {
+    globalThis.localStorage?.setItem(PINNED_STORAGE_KEY, JSON.stringify([...set]));
+  } catch {}
+}
+function loadHideShells() {
+  try {
+    const raw = globalThis.localStorage?.getItem(HIDE_SHELLS_STORAGE_KEY);
+    return raw === "1" || raw === "true";
+  } catch {
+    return false;
+  }
+}
+function saveHideShells(flag) {
+  try {
+    globalThis.localStorage?.setItem(HIDE_SHELLS_STORAGE_KEY, flag ? "1" : "0");
+  } catch {}
+}
+function StarSvg({ filled = false, size = 11 }) {
+  return /* @__PURE__ */ jsx_runtime10.jsx("svg", {
+    width: size,
+    height: size,
+    viewBox: "0 0 16 16",
+    fill: filled ? "currentColor" : "none",
+    stroke: "currentColor",
+    strokeWidth: "1.45",
+    strokeLinecap: "round",
+    strokeLinejoin: "round",
+    "aria-hidden": "true",
+    style: { display: "inline-block", flexShrink: 0, verticalAlign: "middle" },
+    children: /* @__PURE__ */ jsx_runtime10.jsx("path", {
+      d: "M8 1.9l1.82 3.7 4.08.6-2.95 2.88.7 4.06L8 11.22l-3.65 1.92.7-4.06L2.1 6.2l4.08-.6L8 1.9Z"
+    })
+  });
+}
+function isBotPane6(pane) {
   return Boolean(pane && (pane.id?.startsWith("bot:") || pane.workspaceId === "bots"));
 }
 function machineKeyOf(pane) {
@@ -32614,12 +35758,6 @@ function machineKeyOf(pane) {
   }
   return "local";
 }
-var GATE_LABELS3 = {
-  running: "门禁运行中",
-  passed: "门禁通过",
-  failed: "门禁失败",
-  stale: "门禁过期"
-};
 function dotClassFor(pane, now) {
   if (!pane || pane.agent === null)
     return "dsh-fleet-dot dsh-fleet-dot--idle";
@@ -32647,43 +35785,243 @@ function statusLabelFor(pane, now, seen) {
     return "空闲";
   return "未识别";
 }
+function computeStatusRollup(panes = [], now = Date.now()) {
+  const out = { total: 0, working: 0, blocked: 0, stalled: 0, done: 0, idle: 0 };
+  for (const pane of panes) {
+    if (!pane)
+      continue;
+    out.total += 1;
+    if (pane.agent === null) {
+      out.idle += 1;
+      continue;
+    }
+    if (pane.status === "blocked")
+      out.blocked += 1;
+    else if (pane.status === "working") {
+      if (pane.stalled === true || isStalled(pane, now))
+        out.stalled += 1;
+      else
+        out.working += 1;
+    } else if (pane.status === "done")
+      out.done += 1;
+    else
+      out.idle += 1;
+  }
+  return out;
+}
+function buildVisibleRosterTreeItems(treeHosts = [], collapsedKeys = new Set) {
+  const items = [];
+  for (const host of treeHosts) {
+    const hostId = `h:${host.key}`;
+    const hostExpanded = !collapsedKeys.has(hostId);
+    const firstWsId = host.workspaces[0] ? `w:${host.workspaces[0].key}` : null;
+    items.push({
+      id: hostId,
+      kind: "host",
+      parentId: null,
+      isExpandable: host.workspaces.length > 0,
+      expanded: hostExpanded,
+      firstChildId: hostExpanded ? firstWsId : null,
+      paneId: null
+    });
+    if (!hostExpanded)
+      continue;
+    for (const ws of host.workspaces) {
+      const wsId = `w:${ws.key}`;
+      const wsExpanded = !collapsedKeys.has(wsId);
+      const hasMultiTabs = ws.tabs.length > 1;
+      const firstWsChildId = hasMultiTabs ? ws.tabs[0] ? `t:${ws.tabs[0].key}` : null : ws.tabs[0]?.panes[0] ? `p:${ws.tabs[0].panes[0].id}` : null;
+      items.push({
+        id: wsId,
+        kind: "workspace",
+        parentId: hostId,
+        isExpandable: ws.paneCount > 0,
+        expanded: wsExpanded,
+        firstChildId: wsExpanded ? firstWsChildId : null,
+        paneId: null
+      });
+      if (!wsExpanded)
+        continue;
+      for (const tab of ws.tabs) {
+        if (hasMultiTabs) {
+          const tabId = `t:${tab.key}`;
+          const tabExpanded = !collapsedKeys.has(tabId);
+          items.push({
+            id: tabId,
+            kind: "tab",
+            parentId: wsId,
+            isExpandable: tab.panes.length > 0,
+            expanded: tabExpanded,
+            firstChildId: tabExpanded && tab.panes[0] ? `p:${tab.panes[0].id}` : null,
+            paneId: null
+          });
+          if (!tabExpanded)
+            continue;
+          for (const pane of tab.panes) {
+            items.push({
+              id: `p:${pane.id}`,
+              kind: "pane",
+              parentId: tabId,
+              isExpandable: false,
+              expanded: false,
+              firstChildId: null,
+              paneId: pane.id
+            });
+          }
+        } else {
+          for (const pane of tab.panes) {
+            items.push({
+              id: `p:${pane.id}`,
+              kind: "pane",
+              parentId: wsId,
+              isExpandable: false,
+              expanded: false,
+              firstChildId: null,
+              paneId: pane.id
+            });
+          }
+        }
+      }
+    }
+  }
+  return items;
+}
+function TreeStatusRollup({ rollup }) {
+  if (!rollup)
+    return null;
+  const pendingCount = rollup.blocked + rollup.stalled;
+  const parts = [];
+  if (rollup.working > 0) {
+    parts.push({ key: "working", dot: "dsh-fleet-dot dsh-fleet-dot--working", text: `${rollup.working} 运行` });
+  }
+  if (pendingCount > 0) {
+    parts.push({
+      key: "pending",
+      dot: rollup.blocked > 0 ? "dsh-fleet-dot dsh-fleet-dot--blocked" : "dsh-fleet-dot dsh-fleet-dot--stalled",
+      text: `${pendingCount} 待处理`
+    });
+  }
+  if (parts.length === 0 && rollup.done > 0) {
+    parts.push({ key: "done", dot: "dsh-fleet-dot dsh-fleet-dot--done", text: `${rollup.done} 完成` });
+  }
+  return /* @__PURE__ */ jsx_runtime10.jsx("span", {
+    className: "dsh-fleet-tree-rollup dsh-fleet-num",
+    children: parts.length > 0 ? parts.map((part) => /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+      className: "dsh-fleet-tree-rollup-item",
+      children: [
+        /* @__PURE__ */ jsx_runtime10.jsx("span", {
+          className: part.dot
+        }),
+        /* @__PURE__ */ jsx_runtime10.jsx("span", {
+          children: part.text
+        })
+      ]
+    }, part.key)) : /* @__PURE__ */ jsx_runtime10.jsx("span", {
+      className: "dsh-fleet-tree-rollup-count",
+      children: rollup.total
+    })
+  });
+}
 function PaneRow({
   pane,
   selected,
+  pinned = false,
+  editing = false,
+  titleOverride = null,
   now,
   seen,
+  inTree = false,
+  treeNodeId = null,
+  treeFocused = false,
+  treeNodeRef = null,
+  onTreeFocus = null,
   onSelect,
+  onTogglePin = null,
+  onStartRename = null,
+  onCommitRename = null,
+  onCancelRename = null,
   onPinRight = null,
   onOpenTerminal = null,
   onContextMenu = null
 }) {
-  const title = paneDisplayTitle(pane);
+  const baseTitle = titleOverride || paneDisplayTitle(pane);
   const brief = paneWorkBrief(pane);
   const elapsed = formatElapsed(now - pane.stateSince);
-  const gate = pane.checks?.gate;
   const label = statusLabelFor(pane, now, seen);
-  const isBot = isBotPane5(pane);
+  const isBot = isBotPane6(pane);
+  const isShell = pane.agent === null;
   const machineKey = machineKeyOf(pane);
   const isRemote = Boolean(pane.isRemote || machineKey !== "local");
+  const [draft, setDraft] = import_react10.useState(baseTitle);
+  const inputRef = import_react10.useRef(null);
+  import_react10.useEffect(() => {
+    if (editing) {
+      setDraft(baseTitle);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      });
+    }
+  }, [editing, baseTitle]);
+  const commit = () => {
+    const clean = draft.trim();
+    if (clean && clean !== baseTitle) {
+      onCommitRename?.(pane.id, clean);
+    } else {
+      onCancelRename?.();
+    }
+  };
   const rowClass = [
     "dsh-fleet-row",
     selected ? "dsh-fleet-row--selected" : "",
-    pane.status === "blocked" ? "dsh-fleet-row--blocked" : ""
+    pane.status === "blocked" ? "dsh-fleet-row--blocked" : "",
+    pinned ? "dsh-fleet-row--pinned" : "",
+    inTree ? "dsh-fleet-tree-node" : "",
+    treeFocused ? "dsh-fleet-tree-node--focused" : ""
   ].filter(Boolean).join(" ");
+  const subText = brief || pane.workspaceLabel || (pane.agent?.kind ?? "交互 Shell");
+  const hasQuickActions = Boolean(onPinRight || onOpenTerminal);
   return /* @__PURE__ */ jsx_runtime10.jsx(WithTaskHover, {
     pane,
     now,
+    disabled: editing,
     onSelect,
     onPinRight,
     onOpenTerminal,
     placement: "right",
-    children: /* @__PURE__ */ jsx_runtime10.jsxs("button", {
-      type: "button",
+    children: /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+      ref: treeNodeRef,
+      role: inTree ? "treeitem" : "button",
+      tabIndex: inTree ? treeFocused ? 0 : -1 : 0,
       className: rowClass,
-      onClick: () => onSelect(pane.id),
+      onClick: () => {
+        if (editing)
+          return;
+        onTreeFocus?.(treeNodeId);
+        onSelect(pane.id);
+      },
+      onFocus: () => {
+        if (inTree && treeNodeId)
+          onTreeFocus?.(treeNodeId);
+      },
+      onKeyDown: (e) => {
+        if (editing)
+          return;
+        if (!inTree && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          onSelect(pane.id);
+        }
+        if (e.key === "F2" && onStartRename) {
+          e.preventDefault();
+          e.stopPropagation();
+          onStartRename(pane.id);
+        }
+      },
       onContextMenu: (e) => onContextMenu?.(e, pane),
-      "aria-current": selected ? "true" : undefined,
+      "aria-current": !inTree && selected ? "true" : undefined,
+      "aria-selected": inTree ? selected : undefined,
       "data-fleet-pane-id": pane.id,
+      "data-tree-node-id": treeNodeId || undefined,
       children: [
         /* @__PURE__ */ jsx_runtime10.jsxs("div", {
           className: "dsh-fleet-row-top",
@@ -32693,101 +36031,167 @@ function PaneRow({
               title: label,
               "aria-label": label
             }),
-            pane.agent !== null && /* @__PURE__ */ jsx_runtime10.jsx(AgentGlyph, {
+            isShell ? /* @__PURE__ */ jsx_runtime10.jsx(IconTerminal, {
+              size: 13,
+              style: { color: "var(--fleet-text-3)" }
+            }) : /* @__PURE__ */ jsx_runtime10.jsx(AgentGlyph, {
               kind: pane.agent?.kind,
               isBot,
               isRemote,
               size: 14
             }),
-            /* @__PURE__ */ jsx_runtime10.jsx("span", {
+            editing ? /* @__PURE__ */ jsx_runtime10.jsx("input", {
+              ref: inputRef,
+              type: "text",
+              className: "dsh-fleet-row-rename-input",
+              value: draft,
+              "aria-label": `重命名会话 ${baseTitle}`,
+              onClick: (e) => e.stopPropagation(),
+              onMouseDown: (e) => e.stopPropagation(),
+              onDoubleClick: (e) => e.stopPropagation(),
+              onChange: (e) => setDraft(e.target.value),
+              onBlur: commit,
+              onKeyDown: (e) => {
+                e.stopPropagation();
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commit();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  onCancelRename?.();
+                }
+              }
+            }) : /* @__PURE__ */ jsx_runtime10.jsx("span", {
               className: "dsh-fleet-row-title",
-              title,
-              children: title
+              title: onStartRename ? `${baseTitle}（双击重命名）` : baseTitle,
+              onDoubleClick: (e) => {
+                if (!onStartRename)
+                  return;
+                e.preventDefault();
+                e.stopPropagation();
+                onStartRename(pane.id);
+              },
+              children: baseTitle
             }),
-            /* @__PURE__ */ jsx_runtime10.jsx("span", {
-              className: "dsh-fleet-row-time dsh-fleet-num",
-              children: elapsed
+            !editing && /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+              className: "dsh-fleet-row-right",
+              children: [
+                onTogglePin && /* @__PURE__ */ jsx_runtime10.jsx("button", {
+                  type: "button",
+                  className: `dsh-fleet-row-pin-btn${pinned ? " dsh-fleet-row-pin-btn--pinned" : ""}`,
+                  "aria-label": pinned ? `取消置顶 ${baseTitle}` : `置顶 ${baseTitle}`,
+                  "aria-pressed": pinned,
+                  title: pinned ? "取消置顶" : "置顶收藏",
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    onTogglePin(pane.id);
+                  },
+                  children: /* @__PURE__ */ jsx_runtime10.jsx(StarSvg, {
+                    filled: pinned,
+                    size: 11
+                  })
+                }),
+                /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                  className: "dsh-fleet-row-time dsh-fleet-num",
+                  children: elapsed
+                }),
+                hasQuickActions && /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+                  className: "dsh-fleet-row-quick-actions",
+                  role: "group",
+                  "aria-label": "快捷操作",
+                  children: [
+                    onPinRight && /* @__PURE__ */ jsx_runtime10.jsx("button", {
+                      type: "button",
+                      className: "dsh-fleet-row-quick-btn",
+                      title: "钉到右栏",
+                      "aria-label": `钉到右栏 ${baseTitle}`,
+                      onClick: (e) => {
+                        e.stopPropagation();
+                        onPinRight(pane.id);
+                      },
+                      children: /* @__PURE__ */ jsx_runtime10.jsx(IconExternal, {
+                        size: 11
+                      })
+                    }),
+                    onOpenTerminal && /* @__PURE__ */ jsx_runtime10.jsx("button", {
+                      type: "button",
+                      className: "dsh-fleet-row-quick-btn",
+                      title: "打开交互终端",
+                      "aria-label": `打开交互终端 ${baseTitle}`,
+                      onClick: (e) => {
+                        e.stopPropagation();
+                        onOpenTerminal(pane.id);
+                      },
+                      children: /* @__PURE__ */ jsx_runtime10.jsx(IconTerminal, {
+                        size: 11
+                      })
+                    })
+                  ]
+                })
+              ]
             })
           ]
         }),
         /* @__PURE__ */ jsx_runtime10.jsxs("div", {
-          className: "dsh-fleet-row-meta",
+          className: "dsh-fleet-row-sub",
           children: [
-            pane.agent && /* @__PURE__ */ jsx_runtime10.jsx("span", {
-              className: "dsh-fleet-pill",
-              children: pane.agent.kind
-            }),
-            isBot && /* @__PURE__ */ jsx_runtime10.jsx("span", {
-              className: "dsh-fleet-pill dsh-fleet-pill--bot",
-              children: "Bot"
-            }),
-            isRemote && /* @__PURE__ */ jsx_runtime10.jsxs("span", {
-              className: "dsh-fleet-pill dsh-fleet-pill--remote",
-              title: `远程主机 ${machineKey}`,
-              children: [
-                /* @__PURE__ */ jsx_runtime10.jsx(IconServer, {
-                  size: 10
-                }),
-                /* @__PURE__ */ jsx_runtime10.jsx("span", {
-                  children: machineKey
-                })
-              ]
-            }),
-            pane.branch && /* @__PURE__ */ jsx_runtime10.jsxs("span", {
-              className: "dsh-fleet-pill",
-              title: `分支 ${pane.branch}`,
-              children: [
-                /* @__PURE__ */ jsx_runtime10.jsx(IconGitBranch, {
-                  size: 9
-                }),
-                /* @__PURE__ */ jsx_runtime10.jsx("span", {
-                  children: pane.branch
-                })
-              ]
-            }),
-            pane.worktree && /* @__PURE__ */ jsx_runtime10.jsxs("span", {
-              className: "dsh-fleet-pill",
-              title: `工作树 ${pane.worktree}`,
-              children: [
-                /* @__PURE__ */ jsx_runtime10.jsx(IconWorktree, {
-                  size: 9
-                }),
-                /* @__PURE__ */ jsx_runtime10.jsx("span", {
-                  children: pane.worktree
-                })
-              ]
-            }),
-            pane.agent?.name && /* @__PURE__ */ jsx_runtime10.jsxs("span", {
-              children: [
-                "@",
-                pane.agent.name
-              ]
-            }),
             /* @__PURE__ */ jsx_runtime10.jsx("span", {
-              children: pane.workspaceLabel
+              className: "dsh-fleet-row-brief",
+              title: subText,
+              children: subText
             }),
-            gate && gate !== "none" && /* @__PURE__ */ jsx_runtime10.jsx("span", {
-              className: `dsh-fleet-pill dsh-fleet-pill--${gate}`,
-              children: GATE_LABELS3[gate] ?? gate
-            }),
-            !pane.writable && /* @__PURE__ */ jsx_runtime10.jsxs("span", {
-              className: "dsh-fleet-row-readonly",
-              title: pane.writableReason ?? "readonly",
+            /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+              className: "dsh-fleet-row-inline-tags",
               children: [
-                /* @__PURE__ */ jsx_runtime10.jsx(IconLock, {
-                  size: 10
+                isBot && /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                  className: "dsh-fleet-row-tag dsh-fleet-row-tag--bot",
+                  children: "Bot"
                 }),
-                /* @__PURE__ */ jsx_runtime10.jsx("span", {
-                  children: "只读"
+                isRemote && /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                  className: "dsh-fleet-row-tag dsh-fleet-row-tag--remote",
+                  title: `远程主机 ${machineKey}`,
+                  children: [
+                    /* @__PURE__ */ jsx_runtime10.jsx(IconServer, {
+                      size: 9
+                    }),
+                    /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                      children: machineKey
+                    })
+                  ]
+                }),
+                pane.branch ? /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                  className: "dsh-fleet-row-tag dsh-fleet-row-tag--branch",
+                  title: `分支 ${pane.branch}`,
+                  children: [
+                    /* @__PURE__ */ jsx_runtime10.jsx(IconGitBranch, {
+                      size: 9
+                    }),
+                    /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                      children: pane.branch
+                    })
+                  ]
+                }) : pane.worktree ? /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                  className: "dsh-fleet-row-tag dsh-fleet-row-tag--branch",
+                  title: `工作树 ${pane.worktree}`,
+                  children: [
+                    /* @__PURE__ */ jsx_runtime10.jsx(IconWorktree, {
+                      size: 9
+                    }),
+                    /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                      children: pane.worktree
+                    })
+                  ]
+                }) : null,
+                !pane.writable && /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                  className: "dsh-fleet-row-readonly",
+                  title: pane.writableReason ?? "只读",
+                  children: /* @__PURE__ */ jsx_runtime10.jsx(IconLock, {
+                    size: 9
+                  })
                 })
               ]
             })
           ]
-        }),
-        brief && /* @__PURE__ */ jsx_runtime10.jsx("div", {
-          className: "dsh-fleet-row-summary",
-          title: brief,
-          children: brief
         })
       ]
     })
@@ -32805,23 +36209,93 @@ function Roster({
   policyUpdating = false,
   onOpenBotDrawer,
   onOpenSpawnDrawer,
+  onRenamePane = null,
   onPinRight = null,
   onOpenTerminal = null,
-  onContextMenu = null
+  onContextMenu = null,
+  viewMode: controlledViewMode = null,
+  onViewModeChange = null,
+  renamePaneSignal = null
 }) {
-  const [viewMode, setViewMode] = import_react10.useState("attention");
+  const [internalViewMode, setInternalViewMode] = import_react10.useState("attention");
+  const viewMode = controlledViewMode === "tree" || controlledViewMode === "attention" ? controlledViewMode : internalViewMode;
+  const setViewMode = import_react10.useCallback((nextMode) => {
+    setInternalViewMode(nextMode);
+    onViewModeChange?.(nextMode);
+  }, [onViewModeChange]);
   const [search, setSearch] = import_react10.useState("");
   const [workspaceId, setWorkspaceId] = import_react10.useState("all");
   const [sourceFilter, setSourceFilter] = import_react10.useState("all");
   const [machineFilter, setMachineFilter] = import_react10.useState("all");
   const [onlyNeedsMe, setOnlyNeedsMe] = import_react10.useState(false);
+  const [hideShells, setHideShells] = import_react10.useState(loadHideShells);
+  const [pinnedIds, setPinnedIds] = import_react10.useState(loadPinnedSet);
+  const [editingPaneId, setEditingPaneId] = import_react10.useState(null);
+  const [localTitleOverrides, setLocalTitleOverrides] = import_react10.useState(() => ({}));
   const [idleExpanded, setIdleExpanded] = import_react10.useState(false);
   const [shellsExpanded, setShellsExpanded] = import_react10.useState(false);
   const [collapsedTreeKeys, setCollapsedTreeKeys] = import_react10.useState(() => new Set);
+  const [focusedTreeId, setFocusedTreeId] = import_react10.useState(null);
+  const [hoveredBranchKey, setHoveredBranchKey] = import_react10.useState(null);
+  const treeNodeRefs = import_react10.useRef(new Map);
+  const lastRenameSeqRef = import_react10.useRef(0);
+  import_react10.useEffect(() => {
+    if (!renamePaneSignal || !renamePaneSignal.seq || renamePaneSignal.seq === lastRenameSeqRef.current)
+      return;
+    lastRenameSeqRef.current = renamePaneSignal.seq;
+    const targetId = renamePaneSignal.paneId || selectedId;
+    if (targetId)
+      setEditingPaneId(targetId);
+  }, [renamePaneSignal, selectedId]);
   const panes = state?.panes ?? [];
   const workspaces = state?.workspaces ?? [];
   const policyWrite = state?.policy?.write ?? "read-only";
-  const toggleTreeKey = (key) => {
+  const toggleHideShells = () => {
+    setHideShells((prev) => {
+      const next = !prev;
+      saveHideShells(next);
+      return next;
+    });
+  };
+  const togglePinPane = import_react10.useCallback((paneId) => {
+    if (!paneId)
+      return;
+    setPinnedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(paneId))
+        next.delete(paneId);
+      else
+        next.add(paneId);
+      savePinnedSet(next);
+      return next;
+    });
+  }, []);
+  const handleCommitRename = import_react10.useCallback(async (paneId, nextTitle) => {
+    setEditingPaneId(null);
+    const clean = String(nextTitle || "").trim();
+    if (!paneId || !clean)
+      return;
+    setLocalTitleOverrides((prev) => ({ ...prev, [paneId]: clean }));
+    if (typeof onRenamePane === "function") {
+      try {
+        const res = await onRenamePane(paneId, clean);
+        if (res && res.ok === false) {
+          setLocalTitleOverrides((prev) => {
+            const copy = { ...prev };
+            delete copy[paneId];
+            return copy;
+          });
+        }
+      } catch {
+        setLocalTitleOverrides((prev) => {
+          const copy = { ...prev };
+          delete copy[paneId];
+          return copy;
+        });
+      }
+    }
+  }, [onRenamePane]);
+  const toggleTreeKey = import_react10.useCallback((key) => {
     setCollapsedTreeKeys((prev) => {
       const next = new Set(prev);
       if (next.has(key))
@@ -32830,7 +36304,20 @@ function Roster({
         next.add(key);
       return next;
     });
-  };
+  }, []);
+  const setTreeKeyCollapsed = import_react10.useCallback((key, shouldCollapse) => {
+    setCollapsedTreeKeys((prev) => {
+      const has = prev.has(key);
+      if (has === shouldCollapse)
+        return prev;
+      const next = new Set(prev);
+      if (shouldCollapse)
+        next.add(key);
+      else
+        next.delete(key);
+      return next;
+    });
+  }, []);
   const machinePills = import_react10.useMemo(() => {
     const map = new Map;
     for (const pane of panes) {
@@ -32861,19 +36348,21 @@ function Roster({
     for (const pane of panes) {
       if (pane.agent === null)
         continue;
-      if (isBotPane5(pane))
+      if (isBotPane6(pane))
         bots += 1;
       else
         herdr += 1;
     }
     return { all: herdr + bots, herdr, bots };
   }, [panes]);
-  const { groups, shells, filteredSorted } = import_react10.useMemo(() => {
+  const { pinnedPanes, groups, shells, filteredSorted } = import_react10.useMemo(() => {
     const query = search.trim().toLowerCase();
     const filtered = panes.filter((pane) => {
-      if (sourceFilter === "bots" && !isBotPane5(pane))
+      if (hideShells && pane.agent === null)
         return false;
-      if (sourceFilter === "herdr" && isBotPane5(pane))
+      if (sourceFilter === "bots" && !isBotPane6(pane))
+        return false;
+      if (sourceFilter === "herdr" && isBotPane6(pane))
         return false;
       if (effectiveMachineFilter !== "all" && machineKeyOf(pane) !== effectiveMachineFilter)
         return false;
@@ -32882,6 +36371,7 @@ function Roster({
       if (query) {
         const hay = [
           pane.id,
+          localTitleOverrides[pane.id],
           pane.sessionTitle,
           pane.title,
           pane.taskBrief,
@@ -32901,6 +36391,7 @@ function Roster({
       return true;
     });
     const sorted = sortByAttention(filtered, { now, seen });
+    const pinnedList = [];
     const bucket = {
       blocked: [],
       unread: [],
@@ -32913,11 +36404,18 @@ function Roster({
     for (const pane of sorted) {
       const g = attentionGroup(pane, { now, seen });
       if (g === ATTENTION_GROUPS.shell) {
-        bucket.shells.push(pane);
+        if (pinnedIds.has(pane.id))
+          pinnedList.push(pane);
+        else
+          bucket.shells.push(pane);
         continue;
       }
       if (onlyNeedsMe && g > ATTENTION_GROUPS.stalled)
         continue;
+      if (pinnedIds.has(pane.id)) {
+        pinnedList.push(pane);
+        continue;
+      }
       if (g === ATTENTION_GROUPS.blocked)
         bucket.blocked.push(pane);
       else if (g === ATTENTION_GROUPS.unread)
@@ -32933,6 +36431,7 @@ function Roster({
     }
     const visibleForTree = onlyNeedsMe ? sorted.filter((p) => p.agent !== null && attentionGroup(p, { now, seen }) <= ATTENTION_GROUPS.stalled) : sorted;
     return {
+      pinnedPanes: pinnedList,
       groups: [
         { key: "blocked", label: "等你处理", items: bucket.blocked, collapsible: false },
         { key: "unread", label: "已完成 · 未读", items: bucket.unread, collapsible: false },
@@ -32944,40 +36443,152 @@ function Roster({
       shells: bucket.shells,
       filteredSorted: visibleForTree
     };
-  }, [panes, sourceFilter, effectiveMachineFilter, workspaceId, search, onlyNeedsMe, now, seen]);
+  }, [panes, hideShells, sourceFilter, effectiveMachineFilter, workspaceId, search, onlyNeedsMe, now, seen, pinnedIds, localTitleOverrides]);
   const treeHosts = import_react10.useMemo(() => {
     const hosts = new Map;
     for (const pane of filteredSorted) {
       const hostKey = machineKeyOf(pane);
       const hostLabel = hostKey === "local" ? state?.machine?.label || "本机" : hostKey;
       if (!hosts.has(hostKey)) {
-        hosts.set(hostKey, { key: hostKey, label: hostLabel, isRemote: hostKey !== "local", workspaces: new Map, paneCount: 0 });
+        hosts.set(hostKey, {
+          key: hostKey,
+          label: hostLabel,
+          isRemote: hostKey !== "local",
+          workspaces: new Map,
+          allPanes: [],
+          paneCount: 0
+        });
       }
       const hostNode = hosts.get(hostKey);
       hostNode.paneCount += 1;
+      hostNode.allPanes.push(pane);
       const wsKey = `${pane.workspaceId || "default"}::${pane.worktree || ""}`;
       const wsLabel = pane.worktree ? `${pane.workspaceLabel || pane.workspaceId} · ${pane.worktree}` : pane.workspaceLabel || pane.workspaceId || "默认工作区";
       if (!hostNode.workspaces.has(wsKey)) {
-        hostNode.workspaces.set(wsKey, { key: `${hostKey}/${wsKey}`, label: wsLabel, worktree: pane.worktree || null, branch: pane.branch || null, tabs: new Map, paneCount: 0 });
+        hostNode.workspaces.set(wsKey, {
+          key: `${hostKey}/${wsKey}`,
+          label: wsLabel,
+          worktree: pane.worktree || null,
+          branch: pane.branch || null,
+          tabs: new Map,
+          allPanes: [],
+          paneCount: 0
+        });
       }
       const wsNode = hostNode.workspaces.get(wsKey);
       wsNode.paneCount += 1;
+      wsNode.allPanes.push(pane);
       const tabKey = pane.tabId || "main";
       if (!wsNode.tabs.has(tabKey)) {
-        wsNode.tabs.set(tabKey, { key: `${wsNode.key}/${tabKey}`, label: pane.tabLabel || tabKey, panes: [] });
+        wsNode.tabs.set(tabKey, {
+          key: `${wsNode.key}/${tabKey}`,
+          label: pane.tabLabel || tabKey,
+          panes: []
+        });
       }
       wsNode.tabs.get(tabKey).panes.push(pane);
     }
     return [...hosts.values()].sort((a, b) => a.key === "local" ? -1 : b.key === "local" ? 1 : a.key.localeCompare(b.key)).map((h) => ({
       ...h,
+      rollup: computeStatusRollup(h.allPanes, now),
       workspaces: [...h.workspaces.values()].map((w) => ({
         ...w,
-        tabs: [...w.tabs.values()]
+        rollup: computeStatusRollup(w.allPanes, now),
+        tabs: [...w.tabs.values()].map((t) => ({
+          ...t,
+          rollup: computeStatusRollup(t.panes, now)
+        }))
       }))
     }));
-  }, [filteredSorted, state?.machine?.label]);
+  }, [filteredSorted, state?.machine?.label, now]);
+  const visibleTreeItems = import_react10.useMemo(() => buildVisibleRosterTreeItems(treeHosts, collapsedTreeKeys), [treeHosts, collapsedTreeKeys]);
+  const effectiveFocusedTreeId = import_react10.useMemo(() => {
+    if (focusedTreeId && visibleTreeItems.some((it) => it.id === focusedTreeId))
+      return focusedTreeId;
+    if (selectedId && visibleTreeItems.some((it) => it.paneId === selectedId))
+      return `p:${selectedId}`;
+    return visibleTreeItems[0]?.id ?? null;
+  }, [focusedTreeId, visibleTreeItems, selectedId]);
+  const registerTreeNode = import_react10.useCallback((id) => (el) => {
+    if (el)
+      treeNodeRefs.current.set(id, el);
+    else
+      treeNodeRefs.current.delete(id);
+  }, []);
+  const focusTreeNodeById = import_react10.useCallback((id) => {
+    if (!id)
+      return;
+    setFocusedTreeId(id);
+    requestAnimationFrame(() => {
+      const el = treeNodeRefs.current.get(id);
+      el?.focus?.();
+      el?.scrollIntoView?.({ block: "nearest" });
+    });
+  }, []);
+  const handleTreeKeyDown = import_react10.useCallback((e) => {
+    if (editingPaneId)
+      return;
+    const len = visibleTreeItems.length;
+    if (len === 0)
+      return;
+    const curIdx = visibleTreeItems.findIndex((it) => it.id === effectiveFocusedTreeId);
+    const idx = curIdx >= 0 ? curIdx : 0;
+    const cur = visibleTreeItems[idx];
+    if (!cur)
+      return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = visibleTreeItems[Math.min(len - 1, idx + 1)];
+      if (next)
+        focusTreeNodeById(next.id);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      const prev = visibleTreeItems[Math.max(0, idx - 1)];
+      if (prev)
+        focusTreeNodeById(prev.id);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      e.stopPropagation();
+      focusTreeNodeById(visibleTreeItems[0].id);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      e.stopPropagation();
+      focusTreeNodeById(visibleTreeItems[len - 1].id);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (cur.isExpandable && !cur.expanded) {
+        setTreeKeyCollapsed(cur.id, false);
+      } else if (cur.isExpandable && cur.expanded && cur.firstChildId) {
+        focusTreeNodeById(cur.firstChildId);
+      }
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (cur.isExpandable && cur.expanded) {
+        setTreeKeyCollapsed(cur.id, true);
+      } else if (cur.parentId) {
+        focusTreeNodeById(cur.parentId);
+      }
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (cur.paneId) {
+        onSelect(cur.paneId);
+      } else if (cur.isExpandable) {
+        toggleTreeKey(cur.id);
+      }
+    } else if (e.key === "F2" && cur.paneId) {
+      e.preventDefault();
+      e.stopPropagation();
+      setEditingPaneId(cur.paneId);
+    }
+  }, [editingPaneId, visibleTreeItems, effectiveFocusedTreeId, focusTreeNodeById, setTreeKeyCollapsed, toggleTreeKey, onSelect]);
   const selectedInIdle = groups.find((g) => g.key === "idle")?.items.some((p) => p.id === selectedId) ?? false;
   const showIdle = idleExpanded || selectedInIdle || search.trim().length > 0;
+  const rawShellCount = panes.filter((p) => p.agent === null).length;
   return /* @__PURE__ */ jsx_runtime10.jsxs("aside", {
     className: "dsh-fleet-roster",
     "aria-label": "Agent 名册",
@@ -33011,11 +36622,19 @@ function Roster({
                   })
                 ]
               }),
-              /* @__PURE__ */ jsx_runtime10.jsxs("span", {
-                className: "dsh-fleet-row-time dsh-fleet-num",
+              /* @__PURE__ */ jsx_runtime10.jsxs("button", {
+                type: "button",
+                className: `dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-hide-shells-btn${hideShells ? " dsh-fleet-btn--active" : ""}`,
+                onClick: toggleHideShells,
+                "aria-pressed": hideShells,
+                title: hideShells ? "已隐藏空 Shell 面板，点击恢复显示" : `隐藏非 Agent 的普通终端面板 (${rawShellCount})`,
                 children: [
-                  state?.counts?.agents ?? 0,
-                  " 个 Agent"
+                  /* @__PURE__ */ jsx_runtime10.jsx(IconTerminal, {
+                    size: 11
+                  }),
+                  /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                    children: "隐藏 Shell"
+                  })
                 ]
               })
             ]
@@ -33186,17 +36805,32 @@ function Roster({
             children: onlyNeedsMe ? "当前没有需要你处理的 Agent" : "没有匹配的 Agent"
           })
         }) : /* @__PURE__ */ jsx_runtime10.jsx("div", {
-          className: "dsh-fleet-roster-tree",
+          className: "dsh-fleet-roster-tree dsh-fleet-tree-guides",
+          role: "tree",
+          "aria-label": "舰队结构树",
+          onKeyDown: handleTreeKeyDown,
+          onMouseLeave: () => setHoveredBranchKey(null),
           children: treeHosts.map((host) => {
-            const hostCollapsed = collapsedTreeKeys.has(`h:${host.key}`);
+            const hostNodeId = `h:${host.key}`;
+            const hostCollapsed = collapsedTreeKeys.has(hostNodeId);
+            const hostFocused = effectiveFocusedTreeId === hostNodeId;
             return /* @__PURE__ */ jsx_runtime10.jsxs("div", {
-              className: "dsh-fleet-roster-tree-host",
+              className: `dsh-fleet-roster-tree-host${hoveredBranchKey === hostNodeId ? " dsh-fleet-tree-branch--active" : ""}`,
+              onMouseEnter: () => setHoveredBranchKey(hostNodeId),
               children: [
                 /* @__PURE__ */ jsx_runtime10.jsxs("button", {
+                  ref: registerTreeNode(hostNodeId),
                   type: "button",
-                  className: "dsh-fleet-roster-tree-toggle dsh-fleet-roster-tree-toggle--host",
-                  onClick: () => toggleTreeKey(`h:${host.key}`),
+                  role: "treeitem",
+                  tabIndex: hostFocused ? 0 : -1,
                   "aria-expanded": !hostCollapsed,
+                  "data-tree-node-id": hostNodeId,
+                  className: `dsh-fleet-roster-tree-toggle dsh-fleet-roster-tree-toggle--host dsh-fleet-tree-node${hostFocused ? " dsh-fleet-tree-node--focused" : ""}`,
+                  onClick: () => {
+                    setFocusedTreeId(hostNodeId);
+                    toggleTreeKey(hostNodeId);
+                  },
+                  onFocus: () => setFocusedTreeId(hostNodeId),
                   children: [
                     /* @__PURE__ */ jsx_runtime10.jsxs("span", {
                       className: "dsh-fleet-roster-tree-lead",
@@ -33214,74 +36848,208 @@ function Roster({
                         })
                       ]
                     }),
-                    /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                    hostCollapsed ? /* @__PURE__ */ jsx_runtime10.jsx(TreeStatusRollup, {
+                      rollup: host.rollup
+                    }) : /* @__PURE__ */ jsx_runtime10.jsx("span", {
                       className: "dsh-fleet-num",
                       children: host.paneCount
                     })
                   ]
                 }),
-                !hostCollapsed && host.workspaces.map((ws) => {
-                  const wsCollapsed = collapsedTreeKeys.has(`w:${ws.key}`);
-                  return /* @__PURE__ */ jsx_runtime10.jsxs("div", {
-                    className: "dsh-fleet-roster-tree-ws",
-                    children: [
-                      /* @__PURE__ */ jsx_runtime10.jsxs("button", {
-                        type: "button",
-                        className: "dsh-fleet-roster-tree-toggle dsh-fleet-roster-tree-toggle--ws",
-                        onClick: () => toggleTreeKey(`w:${ws.key}`),
-                        "aria-expanded": !wsCollapsed,
-                        children: [
-                          /* @__PURE__ */ jsx_runtime10.jsxs("span", {
-                            className: "dsh-fleet-roster-tree-lead",
-                            children: [
-                              wsCollapsed ? /* @__PURE__ */ jsx_runtime10.jsx(IconChevronRight, {
-                                size: 11
-                              }) : /* @__PURE__ */ jsx_runtime10.jsx(IconChevronDown, {
-                                size: 11
-                              }),
-                              ws.worktree ? /* @__PURE__ */ jsx_runtime10.jsx(IconWorktree, {
-                                size: 11
-                              }) : /* @__PURE__ */ jsx_runtime10.jsx(IconFolder, {
-                                size: 11
-                              }),
-                              /* @__PURE__ */ jsx_runtime10.jsx("span", {
-                                children: ws.label
-                              })
-                            ]
-                          }),
-                          /* @__PURE__ */ jsx_runtime10.jsx("span", {
-                            className: "dsh-fleet-num",
-                            children: ws.paneCount
+                !hostCollapsed && /* @__PURE__ */ jsx_runtime10.jsx("div", {
+                  className: `dsh-fleet-tree-branch${hoveredBranchKey === hostNodeId ? " dsh-fleet-tree-branch--active" : ""}`,
+                  role: "group",
+                  children: host.workspaces.map((ws) => {
+                    const wsNodeId = `w:${ws.key}`;
+                    const wsCollapsed = collapsedTreeKeys.has(wsNodeId);
+                    const wsFocused = effectiveFocusedTreeId === wsNodeId;
+                    const hasMultiTabs = ws.tabs.length > 1;
+                    return /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+                      className: `dsh-fleet-roster-tree-ws${hoveredBranchKey === wsNodeId ? " dsh-fleet-tree-branch--active" : ""}`,
+                      onMouseEnter: (e) => {
+                        e.stopPropagation();
+                        setHoveredBranchKey(wsNodeId);
+                      },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime10.jsxs("button", {
+                          ref: registerTreeNode(wsNodeId),
+                          type: "button",
+                          role: "treeitem",
+                          tabIndex: wsFocused ? 0 : -1,
+                          "aria-expanded": !wsCollapsed,
+                          "data-tree-node-id": wsNodeId,
+                          className: `dsh-fleet-roster-tree-toggle dsh-fleet-roster-tree-toggle--ws dsh-fleet-tree-node${wsFocused ? " dsh-fleet-tree-node--focused" : ""}`,
+                          onClick: () => {
+                            setFocusedTreeId(wsNodeId);
+                            toggleTreeKey(wsNodeId);
+                          },
+                          onFocus: () => setFocusedTreeId(wsNodeId),
+                          children: [
+                            /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                              className: "dsh-fleet-roster-tree-lead",
+                              children: [
+                                wsCollapsed ? /* @__PURE__ */ jsx_runtime10.jsx(IconChevronRight, {
+                                  size: 11
+                                }) : /* @__PURE__ */ jsx_runtime10.jsx(IconChevronDown, {
+                                  size: 11
+                                }),
+                                ws.worktree ? /* @__PURE__ */ jsx_runtime10.jsx(IconWorktree, {
+                                  size: 11
+                                }) : /* @__PURE__ */ jsx_runtime10.jsx(IconFolder, {
+                                  size: 11
+                                }),
+                                /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                                  children: ws.label
+                                })
+                              ]
+                            }),
+                            wsCollapsed ? /* @__PURE__ */ jsx_runtime10.jsx(TreeStatusRollup, {
+                              rollup: ws.rollup
+                            }) : /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                              className: "dsh-fleet-num",
+                              children: ws.paneCount
+                            })
+                          ]
+                        }),
+                        !wsCollapsed && /* @__PURE__ */ jsx_runtime10.jsx("div", {
+                          className: `dsh-fleet-tree-branch${hoveredBranchKey === wsNodeId ? " dsh-fleet-tree-branch--active" : ""}`,
+                          role: "group",
+                          children: ws.tabs.map((tab) => {
+                            const tabNodeId = `t:${tab.key}`;
+                            const tabCollapsed = hasMultiTabs && collapsedTreeKeys.has(tabNodeId);
+                            const tabFocused = effectiveFocusedTreeId === tabNodeId;
+                            return /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+                              className: "dsh-fleet-roster-tree-tab",
+                              onMouseEnter: (e) => {
+                                if (!hasMultiTabs)
+                                  return;
+                                e.stopPropagation();
+                                setHoveredBranchKey(tabNodeId);
+                              },
+                              children: [
+                                hasMultiTabs && /* @__PURE__ */ jsx_runtime10.jsxs("button", {
+                                  ref: registerTreeNode(tabNodeId),
+                                  type: "button",
+                                  role: "treeitem",
+                                  tabIndex: tabFocused ? 0 : -1,
+                                  "aria-expanded": !tabCollapsed,
+                                  "data-tree-node-id": tabNodeId,
+                                  className: `dsh-fleet-roster-tree-toggle dsh-fleet-roster-tree-toggle--tab dsh-fleet-tree-node${tabFocused ? " dsh-fleet-tree-node--focused" : ""}`,
+                                  onClick: () => {
+                                    setFocusedTreeId(tabNodeId);
+                                    toggleTreeKey(tabNodeId);
+                                  },
+                                  onFocus: () => setFocusedTreeId(tabNodeId),
+                                  children: [
+                                    /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                                      className: "dsh-fleet-roster-tree-lead",
+                                      children: [
+                                        tabCollapsed ? /* @__PURE__ */ jsx_runtime10.jsx(IconChevronRight, {
+                                          size: 10
+                                        }) : /* @__PURE__ */ jsx_runtime10.jsx(IconChevronDown, {
+                                          size: 10
+                                        }),
+                                        /* @__PURE__ */ jsx_runtime10.jsx(IconLayout, {
+                                          size: 10
+                                        }),
+                                        /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                                          children: tab.label
+                                        })
+                                      ]
+                                    }),
+                                    tabCollapsed ? /* @__PURE__ */ jsx_runtime10.jsx(TreeStatusRollup, {
+                                      rollup: tab.rollup
+                                    }) : /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                                      className: "dsh-fleet-num",
+                                      children: tab.panes.length
+                                    })
+                                  ]
+                                }),
+                                !tabCollapsed && /* @__PURE__ */ jsx_runtime10.jsx("div", {
+                                  className: hasMultiTabs ? `dsh-fleet-tree-branch${hoveredBranchKey === tabNodeId ? " dsh-fleet-tree-branch--active" : ""}` : undefined,
+                                  role: hasMultiTabs ? "group" : undefined,
+                                  children: tab.panes.map((pane) => {
+                                    const pNodeId = `p:${pane.id}`;
+                                    return /* @__PURE__ */ jsx_runtime10.jsx(PaneRow, {
+                                      pane,
+                                      selected: pane.id === selectedId,
+                                      pinned: pinnedIds.has(pane.id),
+                                      editing: editingPaneId === pane.id,
+                                      titleOverride: localTitleOverrides[pane.id] || null,
+                                      now,
+                                      seen,
+                                      inTree: true,
+                                      treeNodeId: pNodeId,
+                                      treeFocused: effectiveFocusedTreeId === pNodeId,
+                                      treeNodeRef: registerTreeNode(pNodeId),
+                                      onTreeFocus: setFocusedTreeId,
+                                      onSelect,
+                                      onTogglePin: togglePinPane,
+                                      onStartRename: setEditingPaneId,
+                                      onCommitRename: handleCommitRename,
+                                      onCancelRename: () => setEditingPaneId(null),
+                                      onPinRight,
+                                      onOpenTerminal,
+                                      onContextMenu
+                                    }, pane.id);
+                                  })
+                                })
+                              ]
+                            }, tab.key);
                           })
-                        ]
-                      }),
-                      !wsCollapsed && ws.tabs.map((tab) => /* @__PURE__ */ jsx_runtime10.jsxs("div", {
-                        className: "dsh-fleet-roster-tree-tab",
-                        children: [
-                          ws.tabs.length > 1 && /* @__PURE__ */ jsx_runtime10.jsx("div", {
-                            className: "dsh-fleet-roster-tree-tab-label",
-                            children: tab.label
-                          }),
-                          tab.panes.map((pane) => /* @__PURE__ */ jsx_runtime10.jsx(PaneRow, {
-                            pane,
-                            selected: pane.id === selectedId,
-                            now,
-                            seen,
-                            onSelect,
-                            onPinRight,
-                            onOpenTerminal,
-                            onContextMenu
-                          }, pane.id))
-                        ]
-                      }, tab.key))
-                    ]
-                  }, ws.key);
+                        })
+                      ]
+                    }, ws.key);
+                  })
                 })
               ]
             }, host.key);
           })
         }) : /* @__PURE__ */ jsx_runtime10.jsxs(jsx_runtime10.Fragment, {
           children: [
+            pinnedPanes.length > 0 && /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+              className: "dsh-fleet-group dsh-fleet-group--pinned",
+              children: [
+                /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+                  className: "dsh-fleet-group-header",
+                  children: [
+                    /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                      style: { display: "inline-flex", alignItems: "center", gap: 5 },
+                      children: [
+                        /* @__PURE__ */ jsx_runtime10.jsx(StarSvg, {
+                          filled: true,
+                          size: 10
+                        }),
+                        /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                          children: "已置顶"
+                        })
+                      ]
+                    }),
+                    /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                      className: "dsh-fleet-num",
+                      children: pinnedPanes.length
+                    })
+                  ]
+                }),
+                pinnedPanes.map((pane) => /* @__PURE__ */ jsx_runtime10.jsx(PaneRow, {
+                  pane,
+                  selected: pane.id === selectedId,
+                  pinned: true,
+                  editing: editingPaneId === pane.id,
+                  titleOverride: localTitleOverrides[pane.id] || null,
+                  now,
+                  seen,
+                  onSelect,
+                  onTogglePin: togglePinPane,
+                  onStartRename: setEditingPaneId,
+                  onCommitRename: handleCommitRename,
+                  onCancelRename: () => setEditingPaneId(null),
+                  onPinRight,
+                  onOpenTerminal,
+                  onContextMenu
+                }, pane.id))
+              ]
+            }, "pinned"),
             groups.map((group) => {
               if (group.items.length === 0)
                 return null;
@@ -33296,10 +37064,16 @@ function Roster({
                       "aria-expanded": showIdle,
                       children: [
                         /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                          style: { display: "inline-flex", alignItems: "center", gap: 4 },
                           children: [
-                            showIdle ? "▾" : "▸",
-                            " ",
-                            group.label
+                            showIdle ? /* @__PURE__ */ jsx_runtime10.jsx(IconChevronDown, {
+                              size: 11
+                            }) : /* @__PURE__ */ jsx_runtime10.jsx(IconChevronRight, {
+                              size: 11
+                            }),
+                            /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                              children: group.label
+                            })
                           ]
                         }),
                         /* @__PURE__ */ jsx_runtime10.jsx("span", {
@@ -33311,9 +37085,16 @@ function Roster({
                     showIdle && group.items.map((pane) => /* @__PURE__ */ jsx_runtime10.jsx(PaneRow, {
                       pane,
                       selected: pane.id === selectedId,
+                      pinned: pinnedIds.has(pane.id),
+                      editing: editingPaneId === pane.id,
+                      titleOverride: localTitleOverrides[pane.id] || null,
                       now,
                       seen,
                       onSelect,
+                      onTogglePin: togglePinPane,
+                      onStartRename: setEditingPaneId,
+                      onCommitRename: handleCommitRename,
+                      onCancelRename: () => setEditingPaneId(null),
                       onPinRight,
                       onOpenTerminal,
                       onContextMenu
@@ -33339,9 +37120,16 @@ function Roster({
                   group.items.map((pane) => /* @__PURE__ */ jsx_runtime10.jsx(PaneRow, {
                     pane,
                     selected: pane.id === selectedId,
+                    pinned: pinnedIds.has(pane.id),
+                    editing: editingPaneId === pane.id,
+                    titleOverride: localTitleOverrides[pane.id] || null,
                     now,
                     seen,
                     onSelect,
+                    onTogglePin: togglePinPane,
+                    onStartRename: setEditingPaneId,
+                    onCommitRename: handleCommitRename,
+                    onCancelRename: () => setEditingPaneId(null),
                     onPinRight,
                     onOpenTerminal,
                     onContextMenu
@@ -33349,7 +37137,7 @@ function Roster({
                 ]
               }, group.key);
             }),
-            groups.every((g) => g.items.length === 0) && /* @__PURE__ */ jsx_runtime10.jsx("div", {
+            pinnedPanes.length === 0 && groups.every((g) => g.items.length === 0) && /* @__PURE__ */ jsx_runtime10.jsx("div", {
               className: "dsh-fleet-empty",
               children: /* @__PURE__ */ jsx_runtime10.jsx("span", {
                 children: onlyNeedsMe ? "当前没有需要你处理的 Agent" : "没有匹配的 Agent"
@@ -33358,7 +37146,7 @@ function Roster({
           ]
         })
       }),
-      viewMode === "attention" && shells.length > 0 && /* @__PURE__ */ jsx_runtime10.jsxs("div", {
+      viewMode === "attention" && !hideShells && shells.length > 0 && /* @__PURE__ */ jsx_runtime10.jsxs("div", {
         className: "dsh-fleet-shells-footer",
         children: [
           /* @__PURE__ */ jsx_runtime10.jsxs("button", {
@@ -33368,9 +37156,16 @@ function Roster({
             "aria-expanded": shellsExpanded,
             children: [
               /* @__PURE__ */ jsx_runtime10.jsxs("span", {
+                style: { display: "inline-flex", alignItems: "center", gap: 4 },
                 children: [
-                  shellsExpanded ? "▾" : "▸",
-                  " 普通终端（只读）"
+                  shellsExpanded ? /* @__PURE__ */ jsx_runtime10.jsx(IconChevronDown, {
+                    size: 11
+                  }) : /* @__PURE__ */ jsx_runtime10.jsx(IconChevronRight, {
+                    size: 11
+                  }),
+                  /* @__PURE__ */ jsx_runtime10.jsx("span", {
+                    children: "普通终端（只读）"
+                  })
                 ]
               }),
               /* @__PURE__ */ jsx_runtime10.jsx("span", {
@@ -33382,9 +37177,16 @@ function Roster({
           shellsExpanded && shells.map((pane) => /* @__PURE__ */ jsx_runtime10.jsx(PaneRow, {
             pane,
             selected: pane.id === selectedId,
+            pinned: pinnedIds.has(pane.id),
+            editing: editingPaneId === pane.id,
+            titleOverride: localTitleOverrides[pane.id] || null,
             now,
             seen,
             onSelect,
+            onTogglePin: togglePinPane,
+            onStartRename: setEditingPaneId,
+            onCommitRename: handleCommitRename,
+            onCancelRename: () => setEditingPaneId(null),
             onPinRight,
             onOpenTerminal,
             onContextMenu
@@ -33398,1462 +37200,1383 @@ function Roster({
 // src/fleet/stage.jsx
 var import_react18 = require("react");
 
-// src/fleet/ansi.js
-var STANDARD_COLORS = [
-  "var(--fleet-ansi-black, #24292f)",
-  "var(--fleet-ansi-red, #cf222e)",
-  "var(--fleet-ansi-green, #1a7f37)",
-  "var(--fleet-ansi-yellow, #9a6700)",
-  "var(--fleet-ansi-blue, #0969da)",
-  "var(--fleet-ansi-magenta, #8250df)",
-  "var(--fleet-ansi-cyan, #1b7c83)",
-  "var(--fleet-ansi-white, #57606a)"
-];
-var BRIGHT_COLORS = [
-  "var(--fleet-ansi-bright-black, #6e7781)",
-  "var(--fleet-ansi-bright-red, #a40e26)",
-  "var(--fleet-ansi-bright-green, #116329)",
-  "var(--fleet-ansi-bright-yellow, #7d4e00)",
-  "var(--fleet-ansi-bright-blue, #0550ae)",
-  "var(--fleet-ansi-bright-magenta, #6639ba)",
-  "var(--fleet-ansi-bright-cyan, #136066)",
-  "var(--fleet-ansi-bright-white, #1f2328)"
-];
-var CUBE_LEVELS = [0, 95, 135, 175, 215, 255];
-function color256(index) {
-  if (!Number.isInteger(index) || index < 0 || index > 255)
-    return null;
-  if (index < 8)
-    return STANDARD_COLORS[index];
-  if (index < 16)
-    return BRIGHT_COLORS[index - 8];
-  if (index < 232) {
-    const n = index - 16;
-    const r = CUBE_LEVELS[Math.floor(n / 36)];
-    const g = CUBE_LEVELS[Math.floor(n % 36 / 6)];
-    const b = CUBE_LEVELS[n % 6];
-    return `rgb(${r}, ${g}, ${b})`;
-  }
-  const gray = 8 + (index - 232) * 10;
-  return `rgb(${gray}, ${gray}, ${gray})`;
-}
-function clampByte(n) {
-  if (!Number.isFinite(n))
-    return 0;
-  return Math.max(0, Math.min(255, Math.round(n)));
-}
-function emptyState() {
-  return {
-    bold: false,
-    dim: false,
-    italic: false,
-    underline: false,
-    inverse: false,
-    fg: null,
-    bg: null
-  };
-}
-function cloneState(s) {
-  return {
-    bold: s.bold,
-    dim: s.dim,
-    italic: s.italic,
-    underline: s.underline,
-    inverse: s.inverse,
-    fg: s.fg,
-    bg: s.bg
-  };
-}
-function applySgr(state, rawParams) {
-  const parts = rawParams === "" ? [0] : rawParams.split(";").map((p) => p === "" ? 0 : Number.parseInt(p, 10));
-  for (let i = 0;i < parts.length; i++) {
-    const code = parts[i];
-    if (!Number.isFinite(code))
-      continue;
-    if (code === 0) {
-      Object.assign(state, emptyState());
-    } else if (code === 1) {
-      state.bold = true;
-    } else if (code === 2) {
-      state.dim = true;
-    } else if (code === 3) {
-      state.italic = true;
-    } else if (code === 4) {
-      state.underline = true;
-    } else if (code === 7) {
-      state.inverse = true;
-    } else if (code === 22) {
-      state.bold = false;
-      state.dim = false;
-    } else if (code === 23) {
-      state.italic = false;
-    } else if (code === 24) {
-      state.underline = false;
-    } else if (code === 27) {
-      state.inverse = false;
-    } else if (code >= 30 && code <= 37) {
-      state.fg = STANDARD_COLORS[code - 30];
-    } else if (code === 39) {
-      state.fg = null;
-    } else if (code >= 40 && code <= 47) {
-      state.bg = STANDARD_COLORS[code - 40];
-    } else if (code === 49) {
-      state.bg = null;
-    } else if (code >= 90 && code <= 97) {
-      state.fg = BRIGHT_COLORS[code - 90];
-    } else if (code >= 100 && code <= 107) {
-      state.bg = BRIGHT_COLORS[code - 100];
-    } else if (code === 38 || code === 48) {
-      const target = code === 38 ? "fg" : "bg";
-      const mode = parts[i + 1];
-      if (mode === 5 && i + 2 < parts.length) {
-        state[target] = color256(parts[i + 2]);
-        i += 2;
-      } else if (mode === 2 && i + 4 < parts.length) {
-        const r = clampByte(parts[i + 2]);
-        const g = clampByte(parts[i + 3]);
-        const b = clampByte(parts[i + 4]);
-        state[target] = `rgb(${r}, ${g}, ${b})`;
-        i += 4;
-      }
-    }
-  }
-}
-var ANSI_TOKEN_RE = /\u001b\[([0-9;:<=>?]*)([ -/]*)([@-~])|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
-function parseAnsi(input) {
-  const source = typeof input === "string" ? input.replace(/\r\n/g, `
-`) : "";
-  const lines = [[]];
-  const state = emptyState();
-  const pushText = (chunk) => {
-    if (!chunk)
-      return;
-    const parts = chunk.split(`
-`);
-    for (let i = 0;i < parts.length; i++) {
-      if (i > 0)
-        lines.push([]);
-      const segment = parts[i];
-      if (segment.length > 0) {
-        lines[lines.length - 1].push({ text: segment, style: cloneState(state) });
-      }
-    }
-  };
-  let lastIndex = 0;
-  ANSI_TOKEN_RE.lastIndex = 0;
-  let match;
-  while ((match = ANSI_TOKEN_RE.exec(source)) !== null) {
-    if (match.index > lastIndex) {
-      pushText(source.slice(lastIndex, match.index));
-    }
-    const params = match[1];
-    const intermediates = match[2];
-    const finalByte = match[3];
-    if (finalByte === "m" && intermediates === "" && /^[0-9;]*$/.test(params)) {
-      applySgr(state, params);
-    }
-    lastIndex = ANSI_TOKEN_RE.lastIndex;
-  }
-  if (lastIndex < source.length) {
-    pushText(source.slice(lastIndex));
-  }
-  return lines;
-}
-function stripAnsi(input) {
-  if (typeof input !== "string")
-    return "";
-  return input.replace(/\r\n/g, `
-`).replace(ANSI_TOKEN_RE, "");
-}
-function spanToReactStyle(style) {
-  if (!style)
-    return;
-  const out = {};
-  let hasAny = false;
-  if (style.bold) {
-    out.fontWeight = 600;
-    hasAny = true;
-  }
-  if (style.dim) {
-    out.opacity = 0.72;
-    hasAny = true;
-  }
-  if (style.italic) {
-    out.fontStyle = "italic";
-    hasAny = true;
-  }
-  if (style.underline) {
-    out.textDecoration = "underline";
-    hasAny = true;
-  }
-  if (style.inverse) {
-    out.color = style.bg ?? "var(--fleet-bg, var(--dsw-alias-bg-base, #ffffff))";
-    out.backgroundColor = style.fg ?? "var(--fleet-text, var(--dsw-alias-label-primary, #1d1d1f))";
-    hasAny = true;
-  } else {
-    if (style.fg) {
-      out.color = style.fg;
-      hasAny = true;
-    }
-    if (style.bg) {
-      out.backgroundColor = style.bg;
-      hasAny = true;
-    }
-  }
-  return hasAny ? out : undefined;
-}
-
 // src/fleet/composer-dock.jsx
 var import_react11 = require("react");
+var import_react_dom4 = require("react-dom");
 
-// src/fleet/composer-helpers.js
-var FLEET_SLASH_COMMANDS = Object.freeze([
-  { id: "fleet:diff", cmd: "diff", name: "diff", group: "fleet", label: "/diff", description: "切换到变更 Diff 视图" },
-  { id: "fleet:tui", cmd: "tui", name: "tui", group: "fleet", label: "/tui", description: "切换到交互 TUI 终端" },
-  { id: "fleet:checks", cmd: "checks", name: "checks", group: "fleet", label: "/checks", description: "查看门禁校验状态" },
-  { id: "fleet:handoff", cmd: "handoff", name: "handoff", group: "fleet", label: "/handoff", description: "打开 Agent / Bot 转交面板" },
-  { id: "fleet:interrupt", cmd: "interrupt", name: "interrupt", group: "fleet", label: "/interrupt", description: "中断当前正在执行的任务" },
-  { id: "fleet:compact", cmd: "compact", name: "compact", group: "fleet", label: "/compact", description: "压缩当前会话上下文" }
+// src/fleet/screen-digest.js
+var DECORATIVE_LINE_RE = /^[\s─━═┄┈┌┐└┘├┤┬┴┼╭╮╰╯│┃║▀▄█▌▐░▒▓·•*_=~-]+$/;
+var TERMINAL_CHROME_RE = /^(?:esc\s+to\s+cancel(?:\s+.*)?|ctrl\+[a-z]\s+to\s+\S+(?:\s+.*)?|\?\s+for\s+shortcuts(?:\s+.*)?|shift\+tab\s+to\s+\S+(?:\s+.*)?|alt\+[a-z]\s+\S+(?:\s+.*)?|enter\s+to\s+\S+(?:\s+.*)?|tab\s+to\s+\S+(?:\s+.*)?|press\s+.*to\s+.*|[└╰├│─]+\s*Tip:\s+.*|Tip:\s+(?:use|press|try|run|type|hit|you\s+can)\b.*|>\s*|❯\s*|›\s*)$/i;
+var COLLAPSED_ACTIONS_RE = /^(?:[▸▶•●○\s]*)((?:…|\.{3}|\+)\s*\d+\s+(?:more\s+)?(?:actions?|steps?|tool\s+calls?|tools?|events?|items?|messages?|lines?)(?:\s*\([^)]*\))*)(?:\s*(?:…|\.{3}))?$/i;
+var ATTACHMENT_META_RE = /^(?:[▸▶•●]\s*)?(?:📎\s*)?(\d+\s+(?:image|file|attachment)\(?s?\)?(?:\s*\([^)]*\))?)(?:\s*\(ctrl\+o[^)]*\))?$/i;
+var THOUGHT_START_RE = /^(?:[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏●•▸▶◆◇○◌⏺\s]*)(Thought\s+for\s+[^\n]+|Thinking(?:\s+for\s+[^\n]+|\.{1,3})?|思考(?:了\s*[^\n]+|过程|中\.{0,3}))$/i;
+var LIVE_SPINNER_RE = /^([\u2801-\u28ff◐◓◑◒✶✳✢✻✽])\s+(.+)$/;
+var TOOL_VERBS = [
+  "Used",
+  "Agent",
+  "MCP",
+  "Checked",
+  "Edited",
+  "Ran",
+  "Explored",
+  "Read",
+  "Bash",
+  "Swarm",
+  "Write",
+  "Wrote",
+  "Created",
+  "Updated",
+  "Deleted",
+  "Searched",
+  "Search",
+  "Grep",
+  "Glob",
+  "Listed",
+  "Viewed",
+  "Fetched",
+  "Called",
+  "Executed",
+  "Applied",
+  "Patched",
+  "Running",
+  "Reading",
+  "Editing",
+  "Searching",
+  "Tool"
+];
+var TOOL_LINE_RE = new RegExp(`^(?:[•●▸▶✓✔✗✕⚡⏺○◆◇+-]\\s*)?(${TOOL_VERBS.join("|")})(?:\\s*[:\\(]\\s*|\\s+)(.+)$`);
+var TOOL_SUBLINE_RE = /^(?:\s{2,}|\s*[└├│┃╰┣])/;
+var PROMPT_LINE_RE = /^(?:(?:❯|›|»|\$|%|λ)\s+|>\s+(?!>)|(?:user|you)\s*:\s*)(.+)$/i;
+var RUNTIME_MODES = new Map([
+  ["auto", "auto"],
+  ["plan", "plan"],
+  ["plan mode", "plan"],
+  ["bypass", "bypass"],
+  ["bypass permissions", "bypass"],
+  ["bypass permissions on", "bypass"],
+  ["accept edits", "accept-edits"],
+  ["accept-edits", "accept-edits"],
+  ["accept edits on", "accept-edits"],
+  ["default", "default"],
+  ["ask", "ask"],
+  ["full-auto", "full-auto"],
+  ["full auto", "full-auto"],
+  ["yolo", "yolo"],
+  ["safe", "safe"],
+  ["read-only", "read-only"],
+  ["readonly", "read-only"],
+  ["manual", "manual"],
+  ["suggest", "suggest"],
+  ["agent", "agent"],
+  ["code", "code"],
+  ["edit", "edit"]
 ]);
-var V6_EXTRA_FLEET_SLASH_COMMANDS = Object.freeze([
-  { id: "fleet:gate", cmd: "gate", name: "gate", group: "fleet", label: "/gate", description: "运行门禁或注入约束预设", hasPopup: true },
-  { id: "fleet:ssh", cmd: "ssh", name: "ssh", group: "fleet", label: "/ssh", description: "打开远程主机 SSH 交互终端", hasPopup: true }
+var RUNTIME_EFFORTS = new Map([
+  ["xhigh", "xhigh"],
+  ["extra-high", "xhigh"],
+  ["extra high", "xhigh"],
+  ["max", "max"],
+  ["high", "high"],
+  ["medium", "medium"],
+  ["med", "medium"],
+  ["low", "low"],
+  ["minimal", "minimal"],
+  ["min", "minimal"],
+  ["none", "none"],
+  ["off", "off"],
+  ["thinking", "thinking"],
+  ["extended", "extended"]
 ]);
-var NATIVE_SLASH_COMMANDS_BY_KIND = Object.freeze({
-  agy: Object.freeze([
-    { id: "native:agy:plan", cmd: "plan", name: "plan", group: "native", label: "/plan", description: "制定分步实施计划" },
-    { id: "native:agy:swarm", cmd: "swarm", name: "swarm", group: "native", label: "/swarm", description: "启动多 Agent 编队协同" },
-    { id: "native:agy:goal", cmd: "goal", name: "goal", group: "native", label: "/goal", description: "设定持续推进目标" },
-    { id: "native:agy:grill-me", cmd: "grill-me", name: "grill-me", group: "native", label: "/grill-me", description: "交互式深入评审方案细节" },
-    { id: "native:agy:compact", cmd: "compact", name: "compact", group: "native", label: "/compact", description: "压缩当前对话上下文" }
-  ]),
-  claude: Object.freeze([
-    { id: "native:claude:plan", cmd: "plan", name: "plan", group: "native", label: "/plan", description: "进入只读规划模式" },
-    { id: "native:claude:compact", cmd: "compact", name: "compact", group: "native", label: "/compact", description: "压缩对话历史释放上下文" },
-    { id: "native:claude:clear", cmd: "clear", name: "clear", group: "native", label: "/clear", description: "清空当前会话记录" },
-    { id: "native:claude:cost", cmd: "cost", name: "cost", group: "native", label: "/cost", description: "查看本次会话 Token 与费用" },
-    { id: "native:claude:review", cmd: "review", name: "review", group: "native", label: "/review", description: "审查当前代码变更" }
-  ]),
-  codex: Object.freeze([
-    { id: "native:codex:review", cmd: "review", name: "review", group: "native", label: "/review", description: "审查当前分支与未提交修改" },
-    { id: "native:codex:compact", cmd: "compact", name: "compact", group: "native", label: "/compact", description: "压缩当前上下文窗口" },
-    { id: "native:codex:model", cmd: "model", name: "model", group: "native", label: "/model", description: "切换推理模型与档位" },
-    { id: "native:codex:status", cmd: "status", name: "status", group: "native", label: "/status", description: "查看当前会话与配额状态" }
-  ]),
-  pi: Object.freeze([
-    { id: "native:pi:compact", cmd: "compact", name: "compact", group: "native", label: "/compact", description: "压缩当前会话上下文" },
-    { id: "native:pi:model", cmd: "model", name: "model", group: "native", label: "/model", description: "切换模型配置" },
-    { id: "native:pi:clear", cmd: "clear", name: "clear", group: "native", label: "/clear", description: "清空当前对话历史" }
-  ]),
-  default: Object.freeze([
-    { id: "native:default:compact", cmd: "compact", name: "compact", group: "native", label: "/compact", description: "压缩当前会话上下文" },
-    { id: "native:default:clear", cmd: "clear", name: "clear", group: "native", label: "/clear", description: "清空当前对话历史" }
-  ])
-});
-var SLASH_POPUP_COMMANDS = Object.freeze({
-  handoff: Object.freeze({
-    cmd: "handoff",
-    title: "转交给 Agent / Bot",
-    placeholder: "搜索目标 Agent、Session 或 Bot…",
-    emptyText: "暂无其他可写的 Agent 或 Bot",
-    noResultsText: "未找到匹配的 Agent 或 Bot",
-    searchMode: "substring"
-  }),
-  gate: Object.freeze({
-    cmd: "gate",
-    title: "门禁流水线与工程约束",
-    placeholder: "搜索门禁动作或约束提示词预设…",
-    emptyText: "暂无可用门禁项",
-    noResultsText: "未找到匹配的门禁或约束预设",
-    searchMode: "substring"
-  }),
-  ssh: Object.freeze({
-    cmd: "ssh",
-    title: "打开交互式终端 / SSH",
-    placeholder: "搜索远程主机标签、地址或本机 Shell…",
-    emptyText: "暂无可用终端主机",
-    noResultsText: "未找到匹配的终端主机",
-    searchMode: "substring"
-  }),
-  diff: Object.freeze({
-    cmd: "diff",
-    title: "选择 Diff 对比基准",
-    placeholder: "搜索对比基准（Working / Staged / HEAD~1 / Main）…",
-    emptyText: "暂无可用对比基准",
-    noResultsText: "未找到匹配的对比基准",
-    searchMode: "substring"
-  })
-});
-var DEFAULT_GUARDRAIL_PRESETS = Object.freeze([
-  {
-    id: "test-first",
-    title: "测试先行",
-    category: "quality",
-    description: "改动必须附带单测验证并通过全量回归",
-    promptSnippet: "【工程约束·测试先行】所有逻辑改动必须补充或更新对应自动化单测，并在交付前运行完整测试套件确保 100% 通过。"
-  },
-  {
-    id: "minimal-diff",
-    title: "最小变更边界",
-    category: "scope",
-    description: "严禁顺手重构无关文件，保持 Diff 精炼聚焦",
-    promptSnippet: "【工程约束·最小变更】严格限定修改范围在任务指定文件内，严禁改动无关模块或做非必要格式化。"
-  },
-  {
-    id: "security-hygiene",
-    title: "零敏感信息泄露",
-    category: "security",
-    description: "禁止硬编码密钥、个人绝对路径与内网地址",
-    promptSnippet: "【工程约束·安全红线】严禁在代码、注释或测试中写入任何密钥、Token、个人主目录绝对路径或私有内网地址。"
-  },
-  {
-    id: "strict-contract",
-    title: "契约向后兼容",
-    category: "contract",
-    description: "保留既有 API/Props/导出签名不破坏现有调用方",
-    promptSnippet: "【工程约束·契约兼容】新增字段或参数必须保持可选并提供合理默认值，不得破坏现有 API 契约与既有测试。"
-  },
-  {
-    id: "no-destructive-git",
-    title: "禁止破坏性 Git 操作",
-    category: "safety",
-    description: "严禁 force push、reset --hard 或跳过 hook",
-    promptSnippet: "【工程约束·Git 安全】严禁执行 git push --force、git reset --hard 或跳过 pre-commit 校验钩子。"
-  },
-  {
-    id: "ui-dsh-standards",
-    title: "DSH 视觉与主题规范",
-    category: "ui",
-    description: "双主题 CSS 令牌、零 UI Emoji、标准键盘和弦",
-    promptSnippet: "【工程约束·DSH UI 规范】遵循 DSH 浅色/暗色语义令牌，零 UI Emoji，所有键盘和弦统一使用加号分隔（如 ctrl+c）。"
+var RUNTIME_PROFILES = new Set([
+  "orchestrator",
+  "coordinator",
+  "worker",
+  "planner",
+  "architect",
+  "reviewer",
+  "verifier",
+  "monitor",
+  "explorer",
+  "coder",
+  "assistant",
+  "default",
+  "pi",
+  "codex",
+  "claude",
+  "agy",
+  "opencode"
+]);
+var MODEL_NAME_RE = /(?:gemini|claude|gpt|o[134](?:\b|-)|codex|sonnet|opus|haiku|deepseek|qwen|llama|mistral|grok|kimi|glm|minimax|command-r|nova|titan|anthropic\/|openai\/|google\/)/i;
+var RUNTIME_IGNORED_SEGMENT_RE = /^(?:\d+(?:\.\d+)?%\s*(?:ctx|context)?|(?:ctx|context)\s*\d+(?:\.\d+)?%|\?\s+for\s+shortcuts|esc\s+to\s+cancel|(?:ctrl|alt|shift)\+[a-z0-9]+(?:\s+.*)?|enter\s+to\s+.*)$/i;
+var CJK_RE = /[\u4e00-\u9fff]/;
+function normalizeLine(rawLine) {
+  if (!rawLine)
+    return "";
+  if (rawLine.includes("\r")) {
+    const parts = rawLine.split("\r").map((p) => p.trimEnd()).filter((p) => p.length > 0);
+    return parts.length > 0 ? parts[parts.length - 1] : "";
   }
-]);
-var DESTRUCTIVE_COMMANDS = Object.freeze({
-  interrupt: Object.freeze({
-    cmd: "interrupt",
-    severity: "high",
-    title: "确认中断当前 Agent 执行？",
-    description: "将向当前运行中的 Agent 立即发送中断信号，正在进行的工具调用或回复生成会被终止。",
-    acknowledgeLabel: "我了解中断可能导致当前步骤停在中间状态",
-    confirmLabel: "确认中断",
-    cancelLabel: "取消"
-  }),
-  discard: Object.freeze({
-    cmd: "discard",
-    severity: "high",
-    title: "确认丢弃工作区未提交更改？",
-    description: "将永久丢弃目标文件尚未提交的本地修改，该操作不可通过 Git 恢复。",
-    acknowledgeLabel: "我已确认不再需要这些未提交更改",
-    confirmLabel: "确认丢弃",
-    cancelLabel: "取消"
-  }),
-  close: Object.freeze({
-    cmd: "close",
-    severity: "high",
-    title: "确认关闭当前面板？",
-    description: "将终止该面板内进程并关闭面板，未保存的终端状态将丢失。",
-    acknowledgeLabel: "我确认要关闭该终端面板",
-    confirmLabel: "确认关闭",
-    cancelLabel: "取消"
-  }),
-  restart: Object.freeze({
-    cmd: "restart",
-    severity: "medium",
-    title: "确认重启当前面板？",
-    description: "将重新拉起面板进程；若当前仍有任务在执行，建议先确认其进度。",
-    acknowledgeLabel: "我确认需要重启该面板",
-    confirmLabel: "确认重启",
-    cancelLabel: "取消"
-  }),
-  clear: Object.freeze({
-    cmd: "clear",
-    severity: "medium",
-    title: "确认清空当前会话上下文？",
-    description: "将向 Agent 发送 /clear 以重置当前会话上下文窗口。",
-    acknowledgeLabel: "我确认要清空当前对话上下文",
-    confirmLabel: "确认清空",
-    cancelLabel: "取消"
-  })
-});
-var PASTE_FOLD_MIN_LINES = 8;
-var PASTE_FOLD_MIN_CHARS = 600;
-function detectSlashTrigger(value, cursor) {
-  if (typeof value !== "string")
-    return null;
-  const rawCursor = cursor === undefined ? value.length : cursor;
-  if (typeof rawCursor !== "number" || !Number.isFinite(rawCursor))
-    return null;
-  const safeCursor = Math.max(0, Math.min(Math.floor(rawCursor), value.length));
-  const before = value.slice(0, safeCursor);
-  const lineStart = before.lastIndexOf(`
-`) + 1;
-  const lineBefore = before.slice(lineStart);
-  const match = lineBefore.match(/^([ \t]*)\/([^\s/]*)$/);
-  if (!match)
-    return null;
-  const slashIndex = lineStart + match[1].length;
-  return {
-    start: slashIndex,
-    end: safeCursor,
-    query: match[2]
-  };
+  return rawLine.trimEnd();
 }
-function getSlashCommands(agentKind) {
-  const normalized = String(agentKind ?? "").trim().toLowerCase();
-  const key = normalized === "antigravity" ? "agy" : Object.prototype.hasOwnProperty.call(NATIVE_SLASH_COMMANDS_BY_KIND, normalized) ? normalized : "default";
-  return {
-    fleet: FLEET_SLASH_COMMANDS.map((item) => ({ ...item })),
-    native: NATIVE_SLASH_COMMANDS_BY_KIND[key].map((item) => ({ ...item }))
-  };
-}
-function getV6SlashCommands(agentKind) {
-  const base = getSlashCommands(agentKind);
-  const fleet = [
-    ...base.fleet.slice(0, 3),
-    ...V6_EXTRA_FLEET_SLASH_COMMANDS.map((item) => ({ ...item })),
-    ...base.fleet.slice(3)
-  ].map((item) => ({
-    ...item,
-    hasPopup: Boolean(item.hasPopup || Object.prototype.hasOwnProperty.call(SLASH_POPUP_COMMANDS, item.cmd)),
-    destructive: isDestructiveCommand(item.cmd) !== null
-  }));
-  const native = base.native.map((item) => ({
-    ...item,
-    hasPopup: false,
-    destructive: isDestructiveCommand(item.cmd) !== null
-  }));
-  return { fleet, native };
-}
-function fuzzyMatchFields(query, ...fields) {
-  const q = String(query ?? "").trim().toLowerCase();
-  if (!q)
+function isDecorativeLine(trimmed) {
+  if (!trimmed)
     return true;
-  const haystack = fields.filter(Boolean).join(" ").toLowerCase();
-  if (haystack.includes(q))
+  if (trimmed.length >= 3 && DECORATIVE_LINE_RE.test(trimmed))
     return true;
-  let qi = 0;
-  for (let i = 0;i < haystack.length && qi < q.length; i += 1) {
-    if (haystack[i] === q[qi])
-      qi += 1;
+  return false;
+}
+function cleanInlineChrome(text) {
+  return String(text ?? "").replace(/\s*\(ctrl\+o\s+to\s+(?:expand|collapse)\)/gi, "").replace(/\s*\(shift\+tab\s+to\s+[^)]+\)/gi, "").trim();
+}
+function stripRuntimeChromeHints(trimmed) {
+  let s = trimmed.replace(/^[▸▶•●○◌◉┃│\s]+/, "").replace(/\((?:shift\+tab|ctrl\+[a-z]|alt\+[a-z])\s+to\s+[^)]+\)/gi, "  ");
+  s = s.replace(/^(?:esc\s+to\s+cancel|\?\s+for\s+shortcuts|shift\+tab\s+to\s+\S+(?:\s+\S+)?|ctrl\+[a-z]\s+to\s+\S+(?:\s+\S+)?)(?:\s{2,}|\s*[·•|]\s*)/i, "");
+  s = s.replace(/(?:\s{2,}|\s*[·•|]\s*)(?:esc\s+to\s+cancel|\?\s+for\s+shortcuts|shift\+tab\s+to\s+\S+(?:\s+\S+)?|ctrl\+[a-z]\s+to\s+\S+(?:\s+\S+)?|alt\+[a-z]\s+\S+(?:\s+\S+)?)$/i, "");
+  return s.trim();
+}
+function parseRuntimeFooterLine(trimmed) {
+  if (!trimmed || trimmed.length > 160)
+    return null;
+  if (/^[-*+]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed))
+    return null;
+  if (/^\s*[●○◌◉•▸▶\u2800-\u28ff\s]*Swarm\(/i.test(trimmed))
+    return null;
+  const cleaned = stripRuntimeChromeHints(trimmed);
+  if (!cleaned)
+    return null;
+  const hasDotSep = /[·•|]/.test(cleaned);
+  if (!hasDotSep && !/\s{2,}/.test(cleaned))
+    return null;
+  const rawParts = (hasDotSep ? cleaned.split(/\s*[·•|]\s*/) : cleaned.split(/\s{2,}/)).map((p) => p.trim()).filter(Boolean);
+  if (rawParts.length < 2 || rawParts.length > 7)
+    return null;
+  let mode = null;
+  let profile = null;
+  let model = null;
+  let effort = null;
+  const unknown = [];
+  for (let idx = 0;idx < rawParts.length; idx += 1) {
+    const seg = rawParts[idx];
+    if (RUNTIME_IGNORED_SEGMENT_RE.test(seg))
+      continue;
+    const lower = seg.toLowerCase();
+    if (idx === 0 && RUNTIME_MODES.has(lower)) {
+      mode = RUNTIME_MODES.get(lower);
+      continue;
+    }
+    if (!effort && RUNTIME_EFFORTS.has(lower)) {
+      effort = RUNTIME_EFFORTS.get(lower);
+      continue;
+    }
+    if (!mode && RUNTIME_MODES.has(lower) && !MODEL_NAME_RE.test(seg)) {
+      mode = RUNTIME_MODES.get(lower);
+      continue;
+    }
+    if (!model && MODEL_NAME_RE.test(seg) && !CJK_RE.test(seg)) {
+      model = seg;
+      continue;
+    }
+    if (!profile && RUNTIME_PROFILES.has(lower)) {
+      profile = seg;
+      continue;
+    }
+    unknown.push(seg);
   }
-  return qi === q.length;
-}
-function filterV6SlashCommands(agentKind, query = "") {
-  const { fleet, native } = getV6SlashCommands(agentKind);
-  const q = String(query ?? "").trim().toLowerCase();
-  if (!q)
-    return { fleet, native };
-  return {
-    fleet: fleet.filter((item) => fuzzyMatchFields(q, item.cmd, item.label, item.description)),
-    native: native.filter((item) => fuzzyMatchFields(q, item.cmd, item.label, item.description))
-  };
-}
-function isDestructiveCommand(cmd) {
-  const raw = typeof cmd === "object" && cmd !== null ? cmd.cmd ?? cmd.name ?? "" : cmd ?? "";
-  const normalized = String(raw).trim().replace(/^\/+/, "").toLowerCase();
-  if (!normalized)
-    return null;
-  if (!Object.prototype.hasOwnProperty.call(DESTRUCTIVE_COMMANDS, normalized))
-    return null;
-  return { ...DESTRUCTIVE_COMMANDS[normalized] };
-}
-function detectMentionTrigger(value, cursor) {
-  if (typeof value !== "string" || typeof cursor !== "number" || !Number.isFinite(cursor))
-    return null;
-  const safeCursor = Math.max(0, Math.min(Math.floor(cursor), value.length));
-  const before = value.slice(0, safeCursor);
-  const match = before.match(/(^|[\s([（，、])@([^\s@]*)$/);
-  if (!match)
-    return null;
-  const atIndex = safeCursor - match[2].length - 1;
-  return {
-    start: atIndex,
-    end: safeCursor,
-    query: match[2]
-  };
-}
-function scoreFuzzySubsequence(text, query) {
-  let qi = 0;
-  let consecutive = 0;
-  let maxConsecutive = 0;
-  let boundaryHits = 0;
-  let firstMatch = -1;
-  for (let i = 0;i < text.length && qi < query.length; i += 1) {
-    if (text[i] === query[qi]) {
-      if (firstMatch === -1)
-        firstMatch = i;
-      consecutive += 1;
-      if (consecutive > maxConsecutive)
-        maxConsecutive = consecutive;
-      if (i === 0 || text[i - 1] === "/" || text[i - 1] === "-" || text[i - 1] === "_" || text[i - 1] === ".") {
-        boundaryHits += 1;
-      }
-      qi += 1;
+  for (const seg of unknown) {
+    if (CJK_RE.test(seg) || seg.length > 42 || /[。！？!?]$/.test(seg))
+      return null;
+    if (!model && /[A-Za-z].*\d|[-/]/.test(seg)) {
+      model = seg;
+    } else if (!profile && /^[A-Za-z][A-Za-z0-9 _-]{1,28}$/.test(seg)) {
+      profile = seg;
     } else {
-      consecutive = 0;
+      return null;
     }
   }
-  if (qi !== query.length)
-    return -1;
-  const compactness = Math.max(0, 20 - Math.min(20, firstMatch));
-  return Math.min(120, 40 + maxConsecutive * 8 + boundaryHits * 6 + compactness);
+  const filledCount = Number(Boolean(mode)) + Number(Boolean(profile)) + Number(Boolean(model)) + Number(Boolean(effort));
+  if (filledCount < 2)
+    return null;
+  if (!model && !(mode && (effort || profile)))
+    return null;
+  return {
+    mode,
+    profile,
+    model,
+    effort,
+    raw: trimmed
+  };
 }
-function buildFileTreeChildren(files) {
-  if (!Array.isArray(files) || files.length === 0)
+function parseSwarmFooterLine(trimmed) {
+  if (!trimmed || trimmed.length > 260)
+    return null;
+  const prefixMatch = trimmed.match(/^[●○◌◉•▸▶\u2800-\u28ff◐◓◑◒\s]*Swarm\(/i);
+  if (!prefixMatch)
+    return null;
+  const startIdx = prefixMatch[0].length;
+  let depth = 1;
+  let endIdx = -1;
+  for (let i = startIdx;i < trimmed.length; i += 1) {
+    if (trimmed[i] === "(")
+      depth += 1;
+    else if (trimmed[i] === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        endIdx = i;
+        break;
+      }
+    }
+  }
+  if (endIdx === -1)
+    return null;
+  const title = trimmed.slice(startIdx, endIdx).trim();
+  const tail = trimmed.slice(endIdx + 1).trim();
+  if (!title)
+    return null;
+  const hasFooterMarker = /\b(?:done|running|active|working|waiting|idle|paused|failed|error|stopped|completed)\b|\b\d+\s+posts?\b|\balt\+[a-z]\b/i.test(tail);
+  if (!hasFooterMarker)
+    return null;
+  let state = null;
+  let posts = null;
+  const tailParts = tail.split(/\s*[·•|]\s*/).map((s) => s.trim()).filter(Boolean);
+  for (const part of tailParts) {
+    const postsMatch = part.match(/^(\d+)\s+posts?$/i);
+    if (postsMatch) {
+      posts = Number.parseInt(postsMatch[1], 10);
+      continue;
+    }
+    if (/^(?:alt|ctrl|shift)\+/i.test(part))
+      continue;
+    if (!state) {
+      const stateMatch = part.match(/\b(Done|Running|Active|Working|Waiting|Idle|Paused|Failed|Error|Stopped|Completed)\b/i);
+      if (stateMatch) {
+        state = stateMatch[1];
+      }
+    }
+  }
+  return {
+    title,
+    state,
+    posts,
+    raw: trimmed
+  };
+}
+function parseElapsedToken(text) {
+  const m = text.match(/\b((?:\d+h\s*)?(?:\d+m\s*)?\d+(?:\.\d+)?s|\d+ms)\b/i);
+  return m ? m[1].trim() : null;
+}
+function parseLiveActivityLine(trimmed) {
+  if (!trimmed || trimmed.length > 180)
+    return null;
+  const spinMatch = trimmed.match(LIVE_SPINNER_RE);
+  if (spinMatch) {
+    const body = cleanInlineChrome(spinMatch[2]);
+    const elapsed = parseElapsedToken(body);
+    let label = body;
+    if (elapsed) {
+      label = label.replace(new RegExp(`\\s*${elapsed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`), "");
+    }
+    label = label.replace(/\.{2,}$|…$/, "").trim();
+    if (!label)
+      return null;
+    return {
+      label,
+      elapsed,
+      raw: trimmed,
+      active: true
+    };
+  }
+  const thoughtMatch = trimmed.match(/^(?:[○◌●•▸▶]\s*)?Thought\s+for\s+((?:\d+h\s*)?(?:\d+m\s*)?\d+(?:\.\d+)?s)(?:\s+(.*))?$/i);
+  if (thoughtMatch) {
+    const elapsed = thoughtMatch[1].trim();
+    const rest = cleanInlineChrome(thoughtMatch[2] || "");
+    const label = rest ? `Thought ${rest}` : "Thought";
+    return {
+      label,
+      elapsed,
+      raw: trimmed,
+      active: false
+    };
+  }
+  return null;
+}
+function extractRuntimeFooter(ansiText) {
+  const empty = { runtime: null, swarm: null, liveActivity: null };
+  if (typeof ansiText !== "string" || ansiText.trim() === "")
+    return empty;
+  const plain = stripAnsi(ansiText);
+  const nonEmpty = plain.split(`
+`).map((line) => normalizeLine(line).trim()).filter((line) => line.length > 0 && !isDecorativeLine(line));
+  if (nonEmpty.length === 0)
+    return empty;
+  let runtime = null;
+  let swarm = null;
+  let liveActivity = null;
+  let fallbackActivity = null;
+  const tailStart = Math.max(0, nonEmpty.length - 16);
+  for (let i = nonEmpty.length - 1;i >= 0; i -= 1) {
+    const line = nonEmpty[i];
+    if (!swarm) {
+      const sw = parseSwarmFooterLine(line);
+      if (sw) {
+        swarm = sw;
+        continue;
+      }
+    }
+    if (!runtime) {
+      const rt = parseRuntimeFooterLine(line);
+      if (rt) {
+        runtime = rt;
+        continue;
+      }
+    }
+    if (i >= tailStart && !liveActivity) {
+      const act = parseLiveActivityLine(line);
+      if (act) {
+        if (act.active) {
+          liveActivity = { label: act.label, elapsed: act.elapsed, raw: act.raw };
+        } else if (!fallbackActivity) {
+          fallbackActivity = { label: act.label, elapsed: act.elapsed, raw: act.raw };
+        }
+      }
+    }
+    if (runtime && swarm && liveActivity)
+      break;
+  }
+  return {
+    runtime,
+    swarm,
+    liveActivity: liveActivity || fallbackActivity
+  };
+}
+function isNoiseChromeLine(trimmed) {
+  if (TERMINAL_CHROME_RE.test(trimmed))
+    return true;
+  if (parseRuntimeFooterLine(trimmed) !== null)
+    return true;
+  if (parseSwarmFooterLine(trimmed) !== null)
+    return true;
+  if (LIVE_SPINNER_RE.test(trimmed))
+    return true;
+  return false;
+}
+function parseScreenDigest(ansiText) {
+  if (typeof ansiText !== "string" || ansiText.trim() === "")
     return [];
-  const rootNode = { dirs: new Map, files: [] };
-  for (const raw of files) {
-    const rawPath = typeof raw === "string" ? raw : raw?.path;
-    if (typeof rawPath !== "string")
+  const plain = stripAnsi(ansiText);
+  const rawLines = plain.split(`
+`).map(normalizeLine);
+  const blocks = [];
+  let i = 0;
+  while (i < rawLines.length) {
+    const line = rawLines[i];
+    const trimmed = line.trim();
+    if (isDecorativeLine(trimmed) || isNoiseChromeLine(trimmed)) {
+      i += 1;
       continue;
-    const cleanPath = rawPath.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-    if (!cleanPath)
-      continue;
-    const modified = typeof raw === "object" && raw !== null ? Boolean(raw.modified) : false;
-    const segments = cleanPath.split("/").filter(Boolean);
-    if (segments.length === 0)
-      continue;
-    let cursor = rootNode;
-    for (let i = 0;i < segments.length - 1; i += 1) {
-      const seg = segments[i];
-      if (!cursor.dirs.has(seg)) {
-        cursor.dirs.set(seg, {
-          name: seg,
-          path: segments.slice(0, i + 1).join("/"),
-          dirs: new Map,
-          files: [],
-          modifiedCount: 0,
-          totalFiles: 0
+    }
+    const collapsedMatch = trimmed.match(COLLAPSED_ACTIONS_RE);
+    if (collapsedMatch) {
+      const cleanBody = cleanInlineChrome(collapsedMatch[1]);
+      if (cleanBody) {
+        blocks.push({
+          kind: "meta",
+          subkind: "collapsed-actions",
+          body: cleanBody
         });
       }
-      const nextDir = cursor.dirs.get(seg);
-      nextDir.totalFiles += 1;
-      if (modified)
-        nextDir.modifiedCount += 1;
-      cursor = nextDir;
+      i += 1;
+      continue;
     }
-    const fileName = segments[segments.length - 1];
-    cursor.files.push({
-      path: cleanPath,
-      dir: segments.slice(0, -1).join("/"),
-      name: fileName,
-      modified
-    });
-  }
-  function serializeNode(node, sectionLabel) {
-    const dirItems = [...node.dirs.values()].sort((a, b) => b.modifiedCount - a.modifiedCount || a.name.localeCompare(b.name)).map((dir) => ({
-      id: `folder:${dir.path}`,
-      kind: "folder",
-      path: dir.path,
-      name: dir.name,
-      label: dir.name,
-      alias: `${dir.path}/`,
-      description: dir.modifiedCount > 0 ? `${dir.totalFiles} 文件 · ${dir.modifiedCount} 已改` : `${dir.totalFiles} 文件`,
-      modified: dir.modifiedCount > 0,
-      drill: true,
-      section: sectionLabel,
-      children: serializeNode(dir, `${dir.path}/`)
-    }));
-    const fileItems = [...node.files].sort((a, b) => Number(b.modified) - Number(a.modified) || a.name.localeCompare(b.name)).map((file) => ({
-      id: `file:${file.path}`,
-      kind: "file",
-      path: file.path,
-      dir: file.dir,
-      name: file.name,
-      label: file.name,
-      alias: file.dir ? `${file.dir}/` : "",
-      description: file.modified ? "已修改" : file.dir || "根目录",
-      modified: file.modified,
-      drill: false,
-      section: sectionLabel
-    }));
-    return [...dirItems, ...fileItems];
-  }
-  return serializeNode(rootNode, "工作区文件");
-}
-function buildMentionDrillRoot({
-  files = [],
-  panes = [],
-  worktrees = [],
-  presets = [],
-  commits = [],
-  currentPaneId = ""
-} = {}) {
-  const root = [];
-  root.push({
-    id: "ctx:diff",
-    kind: "diff",
-    label: "工作区 Diff",
-    alias: "@diff",
-    description: "当前未提交 Diff 摘要",
-    drill: false,
-    section: "上下文"
-  });
-  const commitChildren = Array.isArray(commits) ? commits.slice(0, 12).map((c, idx) => {
-    const sha = String(c?.sha || c?.hash || "").trim();
-    const shortSha = sha ? sha.slice(0, 7) : `HEAD~${idx}`;
-    const subject = String(c?.subject || c?.message || "提交记录");
-    return {
-      id: `commit:${sha || idx}`,
-      kind: "commit",
-      sha: sha || shortSha,
-      label: shortSha,
-      alias: c?.author ? String(c.author) : "",
-      description: subject,
-      drill: false,
-      section: "最近提交"
-    };
-  }) : [];
-  root.push({
-    id: "ctx:git",
-    kind: "git",
-    label: "Git 状态与提交",
-    alias: "@git",
-    description: commitChildren.length > 0 ? `分支与最近 ${commitChildren.length} 次提交` : "当前分支、提交与状态",
-    drill: commitChildren.length > 0,
-    section: "上下文",
-    ...commitChildren.length > 0 ? { children: commitChildren } : {}
-  });
-  const wtChildren = Array.isArray(worktrees) ? worktrees.slice(0, 20).map((wt, idx) => {
-    const pathStr = String(wt?.path || "");
-    const base = pathStr.split("/").filter(Boolean).pop() || `worktree-${idx + 1}`;
-    const branch = wt?.branch || (wt?.bare ? "bare" : "detached");
-    const head = wt?.head ? String(wt.head).slice(0, 7) : "";
-    return {
-      id: `worktree:${pathStr || idx}`,
-      kind: "worktree",
-      path: pathStr,
-      branch,
-      head,
-      worktrees: [wt],
-      label: branch,
-      alias: head ? `@${head}` : base,
-      description: pathStr || base,
-      drill: false,
-      section: "Git Worktrees"
-    };
-  }) : [];
-  root.push({
-    id: "ctx:worktree",
-    kind: "worktree",
-    label: "Worktrees",
-    alias: "@worktree",
-    description: wtChildren.length > 0 ? `${wtChildren.length} 个工作树` : "仓库全部 Worktree 状态",
-    drill: wtChildren.length > 0,
-    section: "上下文",
-    ...wtChildren.length > 0 ? { children: wtChildren } : {}
-  });
-  root.push({
-    id: "ctx:checks",
-    kind: "checks",
-    label: "门禁与 CI",
-    alias: "@checks",
-    description: "本地门禁结果与 GitHub CI 状态",
-    drill: true,
-    section: "上下文",
-    children: [
-      {
-        id: "ctx:checks",
-        kind: "checks",
-        label: "本地门禁结果",
-        alias: "@checks",
-        description: "门禁步骤耗时与失败摘录",
-        drill: false,
-        section: "门禁与 CI"
-      },
-      {
-        id: "ctx:ci",
-        kind: "ci",
-        label: "GitHub Actions / PR",
-        alias: "@ci",
-        description: "当前分支远程 CI 与 PR Checks",
-        drill: false,
-        section: "门禁与 CI"
+    const metaMatch = trimmed.match(ATTACHMENT_META_RE);
+    if (metaMatch) {
+      blocks.push({
+        kind: "meta",
+        body: metaMatch[1].trim()
+      });
+      i += 1;
+      continue;
+    }
+    const thoughtMatch = trimmed.match(THOUGHT_START_RE);
+    if (thoughtMatch) {
+      let title = cleanInlineChrome(thoughtMatch[1]);
+      const detailLines = [];
+      i += 1;
+      while (i < rawLines.length) {
+        const nextLine = rawLines[i];
+        const nextTrim = nextLine.trim();
+        if (!nextTrim || isDecorativeLine(nextTrim) || isNoiseChromeLine(nextTrim)) {
+          i += 1;
+          break;
+        }
+        if (THOUGHT_START_RE.test(nextTrim) || TOOL_LINE_RE.test(nextTrim) || PROMPT_LINE_RE.test(nextTrim) || ATTACHMENT_META_RE.test(nextTrim) || COLLAPSED_ACTIONS_RE.test(nextTrim)) {
+          break;
+        }
+        if (title.includes("(") && !title.endsWith(")") && detailLines.length === 0) {
+          title = cleanInlineChrome(`${title} ${nextTrim}`);
+          i += 1;
+          continue;
+        }
+        if (/^\s{2,}/.test(nextLine) || /^[│┃└├]/.test(nextTrim)) {
+          detailLines.push(cleanInlineChrome(nextTrim.replace(/^[│┃└├]\s*/, "")));
+          i += 1;
+        } else {
+          break;
+        }
       }
-    ]
-  });
-  root.push({
-    id: "ctx:context",
-    kind: "context",
-    label: "最近对话上下文",
-    alias: "@context",
-    description: "当前会话最近对话摘要",
-    drill: false,
-    section: "上下文"
-  });
-  if (Array.isArray(presets) && presets.length > 0) {
-    const presetChildren = presets.map((p) => {
-      const pid = String(p?.id || p?.title || "");
-      return {
-        id: `preset:${pid}`,
-        kind: "preset",
-        presetId: pid,
-        label: String(p?.title || p?.label || pid),
-        alias: pid,
-        description: String(p?.description || ""),
-        promptSnippet: String(p?.promptSnippet || p?.prompt || p?.description || ""),
-        category: String(p?.category || "guardrail"),
-        drill: false,
-        section: "约束预设"
-      };
-    });
-    root.push({
-      id: "group:presets",
-      kind: "guardrail-group",
-      containerOnly: true,
-      label: "工程约束预设",
-      alias: "@rules",
-      description: `${presetChildren.length} 套可注入约束`,
-      drill: true,
-      section: "约束与门禁",
-      children: presetChildren
-    });
+      blocks.push({
+        kind: "thought",
+        title,
+        body: detailLines.length > 0 ? detailLines.join(`
+`) : title
+      });
+      continue;
+    }
+    const toolMatch = trimmed.match(TOOL_LINE_RE);
+    if (toolMatch) {
+      const verb = toolMatch[1];
+      const headDetail = cleanInlineChrome(toolMatch[2]);
+      const subLines = [];
+      i += 1;
+      while (i < rawLines.length) {
+        const nextLine = rawLines[i];
+        const nextTrim = nextLine.trim();
+        if (!nextTrim || isDecorativeLine(nextTrim) || isNoiseChromeLine(nextTrim))
+          break;
+        if (THOUGHT_START_RE.test(nextTrim) || TOOL_LINE_RE.test(nextTrim) || PROMPT_LINE_RE.test(nextTrim) || ATTACHMENT_META_RE.test(nextTrim) || COLLAPSED_ACTIONS_RE.test(nextTrim)) {
+          break;
+        }
+        if (TOOL_SUBLINE_RE.test(nextLine)) {
+          subLines.push(cleanInlineChrome(nextTrim.replace(/^[└├│┃╰┣─\s]+/, "")));
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      const cleanSubs = subLines.filter(Boolean);
+      blocks.push({
+        kind: "tool",
+        title: verb,
+        body: cleanSubs.length > 0 ? `${headDetail}
+${cleanSubs.join(`
+`)}` : headDetail
+      });
+      continue;
+    }
+    const promptMatch = trimmed.match(PROMPT_LINE_RE);
+    if (promptMatch) {
+      const promptBody = cleanInlineChrome(promptMatch[1]);
+      i += 1;
+      if (promptBody) {
+        blocks.push({
+          kind: "prompt",
+          body: promptBody
+        });
+      }
+      continue;
+    }
+    const paraLines = [];
+    while (i < rawLines.length) {
+      const curLine = rawLines[i];
+      const curTrim = curLine.trim();
+      if (!curTrim || isDecorativeLine(curTrim) || isNoiseChromeLine(curTrim))
+        break;
+      if (THOUGHT_START_RE.test(curTrim) || TOOL_LINE_RE.test(curTrim) || PROMPT_LINE_RE.test(curTrim) || ATTACHMENT_META_RE.test(curTrim) || COLLAPSED_ACTIONS_RE.test(curTrim)) {
+        break;
+      }
+      paraLines.push(cleanInlineChrome(curTrim));
+      i += 1;
+    }
+    const cleanPara = paraLines.filter(Boolean).join(`
+`);
+    if (cleanPara) {
+      const prev = blocks[blocks.length - 1];
+      if (prev && prev.kind === "text") {
+        prev.body = `${prev.body}
+
+${cleanPara}`;
+      } else {
+        blocks.push({
+          kind: "text",
+          body: cleanPara
+        });
+      }
+    }
   }
-  const fileTreeItems = buildFileTreeChildren(files);
-  for (const item of fileTreeItems) {
-    root.push(item);
+  return blocks;
+}
+function formatCompactCount(raw) {
+  if (raw === null || raw === undefined)
+    return "";
+  const str = String(raw).trim();
+  if (!str)
+    return "";
+  if (/[kmg%]$/i.test(str) || str.includes("→"))
+    return str;
+  const num = Number(str.replace(/,/g, ""));
+  if (!Number.isFinite(num) || num < 0)
+    return str;
+  if (num >= 1e6) {
+    const val = num / 1e6;
+    return `${val >= 10 ? Math.round(val) : Number(val.toFixed(1))}M`;
   }
-  if (Array.isArray(panes)) {
-    for (const p of panes) {
-      if (!p || !p.id || p.id === currentPaneId || p.agent === null)
+  if (num >= 1000) {
+    const val = num / 1000;
+    return `${val >= 10 ? Math.round(val) : Number(val.toFixed(1))}K`;
+  }
+  return String(Math.round(num));
+}
+function parseCompactionSystemText(text) {
+  if (typeof text !== "string")
+    return null;
+  const trimmed = text.trim();
+  if (!trimmed)
+    return null;
+  const tagMatch = trimmed.match(/^\[\[compaction(?:\|([^\]]*))?\]\](?:\r?\n([\s\S]*))?$/i);
+  if (tagMatch) {
+    const rawMeta = tagMatch[1] || "";
+    const summary = (tagMatch[2] || "").trim();
+    const meta = {};
+    for (const part of rawMeta.split("|")) {
+      const seg = part.trim();
+      if (!seg)
         continue;
-      const displayTitle = String(p.sessionTitle || p.agent?.name || p.agent?.display || p.title || p.id);
-      const shortHandle = p.agent?.name ? `@${p.agent.name}` : p.agent?.kind ? String(p.agent.kind) : "agent";
-      const desc = String(p.taskBrief || p.summary || p.status || "");
-      const isBot = Boolean(p.isBot || String(p.id).startsWith("bot:"));
-      const isRemote = Boolean(p.isRemote || String(p.id).startsWith("m:"));
-      const agentKind = String(p.agent?.kind || "agent");
-      root.push({
-        id: `agent:${p.id}`,
-        kind: "agent",
-        paneId: p.id,
-        paneObj: p,
-        agentKind,
-        status: p.status,
-        summary: p.taskBrief || p.summary || "",
-        isBot,
-        isRemote,
-        label: displayTitle,
-        alias: shortHandle,
-        description: isBot && desc ? `Bot · ${desc}` : desc || (isBot ? "外部 Bot" : agentKind),
-        drill: true,
-        section: "舰队 Agents & Bots",
-        children: [
-          {
-            id: `agent-view:${p.id}:summary`,
-            kind: "agent-view",
-            view: "summary",
-            paneId: p.id,
-            paneObj: p,
-            agentKind,
-            status: p.status,
-            isBot,
-            isRemote,
-            label: "引用任务摘要",
-            alias: "@summary",
-            description: desc || "附加该 Agent 最新工作进展",
-            content: desc,
-            drill: false,
-            section: displayTitle
-          },
-          {
-            id: `agent-view:${p.id}:diff`,
-            kind: "agent-view",
-            view: "diff",
-            paneId: p.id,
-            paneObj: p,
-            agentKind,
-            status: p.status,
-            isBot,
-            isRemote,
-            label: "引用工作区 Diff",
-            alias: "@diff",
-            description: "附加该 Agent 当前未提交变更",
-            drill: false,
-            section: displayTitle
-          },
-          {
-            id: `agent-view:${p.id}:screen`,
-            kind: "agent-view",
-            view: "screen",
-            paneId: p.id,
-            paneObj: p,
-            agentKind,
-            status: p.status,
-            isBot,
-            isRemote,
-            label: "引用实时终端输出",
-            alias: "@screen",
-            description: "附加该 Agent 最近屏幕摘要",
-            drill: false,
-            section: displayTitle
-          }
-        ]
+      const eqIdx = seg.indexOf("=");
+      if (eqIdx === -1) {
+        if (!meta.stats)
+          meta.stats = seg;
+      } else {
+        const key = seg.slice(0, eqIdx).trim().toLowerCase();
+        const val = seg.slice(eqIdx + 1).trim();
+        if (key && val)
+          meta[key] = val;
+      }
+    }
+    const title = meta.title || "上下文已压缩";
+    const stats = [];
+    const turns = meta.turns || meta.requests || meta.messages;
+    if (turns) {
+      stats.push(/轮|条|次/.test(turns) ? turns : `概括 ${turns} 轮历史`);
+    }
+    const before = meta.before || meta.from;
+    const after = meta.after || meta.to;
+    if (before && after) {
+      stats.push(`${formatCompactCount(before)} → ${formatCompactCount(after)}`);
+    } else if (meta.in || meta.out || meta.cache) {
+      if (meta.in && meta.out && !meta.cache) {
+        stats.push(`${formatCompactCount(meta.in)} → ${formatCompactCount(meta.out)}`);
+      } else {
+        if (meta.in)
+          stats.push(`输入 ${formatCompactCount(meta.in)}`);
+        if (meta.cache)
+          stats.push(`缓存 ${formatCompactCount(meta.cache)}`);
+        if (meta.out)
+          stats.push(`输出 ${formatCompactCount(meta.out)}`);
+      }
+    }
+    if (meta.tokens && !before && !meta.in) {
+      stats.push(`${formatCompactCount(meta.tokens)} tok`);
+    }
+    if (meta.stats) {
+      for (const s of meta.stats.split(/\s*[·•]\s*/)) {
+        const clean = s.trim();
+        if (clean && !stats.includes(clean))
+          stats.push(clean);
+      }
+    }
+    return {
+      isCompaction: true,
+      title,
+      stats,
+      meta,
+      summary
+    };
+  }
+  const legacyMatch = trimmed.match(/^(?:Context|Conversation|Session)\s+compacted(?:\s*[·:\-—]\s*([^\n]+))?(?:\r?\n([\s\S]*))?$/i);
+  if (legacyMatch) {
+    const inlineStats = legacyMatch[1] ? legacyMatch[1].trim() : "";
+    const summary = (legacyMatch[2] || "").trim();
+    return {
+      isCompaction: true,
+      title: "上下文已压缩",
+      stats: inlineStats ? [inlineStats] : [],
+      meta: {},
+      summary
+    };
+  }
+  const resumeMatch = trimmed.match(/^#{1,3}\s*Resuming\s+from\s+a\s+compaction[^\n]*(?:\r?\n([\s\S]*))?$/i);
+  if (resumeMatch) {
+    return {
+      isCompaction: true,
+      title: "上下文已压缩",
+      stats: [],
+      meta: {},
+      summary: (resumeMatch[1] || "").trim()
+    };
+  }
+  const xmlMatch = trimmed.match(/^<CONTEXT_SUMMARY[^>]*>([\s\S]*?)<\/CONTEXT_SUMMARY>$/i);
+  if (xmlMatch) {
+    return {
+      isCompaction: true,
+      title: "上下文已压缩",
+      stats: [],
+      meta: {},
+      summary: xmlMatch[1].trim()
+    };
+  }
+  return null;
+}
+function modeToneFor(mode) {
+  const m = String(mode || "").trim().toLowerCase();
+  if (m === "auto" || m === "full-auto")
+    return "success";
+  if (m === "plan" || m === "safe" || m === "read-only")
+    return "info";
+  if (m === "bypass" || m === "yolo" || m === "accept-edits")
+    return "warn";
+  return "neutral";
+}
+function mergeRuntimeInfo(screenRuntime = null, metricsRuntime = null) {
+  const s = screenRuntime && typeof screenRuntime === "object" ? screenRuntime : null;
+  const m = metricsRuntime && typeof metricsRuntime === "object" ? metricsRuntime : null;
+  if (!s && !m)
+    return null;
+  const mode = s?.mode || m?.mode || null;
+  const profile = s?.profile || m?.profile || null;
+  const model = s?.model || m?.model || m?.displayModel || null;
+  const modelId = m?.modelId || m?.rawModel || s?.modelId || null;
+  const effort = s?.effort || m?.effort || null;
+  const raw = s?.raw || m?.raw || null;
+  if (!mode && !profile && !model && !modelId && !effort)
+    return null;
+  return {
+    mode,
+    modeTone: modeToneFor(mode),
+    profile,
+    model: model || modelId,
+    modelId,
+    effort,
+    raw
+  };
+}
+function normalizeWorkerStatus(rawStatus) {
+  const s = String(rawStatus || "").trim().toLowerCase();
+  if (s === "working" || s === "running" || s === "active" || s === "in_progress" || s === "in-progress")
+    return "working";
+  if (s === "done" || s === "completed" || s === "finished" || s === "passed" || s === "ok")
+    return "done";
+  if (s === "killed" || s === "removed" || s === "cancelled" || s === "canceled")
+    return "killed";
+  if (s === "error" || s === "failed" || s === "blocked")
+    return "error";
+  return "waiting";
+}
+function normalizeSwarmState(rawState, activeFlag, workers) {
+  const s = String(rawState || "").trim().toLowerCase();
+  if (s === "done" || s === "completed" || s === "finished")
+    return { state: "done", label: "已完成" };
+  if (s === "error" || s === "failed")
+    return { state: "error", label: "异常" };
+  if (s === "running" || s === "active" || s === "working")
+    return { state: "working", label: "运行中" };
+  if (s === "waiting" || s === "paused" || s === "idle" || s === "stopped")
+    return { state: "waiting", label: "等待中" };
+  if (activeFlag === true)
+    return { state: "working", label: "运行中" };
+  if (workers.some((w) => w.status === "working"))
+    return { state: "working", label: "运行中" };
+  if (workers.length > 0 && workers.every((w) => w.status === "done" || w.status === "killed")) {
+    return { state: "done", label: "已完成" };
+  }
+  if (activeFlag === false)
+    return { state: "done", label: "已完成" };
+  return { state: "idle", label: "协作中" };
+}
+function normalizeSwarmData(swarm) {
+  if (!swarm || typeof swarm !== "object")
+    return null;
+  const title = String(swarm.goal || swarm.title || swarm.name || "").trim();
+  const posts = Number.isFinite(swarm.posts) ? swarm.posts : Number.isFinite(swarm.postCount) ? swarm.postCount : null;
+  const workerMap = new Map;
+  const addWorker = (name, status, task = "", model = null) => {
+    const cleanName = String(name || "").trim().replace(/^@/, "");
+    if (!cleanName)
+      return;
+    const nextStatus = normalizeWorkerStatus(status);
+    const prev = workerMap.get(cleanName);
+    if (!prev) {
+      workerMap.set(cleanName, {
+        name: cleanName,
+        status: nextStatus,
+        task: String(task || "").trim(),
+        model: model ? String(model) : null
+      });
+    } else {
+      if (nextStatus === "working" || prev.status === "waiting" && nextStatus !== "waiting") {
+        prev.status = nextStatus;
+      }
+      if (!prev.task && task)
+        prev.task = String(task).trim();
+      if (!prev.model && model)
+        prev.model = String(model);
+    }
+  };
+  const rawWorkers = Array.isArray(swarm.workers) ? swarm.workers : Array.isArray(swarm.members) ? swarm.members : Array.isArray(swarm.agents) ? swarm.agents : [];
+  for (const w of rawWorkers) {
+    if (typeof w === "string") {
+      addWorker(w, "waiting");
+    } else if (w && typeof w === "object") {
+      addWorker(w.name || w.id || w.agent, w.status || w.state, w.task || w.brief || w.summary || w.role, w.model);
+    }
+  }
+  const rawTasks = Array.isArray(swarm.tasks) ? swarm.tasks : [];
+  for (const t of rawTasks) {
+    if (!t || typeof t !== "object")
+      continue;
+    const owner = t.owner || t.worker || t.assignee || t.agent;
+    if (owner) {
+      addWorker(owner, t.status || t.state, t.title || t.description || t.summary || t.goal);
+    }
+  }
+  const rawThreads = Array.isArray(swarm.threads) ? swarm.threads : [];
+  const threads = [];
+  for (const th of rawThreads) {
+    if (!th || typeof th !== "object")
+      continue;
+    const thTitle = String(th.title || th.topic || th.name || th.id || "").trim();
+    const thGoal = String(th.goal || th.description || th.summary || "").trim();
+    const thStatus = normalizeWorkerStatus(th.status || th.state);
+    const owner = th.owner || th.worker || th.assignee || th.agent;
+    if (owner)
+      addWorker(owner, th.status || th.state, thTitle || thGoal);
+    if (Array.isArray(th.workers)) {
+      for (const tw of th.workers) {
+        if (typeof tw === "string")
+          addWorker(tw, th.status || th.state, thTitle);
+        else if (tw && typeof tw === "object")
+          addWorker(tw.name || tw.id, tw.status || th.status, tw.task || thTitle);
+      }
+    }
+    if (thTitle || thGoal) {
+      threads.push({
+        title: thTitle || thGoal,
+        goal: thTitle && thGoal && thGoal !== thTitle ? thGoal : "",
+        status: thStatus,
+        owner: owner ? String(owner) : null
       });
     }
   }
-  return root;
-}
-function collectFlattenedSearchableItems(items, out = [], seen = new Set) {
-  if (!Array.isArray(items))
-    return out;
-  for (const item of items) {
-    if (!item)
-      continue;
-    if (!seen.has(item.id)) {
-      seen.add(item.id);
-      out.push(item);
-    }
-    if (Array.isArray(item.children) && item.children.length > 0) {
-      if (item.kind === "folder" || item.kind === "guardrail-group" || item.kind === "worktree" || item.kind === "git" || item.kind === "checks") {
-        collectFlattenedSearchableItems(item.children, out, seen);
-      }
+  if (threads.length === 0 && rawTasks.length > 0) {
+    for (const t of rawTasks) {
+      if (!t || typeof t !== "object")
+        continue;
+      const tTitle = String(t.title || t.summary || t.id || "").trim();
+      const tGoal = String(t.description || t.detail || "").trim();
+      if (!tTitle && !tGoal)
+        continue;
+      threads.push({
+        title: tTitle || tGoal,
+        goal: tTitle && tGoal && tGoal !== tTitle ? tGoal : "",
+        status: normalizeWorkerStatus(t.status || t.state),
+        owner: t.owner || t.worker || t.assignee || null
+      });
     }
   }
-  return out;
-}
-function scoreMentionCandidate(item, query) {
-  const q = String(query ?? "").trim().toLowerCase();
-  if (!q)
-    return 0;
-  const label = String(item.label ?? "").toLowerCase();
-  const alias = String(item.alias ?? "").toLowerCase();
-  const path = String(item.path ?? "").toLowerCase();
-  const desc = String(item.description ?? "").toLowerCase();
-  const modBoost = item.modified ? 1000 : 0;
-  if (label === q || alias === q || alias === `@${q}`)
-    return modBoost + 600;
-  if (label.startsWith(q) || alias.startsWith(q) || alias.startsWith(`@${q}`))
-    return modBoost + 450;
-  if (path && path.startsWith(q))
-    return modBoost + 340;
-  if (label.includes(q) || alias.includes(q))
-    return modBoost + 240;
-  if (path && path.includes(q))
-    return modBoost + 180;
-  if (desc.includes(q))
-    return modBoost + 120;
-  const fuzzy = scoreFuzzySubsequence(`${label} ${alias} ${path} ${desc}`, q);
-  return fuzzy >= 0 ? modBoost + fuzzy : -1;
-}
-function resolveMentionCrumbView(rootItems, crumbs = [], query = "") {
-  const safeRoot = Array.isArray(rootItems) ? rootItems : [];
-  const crumbIds = Array.isArray(crumbs) ? crumbs.map((c) => typeof c === "string" ? c : c?.value).filter(Boolean) : [];
-  let currentList = safeRoot;
-  let activeNode = null;
-  const resolvedSteps = [];
-  for (const crumbId of crumbIds) {
-    const found = currentList.find((item) => item?.id === crumbId);
-    if (!found || !Array.isArray(found.children))
-      break;
-    activeNode = found;
-    resolvedSteps.push({
-      label: found.label,
-      value: found.id,
-      current: false
-    });
-    currentList = found.children;
+  const rawEvents = Array.isArray(swarm.events) ? swarm.events : Array.isArray(swarm.timeline) ? swarm.timeline : [];
+  const timeline = rawEvents.filter((e) => e && typeof e === "object").map((e) => ({
+    seq: e.seq ?? null,
+    actor: String(e.actor || e.agent || e.verb || "").trim(),
+    text: String(e.text || e.summary || e.object || "").trim(),
+    status: normalizeWorkerStatus(e.status || e.outcome)
+  })).filter((e) => e.text.length > 0);
+  const workers = [...workerMap.values()];
+  const workerCount = Number.isFinite(swarm.workerCount) ? Math.max(swarm.workerCount, workers.length) : workers.length;
+  const { state, label: stateLabel } = normalizeSwarmState(swarm.state || swarm.status, swarm.active, workers);
+  if (!title && workers.length === 0 && posts === null && threads.length === 0 && timeline.length === 0) {
+    return null;
   }
-  const trail = resolvedSteps.length > 0 ? [
-    { label: "全部", value: "", current: false },
-    ...resolvedSteps.map((step, idx) => ({
-      ...step,
-      current: idx === resolvedSteps.length - 1
-    }))
-  ] : [];
-  const q = String(query ?? "").trim();
-  if (!q) {
-    return {
-      crumbs: trail,
-      items: currentList,
-      activeNode
-    };
-  }
-  const searchPool = resolvedSteps.length === 0 ? collectFlattenedSearchableItems(safeRoot) : collectFlattenedSearchableItems(currentList);
-  const scored = [];
-  for (const item of searchPool) {
-    if (item.containerOnly)
-      continue;
-    const score = scoreMentionCandidate(item, q);
-    if (score >= 0) {
-      scored.push({ item, score });
-    }
-  }
-  scored.sort((a, b) => b.score - a.score || String(a.item.label || "").localeCompare(String(b.item.label || "")));
   return {
-    crumbs: trail,
-    items: scored.map((entry) => entry.item),
-    activeNode
+    title: title || "Swarm 协作任务",
+    state,
+    stateLabel,
+    posts,
+    workerCount,
+    workers,
+    threads,
+    timeline
   };
 }
-function normalizeOptionGroup(group) {
-  if (!group)
-    return;
-  if (typeof group === "string")
-    return { name: group, label: group };
-  if (typeof group === "object" && typeof group.name === "string") {
-    return { name: group.name, label: String(group.label ?? group.name) };
-  }
-  return;
-}
-function groupPopupOptions(options) {
-  if (!Array.isArray(options) || options.length === 0)
+var READ_ONLY_VERB_RE = /^(?:read|read_file|view|view_file|view_file_outline|view_code_item|cat|open|open_file|ls|list|list_dir|stat|inspect|explored|search|searched|grep|grep_search|rg|find|find_by_name|find_files|glob|codebase_search|read_resource|get_file|search_files)$/i;
+var SWARM_VERB_RE = /^(?:swarm|post_message|read_board|swarm_wait|invoke_subagent|send_message|define_subagent|update_steps|handoff|delegate)$/i;
+var KNOWN_EXTENSIONS = new Set([
+  "js",
+  "mjs",
+  "cjs",
+  "jsx",
+  "ts",
+  "tsx",
+  "mts",
+  "cts",
+  "json",
+  "jsonc",
+  "css",
+  "scss",
+  "less",
+  "html",
+  "htm",
+  "svg",
+  "md",
+  "mdx",
+  "txt",
+  "yml",
+  "yaml",
+  "toml",
+  "ini",
+  "env",
+  "py",
+  "pyi",
+  "go",
+  "rs",
+  "rb",
+  "java",
+  "kt",
+  "swift",
+  "c",
+  "cc",
+  "cpp",
+  "h",
+  "hpp",
+  "sh",
+  "bash",
+  "zsh",
+  "sql",
+  "graphql",
+  "gql",
+  "proto",
+  "dockerfile",
+  "lock",
+  "xml"
+]);
+var KNOWN_BARE_FILES = new Set([
+  "makefile",
+  "dockerfile",
+  "gemfile",
+  "rakefile",
+  "procfile",
+  "readme",
+  "license"
+]);
+var FILE_PATH_TOKEN_RE = /(?:^|[\s(`'"[\],;:])((?:\.{1,2}\/)?(?:[A-Za-z0-9_@.-]+\/)*[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10})(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?(?=$|[\s)`'"[\],;:!?])/g;
+function extractFilePathsFromText(text) {
+  if (typeof text !== "string" || !text.trim())
     return [];
-  const groups = new Map;
-  for (const option of options) {
-    if (!option)
+  const scrubbed = text.replace(/https?:\/\/[^\s)'"`]+/gi, " ");
+  const found = [];
+  const seen = new Set;
+  let m;
+  FILE_PATH_TOKEN_RE.lastIndex = 0;
+  while ((m = FILE_PATH_TOKEN_RE.exec(scrubbed)) !== null) {
+    let candidate = m[1].replace(/^\.\//, "");
+    if (!candidate || candidate.startsWith("..") || candidate.startsWith("/"))
       continue;
-    const normGroup = normalizeOptionGroup(option.group);
-    const key = normGroup?.name;
-    const existing = groups.get(key);
-    if (existing !== undefined) {
-      existing.rows.push(option);
-    } else {
-      groups.set(key, { group: normGroup, rows: [option] });
-    }
-  }
-  return [...groups.values()];
-}
-function filterPopupOptions(options, search = "", mode = "substring") {
-  if (!Array.isArray(options) || options.length === 0)
-    return [];
-  const groups = groupPopupOptions(options);
-  const hasNamedGroup = groups.some((g) => g.group !== undefined);
-  const ordered = hasNamedGroup ? groups.flatMap((g) => g.rows) : [...options];
-  const query = String(search ?? "").trim().toLowerCase();
-  if (query === "")
-    return ordered;
-  if (mode === "fuzzy-label") {
-    return groups.flatMap((group) => {
-      const scored = [];
-      for (const option of group.rows) {
-        const label = String(option.label ?? "").toLowerCase();
-        if (label.includes(query)) {
-          scored.push({ option, score: label.startsWith(query) ? 500 : 300 });
-        } else {
-          const fuzzy = scoreFuzzySubsequence(label, query);
-          if (fuzzy >= 0)
-            scored.push({ option, score: fuzzy });
-        }
-      }
-      scored.sort((a, b) => b.score - a.score);
-      return scored.map((entry) => entry.option);
-    });
-  }
-  return ordered.filter((o) => {
-    const label = String(o.label ?? "").toLowerCase();
-    const detail = String(o.detail ?? "").toLowerCase();
-    const badge = String(o.badge ?? "").toLowerCase();
-    return label.includes(query) || detail.includes(query) || badge.includes(query);
-  });
-}
-function normalizeAnsiForXterm(raw) {
-  if (typeof raw !== "string" || raw.length === 0)
-    return "";
-  return raw.replace(/\r?\n/g, `\r
-`);
-}
-function parseOscColor(value) {
-  if (typeof value !== "string")
-    return;
-  const rgb = /^rgb:([\da-f]{1,4})\/([\da-f]{1,4})\/([\da-f]{1,4})$/iu.exec(value);
-  let channels;
-  if (rgb !== null) {
-    channels = rgb.slice(1);
-    if (!channels.every((channel) => channel.length === channels[0].length))
-      return;
-  } else {
-    if (!/^#(?:[\da-f]{3}){1,4}$/iu.test(value))
-      return;
-    const width = (value.length - 1) / 3;
-    channels = [value.slice(1, width + 1), value.slice(width + 1, 2 * width + 1), value.slice(2 * width + 1)];
-  }
-  return `#${channels.map((channel) => {
-    const n = rgb === null ? Number.parseInt(channel.padEnd(2, "0").slice(0, 2), 16) : Math.round(Number.parseInt(channel, 16) * 255 / (16 ** channel.length - 1));
-    return n.toString(16).padStart(2, "0");
-  }).join("")}`;
-}
-var XTERM_ESCAPE_TO_CHORD = Object.freeze({
-  "\r": "enter",
-  "": "backspace",
-  "\b": "backspace",
-  "\t": "tab",
-  "\x1B[Z": "shift+tab",
-  "\x1B": "esc",
-  "\x1B[A": "up",
-  "\x1BOA": "up",
-  "\x1B[B": "down",
-  "\x1BOB": "down",
-  "\x1B[C": "right",
-  "\x1BOC": "right",
-  "\x1B[D": "left",
-  "\x1BOD": "left",
-  "\x1B[H": "home",
-  "\x1BOH": "home",
-  "\x1B[1~": "home",
-  "\x1B[F": "end",
-  "\x1BOF": "end",
-  "\x1B[4~": "end",
-  "\x1B[5~": "pageup",
-  "\x1B[6~": "pagedown",
-  "\x1B[3~": "delete",
-  " ": "space"
-});
-var XTERM_FOCUS_REPORTS = new Set(["\x1B[I", "\x1B[O"]);
-function mapXtermDataToHerdrPayload(data) {
-  if (typeof data !== "string" || data.length === 0)
-    return null;
-  if (XTERM_FOCUS_REPORTS.has(data))
-    return null;
-  if (Object.prototype.hasOwnProperty.call(XTERM_ESCAPE_TO_CHORD, data)) {
-    return { type: "keys", keys: [XTERM_ESCAPE_TO_CHORD[data]] };
-  }
-  if (data.length === 1) {
-    const code = data.charCodeAt(0);
-    if (code >= 1 && code <= 26) {
-      const letter = String.fromCharCode(96 + code);
-      return { type: "keys", keys: [`ctrl+${letter}`] };
-    }
-  }
-  if (data.startsWith("\x1B[") || data.startsWith("\x1B]")) {
-    return null;
-  }
-  return { type: "text", text: data.replace(/\r\n?/g, `
-`) };
-}
-function shouldFoldPaste(text) {
-  if (typeof text !== "string" || text.length === 0)
-    return false;
-  const normalized = text.replace(/\r\n?/g, `
-`);
-  const lines = normalized.split(`
-`).length;
-  return lines >= PASTE_FOLD_MIN_LINES || text.length >= PASTE_FOLD_MIN_CHARS;
-}
-function summarizePaste(text) {
-  const normalized = String(text ?? "").replace(/\r\n?/g, `
-`);
-  if (normalized.length === 0) {
-    return { lines: 0, chars: 0, preview: "" };
-  }
-  const split = normalized.split(`
-`);
-  const firstNonEmpty = split.find((line) => line.trim().length > 0) ?? split[0] ?? "";
-  const compactLine = firstNonEmpty.trim().replace(/\s+/g, " ");
-  const preview = compactLine.length > 80 ? `${compactLine.slice(0, 79)}…` : compactLine;
-  return {
-    lines: split.length,
-    chars: normalized.length,
-    preview
-  };
-}
-function formatChecksContext(pane) {
-  const checks = pane?.checks;
-  if (!checks || checks.gate === "none") {
-    return '<checks gate="none">当前面板暂无门禁校验记录。</checks>';
-  }
-  const lines = [`<checks gate="${checks.gate}">`];
-  for (const step of checks.steps ?? []) {
-    lines.push(`- ${step.name}: ${step.status}${step.summary ? ` (${step.summary})` : ""}`);
-  }
-  if (checks.failure) {
-    lines.push(`失败步骤: ${checks.failure.step} — ${checks.failure.reason}`);
-    if (checks.failure.excerpt) {
-      lines.push(String(checks.failure.excerpt).slice(0, 1600));
-    }
-  }
-  lines.push("</checks>");
-  return lines.join(`
-`);
-}
-function formatRecentContext(pane, framesData) {
-  const recent = (framesData?.frames ?? []).filter((f) => f.kind === "text" || f.kind === "final").slice(-10);
-  if (recent.length === 0) {
-    return `<context pane="${pane?.id ?? ""}">${pane?.summary || "暂无对话摘要"}</context>`;
-  }
-  const lines = [`<context pane="${pane?.id ?? ""}">`];
-  for (const f of recent) {
-    const role = f.kind === "final" ? "assistant" : f.role || "assistant";
-    const body = String(f.text ?? "").slice(0, 500);
-    lines.push(`[${role}] ${body}`);
-  }
-  lines.push("</context>");
-  const joined = lines.join(`
-`);
-  return joined.length > 3600 ? `${joined.slice(0, 3560)}
-…（已截断）
-</context>` : joined;
-}
-async function fetchGitReport(paneId, baseUrl, fetchImpl, preloaded) {
-  if (preloaded && typeof preloaded === "object")
-    return preloaded;
-  const fetchFn = fetchImpl ?? globalThis.fetch;
-  if (typeof fetchFn !== "function" || !paneId)
-    return null;
-  try {
-    const res = await fetchFn(`${baseUrl}/plugin/fleet/git?pane=${encodeURIComponent(paneId)}`);
-    const json = await res.json().catch(() => null);
-    if (!res.ok || !json?.ok)
-      return null;
-    return json;
-  } catch {
-    return null;
-  }
-}
-async function formatDiffChip(paneId, baseUrl, fetchImpl, preloaded) {
-  const json = await fetchGitReport(paneId, baseUrl, fetchImpl, preloaded);
-  if (!json) {
-    return "<diff>请结合当前工作区未提交的 Git 变更进行分析。</diff>";
-  }
-  if (!json.isGit) {
-    return "<diff>当前目录无可用 Git Diff 信息。</diff>";
-  }
-  const files = (json.files ?? []).map((f) => `${f.status || "M"} ${f.path || f.file}`).slice(0, 30);
-  const rawDiff = typeof json.diff === "string" ? json.diff : "";
-  const excerpt = rawDiff.length > 3500 ? `${rawDiff.slice(0, 3500)}
-…（已截断）` : rawDiff;
-  const lines = [
-    `<diff branch="${json.branch || "HEAD"}" files="${files.length}">`,
-    files.length > 0 ? files.join(`
-`) : "（工作区干净）"
-  ];
-  if (excerpt.trim())
-    lines.push("", excerpt);
-  lines.push("</diff>");
-  return lines.join(`
-`);
-}
-async function formatGitChip(paneId, baseUrl, fetchImpl, preloaded) {
-  const json = await fetchGitReport(paneId, baseUrl, fetchImpl, preloaded);
-  if (!json) {
-    return "<git>请结合当前 Git 分支、最近提交与变更摘要进行分析。</git>";
-  }
-  if (!json.isGit) {
-    return "<git>当前目录不是 Git 仓库。</git>";
-  }
-  const branch = json.branch || "HEAD";
-  const files = (json.files ?? []).map((f) => `${f.status || "M"} ${f.path || f.file}`).slice(0, 20);
-  const commits = Array.isArray(json.commits) ? json.commits.slice(0, 5) : [];
-  const stateLabel = files.length === 0 ? "clean" : `dirty (${files.length} files)`;
-  const aheadBehind = typeof json.ahead === "number" || typeof json.behind === "number" ? ` ahead="${json.ahead ?? 0}" behind="${json.behind ?? 0}"` : "";
-  const lines = [`<git branch="${branch}" status="${stateLabel}"${aheadBehind}>`];
-  if (commits.length > 0) {
-    lines.push("最近提交:");
-    for (const c of commits) {
-      if (typeof c === "string") {
-        lines.push(`- ${c}`);
-      } else {
-        const sha = String(c.sha || c.hash || "").slice(0, 7);
-        const subject = c.subject || c.message || "";
-        lines.push(`- ${sha ? `${sha} ` : ""}${subject}`.trim());
-      }
-    }
-  }
-  if (files.length > 0) {
-    lines.push("变更文件:");
-    for (const file of files)
-      lines.push(`- ${file}`);
-  } else {
-    lines.push("工作区干净，无未提交变更。");
-  }
-  lines.push("</git>");
-  return lines.join(`
-`);
-}
-async function formatWorktreeChip(paneId, baseUrl, fetchImpl, preloaded) {
-  let worktrees = Array.isArray(preloaded) ? preloaded : null;
-  if (worktrees === null) {
-    const fetchFn = fetchImpl ?? globalThis.fetch;
-    if (typeof fetchFn === "function" && paneId) {
-      try {
-        const res = await fetchFn(`${baseUrl}/plugin/fleet/worktrees?pane=${encodeURIComponent(paneId)}`);
-        const json = await res.json().catch(() => null);
-        if (res.ok && json?.ok && Array.isArray(json.worktrees)) {
-          worktrees = json.worktrees;
-        }
-      } catch {
-        worktrees = null;
-      }
-    }
-  }
-  if (!worktrees) {
-    return "<worktrees>请结合当前仓库的 Git Worktree 状态进行分析。</worktrees>";
-  }
-  if (worktrees.length === 0) {
-    return '<worktrees count="0">当前仓库未检测到额外的 Worktree。</worktrees>';
-  }
-  const lines = [`<worktrees count="${worktrees.length}">`];
-  for (const wt of worktrees.slice(0, 20)) {
-    const branch = wt.branch || (wt.bare ? "bare" : "detached");
-    const head = wt.head ? ` @${String(wt.head).slice(0, 7)}` : "";
-    lines.push(`- ${wt.path} [${branch}]${head}`);
-  }
-  lines.push("</worktrees>");
-  return lines.join(`
-`);
-}
-async function formatAgentScreenExcerpt(paneId, baseUrl, fetchImpl) {
-  const fetchFn = fetchImpl ?? globalThis.fetch;
-  if (typeof fetchFn !== "function" || !paneId)
-    return "";
-  try {
-    const res = await fetchFn(`${baseUrl}/plugin/fleet/screen?pane=${encodeURIComponent(paneId)}`);
-    const json = await res.json().catch(() => null);
-    if (!res.ok || !json?.ok || typeof json.text !== "string")
-      return "";
-    const plain = stripAnsi(json.text).trim();
-    const lines = plain.split(`
-`).slice(-24);
-    return lines.join(`
-`).slice(0, 2000);
-  } catch {
-    return "";
-  }
-}
-async function buildExpandedPrompt(text, chips, opts = {}) {
-  const {
-    pane = null,
-    framesData = null,
-    baseUrl = "",
-    fetchImpl = null,
-    gitData = null,
-    worktreesData = null
-  } = opts ?? {};
-  const trimmed = String(text ?? "").trim();
-  if (!Array.isArray(chips) || chips.length === 0)
-    return trimmed;
-  const prefixBlocks = [];
-  const fileChips = chips.filter((c) => c?.kind === "file" || c?.kind === "folder");
-  const agentChips = chips.filter((c) => c?.kind === "agent");
-  const agentViewChips = chips.filter((c) => c?.kind === "agent-view");
-  const presetChips = chips.filter((c) => c?.kind === "preset" || c?.kind === "guardrail");
-  const commitChips = chips.filter((c) => c?.kind === "commit");
-  const commentChips = chips.filter((c) => c?.kind === "comment");
-  const pasteChips = chips.filter((c) => c?.kind === "paste");
-  const ctxChips = chips.filter((c) => c?.kind === "diff" || c?.kind === "checks" || c?.kind === "ci" || c?.kind === "context" || c?.kind === "git" || c?.kind === "worktree");
-  if (fileChips.length > 0) {
-    const lines = ["<attached_files>"];
-    for (const fc of fileChips) {
-      if (fc.kind === "folder") {
-        lines.push(`- ${fc.path}/ (directory)`);
-      } else {
-        lines.push(`- ${fc.path}${fc.modified ? " (modified)" : ""}`);
-      }
-    }
-    lines.push("</attached_files>");
-    prefixBlocks.push(lines.join(`
-`));
-  }
-  for (const cc of ctxChips) {
-    if (cc.kind === "diff") {
-      prefixBlocks.push(await formatDiffChip(pane?.id, baseUrl, fetchImpl, cc.gitData ?? gitData));
-    } else if (cc.kind === "git") {
-      prefixBlocks.push(await formatGitChip(pane?.id, baseUrl, fetchImpl, cc.gitData ?? gitData));
-    } else if (cc.kind === "worktree") {
-      prefixBlocks.push(await formatWorktreeChip(pane?.id, baseUrl, fetchImpl, cc.worktrees ?? worktreesData));
-    } else if (cc.kind === "checks") {
-      prefixBlocks.push(formatChecksContext(pane));
-    } else if (cc.kind === "ci") {
-      prefixBlocks.push("<ci>请结合当前分支的 GitHub Actions / PR Checks 运行状态与失败日志进行分析。</ci>");
-    } else if (cc.kind === "context") {
-      prefixBlocks.push(formatRecentContext(pane, framesData));
-    }
-  }
-  if (commitChips.length > 0) {
-    const lines = ["<referenced_commits>"];
-    for (const cm of commitChips) {
-      lines.push(`- ${cm.sha || cm.label}${cm.description ? `: ${cm.description}` : ""}`);
-    }
-    lines.push("</referenced_commits>");
-    prefixBlocks.push(lines.join(`
-`));
-  }
-  if (agentChips.length > 0) {
-    const lines = ["<mentioned_agents>"];
-    for (const ac of agentChips) {
-      lines.push(`- ${ac.label} (pane=${ac.paneId}, status=${ac.status || "unknown"})${ac.summary ? `: ${ac.summary}` : ""}`);
-    }
-    lines.push("</mentioned_agents>");
-    prefixBlocks.push(lines.join(`
-`));
-  }
-  for (const av of agentViewChips) {
-    if (av.view === "diff") {
-      prefixBlocks.push(await formatDiffChip(av.paneId, baseUrl, fetchImpl, null));
-    } else if (av.view === "screen") {
-      const excerpt = await formatAgentScreenExcerpt(av.paneId, baseUrl, fetchImpl);
-      prefixBlocks.push(`<agent_screen pane="${av.paneId}">
-${excerpt || av.description || "（无可用屏幕输出）"}
-</agent_screen>`);
-    } else {
-      prefixBlocks.push(`<agent_summary pane="${av.paneId}">${av.content || av.description || "暂无摘要"}</agent_summary>`);
-    }
-  }
-  if (presetChips.length > 0) {
-    const lines = ["<engineering_guardrails>"];
-    for (const pr of presetChips) {
-      lines.push(`- ${pr.promptSnippet || pr.description || pr.label}`);
-    }
-    lines.push("</engineering_guardrails>");
-    prefixBlocks.push(lines.join(`
-`));
-  }
-  for (const cm of commentChips) {
-    const loc = cm.line ? `${cm.file || "file"}:${cm.line}` : cm.file || "diff";
-    const codeLine = cm.code ? `
-代码行: ${cm.code}` : "";
-    prefixBlocks.push(`<review_comment location="${loc}">${codeLine}
-批注: ${cm.comment || cm.text || ""}
-</review_comment>`);
-  }
-  for (const pc of pasteChips) {
-    const body = String(pc.text ?? pc.content ?? "");
-    if (!body)
+    if (/^v?\d+(?:\.\d+)+[a-z]*$/i.test(candidate))
       continue;
-    const summary = summarizePaste(body);
-    prefixBlocks.push(`<pasted_snippet lines="${summary.lines}" chars="${summary.chars}">
-${body}
-</pasted_snippet>`);
+    const dotIdx = candidate.lastIndexOf(".");
+    const ext = dotIdx >= 0 ? candidate.slice(dotIdx + 1).toLowerCase() : "";
+    const base = candidate.slice(candidate.lastIndexOf("/") + 1).toLowerCase();
+    if (!KNOWN_EXTENSIONS.has(ext) && !KNOWN_BARE_FILES.has(base))
+      continue;
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      found.push(candidate);
+    }
   }
-  if (prefixBlocks.length === 0)
-    return trimmed;
+  return found;
+}
+function extractSingleRelativeFilePath(raw) {
+  if (typeof raw !== "string")
+    return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed) || trimmed.includes("://"))
+    return null;
+  const stripped = trimmed.replace(/(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$/i, "").replace(/^\.\//, "");
+  if (!stripped || stripped.startsWith("/") || stripped.startsWith(".."))
+    return null;
+  const matches = extractFilePathsFromText(stripped);
+  return matches.length === 1 && matches[0] === stripped ? stripped : null;
+}
+function extractRelativeFromFileUrl(rawHref) {
+  if (typeof rawHref !== "string")
+    return null;
+  const trimmed = rawHref.trim();
   if (!trimmed)
-    return prefixBlocks.join(`
-
-`);
-  return `${prefixBlocks.join(`
-
-`)}
-
-${trimmed}`;
-}
-function isZeroWidthCodePoint(cp) {
-  return cp < 32 || cp >= 127 && cp <= 159 || cp >= 768 && cp <= 879 || cp >= 6832 && cp <= 6911 || cp >= 7616 && cp <= 7679 || cp >= 8203 && cp <= 8207 || cp === 8288 || cp >= 8400 && cp <= 8447 || cp >= 65024 && cp <= 65039 || cp >= 65056 && cp <= 65071 || cp === 65279;
-}
-function isFullwidthCodePoint(cp) {
-  return cp >= 4352 && cp <= 4447 || cp === 9001 || cp === 9002 || cp >= 11904 && cp <= 12350 || cp >= 12353 && cp <= 13311 || cp >= 13312 && cp <= 19903 || cp >= 19968 && cp <= 42191 || cp >= 43360 && cp <= 43388 || cp >= 44032 && cp <= 55203 || cp >= 63744 && cp <= 64255 || cp >= 65040 && cp <= 65049 || cp >= 65072 && cp <= 65135 || cp >= 65281 && cp <= 65376 || cp >= 65504 && cp <= 65510 || cp >= 110592 && cp <= 110847 || cp >= 127744 && cp <= 129791 || cp >= 131072 && cp <= 196605 || cp >= 196608 && cp <= 262141;
-}
-function measureDisplayCols(text) {
-  if (typeof text !== "string" || text.length === 0)
-    return 0;
-  const plain = stripAnsi(text);
-  let maxCols = 0;
-  for (const line of plain.split(`
-`)) {
-    let cols = 0;
-    for (const ch of line) {
-      const cp = ch.codePointAt(0);
-      if (cp === undefined)
-        continue;
-      if (cp === 9) {
-        cols += 8 - cols % 8;
-      } else if (isZeroWidthCodePoint(cp)) {
-        continue;
-      } else if (isFullwidthCodePoint(cp)) {
-        cols += 2;
-      } else {
-        cols += 1;
-      }
-    }
-    if (cols > maxCols)
-      maxCols = cols;
+    return null;
+  if (/^(?:javascript|data|vbscript):/i.test(trimmed))
+    return null;
+  const clean = trimmed.replace(/(?:#L?\d+(?:-L?\d+)?|:\d+(?:-\d+)?)$/i, "");
+  if (clean.startsWith("file://")) {
+    const body = clean.slice("file://".length);
+    const relMatch = body.match(/\/((?:src|lib|test|tests|scripts|docs|locale|fixtures|public|packages|apps|cmd|internal)\/[A-Za-z0-9_./@-]+)$/);
+    if (relMatch)
+      return extractSingleRelativeFilePath(relMatch[1]);
+    return null;
   }
-  return maxCols;
+  return extractSingleRelativeFilePath(clean);
 }
-function computeAutoFitMetrics({
-  containerWidth,
-  containerHeight = 0,
-  cols,
-  rows = 24,
-  charAspect = 0.6,
-  minFont = 9.5,
-  maxFont = 14.5
-} = {}) {
-  const safeCols = Number.isFinite(cols) && cols > 0 ? Math.max(1, Math.round(cols)) : 80;
-  const safeRows = Number.isFinite(rows) && rows > 0 ? Math.max(1, Math.round(rows)) : 24;
-  const safeAspect = Number.isFinite(charAspect) && charAspect > 0.2 && charAspect < 1.5 ? charAspect : 0.6;
-  const safeMin = Number.isFinite(minFont) && minFont > 4 ? minFont : 9.5;
-  const safeMax = Number.isFinite(maxFont) && maxFont >= safeMin ? maxFont : Math.max(safeMin, 14.5);
-  const safeW = Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : 0;
-  const safeH = Number.isFinite(containerHeight) && containerHeight > 0 ? containerHeight : 0;
-  if (safeW <= 0) {
+function isReadOnlyToolRow(row) {
+  if (!row || typeof row !== "object")
+    return false;
+  const verb = String(row.verb || "").trim();
+  return READ_ONLY_VERB_RE.test(verb);
+}
+function isSwarmToolRow(row) {
+  if (!row || typeof row !== "object")
+    return false;
+  const verb = String(row.verb || "").trim();
+  return SWARM_VERB_RE.test(verb);
+}
+function analyzeToolFrame(frame) {
+  const rows = Array.isArray(frame?.rows) ? frame.rows : [];
+  if (rows.length === 0) {
     return {
-      fontSize: 12,
-      lineHeight: 1.45,
-      scale: 1,
-      cols: safeCols,
-      rows: safeRows,
-      clipped: false
+      mode: "standard",
+      summary: frame?.summary || "工具执行",
+      files: [],
+      swarm: null
     };
   }
-  const idealFont = safeW / (safeCols * safeAspect);
-  const floored = Math.floor(idealFont * 10) / 10;
-  const fontSize = Math.max(safeMin, Math.min(safeMax, floored));
-  const requiredWidth = fontSize * safeAspect * safeCols;
-  const clipped = requiredWidth > safeW + 0.5;
-  let lineHeight = 1.45;
-  if (safeH > 0 && safeRows > 0) {
-    const idealRatio = safeH / (safeRows * fontSize);
-    lineHeight = Math.round(Math.max(1.25, Math.min(1.48, idealRatio)) * 100) / 100;
+  const allFiles = [];
+  const seenFiles = new Set;
+  for (const r of rows) {
+    for (const fp of extractFilePathsFromText(r?.object || "")) {
+      if (!seenFiles.has(fp)) {
+        seenFiles.add(fp);
+        allFiles.push(fp);
+      }
+    }
   }
-  const scale = Math.round(fontSize / 12 * 100) / 100;
+  const swarmCount = rows.filter(isSwarmToolRow).length;
+  if (swarmCount > 0 && swarmCount * 2 >= rows.length) {
+    const workerNames = [];
+    const seenWorkers = new Set;
+    const events = [];
+    for (const r of rows) {
+      const obj = String(r?.object || "").trim();
+      const addMatch = obj.match(/\b(?:add|spawn|kill|model)\s+([a-z0-9][a-z0-9_-]{1,24})\b/i);
+      if (addMatch && !seenWorkers.has(addMatch[1])) {
+        seenWorkers.add(addMatch[1]);
+        workerNames.push({
+          name: addMatch[1],
+          status: r?.outcome === "error" ? "error" : r?.outcome === "ok" ? "done" : "working",
+          task: obj
+        });
+      }
+      events.push({
+        actor: r?.verb || "swarm",
+        text: obj || r?.verb || "swarm",
+        status: r?.outcome || "ok"
+      });
+    }
+    const headline = workerNames.length > 0 ? `Swarm 协作 · ${workerNames.slice(0, 2).map((w) => w.name).join(", ")}${workerNames.length > 2 ? ` +${workerNames.length - 2}` : ""}` : `Swarm 协作 · ${rows.length} 步`;
+    return {
+      mode: "swarm",
+      summary: headline,
+      files: allFiles,
+      swarm: {
+        title: headline,
+        workers: workerNames,
+        events
+      }
+    };
+  }
+  const allReadOnly = rows.every(isReadOnlyToolRow);
+  if (allReadOnly && rows.length >= 2) {
+    const basenames = allFiles.map((f) => f.slice(f.lastIndexOf("/") + 1));
+    let summary;
+    if (basenames.length > 0) {
+      const preview = basenames.slice(0, 2).join(", ");
+      const extra = basenames.length > 2 ? ` +${basenames.length - 2}` : "";
+      summary = `探索 ${basenames.length} 个文件 · ${preview}${extra}`;
+    } else {
+      const firstObj = String(rows[0]?.object || "").trim();
+      summary = firstObj ? `探索 ${rows.length} 项 · ${firstObj.slice(0, 40)}${firstObj.length > 40 ? "…" : ""}` : `探索 ${rows.length} 项上下文`;
+    }
+    return {
+      mode: "explored",
+      summary,
+      files: allFiles,
+      swarm: null
+    };
+  }
   return {
-    fontSize,
-    lineHeight,
-    scale,
-    cols: safeCols,
-    rows: safeRows,
-    clipped
+    mode: "standard",
+    summary: frame?.summary || "工具执行",
+    files: allFiles,
+    swarm: null
   };
 }
-function formatTokensCompact(n) {
-  if (!Number.isFinite(n) || n <= 0)
-    return "0";
-  if (n < 1000)
-    return String(Math.round(n));
-  if (n < 1e6) {
-    const k = n / 1000;
-    if (k >= 999.95)
-      return "1M";
-    if (k >= 100)
-      return `${Math.round(k)}K`;
-    return `${k.toFixed(1).replace(/\.0$/, "")}K`;
-  }
-  if (n < 1e9) {
-    const m = n / 1e6;
-    if (m >= 999.95)
-      return "1B";
-    if (m >= 100)
-      return `${Math.round(m)}M`;
-    return `${m.toFixed(1).replace(/\.0$/, "")}M`;
-  }
-  const b = n / 1e9;
-  return `${b.toFixed(1).replace(/\.0$/, "")}B`;
+var CODE_KEYWORDS = {
+  js: new Set([
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "let",
+    "new",
+    "null",
+    "of",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "type",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "yield",
+    "as",
+    "satisfies"
+  ]),
+  py: new Set([
+    "and",
+    "as",
+    "assert",
+    "async",
+    "await",
+    "break",
+    "class",
+    "continue",
+    "def",
+    "del",
+    "elif",
+    "else",
+    "except",
+    "False",
+    "finally",
+    "for",
+    "from",
+    "global",
+    "if",
+    "import",
+    "in",
+    "is",
+    "lambda",
+    "None",
+    "nonlocal",
+    "not",
+    "or",
+    "pass",
+    "raise",
+    "return",
+    "True",
+    "try",
+    "while",
+    "with",
+    "yield",
+    "match",
+    "case"
+  ]),
+  go: new Set([
+    "break",
+    "case",
+    "chan",
+    "const",
+    "continue",
+    "default",
+    "defer",
+    "else",
+    "fallthrough",
+    "for",
+    "func",
+    "go",
+    "goto",
+    "if",
+    "import",
+    "interface",
+    "map",
+    "package",
+    "range",
+    "return",
+    "select",
+    "struct",
+    "switch",
+    "type",
+    "var",
+    "true",
+    "false",
+    "nil",
+    "iota"
+  ]),
+  rs: new Set([
+    "as",
+    "async",
+    "await",
+    "break",
+    "const",
+    "continue",
+    "crate",
+    "dyn",
+    "else",
+    "enum",
+    "extern",
+    "false",
+    "fn",
+    "for",
+    "if",
+    "impl",
+    "in",
+    "let",
+    "loop",
+    "match",
+    "mod",
+    "move",
+    "mut",
+    "pub",
+    "ref",
+    "return",
+    "self",
+    "Self",
+    "static",
+    "struct",
+    "super",
+    "trait",
+    "true",
+    "type",
+    "unsafe",
+    "use",
+    "where",
+    "while"
+  ]),
+  sh: new Set([
+    "if",
+    "then",
+    "else",
+    "elif",
+    "fi",
+    "for",
+    "in",
+    "do",
+    "done",
+    "while",
+    "until",
+    "case",
+    "esac",
+    "function",
+    "local",
+    "export",
+    "return",
+    "exit",
+    "set",
+    "unset",
+    "readonly",
+    "true",
+    "false"
+  ]),
+  sql: new Set([
+    "select",
+    "from",
+    "where",
+    "join",
+    "left",
+    "right",
+    "inner",
+    "outer",
+    "on",
+    "group",
+    "by",
+    "order",
+    "limit",
+    "insert",
+    "into",
+    "values",
+    "update",
+    "set",
+    "delete",
+    "create",
+    "table",
+    "drop",
+    "alter",
+    "index",
+    "as",
+    "and",
+    "or",
+    "not",
+    "null",
+    "true",
+    "false",
+    "distinct",
+    "having"
+  ]),
+  json: new Set(["true", "false", "null"])
+};
+function normalizeCodeLang(rawLang) {
+  const l = String(rawLang || "").trim().toLowerCase();
+  if (!l)
+    return "plain";
+  if (["js", "javascript", "mjs", "cjs", "jsx", "ts", "typescript", "tsx", "mts", "cts"].includes(l))
+    return "js";
+  if (["py", "python", "pyi"].includes(l))
+    return "py";
+  if (["go", "golang"].includes(l))
+    return "go";
+  if (["rs", "rust"].includes(l))
+    return "rs";
+  if (["sh", "bash", "zsh", "shell", "yml", "yaml", "toml", "env"].includes(l))
+    return "sh";
+  if (["json", "jsonc"].includes(l))
+    return "json";
+  if (["css", "scss", "less"].includes(l))
+    return "css";
+  if (["sql", "sqlite", "postgres", "mysql"].includes(l))
+    return "sql";
+  if (["md", "markdown", "mdx"].includes(l))
+    return "md";
+  return "plain";
 }
-function formatDurationCompact(ms) {
-  if (!Number.isFinite(ms) || ms <= 0)
-    return "0ms";
-  if (ms < 1000)
-    return `${Math.round(ms)}ms`;
-  if (ms < 60000) {
-    const sec = ms / 1000;
-    if (sec >= 59.95)
-      return "1m";
-    return `${sec < 10 ? sec.toFixed(1).replace(/\.0$/, "") : Math.round(sec)}s`;
-  }
-  if (ms < 3600000) {
-    const mins = Math.floor(ms / 60000);
-    const secs = Math.round(ms % 60000 / 1000);
-    if (secs === 60) {
-      return mins + 1 >= 60 ? "1h" : `${mins + 1}m`;
+function tokenizeCodeLine(text, lang = "") {
+  const line = typeof text === "string" ? text : String(text ?? "");
+  if (!line || line.length > 600)
+    return line ? [{ text: line, kind: "plain" }] : [];
+  const kindLang = normalizeCodeLang(lang);
+  if (kindLang === "plain")
+    return [{ text: line, kind: "plain" }];
+  if (kindLang === "md") {
+    if (/^\s*#{1,6}\s/.test(line))
+      return [{ text: line, kind: "heading" }];
+    if (/^\s*```/.test(line))
+      return [{ text: line, kind: "comment" }];
+    const tokens = [];
+    const mdRe = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g;
+    let last = 0;
+    let m;
+    while ((m = mdRe.exec(line)) !== null) {
+      if (m.index > last)
+        tokens.push({ text: line.slice(last, m.index), kind: "plain" });
+      const tok = m[0];
+      tokens.push({ text: tok, kind: tok.startsWith("`") ? "string" : tok.startsWith("**") ? "keyword" : "attr" });
+      last = m.index + tok.length;
     }
-    return secs === 0 ? `${mins}m` : `${mins}m ${secs}s`;
+    if (last < line.length)
+      tokens.push({ text: line.slice(last), kind: "plain" });
+    return tokens;
   }
-  const hours = Math.floor(ms / 3600000);
-  const mins = Math.round(ms % 3600000 / 60000);
-  if (mins === 60)
-    return `${hours + 1}h`;
-  return mins === 0 ? `${hours}h` : `${hours}h ${mins}m`;
+  if (kindLang === "css") {
+    const tokens = [];
+    const cssRe = /(\/\*.*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|var\(--[a-zA-Z0-9_-]+\)|--[a-zA-Z0-9_-]+|#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|ms|s|deg)?\b|@[a-z-]+|[a-z-]+(?=\s*:))/g;
+    let last = 0;
+    let m;
+    while ((m = cssRe.exec(line)) !== null) {
+      if (m.index > last)
+        tokens.push({ text: line.slice(last, m.index), kind: "plain" });
+      const tok = m[0];
+      let kind = "plain";
+      if (tok.startsWith("/*"))
+        kind = "comment";
+      else if (tok.startsWith('"') || tok.startsWith("'"))
+        kind = "string";
+      else if (tok.startsWith("@"))
+        kind = "keyword";
+      else if (tok.startsWith("--") || tok.startsWith("var("))
+        kind = "type";
+      else if (tok.startsWith("#") || /^\d/.test(tok))
+        kind = "number";
+      else
+        kind = "attr";
+      tokens.push({ text: tok, kind });
+      last = m.index + tok.length;
+    }
+    if (last < line.length)
+      tokens.push({ text: line.slice(last), kind: "plain" });
+    return tokens;
+  }
+  if (kindLang === "json") {
+    const tokens = [];
+    const jsonRe = /("(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)/g;
+    let last = 0;
+    let m;
+    while ((m = jsonRe.exec(line)) !== null) {
+      if (m.index > last)
+        tokens.push({ text: line.slice(last, m.index), kind: "plain" });
+      const tok = m[0];
+      let kind = "plain";
+      if (tok.startsWith('"')) {
+        const after = line.slice(m.index + tok.length);
+        kind = /^\s*:/.test(after) ? "attr" : "string";
+      } else if (CODE_KEYWORDS.json.has(tok)) {
+        kind = "keyword";
+      } else {
+        kind = "number";
+      }
+      tokens.push({ text: tok, kind });
+      last = m.index + tok.length;
+    }
+    if (last < line.length)
+      tokens.push({ text: line.slice(last), kind: "plain" });
+    return tokens;
+  }
+  const kwSet = CODE_KEYWORDS[kindLang] || CODE_KEYWORDS.js;
+  const hasHashComment = kindLang === "py" || kindLang === "sh";
+  const isSql = kindLang === "sql";
+  const tokenRe = isSql ? /(--.*$|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g : hasHashComment ? /(#.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b|\$[A-Za-z_][A-Za-z0-9_]*|\b[A-Za-z_][A-Za-z0-9_]*\b)/g : /(\/\/.*$|\/\*.*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][A-Za-z0-9_$]*\b)/g;
+  const tokens = [];
+  let last = 0;
+  let m;
+  while ((m = tokenRe.exec(line)) !== null) {
+    if (m.index > last)
+      tokens.push({ text: line.slice(last, m.index), kind: "plain" });
+    const tok = m[0];
+    let kind = "plain";
+    if (tok.startsWith("//") || tok.startsWith("/*") || hasHashComment && tok.startsWith("#") || isSql && tok.startsWith("--")) {
+      kind = "comment";
+    } else if (tok.startsWith('"') || tok.startsWith("'") || tok.startsWith("`")) {
+      kind = "string";
+    } else if (/^\d/.test(tok)) {
+      kind = "number";
+    } else if (tok.startsWith("$")) {
+      kind = "attr";
+    } else if (kwSet.has(isSql ? tok.toLowerCase() : tok)) {
+      kind = "keyword";
+    } else if (!isSql && /^[A-Z][A-Za-z0-9_]*$/.test(tok)) {
+      kind = "type";
+    }
+    tokens.push({ text: tok, kind });
+    last = m.index + tok.length;
+  }
+  if (last < line.length)
+    tokens.push({ text: line.slice(last), kind: "plain" });
+  return tokens;
 }
 
 // src/fleet/composer-dock.jsx
@@ -34917,28 +38640,60 @@ function deriveContextSegments(context, metrics) {
   const messagesPct = Math.max(0, Math.round((100 - systemPct - toolsPct) * 10) / 10);
   return { systemPct, toolsPct, messagesPct };
 }
+function effortToneFor(effort) {
+  const e = String(effort || "").trim().toLowerCase();
+  if (e === "xhigh" || e === "max")
+    return "high";
+  if (e === "high" || e === "extended" || e === "thinking")
+    return "mid";
+  return "low";
+}
 function ComposerDock({
   pane,
   metrics = null,
+  runtimeInfo = null,
+  swarmInfo = null,
   machineInfo = null,
   onRunSlash = null,
-  onOpenMachines = null
+  onOpenMachines = null,
+  compact = false
 }) {
   const [openPopover, setOpenPopover] = import_react11.useState(null);
+  const [runtimeCoords, setRuntimeCoords] = import_react11.useState({ right: 16, bottom: 44 });
   const dockRef = import_react11.useRef(null);
+  const runtimeBtnRef = import_react11.useRef(null);
+  const runtimePortalRef = import_react11.useRef(null);
   import_react11.useEffect(() => {
     setOpenPopover(null);
   }, [pane?.id]);
+  const updateRuntimePosition = import_react11.useCallback(() => {
+    const el = runtimeBtnRef.current;
+    const win = globalThis.window;
+    if (!el || !win)
+      return;
+    const rect = el.getBoundingClientRect();
+    const popoverWidth = 296;
+    const rawRight = Math.max(12, win.innerWidth - rect.right);
+    const maxRight = Math.max(12, win.innerWidth - popoverWidth - 12);
+    const right = Math.min(rawRight, maxRight);
+    const bottom = Math.max(12, win.innerHeight - rect.top + 8);
+    setRuntimeCoords({ right, bottom });
+  }, []);
   import_react11.useEffect(() => {
     if (!openPopover)
       return;
+    if (openPopover === "runtime")
+      updateRuntimePosition();
     const doc = globalThis.document;
+    const win = globalThis.window;
     if (!doc)
       return;
     const onPointerDown = (e) => {
-      if (dockRef.current && !dockRef.current.contains(e.target)) {
-        setOpenPopover(null);
-      }
+      if (dockRef.current?.contains(e.target))
+        return;
+      if (runtimePortalRef.current?.contains(e.target))
+        return;
+      setOpenPopover(null);
     };
     const onKeyDown = (e) => {
       if (e.key === "Escape")
@@ -34946,32 +38701,56 @@ function ComposerDock({
     };
     doc.addEventListener("pointerdown", onPointerDown);
     doc.addEventListener("keydown", onKeyDown);
+    if (openPopover === "runtime" && win) {
+      win.addEventListener("resize", updateRuntimePosition);
+    }
     return () => {
       doc.removeEventListener("pointerdown", onPointerDown);
       doc.removeEventListener("keydown", onKeyDown);
+      if (win)
+        win.removeEventListener("resize", updateRuntimePosition);
     };
-  }, [openPopover]);
+  }, [openPopover, updateRuntimePosition]);
   const activity = metrics?.activity ?? null;
   const usage = metrics?.usage ?? null;
   const context = metrics?.context ?? null;
+  const mergedRuntime = import_react11.useMemo(() => mergeRuntimeInfo(runtimeInfo, metrics?.runtime ?? pane?.runtime ?? null), [runtimeInfo, metrics?.runtime, pane?.runtime]);
+  const mergedSwarm = import_react11.useMemo(() => {
+    if (metrics?.swarm) {
+      const base = normalizeSwarmData(metrics.swarm);
+      if (base) {
+        if (swarmInfo?.posts && base.posts === null)
+          base.posts = swarmInfo.posts;
+        return base;
+      }
+    }
+    return normalizeSwarmData(swarmInfo);
+  }, [metrics?.swarm, swarmInfo]);
   const hasActivity = Boolean(activity && ((activity.turns ?? 0) > 0 || (activity.steps ?? 0) > 0 || (activity.toolCalls ?? 0) > 0 || (activity.decodeTokPerSec ?? 0) > 0));
   const hasUsage = Boolean(usage && (usage.totalTokens ?? 0) > 0);
   const hasContext = Boolean(context && Number.isFinite(context.percent) && Number.isFinite(context.windowTokens) && context.windowTokens > 0);
   const machineLabel = machineInfo?.label || pane?.machine || (pane?.isRemote && typeof pane?.id === "string" && pane.id.startsWith("m:") ? pane.id.split(":")[1] : null);
   const showMachine = Boolean((pane?.isRemote || machineInfo) && machineLabel);
+  const hasRuntime = Boolean(mergedRuntime);
+  const hasSwarm = Boolean(mergedSwarm);
   const contextSegments = import_react11.useMemo(() => deriveContextSegments(context, metrics), [context, metrics]);
-  if (!hasActivity && !hasUsage && !hasContext && !showMachine) {
+  if (!hasActivity && !hasUsage && !hasContext && !showMachine && !hasRuntime && !hasSwarm) {
     return null;
   }
   const contextPercent = hasContext ? Math.max(0, Math.min(100, Math.round(context.percent))) : 0;
   const contextTone = contextPercent >= 92 ? "danger" : contextPercent >= 80 ? "warn" : "normal";
+  const portalTarget = typeof globalThis.document !== "undefined" ? globalThis.document.body : null;
   function togglePopover(key) {
     setOpenPopover((prev) => prev === key ? null : key);
   }
   return /* @__PURE__ */ jsx_runtime11.jsxs("div", {
     ref: dockRef,
-    className: "dsh-fleet-dock",
-    "aria-label": "会话遥测状态栏",
+    className: [
+      "dsh-fleet-dock",
+      "dsh-fleet-dock--fixed",
+      compact ? "dsh-fleet-dock--compact" : ""
+    ].filter(Boolean).join(" "),
+    "aria-label": "会话遥测与运行时状态栏",
     children: [
       /* @__PURE__ */ jsx_runtime11.jsxs("div", {
         className: "dsh-fleet-dock-left",
@@ -34996,7 +38775,7 @@ function ComposerDock({
                       " 轮 ",
                       activity.steps ?? 0,
                       " 步",
-                      Number.isFinite(activity.decodeTokPerSec) && activity.decodeTokPerSec > 0 ? ` · ${Math.round(activity.decodeTokPerSec)} tok/s` : ""
+                      !compact && Number.isFinite(activity.decodeTokPerSec) && activity.decodeTokPerSec > 0 ? ` · ${Math.round(activity.decodeTokPerSec)} tok/s` : ""
                     ]
                   })
                 ]
@@ -35081,7 +38860,7 @@ function ComposerDock({
                     children: [
                       formatTokensCompact(usage.totalTokens),
                       " tok",
-                      usage.cacheHitPercent !== null && usage.cacheHitPercent !== undefined ? ` · 缓存命中 ${Math.round(usage.cacheHitPercent)}%` : ""
+                      !compact && usage.cacheHitPercent !== null && usage.cacheHitPercent !== undefined ? ` · 缓存命中 ${Math.round(usage.cacheHitPercent)}%` : ""
                     ]
                   })
                 ]
@@ -35297,35 +39076,307 @@ function ComposerDock({
                 ]
               })
             ]
+          }),
+          showMachine && /* @__PURE__ */ jsx_runtime11.jsx("div", {
+            className: "dsh-fleet-dock-item",
+            children: /* @__PURE__ */ jsx_runtime11.jsxs("button", {
+              type: "button",
+              className: "dsh-fleet-dock-pill dsh-fleet-dock-pill--machine",
+              onClick: () => onOpenMachines?.(machineLabel),
+              disabled: typeof onOpenMachines !== "function",
+              title: `远程主机 ${machineLabel}${machineInfo?.target ? ` (${machineInfo.target})` : ""}`,
+              children: [
+                /* @__PURE__ */ jsx_runtime11.jsx(IconServer, {
+                  size: 12
+                }),
+                /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                  children: machineLabel
+                }),
+                Number.isFinite(machineInfo?.latencyMs) && /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                  className: "dsh-fleet-num dsh-fleet-dock-sub",
+                  children: [
+                    Math.round(machineInfo.latencyMs),
+                    "ms"
+                  ]
+                }),
+                machineInfo?.readOnly && /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                  className: "dsh-fleet-dock-sub",
+                  children: "只读"
+                })
+              ]
+            })
           })
         ]
       }),
-      showMachine && /* @__PURE__ */ jsx_runtime11.jsx("div", {
+      (hasRuntime || hasSwarm) && /* @__PURE__ */ jsx_runtime11.jsx("div", {
         className: "dsh-fleet-dock-right",
-        children: /* @__PURE__ */ jsx_runtime11.jsxs("button", {
-          type: "button",
-          className: "dsh-fleet-dock-pill dsh-fleet-dock-pill--machine",
-          onClick: () => onOpenMachines?.(machineLabel),
-          disabled: typeof onOpenMachines !== "function",
-          title: `远程主机 ${machineLabel}${machineInfo?.target ? ` (${machineInfo.target})` : ""}`,
+        children: /* @__PURE__ */ jsx_runtime11.jsxs("div", {
+          className: "dsh-fleet-runtime-bar",
           children: [
-            /* @__PURE__ */ jsx_runtime11.jsx(IconServer, {
-              size: 12
-            }),
-            /* @__PURE__ */ jsx_runtime11.jsx("span", {
-              children: machineLabel
-            }),
-            Number.isFinite(machineInfo?.latencyMs) && /* @__PURE__ */ jsx_runtime11.jsxs("span", {
-              className: "dsh-fleet-num dsh-fleet-dock-sub",
+            /* @__PURE__ */ jsx_runtime11.jsxs("button", {
+              ref: runtimeBtnRef,
+              type: "button",
+              className: `dsh-fleet-runtime-trigger ${openPopover === "runtime" ? "dsh-fleet-runtime-trigger--active" : ""}`,
+              "aria-expanded": openPopover === "runtime",
+              "aria-haspopup": "dialog",
+              "aria-label": "运行时配置与环境详情",
+              title: mergedRuntime?.raw || mergedRuntime?.modelId || "查看运行时状态详情",
+              onClick: () => togglePopover("runtime"),
               children: [
-                Math.round(machineInfo.latencyMs),
-                "ms"
+                mergedRuntime ? /* @__PURE__ */ jsx_runtime11.jsxs(jsx_runtime11.Fragment, {
+                  children: [
+                    mergedRuntime.mode && /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                      className: `dsh-fleet-runtime-seg dsh-fleet-runtime-mode dsh-fleet-runtime-mode--${mergedRuntime.modeTone}`,
+                      children: [
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          className: `dsh-fleet-runtime-dot dsh-fleet-runtime-dot--${mergedRuntime.modeTone}`
+                        }),
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          children: mergedRuntime.mode
+                        })
+                      ]
+                    }),
+                    !compact && mergedRuntime.profile && /* @__PURE__ */ jsx_runtime11.jsxs(jsx_runtime11.Fragment, {
+                      children: [
+                        mergedRuntime.mode && /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          className: "dsh-fleet-runtime-sep",
+                          "aria-hidden": "true",
+                          children: "·"
+                        }),
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          className: "dsh-fleet-runtime-seg dsh-fleet-runtime-profile",
+                          children: mergedRuntime.profile
+                        })
+                      ]
+                    }),
+                    mergedRuntime.model && /* @__PURE__ */ jsx_runtime11.jsxs(jsx_runtime11.Fragment, {
+                      children: [
+                        (mergedRuntime.mode || !compact && mergedRuntime.profile) && /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          className: "dsh-fleet-runtime-sep",
+                          "aria-hidden": "true",
+                          children: "·"
+                        }),
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          className: "dsh-fleet-runtime-seg dsh-fleet-runtime-model",
+                          children: mergedRuntime.model
+                        })
+                      ]
+                    }),
+                    mergedRuntime.effort && /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                      className: `dsh-fleet-runtime-effort dsh-fleet-runtime-effort--${effortToneFor(mergedRuntime.effort)}`,
+                      children: mergedRuntime.effort
+                    })
+                  ]
+                }) : mergedSwarm ? /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                  className: "dsh-fleet-runtime-seg dsh-fleet-runtime-swarm-inline",
+                  children: [
+                    /* @__PURE__ */ jsx_runtime11.jsx(IconWorktree, {
+                      size: 11
+                    }),
+                    /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                      children: "Swarm"
+                    }),
+                    mergedSwarm.posts !== null && /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                      className: "dsh-fleet-num",
+                      children: [
+                        mergedSwarm.posts,
+                        " posts"
+                      ]
+                    })
+                  ]
+                }) : null,
+                mergedRuntime && mergedSwarm && !compact && /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                  className: `dsh-fleet-runtime-swarm-chip dsh-fleet-runtime-swarm-chip--${mergedSwarm.state}`,
+                  title: `Swarm: ${mergedSwarm.title}`,
+                  children: [
+                    /* @__PURE__ */ jsx_runtime11.jsx(IconWorktree, {
+                      size: 10
+                    }),
+                    mergedSwarm.posts !== null && /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                      className: "dsh-fleet-num",
+                      children: mergedSwarm.posts
+                    })
+                  ]
+                })
               ]
             }),
-            machineInfo?.readOnly && /* @__PURE__ */ jsx_runtime11.jsx("span", {
-              className: "dsh-fleet-dock-sub",
-              children: "只读"
-            })
+            openPopover === "runtime" && portalTarget && import_react_dom4.createPortal(/* @__PURE__ */ jsx_runtime11.jsxs("div", {
+              ref: runtimePortalRef,
+              className: "dsh-fleet-dock-portal-popover",
+              role: "dialog",
+              "aria-label": "运行时配置详情",
+              style: { right: `${runtimeCoords.right}px`, bottom: `${runtimeCoords.bottom}px` },
+              children: [
+                /* @__PURE__ */ jsx_runtime11.jsxs("div", {
+                  className: "dsh-fleet-dock-popover-head",
+                  children: [
+                    /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                      className: "dsh-fleet-runtime-popover-title",
+                      children: [
+                        pane?.agent?.kind && /* @__PURE__ */ jsx_runtime11.jsx(AgentGlyph, {
+                          kind: pane.agent.kind,
+                          size: 14
+                        }),
+                        /* @__PURE__ */ jsx_runtime11.jsx("strong", {
+                          children: "运行时配置"
+                        })
+                      ]
+                    }),
+                    mergedRuntime?.mode && /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                      className: `dsh-fleet-runtime-badge dsh-fleet-runtime-badge--${mergedRuntime.modeTone}`,
+                      children: [
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          className: `dsh-fleet-runtime-dot dsh-fleet-runtime-dot--${mergedRuntime.modeTone}`
+                        }),
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          children: mergedRuntime.mode
+                        })
+                      ]
+                    })
+                  ]
+                }),
+                /* @__PURE__ */ jsx_runtime11.jsxs("div", {
+                  className: "dsh-fleet-dock-kv",
+                  children: [
+                    mergedRuntime?.profile && /* @__PURE__ */ jsx_runtime11.jsxs(jsx_runtime11.Fragment, {
+                      children: [
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          children: "运行角色"
+                        }),
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          children: mergedRuntime.profile
+                        })
+                      ]
+                    }),
+                    mergedRuntime?.model && /* @__PURE__ */ jsx_runtime11.jsxs(jsx_runtime11.Fragment, {
+                      children: [
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          children: "当前模型"
+                        }),
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          children: mergedRuntime.model
+                        })
+                      ]
+                    }),
+                    mergedRuntime?.modelId && /* @__PURE__ */ jsx_runtime11.jsxs(jsx_runtime11.Fragment, {
+                      children: [
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          children: "模型标识"
+                        }),
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          className: "dsh-fleet-runtime-mono",
+                          title: mergedRuntime.modelId,
+                          children: mergedRuntime.modelId
+                        })
+                      ]
+                    }),
+                    mergedRuntime?.effort && /* @__PURE__ */ jsx_runtime11.jsxs(jsx_runtime11.Fragment, {
+                      children: [
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          children: "推理强度"
+                        }),
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          className: "dsh-fleet-runtime-mono",
+                          children: mergedRuntime.effort
+                        })
+                      ]
+                    }),
+                    pane?.branch && /* @__PURE__ */ jsx_runtime11.jsxs(jsx_runtime11.Fragment, {
+                      children: [
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          children: "Git 分支"
+                        }),
+                        /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                          className: "dsh-fleet-runtime-kv-icon",
+                          children: [
+                            /* @__PURE__ */ jsx_runtime11.jsx(IconGitBranch, {
+                              size: 11
+                            }),
+                            /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                              children: pane.branch
+                            })
+                          ]
+                        })
+                      ]
+                    }),
+                    pane?.cwd && /* @__PURE__ */ jsx_runtime11.jsxs(jsx_runtime11.Fragment, {
+                      children: [
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          children: "工作目录"
+                        }),
+                        /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                          className: "dsh-fleet-runtime-mono dsh-fleet-runtime-cwd",
+                          title: pane.cwd,
+                          children: [
+                            /* @__PURE__ */ jsx_runtime11.jsx(IconFolder, {
+                              size: 11
+                            }),
+                            /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                              children: pane.cwd
+                            })
+                          ]
+                        })
+                      ]
+                    })
+                  ]
+                }),
+                mergedSwarm && /* @__PURE__ */ jsx_runtime11.jsxs("div", {
+                  className: "dsh-fleet-runtime-swarm-box",
+                  children: [
+                    /* @__PURE__ */ jsx_runtime11.jsxs("div", {
+                      className: "dsh-fleet-runtime-swarm-box-head",
+                      children: [
+                        /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                          className: "dsh-fleet-runtime-kv-icon",
+                          children: [
+                            /* @__PURE__ */ jsx_runtime11.jsx(IconWorktree, {
+                              size: 12
+                            }),
+                            /* @__PURE__ */ jsx_runtime11.jsx("strong", {
+                              children: "Swarm 编排"
+                            })
+                          ]
+                        }),
+                        /* @__PURE__ */ jsx_runtime11.jsx("span", {
+                          className: `dsh-fleet-swarm-state dsh-fleet-swarm-state--${mergedSwarm.state}`,
+                          children: mergedSwarm.stateLabel
+                        })
+                      ]
+                    }),
+                    /* @__PURE__ */ jsx_runtime11.jsx("div", {
+                      className: "dsh-fleet-runtime-swarm-box-title",
+                      title: mergedSwarm.title,
+                      children: mergedSwarm.title
+                    }),
+                    /* @__PURE__ */ jsx_runtime11.jsxs("div", {
+                      className: "dsh-fleet-runtime-swarm-box-meta dsh-fleet-num",
+                      children: [
+                        mergedSwarm.workerCount > 0 && /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                          children: [
+                            mergedSwarm.workerCount,
+                            " 成员"
+                          ]
+                        }),
+                        mergedSwarm.posts !== null && /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                          className: "dsh-fleet-runtime-kv-icon",
+                          children: [
+                            /* @__PURE__ */ jsx_runtime11.jsx(IconMessage, {
+                              size: 10
+                            }),
+                            /* @__PURE__ */ jsx_runtime11.jsxs("span", {
+                              children: [
+                                mergedSwarm.posts,
+                                " posts"
+                              ]
+                            })
+                          ]
+                        })
+                      ]
+                    })
+                  ]
+                })
+              ]
+            }), portalTarget)
           ]
         })
       })
@@ -35416,20 +39467,8 @@ function renderItemIcon(kind, size = 14) {
     return /* @__PURE__ */ jsx_runtime12.jsx(IconWorktree, {
       size
     });
-  if (kind === "checks")
-    return /* @__PURE__ */ jsx_runtime12.jsx(IconCheck, {
-      size
-    });
-  if (kind === "ci")
-    return /* @__PURE__ */ jsx_runtime12.jsx(IconActivity, {
-      size
-    });
   if (kind === "folder")
     return /* @__PURE__ */ jsx_runtime12.jsx(IconFolder, {
-      size
-    });
-  if (kind === "preset" || kind === "guardrail" || kind === "guardrail-group")
-    return /* @__PURE__ */ jsx_runtime12.jsx(IconShield, {
       size
     });
   if (kind === "agent-view")
@@ -35606,10 +39645,8 @@ function SmartComposer({
   compact = false,
   baseUrl = "",
   machines = [],
-  guardrailPresets = null,
   onOpenSshTerminal = null,
   onSelectDiffBase = null,
-  onRunGate = null,
   onHandoff = null,
   externalInsert = null
 }) {
@@ -35625,7 +39662,6 @@ function SmartComposer({
   const [rawFiles, setRawFiles] = import_react12.useState([]);
   const [rawWorktrees, setRawWorktrees] = import_react12.useState([]);
   const [rawCommits, setRawCommits] = import_react12.useState([]);
-  const [fetchedPresets, setFetchedPresets] = import_react12.useState(null);
   const [filesLoading, setFilesLoading] = import_react12.useState(false);
   const [popupState, setPopupState] = import_react12.useState(null);
   const [riskState, setRiskState] = import_react12.useState(null);
@@ -35642,13 +39678,6 @@ function SmartComposer({
   const isRemotePane = Boolean(pane?.isRemote || typeof paneId === "string" && paneId.startsWith("m:"));
   const isBotPane = typeof paneId === "string" && paneId.startsWith("bot:");
   const busy = Boolean(sending || submitting);
-  const effectivePresets = import_react12.useMemo(() => {
-    if (Array.isArray(guardrailPresets) && guardrailPresets.length > 0)
-      return guardrailPresets;
-    if (Array.isArray(fetchedPresets) && fetchedPresets.length > 0)
-      return fetchedPresets;
-    return DEFAULT_GUARDRAIL_PRESETS;
-  }, [guardrailPresets, fetchedPresets]);
   import_react12.useEffect(() => {
     setChips([]);
     setArmedChipIndex(null);
@@ -35794,10 +39823,9 @@ ${snippet}` : snippet);
     const signalOpt = controller ? { signal: controller.signal } : undefined;
     (async () => {
       try {
-        const [wtRes, gitRes, grRes] = await Promise.all([
+        const [wtRes, gitRes] = await Promise.all([
           fetchFn(`${baseUrl}/plugin/fleet/worktrees?pane=${encodeURIComponent(paneId)}`, signalOpt).catch(() => null),
-          fetchFn(`${baseUrl}/plugin/fleet/git?pane=${encodeURIComponent(paneId)}`, signalOpt).catch(() => null),
-          !guardrailPresets ? fetchFn(`${baseUrl}/plugin/fleet/guardrails?pane=${encodeURIComponent(paneId)}`, signalOpt).catch(() => null) : Promise.resolve(null)
+          fetchFn(`${baseUrl}/plugin/fleet/git?pane=${encodeURIComponent(paneId)}`, signalOpt).catch(() => null)
         ]);
         if (wtRes?.ok) {
           const wtJson = await wtRes.json().catch(() => null);
@@ -35809,18 +39837,12 @@ ${snippet}` : snippet);
           if (gitJson?.ok && Array.isArray(gitJson.commits))
             setRawCommits(gitJson.commits);
         }
-        if (grRes?.ok) {
-          const grJson = await grRes.json().catch(() => null);
-          if (grJson?.ok && Array.isArray(grJson.presets) && grJson.presets.length > 0) {
-            setFetchedPresets(grJson.presets);
-          }
-        }
       } catch {}
     })();
     return () => {
       controller?.abort();
     };
-  }, [mentionOpen, paneId, baseUrl, guardrailPresets]);
+  }, [mentionOpen, paneId, baseUrl]);
   const slashQuery = slashTrigger?.query ?? "";
   const { slashFlatItems, slashSections } = import_react12.useMemo(() => {
     if (!slashOpen)
@@ -35847,11 +39869,10 @@ ${snippet}` : snippet);
       files: rawFiles,
       panes,
       worktrees: rawWorktrees,
-      presets: effectivePresets,
       commits: rawCommits,
       currentPaneId: paneId
     });
-  }, [mentionOpen, rawFiles, panes, rawWorktrees, effectivePresets, rawCommits, paneId]);
+  }, [mentionOpen, rawFiles, panes, rawWorktrees, rawCommits, paneId]);
   const mentionCrumbView = import_react12.useMemo(() => {
     if (!mentionOpen)
       return { crumbs: [], items: [], activeNode: null };
@@ -35955,45 +39976,6 @@ ${snippet}` : snippet);
         };
       });
     }
-    if (cmd === "gate") {
-      const actionGroup = { name: "actions", label: "门禁操作" };
-      const presetGroup = { name: "presets", label: "注入工程约束预设" };
-      return [
-        {
-          id: "gate:run-local",
-          label: "运行本地质量门禁流水线",
-          badge: "GATE",
-          detail: "执行构建与测试门禁并记录结果",
-          group: actionGroup,
-          action: "run-gate"
-        },
-        {
-          id: "gate:audit-diff",
-          label: "静态 Diff 护栏体检",
-          badge: "AUDIT",
-          detail: "检查密钥泄露、个人路径与受保护文件",
-          group: actionGroup,
-          action: "audit-diff"
-        },
-        {
-          id: "gate:open-panel",
-          label: "打开三层门禁与 CI/CD 面板",
-          badge: "CI/CD",
-          detail: "查看 GitHub Actions、PR Checks 与约束管理",
-          group: actionGroup,
-          action: "open-checks"
-        },
-        ...effectivePresets.map((p) => ({
-          id: `gate:preset:${p.id}`,
-          label: p.title || p.id,
-          badge: p.category || "RULE",
-          detail: p.description || "",
-          group: presetGroup,
-          action: "inject-preset",
-          preset: p
-        }))
-      ];
-    }
     if (cmd === "ssh") {
       const remoteGroup = { name: "remote", label: "远程 SSH 主机" };
       const localGroup = { name: "local", label: "本机交互终端" };
@@ -36058,31 +40040,6 @@ ${snippet}` : snippet);
         onHandoff(option.paneId, option.paneObj);
       } else if (typeof onFleetCommand === "function") {
         onFleetCommand("handoff", { targetPaneId: option.paneId, option });
-      }
-      focusCursor();
-      return;
-    }
-    if (cmd === "gate") {
-      if (option.action === "inject-preset" && option.preset) {
-        const p = option.preset;
-        const chip = {
-          id: `preset:${p.id}`,
-          kind: "preset",
-          presetId: p.id,
-          label: `约束 · ${p.title || p.id}`,
-          description: p.description || "",
-          promptSnippet: p.promptSnippet || p.description || ""
-        };
-        setChips((prev) => prev.some((c) => c.id === chip.id) ? prev : [...prev, chip]);
-        focusCursor();
-        return;
-      }
-      if (option.action === "run-gate" && typeof onRunGate === "function") {
-        onRunGate("run");
-      } else if (option.action === "audit-diff" && typeof onRunGate === "function") {
-        onRunGate("audit");
-      } else if (typeof onFleetCommand === "function") {
-        onFleetCommand("checks", { action: option.action });
       }
       focusCursor();
       return;
@@ -36191,7 +40148,7 @@ ${snippet}` : snippet);
       return;
     }
     setArmedChipIndex(null);
-    const chipLabel = item.kind === "file" ? `@${item.path}` : item.kind === "folder" ? `@${item.path}/` : item.kind === "agent" ? `@${item.label}` : item.kind === "agent-view" ? `${item.section || "Agent"} · ${item.label}` : item.kind === "preset" ? `约束 · ${item.label}` : item.kind === "commit" ? `@${item.label}` : item.alias || item.label;
+    const chipLabel = item.kind === "file" ? `@${item.path}` : item.kind === "folder" ? `@${item.path}/` : item.kind === "agent" ? `@${item.label}` : item.kind === "agent-view" ? `${item.section || "Agent"} · ${item.label}` : item.kind === "commit" ? `@${item.label}` : item.alias || item.label;
     const chip = {
       ...item,
       label: chipLabel
@@ -36953,7 +40910,7 @@ ${snippet}` : snippet);
           setArmedChipIndex(null);
           updateTriggersFromInput(e.target.value, e.target.selectionStart ?? e.target.value.length);
         },
-        placeholder: "发消息，输入 / 执行命令，或输入 @ 下钻引用文件、Agent、约束…",
+        placeholder: "发消息，输入 / 执行命令，或输入 @ 下钻引用文件、Git 或 Agent…",
         rows: 1,
         disabled: busy,
         "aria-label": "向 Agent 发送指令"
@@ -36969,7 +40926,7 @@ ${snippet}` : snippet);
                 className: `dsh-fleet-composer-circle-btn ${slashOpen || popupOpen ? "dsh-fleet-composer-circle-btn--active" : ""}`,
                 disabled: busy,
                 onClick: handleTriggerSlashButton,
-                title: "斜杠命令 (/diff /gate /ssh /handoff /tui …)",
+                title: "斜杠命令 (/diff /ssh /handoff /tui /compact …)",
                 "aria-label": "打开斜杠命令菜单",
                 children: /* @__PURE__ */ jsx_runtime12.jsx(IconSlash, {
                   size: 14
@@ -36980,7 +40937,7 @@ ${snippet}` : snippet);
                 className: `dsh-fleet-composer-circle-btn ${mentionOpen ? "dsh-fleet-composer-circle-btn--active" : ""}`,
                 disabled: busy,
                 onClick: handleTriggerAtButton,
-                title: "引用 @diff / @git / @worktree / 目录 / Agent / 约束预设（Tab 下钻）",
+                title: "引用 @diff / @git / @worktree / @context / 目录 / Agent（Tab 下钻）",
                 "aria-label": "引用上下文、文件或 Agent",
                 children: /* @__PURE__ */ jsx_runtime12.jsx(IconAt, {
                   size: 14
@@ -37050,6 +41007,390 @@ ${snippet}` : snippet);
 
 // src/fleet/diff-view.jsx
 var import_react13 = require("react");
+
+// src/fleet/terminal-diff-helpers.js
+var CURSOR_STYLE_STORAGE_KEY = "dsh-fleet:cursor-style";
+var VALID_CURSOR_STYLES = Object.freeze(["bar", "block", "underline"]);
+var VALID_CURSOR_STYLE_SET = new Set(VALID_CURSOR_STYLES);
+var SGR_SEQUENCE_RE = /\x1b\[([0-9;]*)m/g;
+var IMMEDIATE_CONTROL_RE = /[\x00-\x1f\x7f]/;
+var FULL_REDRAW_CHANGE_RATIO = 0.7;
+var MAX_OVERVIEW_MARKS = 240;
+var FOOTER_CHROME_RE = /^(?:(?:auto|plan|bypass|normal|ask|default)\s*·|esc\s+to\s+cancel|\?\s+for\s+shortcuts|└\s*Tip:|●\s*Swarm\(|[─━═╌┄┈┬┴┼╭╮╰╯┌┐└┘]+$)/i;
+var PROMPT_LINE_RE2 = /^(\s*(?:[│┃]\s*)?[>❯›])(?:(\s+.*)|(\s*))$/;
+function normalizeCursorStyle(value, fallback = "bar") {
+  const clean = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (VALID_CURSOR_STYLE_SET.has(clean))
+    return clean;
+  return VALID_CURSOR_STYLE_SET.has(fallback) ? fallback : "bar";
+}
+function splitAnsiLines(rawAnsi) {
+  if (typeof rawAnsi !== "string" || rawAnsi.length === 0)
+    return [];
+  return rawAnsi.replace(/\r\n/g, `
+`).split(`
+`).map((line) => line.replace(/\r+$/g, ""));
+}
+function buildDifferentialAnsiPatch(prevLines, nextLines, { forceFull = false, hideCursor = undefined, cursorPos = null } = {}) {
+  const prev = Array.isArray(prevLines) ? prevLines : [];
+  const next = Array.isArray(nextLines) ? nextLines : [];
+  const hasCursorPos = Boolean(cursorPos && Number.isInteger(cursorPos.row) && cursorPos.row >= 1 && Number.isInteger(cursorPos.col) && cursorPos.col >= 1);
+  const effectiveHideCursor = typeof hideCursor === "boolean" ? hideCursor : !hasCursorPos;
+  const maxRows = Math.max(prev.length, next.length);
+  let changedRows = 0;
+  for (let i = 0;i < maxRows; i += 1) {
+    if ((prev[i] ?? null) !== (next[i] ?? null)) {
+      changedRows += 1;
+    }
+  }
+  if (!forceFull && changedRows === 0) {
+    return { payload: "", changedRows: 0, fullRedraw: false };
+  }
+  const prevEmpty = !Array.isArray(prevLines) || prev.length === 0;
+  const fullRedraw = Boolean(forceFull || prevEmpty || maxRows > 0 && changedRows / maxRows > FULL_REDRAW_CHANGE_RATIO);
+  const parts = ["\x1B[?2026h\x1B[0m"];
+  if (fullRedraw) {
+    parts.push("\x1B[H");
+    for (let i = 0;i < next.length; i += 1) {
+      parts.push(`\x1B[${i + 1};1H\x1B[2K${next[i]}\x1B[0m`);
+    }
+    for (let i = next.length;i < prev.length; i += 1) {
+      parts.push(`\x1B[${i + 1};1H\x1B[2K`);
+    }
+    if (forceFull) {
+      parts.push(`\x1B[${next.length + 1};1H\x1B[J`);
+    }
+  } else {
+    for (let i = 0;i < next.length; i += 1) {
+      if ((prev[i] ?? null) !== next[i]) {
+        parts.push(`\x1B[${i + 1};1H\x1B[2K${next[i]}\x1B[0m`);
+      }
+    }
+    for (let i = next.length;i < prev.length; i += 1) {
+      parts.push(`\x1B[${i + 1};1H\x1B[2K`);
+    }
+  }
+  if (effectiveHideCursor) {
+    parts.push("\x1B[?25l");
+  } else if (hasCursorPos) {
+    parts.push(`\x1B[${cursorPos.row};${cursorPos.col}H\x1B[?25h`);
+  } else {
+    parts.push("\x1B[?25h");
+  }
+  parts.push("\x1B[?2026l");
+  return {
+    payload: parts.join(""),
+    changedRows,
+    fullRedraw
+  };
+}
+function isZeroWidthCodePoint2(cp) {
+  return cp < 32 || cp >= 127 && cp <= 159 || cp >= 768 && cp <= 879 || cp >= 6832 && cp <= 6911 || cp >= 7616 && cp <= 7679 || cp >= 8203 && cp <= 8207 || cp === 8288 || cp >= 8400 && cp <= 8447 || cp >= 65024 && cp <= 65039 || cp >= 65056 && cp <= 65071 || cp === 65279;
+}
+function isFullwidthCodePoint2(cp) {
+  return cp >= 4352 && cp <= 4447 || cp === 9001 || cp === 9002 || cp >= 11904 && cp <= 12350 || cp >= 12353 && cp <= 13311 || cp >= 13312 && cp <= 19903 || cp >= 19968 && cp <= 42191 || cp >= 43360 && cp <= 43388 || cp >= 44032 && cp <= 55203 || cp >= 63744 && cp <= 64255 || cp >= 65040 && cp <= 65049 || cp >= 65072 && cp <= 65135 || cp >= 65281 && cp <= 65376 || cp >= 65504 && cp <= 65510 || cp >= 110592 && cp <= 110847 || cp >= 127744 && cp <= 129791 || cp >= 131072 && cp <= 196605 || cp >= 196608 && cp <= 262141;
+}
+function measurePlainDisplayWidth(text) {
+  let cols = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined)
+      continue;
+    if (cp === 9) {
+      cols += 8 - cols % 8;
+    } else if (isZeroWidthCodePoint2(cp)) {
+      continue;
+    } else if (isFullwidthCodePoint2(cp)) {
+      cols += 2;
+    } else {
+      cols += 1;
+    }
+  }
+  return cols;
+}
+function lineHasReverseSgr(line) {
+  if (typeof line !== "string" || !line.includes("\x1B["))
+    return false;
+  SGR_SEQUENCE_RE.lastIndex = 0;
+  let match;
+  while ((match = SGR_SEQUENCE_RE.exec(line)) !== null) {
+    const raw = match[1];
+    if (!raw)
+      continue;
+    const params = raw.split(";");
+    for (let i = 0;i < params.length; i += 1) {
+      const code = params[i] === "" ? 0 : Number.parseInt(params[i], 10);
+      if (!Number.isFinite(code))
+        continue;
+      if (code === 38 || code === 48) {
+        const mode = Number.parseInt(params[i + 1] ?? "", 10);
+        if (mode === 5) {
+          i += 2;
+        } else if (mode === 2) {
+          i += 4;
+        }
+        continue;
+      }
+      if (code === 7)
+        return true;
+    }
+  }
+  return false;
+}
+function detectTuiCursorState(rawAnsiLines) {
+  const lines = Array.isArray(rawAnsiLines) ? rawAnsiLines : splitAnsiLines(rawAnsiLines);
+  if (lines.length === 0) {
+    return {
+      hasInverseCursor: false,
+      inverseRow: null,
+      promptRow: null,
+      promptCol: null,
+      shouldHideXtermCursor: true,
+      cursorPos: null
+    };
+  }
+  let hasInverseCursor = false;
+  let inverseRow = null;
+  for (let i = 0;i < lines.length; i += 1) {
+    if (lineHasReverseSgr(lines[i])) {
+      hasInverseCursor = true;
+      inverseRow = i + 1;
+    }
+  }
+  let promptRow = null;
+  let promptCol = null;
+  for (let i = lines.length - 1;i >= 0; i -= 1) {
+    const plainRaw = stripAnsi(lines[i] ?? "");
+    const withoutRightBorder = plainRaw.replace(/\s*[│┃]\s*$/, "");
+    const trimmed = withoutRightBorder.trim();
+    if (!trimmed)
+      continue;
+    if (FOOTER_CHROME_RE.test(trimmed))
+      continue;
+    const m = PROMPT_LINE_RE2.exec(withoutRightBorder);
+    if (m) {
+      const prefix = m[1];
+      const bodyRaw = m[2] ?? "";
+      const bodyTrimmedEnd = bodyRaw.replace(/\s+$/, "");
+      const prefixWidth = measurePlainDisplayWidth(prefix);
+      promptRow = i + 1;
+      if (bodyTrimmedEnd.length > 0) {
+        promptCol = prefixWidth + measurePlainDisplayWidth(bodyTrimmedEnd) + 1;
+      } else {
+        promptCol = prefixWidth + 2;
+      }
+      break;
+    }
+  }
+  const shouldHideXtermCursor = hasInverseCursor || promptRow === null;
+  const cursorPos = !shouldHideXtermCursor && promptRow !== null && promptCol !== null ? { row: promptRow, col: promptCol } : null;
+  return {
+    hasInverseCursor,
+    inverseRow,
+    promptRow,
+    promptCol,
+    shouldHideXtermCursor,
+    cursorPos
+  };
+}
+function createSerialInputQueue(sendFn, { batchMs = 12 } = {}) {
+  if (typeof sendFn !== "function") {
+    throw new TypeError("createSerialInputQueue: sendFn must be a function");
+  }
+  const safeBatchMs = Number.isFinite(batchMs) && batchMs >= 0 ? Math.floor(batchMs) : 12;
+  let buffer = "";
+  let timer = null;
+  const queue = [];
+  let draining = false;
+  let disposed = false;
+  const idleResolvers = [];
+  const resolveIdle = () => {
+    if (draining || queue.length > 0 || buffer.length > 0 || timer !== null)
+      return;
+    while (idleResolvers.length > 0) {
+      const fn = idleResolvers.shift();
+      try {
+        fn();
+      } catch {}
+    }
+  };
+  const drain = async () => {
+    if (draining || disposed)
+      return;
+    draining = true;
+    try {
+      while (!disposed && queue.length > 0) {
+        const chunk = queue.shift();
+        if (typeof chunk !== "string" || chunk.length === 0)
+          continue;
+        try {
+          await sendFn(chunk);
+        } catch {}
+      }
+    } finally {
+      draining = false;
+      if (!disposed && queue.length > 0) {
+        drain();
+      } else {
+        resolveIdle();
+      }
+    }
+  };
+  const enqueueBuffer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (buffer.length > 0) {
+      queue.push(buffer);
+      buffer = "";
+    }
+  };
+  return {
+    push(data) {
+      if (disposed || typeof data !== "string" || data.length === 0)
+        return;
+      if (IMMEDIATE_CONTROL_RE.test(data)) {
+        enqueueBuffer();
+        queue.push(data);
+        drain();
+        return;
+      }
+      buffer += data;
+      if (safeBatchMs === 0) {
+        enqueueBuffer();
+        drain();
+        return;
+      }
+      if (timer === null) {
+        timer = setTimeout(() => {
+          timer = null;
+          if (disposed)
+            return;
+          if (buffer.length > 0) {
+            queue.push(buffer);
+            buffer = "";
+            drain();
+          } else {
+            resolveIdle();
+          }
+        }, safeBatchMs);
+      }
+    },
+    flush() {
+      if (disposed)
+        return Promise.resolve();
+      enqueueBuffer();
+      if (queue.length > 0 && !draining) {
+        drain();
+      }
+      if (!draining && queue.length === 0 && buffer.length === 0 && timer === null) {
+        return Promise.resolve();
+      }
+      return new Promise((resolve) => {
+        idleResolvers.push(resolve);
+      });
+    },
+    dispose() {
+      disposed = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      buffer = "";
+      queue.length = 0;
+      while (idleResolvers.length > 0) {
+        const fn = idleResolvers.shift();
+        try {
+          fn();
+        } catch {}
+      }
+    }
+  };
+}
+function computeDiffOverviewMarks(files, activeFilePath = null) {
+  if (!Array.isArray(files) || files.length === 0)
+    return [];
+  let targetFiles = files;
+  if (typeof activeFilePath === "string" && activeFilePath.trim() !== "") {
+    const matched = files.filter((f) => f && f.path === activeFilePath);
+    if (matched.length > 0)
+      targetFiles = matched;
+  }
+  const rawRuns = [];
+  let slot = 0;
+  const multiFile = targetFiles.length > 1;
+  for (const file of targetFiles) {
+    if (!file)
+      continue;
+    const filePath = String(file.path || "");
+    const hunks = Array.isArray(file.hunks) ? file.hunks : [];
+    if (multiFile)
+      slot += 1;
+    for (let hi = 0;hi < hunks.length; hi += 1) {
+      const hunk = hunks[hi];
+      const lines = Array.isArray(hunk?.unifiedLines) ? hunk.unifiedLines : Array.isArray(hunk?.rawLines) ? hunk.rawLines : Array.isArray(hunk?.lines) ? hunk.lines : [];
+      slot += 1;
+      let activeRun = null;
+      for (let li = 0;li < lines.length; li += 1) {
+        const row = lines[li];
+        const type = row?.type;
+        if (type === "add" || type === "del") {
+          if (activeRun && activeRun.kind === type) {
+            activeRun.endSlot = slot;
+            activeRun.lineCount += 1;
+          } else {
+            if (activeRun)
+              rawRuns.push(activeRun);
+            activeRun = {
+              startSlot: slot,
+              endSlot: slot,
+              kind: type,
+              filePath,
+              hunkIndex: hi,
+              lineCount: 1,
+              lineNo: row.newNum ?? row.oldNum ?? null
+            };
+          }
+        } else if (activeRun) {
+          rawRuns.push(activeRun);
+          activeRun = null;
+        }
+        slot += 1;
+      }
+      if (activeRun)
+        rawRuns.push(activeRun);
+    }
+  }
+  if (rawRuns.length === 0 || slot <= 0)
+    return [];
+  const totalSlots = Math.max(1, slot);
+  const marks = rawRuns.map((run) => {
+    const position = Math.min(1, Math.max(0, run.startSlot / totalSlots));
+    const rawHeight = (run.endSlot - run.startSlot + 1) / totalSlots;
+    const height = Math.min(1 - position, Math.max(1 / totalSlots, rawHeight));
+    return {
+      position,
+      height,
+      kind: run.kind,
+      filePath: run.filePath,
+      hunkIndex: run.hunkIndex,
+      lineCount: run.lineCount,
+      lineNo: run.lineNo
+    };
+  });
+  if (marks.length <= MAX_OVERVIEW_MARKS)
+    return marks;
+  const stride = marks.length / MAX_OVERVIEW_MARKS;
+  const sampled = [];
+  for (let i = 0;i < MAX_OVERVIEW_MARKS; i += 1) {
+    const idx = Math.min(marks.length - 1, Math.floor(i * stride));
+    sampled.push(marks[idx]);
+  }
+  return sampled;
+}
+
+// src/fleet/diff-view.jsx
 var jsx_runtime13 = require("react/jsx-runtime");
 var HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 var WORD_TOKEN_RE = /[A-Za-z0-9_$]+|\s+|[^\sA-Za-z0-9_$]/g;
@@ -37057,11 +41398,12 @@ var MAX_WORD_DIFF_LINE_CHARS = 400;
 var MAX_WORD_DIFF_MATRIX_CELLS = 25000;
 var SPLIT_MIN_WIDTH_PX = 640;
 var REVIEW_MAX_DIFF_BYTES = 6 * 1024;
+var CONTEXT_STEP_LINES = 20;
 var DIFF_BASES = [
   { id: "working", label: "工作区" },
   { id: "staged", label: "已暂存" },
-  { id: "head1", label: "vs HEAD~1" },
-  { id: "main", label: "vs 主分支" }
+  { id: "head1", label: "HEAD~1" },
+  { id: "main", label: "主分支" }
 ];
 function stripDiffPrefix(rawPath) {
   if (!rawPath || rawPath === "/dev/null")
@@ -38263,6 +42605,151 @@ function InlineCommentComposer({ filePath, lineNo, codeText, onSubmit, onCancel 
     ]
   });
 }
+function sanitizeHttpUrl(raw) {
+  if (typeof raw !== "string")
+    return null;
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed))
+    return trimmed;
+  return null;
+}
+function computeHunkBounds(hunk) {
+  const lines = hunk?.rawLines || hunk?.unifiedLines || hunk?.lines || [];
+  const oldStart = Number.isInteger(hunk?.oldStart) ? hunk.oldStart : 1;
+  const newStart = Number.isInteger(hunk?.newStart) ? hunk.newStart : 1;
+  let lastOld = oldStart - 1;
+  let lastNew = newStart - 1;
+  for (const row of lines) {
+    if (Number.isInteger(row?.oldNum))
+      lastOld = row.oldNum;
+    if (Number.isInteger(row?.newNum))
+      lastNew = row.newNum;
+  }
+  return {
+    oldStart,
+    oldEnd: Math.max(oldStart - 1, lastOld),
+    newStart,
+    newEnd: Math.max(newStart - 1, lastNew)
+  };
+}
+function buildContextGap(filePath, hunks, hunkIndex, expandedMap) {
+  const hunk = hunks[hunkIndex];
+  if (!hunk)
+    return null;
+  const curBounds = computeHunkBounds(hunk);
+  const gapKey = `${filePath}:gap:${hunkIndex}`;
+  const state = expandedMap?.get(gapKey) ?? null;
+  const loadedLines = Array.isArray(state?.lines) ? state.lines : [];
+  if (hunkIndex === 0) {
+    if (curBounds.newStart <= 1)
+      return null;
+    const fullStart = 1;
+    const fullEnd = curBounds.newStart - 1;
+    const oldDelta = curBounds.oldStart - curBounds.newStart;
+    const loadedStart = loadedLines.length > 0 ? loadedLines[0].line : fullEnd + 1;
+    const remainingEnd = loadedStart - 1;
+    const remainingCount = Math.max(0, remainingEnd - fullStart + 1);
+    const nextEnd = remainingEnd;
+    const nextStart = Math.max(fullStart, nextEnd - CONTEXT_STEP_LINES + 1);
+    return {
+      gapKey,
+      filePath,
+      hunkIndex,
+      direction: "up",
+      oldDelta,
+      remainingCount,
+      nextStart,
+      nextEnd,
+      loadedLines,
+      loading: Boolean(state?.loading),
+      error: state?.error || null
+    };
+  }
+  const prevBounds = computeHunkBounds(hunks[hunkIndex - 1]);
+  const fullStart = prevBounds.newEnd + 1;
+  const fullEnd = curBounds.newStart - 1;
+  if (fullEnd < fullStart)
+    return null;
+  const oldDelta = prevBounds.oldEnd - prevBounds.newEnd;
+  const loadedEnd = loadedLines.length > 0 ? loadedLines[loadedLines.length - 1].line : fullStart - 1;
+  const remainingStart = loadedEnd + 1;
+  const remainingCount = Math.max(0, fullEnd - remainingStart + 1);
+  const nextStart = remainingStart;
+  const nextEnd = Math.min(fullEnd, nextStart + CONTEXT_STEP_LINES - 1);
+  return {
+    gapKey,
+    filePath,
+    hunkIndex,
+    direction: "between",
+    oldDelta,
+    remainingCount,
+    nextStart,
+    nextEnd,
+    loadedLines,
+    loading: Boolean(state?.loading),
+    error: state?.error || null
+  };
+}
+function ContextExpanderBar({ gap, onExpand, showButton = true }) {
+  if (!gap || gap.remainingCount <= 0)
+    return null;
+  const step = Math.min(CONTEXT_STEP_LINES, gap.remainingCount);
+  const label = gap.loading ? "正在加载上下文…" : gap.direction === "up" ? `展开上方 ${step} 行（隐藏 ${gap.remainingCount} 行）` : `展开上下 ${step} 行（隐藏 ${gap.remainingCount} 行）`;
+  return /* @__PURE__ */ jsx_runtime13.jsx("div", {
+    className: "dsh-fleet-diff-context-expander",
+    style: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 6,
+      minHeight: 24,
+      padding: "2px 10px",
+      background: "color-mix(in srgb, var(--fleet-accent) 4%, var(--fleet-bg-subtle))",
+      borderTop: "0.5px solid var(--fleet-border)",
+      borderBottom: "0.5px solid var(--fleet-border)",
+      fontSize: 11,
+      color: "var(--dsw-alias-label-tertiary, var(--fleet-text-2))"
+    },
+    children: showButton ? /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+      type: "button",
+      className: "dsh-fleet-diff-context-btn",
+      disabled: gap.loading,
+      onClick: () => onExpand?.(gap),
+      title: `展开文件 ${gap.filePath} 第 ${gap.nextStart}-${gap.nextEnd} 行上下文`,
+      style: {
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 5,
+        border: "none",
+        background: "transparent",
+        color: "inherit",
+        fontSize: 11,
+        cursor: gap.loading ? "wait" : "pointer",
+        padding: "1px 8px",
+        borderRadius: 4
+      },
+      children: [
+        /* @__PURE__ */ jsx_runtime13.jsx(IconExpand, {
+          size: 11
+        }),
+        /* @__PURE__ */ jsx_runtime13.jsx("span", {
+          children: label
+        }),
+        gap.error && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+          style: { color: "var(--fleet-c-error)", marginLeft: 4 },
+          children: [
+            "(",
+            gap.error,
+            ")"
+          ]
+        })
+      ]
+    }) : /* @__PURE__ */ jsx_runtime13.jsx("span", {
+      style: { opacity: 0.6 },
+      children: gap.loading ? "…" : `隐藏 ${gap.remainingCount} 行`
+    })
+  });
+}
 function SplitColumns({
   file,
   hunks,
@@ -38271,6 +42758,10 @@ function SplitColumns({
   blameByLine,
   activeLineKey,
   selectedLineKey,
+  activeHunkId,
+  expandedContext,
+  canExpandContext,
+  onExpandContext,
   onHoverLine,
   onSelectLine,
   onOpenBlameCard,
@@ -38307,7 +42798,10 @@ function SplitColumns({
       display: "grid",
       gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
       font: "var(--dsw-font-markdown-code-block, 12px/22px var(--fleet-mono))",
-      minWidth: 0
+      minWidth: 0,
+      borderBottomLeftRadius: 10,
+      borderBottomRightRadius: 10,
+      overflow: "hidden"
     },
     children: ["left", "right"].map((side) => /* @__PURE__ */ jsx_runtime13.jsx("div", {
       className: "dsh-fleet-diff-split-col",
@@ -38325,10 +42819,61 @@ function SplitColumns({
       children: hunks.map((hunk, hi) => {
         const hunkId = `${file.path}#hunk-${hi}`;
         const hunkCopied = copiedHunkKey === hunkId;
+        const isHunkActive = activeHunkId === hunkId;
+        const gap = canExpandContext ? buildContextGap(file.path, hunks, hi, expandedContext) : null;
         return /* @__PURE__ */ jsx_runtime13.jsxs("section", {
           "data-hunk-id": side === "left" ? hunkId : undefined,
-          className: "dsh-fleet-diff-hunk",
+          className: `dsh-fleet-diff-hunk ${isHunkActive ? "dsh-fleet-diff-hunk--active" : ""}`,
           children: [
+            gap && gap.direction === "up" && /* @__PURE__ */ jsx_runtime13.jsx(ContextExpanderBar, {
+              gap,
+              onExpand: onExpandContext,
+              showButton: side === "left"
+            }),
+            gap && gap.loadedLines.length > 0 && gap.loadedLines.map((ctxRow) => {
+              const ctxLineNo = side === "left" ? Math.max(1, ctxRow.line + gap.oldDelta) : ctxRow.line;
+              return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                className: "dsh-fleet-diff-side-line dsh-fleet-diff-line--ctx dsh-fleet-diff-line--ctx-expanded",
+                style: {
+                  display: "grid",
+                  gridTemplateColumns: "48px minmax(max-content, 1fr)",
+                  minWidth: "100%",
+                  width: wrap ? "100%" : "max-content",
+                  minHeight: 22,
+                  lineHeight: "22px",
+                  background: "color-mix(in srgb, var(--fleet-bg-subtle) 55%, transparent)",
+                  whiteSpace: wrap ? "pre-wrap" : "pre"
+                },
+                children: [
+                  /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                    className: "dsh-fleet-diff-gutter dsh-fleet-num",
+                    style: {
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "flex-end",
+                      paddingRight: 8,
+                      paddingLeft: 4,
+                      color: "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
+                      userSelect: "none"
+                    },
+                    children: ctxLineNo
+                  }),
+                  /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                    className: "dsh-fleet-diff-code",
+                    style: {
+                      padding: "0 14px 0 8px",
+                      overflowWrap: wrap ? "anywhere" : "normal"
+                    },
+                    children: renderSyntaxTokens(ctxRow.text, file.path, `sc-${ctxRow.line}`)
+                  })
+                ]
+              }, `ctx-${side}-${hi}-${ctxRow.line}`);
+            }),
+            gap && gap.direction === "between" && /* @__PURE__ */ jsx_runtime13.jsx(ContextExpanderBar, {
+              gap,
+              onExpand: onExpandContext,
+              showButton: side === "left"
+            }),
             /* @__PURE__ */ jsx_runtime13.jsxs("div", {
               className: "dsh-fleet-diff-hunk-header",
               style: {
@@ -38338,7 +42883,7 @@ function SplitColumns({
                 gap: 8,
                 padding: "3px 10px",
                 minHeight: 26,
-                background: "color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg-subtle))",
+                background: isHunkActive ? "color-mix(in srgb, var(--fleet-accent) 14%, var(--fleet-bg-subtle))" : "color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg-subtle))",
                 color: "var(--dsw-alias-label-tertiary, var(--fleet-text-2))",
                 borderTop: hi > 0 ? "0.5px solid var(--fleet-border)" : "none",
                 borderBottom: "0.5px solid var(--fleet-border)",
@@ -38396,12 +42941,13 @@ function SplitColumns({
               const isHovered = activeLineKey === rowKey || selectedLineKey === rowKey;
               const blameInfo = side === "right" && blameEnabled && lineNo ? blameByLine?.get(lineNo) : null;
               const isCommenting = side === "right" && commentTarget && commentTarget.file === file.path && commentTarget.line === lineNo && commentTarget.rowKey === rowKey;
+              const lineMeta = cell && lineNo ? { file: file.path, line: lineNo, code: cell.text, rowKey } : null;
               return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
                 children: [
                   /* @__PURE__ */ jsx_runtime13.jsxs("div", {
                     className: `dsh-fleet-diff-side-line ${cell ? `dsh-fleet-diff-line--${cell.type}` : "dsh-fleet-diff-line--empty"}`,
-                    onMouseEnter: () => onHoverLine(rowKey),
-                    onClick: () => onSelectLine?.(rowKey),
+                    onMouseEnter: () => onHoverLine(rowKey, lineMeta),
+                    onClick: () => onSelectLine?.(rowKey, lineMeta),
                     style: {
                       display: "grid",
                       gridTemplateColumns: "48px minmax(max-content, 1fr)",
@@ -38432,7 +42978,7 @@ function SplitColumns({
                             type: "button",
                             className: "dsh-fleet-diff-line-add-comment",
                             onClick: () => onOpenComment({ file: file.path, line: lineNo, code: cell.text, rowKey }),
-                            title: `在第 ${lineNo} 行添加审查批注`,
+                            title: `在第 ${lineNo} 行添加审查批注 (c)`,
                             "aria-label": `在第 ${lineNo} 行添加审查批注`,
                             style: {
                               position: "absolute",
@@ -38528,20 +43074,22 @@ function FileTreeBranch({
   onSelectFile,
   canStageActions,
   activeBase,
+  sectionMode = null,
   actionBusyPath,
   onGitAction,
   onRequestDiscard
 }) {
   return nodes.map((node) => {
+    const dirKey = sectionMode ? `${sectionMode}:${node.path}` : node.path;
     if (node.type === "dir") {
-      const collapsed = collapsedDirs.has(node.path);
+      const collapsed = collapsedDirs.has(dirKey);
       return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
         className: "dsh-fleet-diff-tree-dir",
         children: [
           /* @__PURE__ */ jsx_runtime13.jsxs("button", {
             type: "button",
             className: "dsh-fleet-diff-tree-dir-row",
-            onClick: () => onToggleDir(node.path),
+            onClick: () => onToggleDir(dirKey),
             "aria-expanded": !collapsed,
             style: {
               width: "100%",
@@ -38592,17 +43140,18 @@ function FileTreeBranch({
             onSelectFile,
             canStageActions,
             activeBase,
+            sectionMode,
             actionBusyPath,
             onGitAction,
             onRequestDiscard
           })
         ]
-      }, `dir:${node.path}`);
+      }, `dir:${dirKey}`);
     }
     const file = node.file;
     const active = selectedPath === file.path;
-    const rowBusy = actionBusyPath === file.path;
-    const isStagedView = activeBase === "staged" || file.staged && !file.unstaged;
+    const rowBusy = actionBusyPath === file.path || actionBusyPath === "__all__";
+    const isStagedRow = sectionMode === "staged" ? true : sectionMode === "unstaged" ? false : activeBase === "staged" || file.staged && !file.unstaged;
     return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
       className: `dsh-fleet-diff-tree-file ${active ? "dsh-fleet-diff-tree-file--active" : ""}`,
       role: "listitem",
@@ -38676,12 +43225,12 @@ function FileTreeBranch({
                   type: "button",
                   className: "dsh-fleet-ghost-btn dsh-fleet-diff-tree-act",
                   disabled: rowBusy,
-                  onClick: () => onGitAction(isStagedView ? "unstage" : "stage", file.path),
-                  title: isStagedView ? `取消暂存 ${file.path}` : `暂存 ${file.path}`,
+                  onClick: () => onGitAction(isStagedRow ? "unstage" : "stage", file.path),
+                  title: isStagedRow ? `取消暂存 ${file.path}` : `暂存 ${file.path}`,
                   style: { padding: "1px 4px", fontSize: 10.5 },
-                  children: isStagedView ? "取消" : "暂存"
+                  children: isStagedRow ? "取消" : "暂存"
                 }),
-                activeBase === "working" && file.status !== "?" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                activeBase === "working" && !isStagedRow && file.status !== "?" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
                   type: "button",
                   className: "dsh-fleet-ghost-btn dsh-fleet-diff-tree-act dsh-fleet-more-item--danger",
                   disabled: rowBusy,
@@ -38698,7 +43247,7 @@ function FileTreeBranch({
           ]
         })
       ]
-    }, `file:${file.path}`);
+    }, `file:${sectionMode || "all"}:${file.path}`);
   });
 }
 function GitDiffView({
@@ -38709,6 +43258,7 @@ function GitDiffView({
   writable = undefined,
   focusFile = null,
   initialBase = null,
+  prInfo = null,
   onRequestReview = null,
   onInsertComment = null,
   onNotice = null
@@ -38723,6 +43273,8 @@ function GitDiffView({
   const [wrapLines, setWrapLines] = import_react13.useState(false);
   const [treeOpen, setTreeOpen] = import_react13.useState(true);
   const [collapsedDirs, setCollapsedDirs] = import_react13.useState(() => new Set);
+  const [stagedCollapsed, setStagedCollapsed] = import_react13.useState(false);
+  const [unstagedCollapsed, setUnstagedCollapsed] = import_react13.useState(false);
   const [blameEnabled, setBlameEnabled] = import_react13.useState(true);
   const [historyOpen, setHistoryOpen] = import_react13.useState(false);
   const [historyScopeFile, setHistoryScopeFile] = import_react13.useState(null);
@@ -38734,8 +43286,11 @@ function GitDiffView({
   const blameInflightRef = import_react13.useRef(new Set);
   const [activeLineKey, setActiveLineKey] = import_react13.useState(null);
   const [selectedLineKey, setSelectedLineKey] = import_react13.useState(null);
+  const [activeHunkId, setActiveHunkId] = import_react13.useState(null);
   const [blameCard, setBlameCard] = import_react13.useState(null);
   const blameHoverTimerRef = import_react13.useRef(null);
+  const [expandedContext, setExpandedContext] = import_react13.useState(() => new Map);
+  const [fetchedPr, setFetchedPr] = import_react13.useState(null);
   const [historyData, setHistoryData] = import_react13.useState({ loading: false, error: null, commits: [], file: null });
   const [commentTarget, setCommentTarget] = import_react13.useState(null);
   const [commentedLines, setCommentedLines] = import_react13.useState(() => new Set);
@@ -38743,6 +43298,9 @@ function GitDiffView({
   const [actionBusyPath, setActionBusyPath] = import_react13.useState(null);
   const [discardTarget, setDiscardTarget] = import_react13.useState(null);
   const containerRef = import_react13.useRef(null);
+  const diffScrollRef = import_react13.useRef(null);
+  const activeLineMetaRef = import_react13.useRef(null);
+  const activeHunkIdxRef = import_react13.useRef(-1);
   const copyTimerRef = import_react13.useRef(null);
   const paneId = pane?.id ?? "";
   const hasPane = Boolean(pane);
@@ -38844,22 +43402,27 @@ function GitDiffView({
     setSelectedPath(focusFile || null);
     setFileFilter("");
     setCopiedKey(null);
-    setActiveBase("working");
+    setActiveBase(initialBase || "working");
     setBlameCache(new Map);
     blameInflightRef.current.clear();
     setBlameCard(null);
     setSelectedLineKey(null);
+    setActiveHunkId(null);
+    activeLineMetaRef.current = null;
+    activeHunkIdxRef.current = -1;
+    setExpandedContext(new Map);
+    setFetchedPr(null);
     setCommentTarget(null);
     setCommentedLines(new Set);
     setHistoryOpen(false);
     setHistoryScopeFile(null);
-    prevQueryRef.current = { paneId, base: "working", ws: ignoreWhitespace };
+    prevQueryRef.current = { paneId, base: initialBase || "working", ws: ignoreWhitespace };
     if (fixtureDiff) {
       setGitData(fixtureDiff);
       setError(null);
       return;
     }
-    loadGit("working", ignoreWhitespace);
+    loadGit(initialBase || "working", ignoreWhitespace);
   }, [paneId, fixtureDiff]);
   import_react13.useEffect(() => {
     if (!paneId || fixtureDiff)
@@ -38868,8 +43431,62 @@ function GitDiffView({
     if (prev.paneId === paneId && prev.base === activeBase && prev.ws === ignoreWhitespace)
       return;
     prevQueryRef.current = { paneId, base: activeBase, ws: ignoreWhitespace };
+    setExpandedContext(new Map);
     loadGit(activeBase, ignoreWhitespace);
   }, [paneId, activeBase, ignoreWhitespace, fixtureDiff, loadGit]);
+  import_react13.useEffect(() => {
+    if (prInfo !== null && prInfo !== undefined)
+      return;
+    if (fixtureDiff) {
+      setFetchedPr(fixtureDiff?.pr ?? null);
+      return;
+    }
+    if (!paneId || !gitData?.isGit || !gitData?.branch) {
+      setFetchedPr(null);
+      return;
+    }
+    let cancelled = false;
+    const controller = typeof AbortController !== "undefined" ? new AbortController : null;
+    const probePr = async () => {
+      try {
+        let json = null;
+        if (typeof transport?.getCiCd === "function") {
+          json = await transport.getCiCd(paneId);
+        } else if (typeof globalThis.fetch === "function") {
+          const params = new URLSearchParams({ pane: paneId });
+          const res = await globalThis.fetch(`${apiOrigin}/plugin/fleet/cicd?${params.toString()}`, { credentials: "same-origin", ...controller ? { signal: controller.signal } : {} });
+          if (res.ok)
+            json = await res.json().catch(() => null);
+        }
+        if (cancelled)
+          return;
+        const pr = json?.pr ?? null;
+        setFetchedPr(pr && pr.number ? pr : null);
+      } catch {
+        if (!cancelled)
+          setFetchedPr(null);
+      }
+    };
+    probePr();
+    return () => {
+      cancelled = true;
+      controller?.abort();
+    };
+  }, [prInfo, fixtureDiff, paneId, gitData?.isGit, gitData?.branch, transport, apiOrigin]);
+  const resolvedPr = import_react13.useMemo(() => {
+    const candidate = prInfo ?? fetchedPr;
+    if (!candidate || typeof candidate !== "object" || !candidate.number)
+      return null;
+    const state = String(candidate.state || "OPEN").toUpperCase();
+    if (state === "CLOSED")
+      return null;
+    return {
+      number: candidate.number,
+      title: String(candidate.title || ""),
+      url: sanitizeHttpUrl(candidate.url),
+      state
+    };
+  }, [prInfo, fetchedPr]);
   const parsedDiffFiles = import_react13.useMemo(() => parseUnifiedDiff(gitData?.diff ?? ""), [gitData?.diff]);
   const mergedFiles = import_react13.useMemo(() => {
     const byPath = new Map;
@@ -38879,6 +43496,7 @@ function GitDiffView({
         status: normalizeStatusBadge(df.status),
         staged: activeBase === "staged",
         unstaged: activeBase === "working",
+        untracked: false,
         added: df.added,
         removed: df.removed,
         isBinary: df.isBinary,
@@ -38899,6 +43517,7 @@ function GitDiffView({
         status,
         staged: Boolean(f.staged ?? existing?.staged),
         unstaged: Boolean(f.unstaged ?? existing?.unstaged),
+        untracked: Boolean(f.untracked || status === "?"),
         added,
         removed,
         isBinary: existing?.isBinary ?? false,
@@ -38922,7 +43541,12 @@ function GitDiffView({
       return mergedFiles;
     return mergedFiles.filter((f) => f.path.toLowerCase().includes(q));
   }, [mergedFiles, fileFilter]);
+  const stagedFiles = import_react13.useMemo(() => activeBase === "staged" ? filteredFiles : filteredFiles.filter((f) => f.staged), [filteredFiles, activeBase]);
+  const unstagedFiles = import_react13.useMemo(() => activeBase === "staged" ? [] : filteredFiles.filter((f) => f.unstaged || f.untracked || f.status === "?" || !f.staged), [filteredFiles, activeBase]);
   const fileTree = import_react13.useMemo(() => buildFileTree(filteredFiles), [filteredFiles]);
+  const stagedTree = import_react13.useMemo(() => buildFileTree(stagedFiles), [stagedFiles]);
+  const unstagedTree = import_react13.useMemo(() => buildFileTree(unstagedFiles), [unstagedFiles]);
+  const useDualSections = activeBase === "working" || activeBase === "staged";
   const visibleFiles = import_react13.useMemo(() => {
     if (!selectedPath)
       return filteredFiles;
@@ -38942,6 +43566,95 @@ function GitDiffView({
     }
     return map;
   }, [visibleFiles]);
+  const overviewMarks = import_react13.useMemo(() => computeDiffOverviewMarks(visibleFiles, selectedPath), [visibleFiles, selectedPath]);
+  const flatHunks = import_react13.useMemo(() => {
+    const list = [];
+    for (const file of visibleFiles) {
+      const hunks = annotatedByPath.get(file.path) ?? [];
+      for (let hi = 0;hi < hunks.length; hi += 1) {
+        const hunk = hunks[hi];
+        const firstChanged = hunk.unifiedLines.find((r) => r.type === "add" || r.type === "del") ?? hunk.unifiedLines.find((r) => r.type !== "meta") ?? null;
+        const rowIdx = firstChanged ? hunk.unifiedLines.indexOf(firstChanged) : 0;
+        list.push({
+          filePath: file.path,
+          hunkIndex: hi,
+          hunkId: `${file.path}#hunk-${hi}`,
+          defaultLineMeta: firstChanged && (firstChanged.newNum ?? firstChanged.oldNum) ? {
+            file: file.path,
+            line: firstChanged.newNum ?? firstChanged.oldNum,
+            code: firstChanged.text,
+            rowKey: `${file.path}:u:${hi}:${rowIdx}`
+          } : null
+        });
+      }
+    }
+    return list;
+  }, [visibleFiles, annotatedByPath]);
+  const handleExpandContext = import_react13.useCallback(async (gap) => {
+    if (!gap || gap.remainingCount <= 0 || gap.loading)
+      return;
+    const { gapKey, filePath, nextStart, nextEnd, direction } = gap;
+    setExpandedContext((prev) => {
+      const next = new Map(prev);
+      const cur = next.get(gapKey) ?? { lines: [], loading: false, error: null };
+      next.set(gapKey, { ...cur, loading: true, error: null });
+      return next;
+    });
+    try {
+      let json = null;
+      if (fixtureDiff?.context?.[filePath]) {
+        const allLines = fixtureDiff.context[filePath];
+        const slice = [];
+        for (let ln = nextStart;ln <= nextEnd; ln += 1) {
+          const rawEntry = allLines[ln - 1];
+          if (rawEntry !== undefined) {
+            slice.push(typeof rawEntry === "string" ? { line: ln, text: rawEntry } : rawEntry);
+          }
+        }
+        json = { ok: true, lines: slice };
+      } else if (typeof transport?.getGitContext === "function") {
+        json = await transport.getGitContext(paneId, filePath, nextStart, nextEnd);
+      } else if (typeof globalThis.fetch === "function" && paneId) {
+        const params = new URLSearchParams({
+          pane: paneId,
+          file: filePath,
+          start: String(nextStart),
+          end: String(nextEnd)
+        });
+        const res = await globalThis.fetch(`${apiOrigin}/plugin/fleet/git/context?${params.toString()}`, { credentials: "same-origin" });
+        json = await res.json().catch(() => null);
+      }
+      if (!json?.ok || !Array.isArray(json.lines)) {
+        const errMsg = json?.message || json?.error || "上下文接口暂不可用";
+        setExpandedContext((prev) => {
+          const next = new Map(prev);
+          const cur = next.get(gapKey) ?? { lines: [], loading: false, error: null };
+          next.set(gapKey, { ...cur, loading: false, error: errMsg });
+          return next;
+        });
+        return;
+      }
+      const normalized = json.lines.map((entry, idx) => typeof entry === "string" ? { line: nextStart + idx, text: entry } : { line: Number(entry?.line ?? nextStart + idx), text: String(entry?.text ?? "") }).filter((item) => Number.isFinite(item.line) && item.line >= 1);
+      setExpandedContext((prev) => {
+        const next = new Map(prev);
+        const cur = next.get(gapKey) ?? { lines: [], loading: false, error: null };
+        const merged = direction === "up" ? [...normalized, ...cur.lines] : [...cur.lines, ...normalized];
+        const byLine = new Map;
+        for (const item of merged)
+          byLine.set(item.line, item);
+        const sorted = [...byLine.values()].sort((a, b) => a.line - b.line);
+        next.set(gapKey, { lines: sorted, loading: false, error: null });
+        return next;
+      });
+    } catch {
+      setExpandedContext((prev) => {
+        const next = new Map(prev);
+        const cur = next.get(gapKey) ?? { lines: [], loading: false, error: null };
+        next.set(gapKey, { ...cur, loading: false, error: "加载失败" });
+        return next;
+      });
+    }
+  }, [fixtureDiff, transport, paneId, apiOrigin]);
   const ensureBlame = import_react13.useCallback(async (filePath) => {
     if (!blameEnabled || !filePath)
       return;
@@ -39025,31 +43738,48 @@ function GitDiffView({
       return;
     loadHistory(historyScopeFile);
   }, [historyOpen, historyScopeFile, loadHistory]);
-  const handleGitAction = import_react13.useCallback(async (action, filePath, confirm2 = false) => {
+  const handleGitAction = import_react13.useCallback(async (action, filePath = null, confirm2 = false) => {
     if (!canWrite || !paneId || fixtureDiff)
       return;
-    const fetchFn = globalThis.fetch;
-    if (typeof fetchFn !== "function")
+    const isBatch = action === "stage-all" || action === "unstage-all";
+    if (!isBatch && !filePath)
       return;
-    setActionBusyPath(filePath);
+    setActionBusyPath(isBatch ? "__all__" : filePath);
     try {
-      const res = await fetchFn(`${apiOrigin}/plugin/fleet/git/action`, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ pane: paneId, action, file: filePath, ...confirm2 ? { confirm: true } : {} })
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json?.ok) {
+      let json = null;
+      if (typeof transport?.gitAction === "function") {
+        json = await transport.gitAction(paneId, {
+          action,
+          ...filePath ? { file: filePath } : {},
+          ...confirm2 ? { confirm: true } : {}
+        });
+      } else if (typeof globalThis.fetch === "function") {
+        const res = await globalThis.fetch(`${apiOrigin}/plugin/fleet/git/action`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            pane: paneId,
+            action,
+            ...filePath ? { file: filePath } : {},
+            ...confirm2 ? { confirm: true } : {}
+          })
+        });
+        json = await res.json().catch(() => null);
+        if (!res.ok && json)
+          json = { ...json, ok: false };
+      }
+      if (!json?.ok) {
         const msg = json?.message || `Git ${action} 失败`;
         onNotice?.({ tone: "error", text: msg });
         setError(msg);
       } else {
-        const verbLabel = action === "stage" ? "已暂存" : action === "unstage" ? "已取消暂存" : "已丢弃修改";
-        onNotice?.({ tone: "success", text: `${verbLabel}：${filePath}` });
+        const verbLabel = action === "stage-all" ? "已暂存全部变更" : action === "unstage-all" ? "已取消暂存全部变更" : action === "stage" ? `已暂存：${filePath}` : action === "unstage" ? `已取消暂存：${filePath}` : `已丢弃修改：${filePath}`;
+        onNotice?.({ tone: "success", text: verbLabel });
         setDiscardTarget(null);
         setBlameCache(new Map);
         blameInflightRef.current.clear();
+        setExpandedContext(new Map);
         await loadGit(activeBase, ignoreWhitespace);
       }
     } catch {
@@ -39057,7 +43787,7 @@ function GitDiffView({
     } finally {
       setActionBusyPath(null);
     }
-  }, [canWrite, paneId, fixtureDiff, apiOrigin, onNotice, loadGit, activeBase, ignoreWhitespace]);
+  }, [canWrite, paneId, fixtureDiff, transport, apiOrigin, onNotice, loadGit, activeBase, ignoreWhitespace]);
   const handleRequestReview = import_react13.useCallback(() => {
     if (typeof onRequestReview !== "function" || mergedFiles.length === 0)
       return;
@@ -39106,14 +43836,26 @@ function GitDiffView({
       onNotice?.({ tone: "info", text: `已生成 ${payload.file}:${payload.line} 的审查提示词` });
     }
   }, [onInsertComment, onRequestReview, onNotice]);
+  const handleHoverLine = import_react13.useCallback((rowKey, lineMeta = null) => {
+    setActiveLineKey(rowKey);
+    if (lineMeta)
+      activeLineMetaRef.current = lineMeta;
+  }, []);
+  const handleSelectLine = import_react13.useCallback((rowKey, lineMeta = null) => {
+    setSelectedLineKey(rowKey);
+    if (lineMeta)
+      activeLineMetaRef.current = lineMeta;
+  }, []);
   const handleJumpHunk = import_react13.useCallback((filePath, totalHunks, delta) => {
     if (totalHunks <= 0)
       return;
     const cur = hunkCursorByFile.get(filePath) ?? 0;
     const nextIdx = (cur + delta + totalHunks) % totalHunks;
     setHunkCursorByFile((prev) => new Map(prev).set(filePath, nextIdx));
+    const hunkId = `${filePath}#hunk-${nextIdx}`;
+    setActiveHunkId(hunkId);
     const root = containerRef.current;
-    const selector = `[data-hunk-id="${filePath.replace(/"/g, "\\\"")}#hunk-${nextIdx}"]`;
+    const selector = `[data-hunk-id="${hunkId.replace(/"/g, "\\\"")}"]`;
     const target = root?.querySelector?.(selector);
     target?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
   }, [hunkCursorByFile]);
@@ -39127,9 +43869,85 @@ function GitDiffView({
       return next;
     });
   }, []);
+  const handleMinimapClick = import_react13.useCallback((e, mark = null) => {
+    const scrollEl = diffScrollRef.current;
+    if (scrollEl && scrollEl.scrollHeight > scrollEl.clientHeight + 4) {
+      let ratio = mark ? mark.position : 0;
+      if (!mark) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (rect.height > 0) {
+          ratio = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+        }
+      }
+      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      if (typeof scrollEl.scrollTo === "function") {
+        scrollEl.scrollTo({ top: Math.round(ratio * maxScroll), behavior: "smooth" });
+      } else {
+        scrollEl.scrollTop = Math.round(ratio * maxScroll);
+      }
+      return;
+    }
+    if (mark && mark.filePath) {
+      const hunkId = `${mark.filePath}#hunk-${mark.hunkIndex}`;
+      const target = containerRef.current?.querySelector?.(`[data-hunk-id="${hunkId.replace(/"/g, "\\\"")}"]`);
+      target?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    }
+  }, []);
+  const handleDiffKeyDown = import_react13.useCallback((e) => {
+    if (!e || e.ctrlKey || e.metaKey || e.altKey || e.isComposing)
+      return;
+    const tag = e.target?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable)
+      return;
+    const key = e.key;
+    if (key === "j" || key === "k") {
+      if (flatHunks.length === 0)
+        return;
+      e.preventDefault();
+      const delta = key === "j" ? 1 : -1;
+      const curIdx = activeHunkIdxRef.current;
+      const nextIdx = curIdx < 0 ? delta > 0 ? 0 : flatHunks.length - 1 : (curIdx + delta + flatHunks.length) % flatHunks.length;
+      activeHunkIdxRef.current = nextIdx;
+      const item = flatHunks[nextIdx];
+      setActiveHunkId(item.hunkId);
+      setHunkCursorByFile((prev) => new Map(prev).set(item.filePath, item.hunkIndex));
+      if (item.defaultLineMeta) {
+        activeLineMetaRef.current = item.defaultLineMeta;
+        setSelectedLineKey(item.defaultLineMeta.rowKey);
+      }
+      const target = containerRef.current?.querySelector?.(`[data-hunk-id="${item.hunkId.replace(/"/g, "\\\"")}"]`);
+      target?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      return;
+    }
+    if (key === "[" || key === "]") {
+      if (filteredFiles.length === 0)
+        return;
+      e.preventDefault();
+      const curFileIdx = selectedPath ? filteredFiles.findIndex((f) => f.path === selectedPath) : -1;
+      const delta = key === "]" ? 1 : -1;
+      const nextFileIdx = curFileIdx < 0 ? delta > 0 ? 0 : filteredFiles.length - 1 : (curFileIdx + delta + filteredFiles.length) % filteredFiles.length;
+      const nextFile = filteredFiles[nextFileIdx];
+      if (nextFile) {
+        setSelectedPath(nextFile.path);
+        activeHunkIdxRef.current = -1;
+        setActiveHunkId(null);
+        if (diffScrollRef.current)
+          diffScrollRef.current.scrollTop = 0;
+      }
+      return;
+    }
+    if (key === "c") {
+      const targetMeta = activeLineMetaRef.current ?? flatHunks[Math.max(0, activeHunkIdxRef.current)]?.defaultLineMeta;
+      if (!targetMeta)
+        return;
+      e.preventDefault();
+      setCommentTarget(targetMeta);
+    }
+  }, [flatHunks, filteredFiles, selectedPath]);
   const isCustomCommitBase = !DIFF_BASES.some((b) => b.id === activeBase);
   const effectiveMode = isNarrow ? "unified" : viewMode;
   const canStageActions = canWrite && (activeBase === "working" || activeBase === "staged") && !fixtureDiff;
+  const canExpandContext = Boolean(gitData?.isGit && (fixtureDiff?.context || paneId));
   if (!pane) {
     return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
       className: "dsh-fleet-empty",
@@ -39146,30 +43964,36 @@ function GitDiffView({
   return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
     ref: containerRef,
     className: "dsh-fleet-diff-root",
-    style: { display: "flex", flexDirection: "column", gap: 8, minHeight: 0, flex: "1 1 auto" },
+    tabIndex: 0,
+    onKeyDown: handleDiffKeyDown,
+    style: { display: "flex", flexDirection: "column", gap: 8, minHeight: 0, flex: "1 1 auto", outline: "none" },
     children: [
       /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-        className: "dsh-fleet-diff-toolbar",
+        className: "dsh-fleet-diff-toolbar dsh-fleet-diff-toolbar--single-row",
         style: {
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 8,
-          flexWrap: "wrap",
+          gap: 6,
+          flexWrap: "nowrap",
+          overflowX: "auto",
+          scrollbarWidth: "none",
           padding: "2px 0 4px"
         },
         children: [
           /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-            style: { display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", minWidth: 0 },
+            style: { display: "inline-flex", alignItems: "center", gap: 5, flexWrap: "nowrap", flexShrink: 0, whiteSpace: "nowrap" },
             children: [
               gitData?.isGit && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
                 className: "dsh-fleet-pill",
-                style: { fontFamily: "var(--fleet-mono)", color: "var(--fleet-text)" },
+                style: { fontFamily: "var(--fleet-mono)", color: "var(--fleet-text)", maxWidth: 138, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+                title: gitData.branch || "HEAD",
                 children: [
                   /* @__PURE__ */ jsx_runtime13.jsx(IconGitBranch, {
                     size: 12
                   }),
                   /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                    style: { overflow: "hidden", textOverflow: "ellipsis" },
                     children: gitData.branch || "HEAD"
                   })
                 ]
@@ -39183,6 +44007,57 @@ function GitDiffView({
                   (gitData.behind ?? 0) > 0 ? `↓${gitData.behind}` : ""
                 ]
               }),
+              resolvedPr && (resolvedPr.url ? /* @__PURE__ */ jsx_runtime13.jsxs("a", {
+                href: resolvedPr.url,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                className: "dsh-fleet-pill dsh-fleet-diff-pr-badge",
+                title: resolvedPr.title ? `#${resolvedPr.number} ${resolvedPr.title}` : `Pull Request #${resolvedPr.number}`,
+                style: {
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  textDecoration: "none",
+                  fontFamily: "var(--fleet-mono)",
+                  fontSize: 10.5,
+                  color: "var(--dsw-alias-state-business-primary, var(--fleet-accent))"
+                },
+                children: [
+                  /* @__PURE__ */ jsx_runtime13.jsx(IconLink, {
+                    size: 11
+                  }),
+                  /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                    children: [
+                      "#",
+                      resolvedPr.number,
+                      " PR"
+                    ]
+                  })
+                ]
+              }) : /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                className: "dsh-fleet-pill dsh-fleet-diff-pr-badge",
+                title: resolvedPr.title ? `#${resolvedPr.number} ${resolvedPr.title}` : `Pull Request #${resolvedPr.number}`,
+                style: {
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  fontFamily: "var(--fleet-mono)",
+                  fontSize: 10.5,
+                  color: "var(--dsw-alias-state-business-primary, var(--fleet-accent))"
+                },
+                children: [
+                  /* @__PURE__ */ jsx_runtime13.jsx(IconLink, {
+                    size: 11
+                  }),
+                  /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                    children: [
+                      "#",
+                      resolvedPr.number,
+                      " PR"
+                    ]
+                  })
+                ]
+              })),
               gitData?.isGit && /* @__PURE__ */ jsx_runtime13.jsxs("div", {
                 className: "dsh-fleet-diff-base-bar",
                 role: "group",
@@ -39190,6 +44065,7 @@ function GitDiffView({
                 style: {
                   display: "inline-flex",
                   alignItems: "center",
+                  flexWrap: "nowrap",
                   padding: 2,
                   borderRadius: 7,
                   border: "0.5px solid var(--fleet-border)",
@@ -39205,7 +44081,7 @@ function GitDiffView({
                       className: `dsh-fleet-diff-seg-btn ${active ? "dsh-fleet-diff-seg-btn--active" : ""}`,
                       onClick: () => setActiveBase(b.id),
                       style: {
-                        padding: "2px 7px",
+                        padding: "2px 6px",
                         borderRadius: 5,
                         border: "none",
                         fontSize: 11,
@@ -39213,7 +44089,8 @@ function GitDiffView({
                         background: active ? "var(--fleet-bg)" : "transparent",
                         color: active ? "var(--fleet-text)" : "var(--fleet-text-2)",
                         boxShadow: active ? "0 0.5px 1.5px rgba(0, 0, 0, 0.08)" : "none",
-                        cursor: "pointer"
+                        cursor: "pointer",
+                        whiteSpace: "nowrap"
                       },
                       children: b.label
                     }, b.id);
@@ -39229,8 +44106,8 @@ function GitDiffView({
                     style: {
                       display: "inline-flex",
                       alignItems: "center",
-                      gap: 4,
-                      padding: "2px 7px",
+                      gap: 3,
+                      padding: "2px 6px",
                       borderRadius: 5,
                       border: "none",
                       fontSize: 11,
@@ -39238,14 +44115,15 @@ function GitDiffView({
                       background: isCustomCommitBase ? "var(--fleet-bg)" : "transparent",
                       color: isCustomCommitBase ? "var(--fleet-accent)" : "var(--fleet-text-2)",
                       boxShadow: isCustomCommitBase ? "0 0.5px 1.5px rgba(0, 0, 0, 0.08)" : "none",
-                      cursor: "pointer"
+                      cursor: "pointer",
+                      whiteSpace: "nowrap"
                     },
                     children: [
                       /* @__PURE__ */ jsx_runtime13.jsx(IconGitCommit, {
                         size: 11
                       }),
                       /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                        children: isCustomCommitBase ? activeBase.slice(0, 7) : "历史提交"
+                        children: isCustomCommitBase ? activeBase.slice(0, 7) : "提交"
                       })
                     ]
                   })
@@ -39253,7 +44131,7 @@ function GitDiffView({
               }),
               mergedFiles.length > 0 && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
                 className: "dsh-fleet-num",
-                style: { fontSize: 11, fontFamily: "var(--fleet-mono)", display: "inline-flex", alignItems: "center", gap: 5 },
+                style: { fontSize: 11, fontFamily: "var(--fleet-mono)", display: "inline-flex", alignItems: "center", gap: 4 },
                 children: [
                   /* @__PURE__ */ jsx_runtime13.jsxs("span", {
                     style: { color: "var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))" },
@@ -39274,7 +44152,7 @@ function GitDiffView({
             ]
           }),
           /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-            style: { display: "inline-flex", alignItems: "center", gap: 5, flexWrap: "wrap" },
+            style: { display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "nowrap", flexShrink: 0, whiteSpace: "nowrap" },
             children: [
               gitData?.isGit && /* @__PURE__ */ jsx_runtime13.jsxs(jsx_runtime13.Fragment, {
                 children: [
@@ -39295,7 +44173,7 @@ function GitDiffView({
                         className: `dsh-fleet-ghost-btn ${treeOpen ? "dsh-fleet-ghost-btn--active" : ""}`,
                         "aria-pressed": treeOpen,
                         onClick: () => setTreeOpen((v) => !v),
-                        title: "显示/折叠文件目录树",
+                        title: "显示/折叠文件目录树 ([ / ] 切换文件)",
                         children: [
                           /* @__PURE__ */ jsx_runtime13.jsx(IconFolder, {
                             size: 12
@@ -39324,7 +44202,7 @@ function GitDiffView({
                             "aria-pressed": effectiveMode === "unified",
                             onClick: () => setViewMode("unified"),
                             style: {
-                              padding: "2px 7px",
+                              padding: "2px 6px",
                               borderRadius: 4,
                               border: "none",
                               fontSize: 11,
@@ -39345,7 +44223,7 @@ function GitDiffView({
                               display: "inline-flex",
                               alignItems: "center",
                               gap: 3,
-                              padding: "2px 7px",
+                              padding: "2px 6px",
                               borderRadius: 4,
                               border: "none",
                               fontSize: 11,
@@ -39366,15 +44244,20 @@ function GitDiffView({
                           })
                         ]
                       }),
-                      /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                      /* @__PURE__ */ jsx_runtime13.jsxs("button", {
                         type: "button",
-                        className: `dsh-fleet-ghost-btn ${wrapLines ? "dsh-fleet-ghost-btn--active" : ""}`,
+                        className: `dsh-fleet-ghost-btn dsh-fleet-diff-wrap-btn ${wrapLines ? "dsh-fleet-ghost-btn--active" : ""}`,
                         "aria-pressed": wrapLines,
                         onClick: () => setWrapLines((v) => !v),
-                        title: "自动折行",
-                        children: /* @__PURE__ */ jsx_runtime13.jsx(IconWrap, {
-                          size: 12
-                        })
+                        title: "自动换行（长代码行软折行）",
+                        children: [
+                          /* @__PURE__ */ jsx_runtime13.jsx(IconWrap, {
+                            size: 12
+                          }),
+                          /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                            children: "自动换行"
+                          })
+                        ]
                       }),
                       /* @__PURE__ */ jsx_runtime13.jsx("button", {
                         type: "button",
@@ -39412,25 +44295,24 @@ function GitDiffView({
                 type: "button",
                 className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary",
                 onClick: handleRequestReview,
-                children: "让 Agent 审查此 Diff"
+                title: "让 Agent 审查此 Diff（快捷键：j/k 切换区块 · [/] 切换文件 · c 行内批注）",
+                children: "审查 Diff"
               }),
-              /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+              /* @__PURE__ */ jsx_runtime13.jsx("button", {
                 type: "button",
                 className: "dsh-fleet-ghost-btn",
                 disabled: loading,
                 onClick: () => {
                   setBlameCache(new Map);
                   blameInflightRef.current.clear();
+                  setExpandedContext(new Map);
                   loadGit(activeBase, ignoreWhitespace);
                 },
-                children: [
-                  /* @__PURE__ */ jsx_runtime13.jsx(IconRefresh, {
-                    size: 12
-                  }),
-                  /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                    children: loading ? "刷新中…" : "刷新"
-                  })
-                ]
+                title: loading ? "正在刷新 Git 变更…" : "刷新 Git 变更",
+                "aria-label": "刷新 Git 变更",
+                children: /* @__PURE__ */ jsx_runtime13.jsx(IconRefresh, {
+                  size: 12
+                })
               })
             ]
           })
@@ -39624,7 +44506,7 @@ function GitDiffView({
           style: {
             display: "grid",
             gridTemplateColumns: [
-              showTreeSidebar && !isNarrow ? "220px" : null,
+              showTreeSidebar && !isNarrow ? "232px" : null,
               "minmax(0, 1fr)",
               historyOpen && !isNarrow ? "248px" : null
             ].filter(Boolean).join(" "),
@@ -39645,7 +44527,7 @@ function GitDiffView({
                 borderRadius: 10,
                 border: "0.5px solid var(--fleet-border)",
                 background: "var(--fleet-card)",
-                maxHeight: isNarrow ? 210 : "72vh",
+                maxHeight: isNarrow ? 220 : "72vh",
                 overflowY: "auto",
                 minWidth: 0
               },
@@ -39732,14 +44614,172 @@ function GitDiffView({
                     })
                   ]
                 }),
-                /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                filteredFiles.length === 0 ? /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                  style: { padding: "8px", fontSize: 11.5, color: "var(--fleet-text-3)" },
+                  children: "无匹配文件"
+                }) : useDualSections ? /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                  style: { display: "flex", flexDirection: "column", gap: 8 },
+                  children: [
+                    (stagedFiles.length > 0 || activeBase === "staged") && /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                      className: "dsh-fleet-diff-tree-section dsh-fleet-diff-tree-section--staged",
+                      children: [
+                        /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                          className: "dsh-fleet-diff-tree-section-head",
+                          style: {
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 4,
+                            padding: "3px 4px",
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            color: "var(--fleet-text-2)"
+                          },
+                          children: [
+                            /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+                              type: "button",
+                              onClick: () => setStagedCollapsed((v) => !v),
+                              "aria-expanded": !stagedCollapsed,
+                              style: {
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 4,
+                                border: "none",
+                                background: "transparent",
+                                color: "inherit",
+                                font: "inherit",
+                                cursor: "pointer",
+                                padding: 0
+                              },
+                              children: [
+                                stagedCollapsed ? /* @__PURE__ */ jsx_runtime13.jsx(IconChevronRight, {
+                                  size: 11
+                                }) : /* @__PURE__ */ jsx_runtime13.jsx(IconChevronDown, {
+                                  size: 11
+                                }),
+                                /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                  children: [
+                                    "已暂存 (",
+                                    stagedFiles.length,
+                                    ")"
+                                  ]
+                                })
+                              ]
+                            }),
+                            canStageActions && stagedFiles.length > 0 && /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                              type: "button",
+                              className: "dsh-fleet-ghost-btn dsh-fleet-diff-batch-btn",
+                              disabled: actionBusyPath === "__all__",
+                              onClick: () => void handleGitAction("unstage-all", null, false),
+                              title: "取消暂存全部已暂存文件 (git reset HEAD)",
+                              style: { padding: "1px 5px", fontSize: 10 },
+                              children: "全部取消暂存"
+                            })
+                          ]
+                        }),
+                        !stagedCollapsed && /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                          role: "list",
+                          "aria-label": "已暂存文件列表",
+                          style: { display: "flex", flexDirection: "column", gap: 1 },
+                          children: /* @__PURE__ */ jsx_runtime13.jsx(FileTreeBranch, {
+                            nodes: stagedTree,
+                            collapsedDirs,
+                            onToggleDir: handleToggleDir,
+                            selectedPath,
+                            onSelectFile: setSelectedPath,
+                            canStageActions,
+                            activeBase,
+                            sectionMode: "staged",
+                            actionBusyPath,
+                            onGitAction: (act, fp) => void handleGitAction(act, fp, false),
+                            onRequestDiscard: (fp) => setDiscardTarget(fp)
+                          })
+                        })
+                      ]
+                    }),
+                    activeBase === "working" && unstagedFiles.length > 0 && /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                      className: "dsh-fleet-diff-tree-section dsh-fleet-diff-tree-section--unstaged",
+                      children: [
+                        /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                          className: "dsh-fleet-diff-tree-section-head",
+                          style: {
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 4,
+                            padding: "3px 4px",
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            color: "var(--fleet-text-2)"
+                          },
+                          children: [
+                            /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+                              type: "button",
+                              onClick: () => setUnstagedCollapsed((v) => !v),
+                              "aria-expanded": !unstagedCollapsed,
+                              style: {
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 4,
+                                border: "none",
+                                background: "transparent",
+                                color: "inherit",
+                                font: "inherit",
+                                cursor: "pointer",
+                                padding: 0
+                              },
+                              children: [
+                                unstagedCollapsed ? /* @__PURE__ */ jsx_runtime13.jsx(IconChevronRight, {
+                                  size: 11
+                                }) : /* @__PURE__ */ jsx_runtime13.jsx(IconChevronDown, {
+                                  size: 11
+                                }),
+                                /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                  children: [
+                                    "工作区变更 (",
+                                    unstagedFiles.length,
+                                    ")"
+                                  ]
+                                })
+                              ]
+                            }),
+                            canStageActions && /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                              type: "button",
+                              className: "dsh-fleet-ghost-btn dsh-fleet-diff-batch-btn",
+                              disabled: actionBusyPath === "__all__",
+                              onClick: () => void handleGitAction("stage-all", null, false),
+                              title: "暂存全部工作区变更 (git add -A)",
+                              style: { padding: "1px 5px", fontSize: 10 },
+                              children: "全部暂存"
+                            })
+                          ]
+                        }),
+                        !unstagedCollapsed && /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                          role: "list",
+                          "aria-label": "工作区变更文件列表",
+                          style: { display: "flex", flexDirection: "column", gap: 1 },
+                          children: /* @__PURE__ */ jsx_runtime13.jsx(FileTreeBranch, {
+                            nodes: unstagedTree,
+                            collapsedDirs,
+                            onToggleDir: handleToggleDir,
+                            selectedPath,
+                            onSelectFile: setSelectedPath,
+                            canStageActions,
+                            activeBase,
+                            sectionMode: "unstaged",
+                            actionBusyPath,
+                            onGitAction: (act, fp) => void handleGitAction(act, fp, false),
+                            onRequestDiscard: (fp) => setDiscardTarget(fp)
+                          })
+                        })
+                      ]
+                    })
+                  ]
+                }) : /* @__PURE__ */ jsx_runtime13.jsx("div", {
                   role: "list",
                   "aria-label": "变更文件列表",
                   style: { display: "flex", flexDirection: "column", gap: 1 },
-                  children: filteredFiles.length === 0 ? /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                    style: { padding: "8px", fontSize: 11.5, color: "var(--fleet-text-3)" },
-                    children: "无匹配文件"
-                  }) : /* @__PURE__ */ jsx_runtime13.jsx(FileTreeBranch, {
+                  children: /* @__PURE__ */ jsx_runtime13.jsx(FileTreeBranch, {
                     nodes: fileTree,
                     collapsedDirs,
                     onToggleDir: handleToggleDir,
@@ -39754,451 +44794,584 @@ function GitDiffView({
                 })
               ]
             }),
-            /* @__PURE__ */ jsx_runtime13.jsx("div", {
-              className: "dsh-fleet-diff-main",
-              style: { display: "flex", flexDirection: "column", gap: 10, minWidth: 0 },
-              children: visibleFiles.map((file) => {
-                const hunks = annotatedByPath.get(file.path) ?? [];
-                const isCopied = copiedKey === `path:${file.path}`;
-                const fileBlame = blameCache.get(file.path);
-                const currentHunkIdx = hunkCursorByFile.get(file.path) ?? 0;
-                const isStagedFile = activeBase === "staged" || file.staged && !file.unstaged;
-                return /* @__PURE__ */ jsx_runtime13.jsxs("section", {
-                  className: "dsh-fleet-diff-file-card",
-                  onMouseEnter: () => {
-                    if (blameEnabled && file.status !== "?" && !file.isBinary && !blameCache.has(file.path)) {
-                      ensureBlame(file.path);
-                    }
-                  },
+            /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+              className: "dsh-fleet-diff-stage-wrap",
+              style: {
+                position: "relative",
+                display: "flex",
+                alignItems: "stretch",
+                gap: 4,
+                minWidth: 0
+              },
+              children: [
+                /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                  ref: diffScrollRef,
+                  className: "dsh-fleet-diff-scroll-wrap",
                   style: {
-                    borderRadius: 10,
-                    border: "0.5px solid var(--fleet-border)",
-                    background: "var(--fleet-bg)",
-                    overflow: "hidden",
-                    minWidth: 0
+                    flex: "1 1 auto",
+                    minWidth: 0,
+                    maxHeight: isNarrow ? undefined : "72vh",
+                    overflowY: isNarrow ? "visible" : "auto",
+                    paddingRight: overviewMarks.length > 0 ? 4 : 0
                   },
-                  children: [
-                    /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-                      className: "dsh-fleet-diff-file-head",
-                      style: {
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        flexWrap: "wrap",
-                        padding: "6px 10px",
-                        borderBottom: "0.5px solid var(--fleet-border)",
-                        background: "var(--fleet-bg-elev)",
-                        fontSize: 11.5
-                      },
-                      children: [
-                        /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                          style: { display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 },
-                          children: [
-                            /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                              style: {
-                                ...statusBadgeStyle(file.status),
-                                display: "inline-flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                width: 16,
-                                height: 16,
-                                borderRadius: 4,
-                                borderWidth: 0.5,
-                                borderStyle: "solid",
-                                fontFamily: "var(--fleet-mono)",
-                                fontSize: 10,
-                                fontWeight: 600,
-                                flexShrink: 0
-                              },
-                              children: file.status
-                            }),
-                            /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                              style: {
-                                fontFamily: "var(--fleet-mono)",
-                                fontWeight: 560,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap"
-                              },
-                              title: file.path,
-                              children: file.path
-                            })
-                          ]
-                        }),
-                        /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                          style: { display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, flexWrap: "wrap" },
-                          children: [
-                            /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                              className: "dsh-fleet-num",
-                              style: { fontFamily: "var(--fleet-mono)", display: "inline-flex", alignItems: "center", gap: 5 },
-                              children: [
-                                /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                  style: { color: "var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))" },
-                                  children: [
-                                    "+",
-                                    file.added
-                                  ]
-                                }),
-                                /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                  style: { color: "var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))" },
-                                  children: [
-                                    "-",
-                                    file.removed
-                                  ]
-                                }),
-                                /* @__PURE__ */ jsx_runtime13.jsx(DiffStatMicroBar, {
-                                  added: file.added,
-                                  removed: file.removed
-                                })
-                              ]
-                            }),
-                            hunks.length > 1 && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                              className: "dsh-fleet-diff-hunk-nav",
-                              style: { display: "inline-flex", alignItems: "center", gap: 2 },
-                              children: [
-                                /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                                  type: "button",
-                                  className: "dsh-fleet-ghost-btn",
-                                  onClick: () => handleJumpHunk(file.path, hunks.length, -1),
-                                  title: "上一处变更 (Prev Hunk)",
-                                  "aria-label": "上一处变更",
-                                  children: /* @__PURE__ */ jsx_runtime13.jsx(IconArrowUp, {
-                                    size: 11
-                                  })
-                                }),
-                                /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                  className: "dsh-fleet-num",
-                                  style: { fontSize: 10.5, color: "var(--fleet-text-3)" },
-                                  children: [
-                                    currentHunkIdx + 1,
-                                    "/",
-                                    hunks.length
-                                  ]
-                                }),
-                                /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                                  type: "button",
-                                  className: "dsh-fleet-ghost-btn",
-                                  onClick: () => handleJumpHunk(file.path, hunks.length, 1),
-                                  title: "下一处变更 (Next Hunk)",
-                                  "aria-label": "下一处变更",
-                                  children: /* @__PURE__ */ jsx_runtime13.jsx(IconArrowDown, {
-                                    size: 11
-                                  })
-                                })
-                              ]
-                            }),
-                            canStageActions && /* @__PURE__ */ jsx_runtime13.jsxs(jsx_runtime13.Fragment, {
-                              children: [
-                                /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                                  type: "button",
-                                  className: "dsh-fleet-ghost-btn",
-                                  disabled: actionBusyPath === file.path,
-                                  onClick: () => void handleGitAction(isStagedFile ? "unstage" : "stage", file.path, false),
-                                  children: /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                    children: isStagedFile ? "取消暂存" : "暂存"
-                                  })
-                                }),
-                                activeBase === "working" && file.status !== "?" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                                  type: "button",
-                                  className: "dsh-fleet-ghost-btn dsh-fleet-more-item--danger",
-                                  disabled: actionBusyPath === file.path,
-                                  onClick: () => setDiscardTarget(file.path),
-                                  title: `丢弃 ${file.path} 的未暂存修改`,
-                                  children: /* @__PURE__ */ jsx_runtime13.jsx(IconTrash, {
-                                    size: 11
-                                  })
-                                })
-                              ]
-                            }),
-                            /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                              type: "button",
-                              className: "dsh-fleet-ghost-btn",
-                              onClick: () => {
-                                setHistoryScopeFile(file.path);
-                                setHistoryOpen(true);
-                              },
-                              title: `查看 ${file.path} 的 Git 历史`,
-                              children: /* @__PURE__ */ jsx_runtime13.jsx(IconHistory, {
-                                size: 11
-                              })
-                            }),
-                            /* @__PURE__ */ jsx_runtime13.jsxs("button", {
-                              type: "button",
-                              className: "dsh-fleet-ghost-btn",
-                              onClick: () => flashCopy(`path:${file.path}`, file.path),
-                              title: `复制路径 ${file.path}`,
-                              children: [
-                                isCopied ? /* @__PURE__ */ jsx_runtime13.jsx(IconCheck, {
-                                  size: 12
-                                }) : /* @__PURE__ */ jsx_runtime13.jsx(IconCopy, {
-                                  size: 12
-                                }),
-                                /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                  children: isCopied ? "已复制" : "复制"
-                                })
-                              ]
-                            })
-                          ]
-                        })
-                      ]
-                    }),
-                    file.isBinary ? /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                      style: { padding: "10px 12px", fontSize: 12, color: "var(--fleet-text-3)" },
-                      children: "二进制文件变更，不支持文本 diff 预览。"
-                    }) : file.hunks.length === 0 ? /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                      style: { padding: "10px 12px", fontSize: 12, color: "var(--fleet-text-3)" },
-                      children: file.status === "?" ? "未跟踪的新文件（尚未 git add），暂未包含在 git diff 中。" : "无文本行变更。"
-                    }) : effectiveMode === "split" ? /* @__PURE__ */ jsx_runtime13.jsx(SplitColumns, {
-                      file,
-                      hunks,
-                      wrap: wrapLines,
-                      blameEnabled,
-                      blameByLine: fileBlame?.byLine,
-                      activeLineKey,
-                      selectedLineKey,
-                      onHoverLine: setActiveLineKey,
-                      onSelectLine: setSelectedLineKey,
-                      onOpenBlameCard: setBlameCard,
-                      onHoverBlameStart: handleHoverBlameStart,
-                      onHoverBlameEnd: handleHoverBlameEnd,
-                      onOpenComment: setCommentTarget,
-                      commentTarget,
-                      onSubmitComment: handleSubmitLineComment,
-                      onCancelComment: () => setCommentTarget(null),
-                      onCopyHunk: (fp, hk, hid) => flashCopy(hid, buildHunkPatch(fp, hk)),
-                      copiedHunkKey: copiedKey,
-                      onReviewHunk: onRequestReview ? handleReviewHunk : null
-                    }) : /* @__PURE__ */ jsx_runtime13.jsx("div", {
-                      className: "dsh-fleet-diff-unified",
-                      "data-diff-wrap": wrapLines ? "" : undefined,
-                      style: {
-                        overflowX: wrapLines ? "hidden" : "auto",
-                        font: "var(--dsw-font-markdown-code-block, 12px/22px var(--fleet-mono))"
-                      },
-                      children: hunks.map((hunk, hi) => {
-                        const hunkId = `${file.path}#hunk-${hi}`;
-                        const hunkCopied = copiedKey === hunkId;
-                        return /* @__PURE__ */ jsx_runtime13.jsxs("section", {
-                          "data-hunk-id": hunkId,
-                          className: "dsh-fleet-diff-hunk",
-                          children: [
-                            /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-                              className: "dsh-fleet-diff-hunk-header",
-                              style: {
-                                display: "flex",
-                                alignItems: "center",
-                                justifyContent: "space-between",
-                                gap: 8,
-                                padding: "3px 10px",
-                                minHeight: 26,
-                                background: "color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg-subtle))",
-                                color: "var(--dsw-alias-label-tertiary, var(--fleet-text-2))",
-                                borderTop: hi > 0 ? "0.5px solid var(--fleet-border)" : "none",
-                                borderBottom: "0.5px solid var(--fleet-border)",
-                                whiteSpace: "pre",
-                                fontSize: 11
-                              },
-                              children: [
-                                /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                  style: { overflow: "hidden", textOverflow: "ellipsis" },
-                                  children: hunk.header
-                                }),
-                                /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                  className: "dsh-fleet-diff-hunk-actions",
-                                  style: { display: "inline-flex", alignItems: "center", gap: 4 },
-                                  children: [
-                                    /* @__PURE__ */ jsx_runtime13.jsxs("button", {
-                                      type: "button",
-                                      className: "dsh-fleet-ghost-btn",
-                                      onClick: () => flashCopy(hunkId, buildHunkPatch(file.path, hunk)),
-                                      title: "复制此 Hunk Patch",
-                                      children: [
-                                        hunkCopied ? /* @__PURE__ */ jsx_runtime13.jsx(IconCheck, {
-                                          size: 11
-                                        }) : /* @__PURE__ */ jsx_runtime13.jsx(IconCopy, {
-                                          size: 11
-                                        }),
-                                        /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                          children: hunkCopied ? "已复制" : "Patch"
-                                        })
-                                      ]
-                                    }),
-                                    typeof onRequestReview === "function" && /* @__PURE__ */ jsx_runtime13.jsxs("button", {
-                                      type: "button",
-                                      className: "dsh-fleet-ghost-btn",
-                                      onClick: () => handleReviewHunk(file.path, hunk),
-                                      title: "让 Agent 审查此 Hunk",
-                                      children: [
-                                        /* @__PURE__ */ jsx_runtime13.jsx(IconMessage, {
-                                          size: 11
-                                        }),
-                                        /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                          children: "审查此段"
-                                        })
-                                      ]
-                                    })
-                                  ]
-                                })
-                              ]
-                            }),
-                            hunk.unifiedLines.map((row, ri) => {
-                              const vis = dshRowVisual(row.type);
-                              const sign = row.type === "add" ? "+" : row.type === "del" ? "-" : " ";
-                              const lineNo = row.newNum ?? row.oldNum;
-                              const rowKey = `${file.path}:u:${hi}:${ri}`;
-                              const isHovered = activeLineKey === rowKey || selectedLineKey === rowKey;
-                              const blameInfo = blameEnabled && row.newNum ? fileBlame?.byLine?.get(row.newNum) : null;
-                              const isCommenting = commentTarget && commentTarget.rowKey === rowKey;
-                              const hasCommented = lineNo && commentedLines.has(`${file.path}:${lineNo}`);
-                              return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                  children: /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                    className: "dsh-fleet-diff-main",
+                    style: { display: "flex", flexDirection: "column", gap: 10, minWidth: 0 },
+                    children: visibleFiles.map((file) => {
+                      const hunks = annotatedByPath.get(file.path) ?? [];
+                      const isCopied = copiedKey === `path:${file.path}`;
+                      const fileBlame = blameCache.get(file.path);
+                      const currentHunkIdx = hunkCursorByFile.get(file.path) ?? 0;
+                      const isStagedFile = activeBase === "staged" || file.staged && !file.unstaged;
+                      return /* @__PURE__ */ jsx_runtime13.jsxs("section", {
+                        className: "dsh-fleet-diff-file-card",
+                        onMouseEnter: () => {
+                          if (blameEnabled && file.status !== "?" && !file.isBinary && !blameCache.has(file.path)) {
+                            ensureBlame(file.path);
+                          }
+                        },
+                        style: {
+                          borderRadius: 10,
+                          border: "0.5px solid var(--fleet-border)",
+                          background: "var(--fleet-bg)",
+                          overflow: "visible",
+                          minWidth: 0
+                        },
+                        children: [
+                          /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                            className: "dsh-fleet-diff-file-head dsh-fleet-diff-file-head--sticky",
+                            style: {
+                              position: "sticky",
+                              top: 0,
+                              zIndex: 4,
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              flexWrap: "wrap",
+                              padding: "6px 10px",
+                              borderTopLeftRadius: 10,
+                              borderTopRightRadius: 10,
+                              borderBottom: "0.5px solid var(--fleet-border)",
+                              background: "var(--dsw-alias-bg-layer-1, var(--fleet-bg-elev))",
+                              fontSize: 11.5
+                            },
+                            children: [
+                              /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                style: { display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 },
                                 children: [
-                                  /* @__PURE__ */ jsx_runtime13.jsxs("div", {
-                                    className: `dsh-fleet-diff-line dsh-fleet-diff-line--${row.type}`,
-                                    onMouseEnter: () => setActiveLineKey(rowKey),
-                                    onClick: () => setSelectedLineKey(rowKey),
+                                  /* @__PURE__ */ jsx_runtime13.jsx("span", {
                                     style: {
-                                      display: "grid",
-                                      gridTemplateColumns: "48px 42px 18px minmax(0, 1fr)",
-                                      minHeight: 22,
-                                      lineHeight: "22px",
-                                      background: vis.bg,
-                                      whiteSpace: wrapLines ? "pre-wrap" : "pre",
-                                      minWidth: wrapLines ? "100%" : "max-content"
+                                      ...statusBadgeStyle(file.status),
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      width: 16,
+                                      height: 16,
+                                      borderRadius: 4,
+                                      borderWidth: 0.5,
+                                      borderStyle: "solid",
+                                      fontFamily: "var(--fleet-mono)",
+                                      fontSize: 10,
+                                      fontWeight: 600,
+                                      flexShrink: 0
                                     },
+                                    children: file.status
+                                  }),
+                                  /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                    style: {
+                                      fontFamily: "var(--fleet-mono)",
+                                      fontWeight: 560,
+                                      overflow: "hidden",
+                                      textOverflow: "ellipsis",
+                                      whiteSpace: "nowrap"
+                                    },
+                                    title: file.path,
+                                    children: file.path
+                                  })
+                                ]
+                              }),
+                              /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                style: { display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, flexWrap: "wrap" },
+                                children: [
+                                  /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                    className: "dsh-fleet-num",
+                                    style: { fontFamily: "var(--fleet-mono)", display: "inline-flex", alignItems: "center", gap: 5 },
                                     children: [
                                       /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                        className: "dsh-fleet-diff-gutter dsh-fleet-num",
-                                        style: {
-                                          position: "relative",
-                                          display: "inline-flex",
-                                          alignItems: "center",
-                                          justifyContent: "flex-end",
-                                          paddingRight: 7,
-                                          background: vis.gutter,
-                                          color: row.type === "add" || row.type === "del" ? vis.marker : "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
-                                          boxShadow: row.type === "add" || row.type === "del" ? `inset 3px 0 0 ${vis.marker}` : "none",
-                                          userSelect: "none"
-                                        },
+                                        style: { color: "var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))" },
                                         children: [
-                                          lineNo && row.type !== "meta" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
-                                            type: "button",
-                                            className: "dsh-fleet-diff-line-add-comment",
-                                            onClick: () => setCommentTarget({ file: file.path, line: lineNo, code: row.text, rowKey }),
-                                            title: `在第 ${lineNo} 行添加审查批注`,
-                                            "aria-label": `在第 ${lineNo} 行添加审查批注`,
-                                            style: {
-                                              position: "absolute",
-                                              left: 4,
-                                              width: 15,
-                                              height: 15,
-                                              borderRadius: 4,
-                                              border: "none",
-                                              background: "var(--fleet-accent)",
-                                              color: "var(--fleet-btn-primary-fg)",
-                                              fontSize: 11,
-                                              lineHeight: "15px",
-                                              padding: 0,
-                                              cursor: "pointer",
-                                              opacity: isHovered ? 1 : 0,
-                                              pointerEvents: isHovered ? "auto" : "none"
-                                            },
-                                            children: "+"
-                                          }),
-                                          /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                            children: row.oldNum ?? ""
-                                          })
+                                          "+",
+                                          file.added
                                         ]
                                       }),
-                                      /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                        className: "dsh-fleet-diff-gutter dsh-fleet-num",
-                                        style: {
-                                          paddingRight: 7,
-                                          textAlign: "right",
-                                          background: vis.gutter,
-                                          color: row.type === "add" || row.type === "del" ? vis.marker : "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
-                                          userSelect: "none"
-                                        },
-                                        children: row.newNum ?? ""
+                                      /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                        style: { color: "var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))" },
+                                        children: [
+                                          "-",
+                                          file.removed
+                                        ]
                                       }),
-                                      /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                        className: "dsh-fleet-diff-sign",
-                                        style: {
-                                          textAlign: "center",
-                                          color: vis.marker,
-                                          fontWeight: 600,
-                                          userSelect: "none"
-                                        },
-                                        children: sign
+                                      /* @__PURE__ */ jsx_runtime13.jsx(DiffStatMicroBar, {
+                                        added: file.added,
+                                        removed: file.removed
+                                      })
+                                    ]
+                                  }),
+                                  hunks.length > 1 && /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                    className: "dsh-fleet-diff-hunk-nav",
+                                    style: { display: "inline-flex", alignItems: "center", gap: 2 },
+                                    children: [
+                                      /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                                        type: "button",
+                                        className: "dsh-fleet-ghost-btn",
+                                        onClick: () => handleJumpHunk(file.path, hunks.length, -1),
+                                        title: "上一处变更 (k)",
+                                        "aria-label": "上一处变更",
+                                        children: /* @__PURE__ */ jsx_runtime13.jsx(IconArrowUp, {
+                                          size: 11
+                                        })
                                       }),
                                       /* @__PURE__ */ jsx_runtime13.jsxs("span", {
-                                        className: "dsh-fleet-diff-code",
-                                        style: {
-                                          paddingRight: 16,
-                                          overflowWrap: wrapLines ? "anywhere" : "normal",
-                                          display: "inline-flex",
-                                          alignItems: "center",
-                                          gap: 14
-                                        },
+                                        className: "dsh-fleet-num",
+                                        style: { fontSize: 10.5, color: "var(--fleet-text-3)" },
                                         children: [
-                                          /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                            children: renderLineSegments(row.text, row.segments, row.type, file.path)
-                                          }),
-                                          hasCommented && /* @__PURE__ */ jsx_runtime13.jsx("span", {
-                                            className: "dsh-fleet-pill",
-                                            style: { fontSize: 10, padding: "0 5px", height: 16 },
-                                            children: "已批注"
-                                          }),
-                                          isHovered && blameInfo && /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+                                          currentHunkIdx + 1,
+                                          "/",
+                                          hunks.length
+                                        ]
+                                      }),
+                                      /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                                        type: "button",
+                                        className: "dsh-fleet-ghost-btn",
+                                        onClick: () => handleJumpHunk(file.path, hunks.length, 1),
+                                        title: "下一处变更 (j)",
+                                        "aria-label": "下一处变更",
+                                        children: /* @__PURE__ */ jsx_runtime13.jsx(IconArrowDown, {
+                                          size: 11
+                                        })
+                                      })
+                                    ]
+                                  }),
+                                  canStageActions && /* @__PURE__ */ jsx_runtime13.jsxs(jsx_runtime13.Fragment, {
+                                    children: [
+                                      /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                                        type: "button",
+                                        className: "dsh-fleet-ghost-btn",
+                                        disabled: actionBusyPath === file.path || actionBusyPath === "__all__",
+                                        onClick: () => void handleGitAction(isStagedFile ? "unstage" : "stage", file.path, false),
+                                        children: /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                          children: isStagedFile ? "取消暂存" : "暂存"
+                                        })
+                                      }),
+                                      activeBase === "working" && file.status !== "?" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                                        type: "button",
+                                        className: "dsh-fleet-ghost-btn dsh-fleet-more-item--danger",
+                                        disabled: actionBusyPath === file.path || actionBusyPath === "__all__",
+                                        onClick: () => setDiscardTarget(file.path),
+                                        title: `丢弃 ${file.path} 的未暂存修改`,
+                                        children: /* @__PURE__ */ jsx_runtime13.jsx(IconTrash, {
+                                          size: 11
+                                        })
+                                      })
+                                    ]
+                                  }),
+                                  /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                                    type: "button",
+                                    className: "dsh-fleet-ghost-btn",
+                                    onClick: () => {
+                                      setHistoryScopeFile(file.path);
+                                      setHistoryOpen(true);
+                                    },
+                                    title: `查看 ${file.path} 的 Git 历史`,
+                                    children: /* @__PURE__ */ jsx_runtime13.jsx(IconHistory, {
+                                      size: 11
+                                    })
+                                  }),
+                                  /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+                                    type: "button",
+                                    className: "dsh-fleet-ghost-btn",
+                                    onClick: () => flashCopy(`path:${file.path}`, file.path),
+                                    title: `复制路径 ${file.path}`,
+                                    children: [
+                                      isCopied ? /* @__PURE__ */ jsx_runtime13.jsx(IconCheck, {
+                                        size: 12
+                                      }) : /* @__PURE__ */ jsx_runtime13.jsx(IconCopy, {
+                                        size: 12
+                                      }),
+                                      /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                        children: isCopied ? "已复制" : "复制"
+                                      })
+                                    ]
+                                  })
+                                ]
+                              })
+                            ]
+                          }),
+                          file.isBinary ? /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                            style: { padding: "10px 12px", fontSize: 12, color: "var(--fleet-text-3)" },
+                            children: "二进制文件变更，不支持文本 diff 预览。"
+                          }) : file.hunks.length === 0 ? /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                            style: { padding: "10px 12px", fontSize: 12, color: "var(--fleet-text-3)" },
+                            children: file.status === "?" ? "未跟踪的新文件（尚未 git add），暂未包含在 git diff 中。" : "无文本行变更。"
+                          }) : effectiveMode === "split" ? /* @__PURE__ */ jsx_runtime13.jsx(SplitColumns, {
+                            file,
+                            hunks,
+                            wrap: wrapLines,
+                            blameEnabled,
+                            blameByLine: fileBlame?.byLine,
+                            activeLineKey,
+                            selectedLineKey,
+                            activeHunkId,
+                            expandedContext,
+                            canExpandContext: canExpandContext && file.status !== "D" && file.status !== "?",
+                            onExpandContext: handleExpandContext,
+                            onHoverLine: handleHoverLine,
+                            onSelectLine: handleSelectLine,
+                            onOpenBlameCard: setBlameCard,
+                            onHoverBlameStart: handleHoverBlameStart,
+                            onHoverBlameEnd: handleHoverBlameEnd,
+                            onOpenComment: setCommentTarget,
+                            commentTarget,
+                            onSubmitComment: handleSubmitLineComment,
+                            onCancelComment: () => setCommentTarget(null),
+                            onCopyHunk: (fp, hk, hid) => flashCopy(hid, buildHunkPatch(fp, hk)),
+                            copiedHunkKey: copiedKey,
+                            onReviewHunk: onRequestReview ? handleReviewHunk : null
+                          }) : /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                            className: "dsh-fleet-diff-unified",
+                            "data-diff-wrap": wrapLines ? "" : undefined,
+                            style: {
+                              overflowX: wrapLines ? "hidden" : "auto",
+                              borderBottomLeftRadius: 10,
+                              borderBottomRightRadius: 10,
+                              font: "var(--dsw-font-markdown-code-block, 12px/22px var(--fleet-mono))"
+                            },
+                            children: hunks.map((hunk, hi) => {
+                              const hunkId = `${file.path}#hunk-${hi}`;
+                              const hunkCopied = copiedKey === hunkId;
+                              const isHunkActive = activeHunkId === hunkId;
+                              const gap = canExpandContext && file.status !== "D" && file.status !== "?" ? buildContextGap(file.path, hunks, hi, expandedContext) : null;
+                              return /* @__PURE__ */ jsx_runtime13.jsxs("section", {
+                                "data-hunk-id": hunkId,
+                                className: `dsh-fleet-diff-hunk ${isHunkActive ? "dsh-fleet-diff-hunk--active" : ""}`,
+                                children: [
+                                  gap && gap.direction === "up" && /* @__PURE__ */ jsx_runtime13.jsx(ContextExpanderBar, {
+                                    gap,
+                                    onExpand: handleExpandContext
+                                  }),
+                                  gap && gap.loadedLines.length > 0 && gap.loadedLines.map((ctxRow) => {
+                                    const oldLineNum = Math.max(1, ctxRow.line + gap.oldDelta);
+                                    return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                                      className: "dsh-fleet-diff-line dsh-fleet-diff-line--ctx dsh-fleet-diff-line--ctx-expanded",
+                                      style: {
+                                        display: "grid",
+                                        gridTemplateColumns: "48px 42px 18px minmax(0, 1fr)",
+                                        minHeight: 22,
+                                        lineHeight: "22px",
+                                        background: "color-mix(in srgb, var(--fleet-bg-subtle) 55%, transparent)",
+                                        whiteSpace: wrapLines ? "pre-wrap" : "pre",
+                                        minWidth: wrapLines ? "100%" : "max-content"
+                                      },
+                                      children: [
+                                        /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                          className: "dsh-fleet-diff-gutter dsh-fleet-num",
+                                          style: {
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            justifyContent: "flex-end",
+                                            paddingRight: 7,
+                                            color: "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
+                                            userSelect: "none"
+                                          },
+                                          children: oldLineNum
+                                        }),
+                                        /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                          className: "dsh-fleet-diff-gutter dsh-fleet-num",
+                                          style: {
+                                            paddingRight: 7,
+                                            textAlign: "right",
+                                            color: "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
+                                            userSelect: "none"
+                                          },
+                                          children: ctxRow.line
+                                        }),
+                                        /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                          className: "dsh-fleet-diff-sign",
+                                          style: { textAlign: "center", color: "var(--fleet-text-3)", userSelect: "none" },
+                                          children: " "
+                                        }),
+                                        /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                          className: "dsh-fleet-diff-code",
+                                          style: {
+                                            paddingRight: 16,
+                                            overflowWrap: wrapLines ? "anywhere" : "normal"
+                                          },
+                                          children: renderSyntaxTokens(ctxRow.text, file.path, `uc-${ctxRow.line}`)
+                                        })
+                                      ]
+                                    }, `ctx-u-${hi}-${ctxRow.line}`);
+                                  }),
+                                  gap && gap.direction === "between" && /* @__PURE__ */ jsx_runtime13.jsx(ContextExpanderBar, {
+                                    gap,
+                                    onExpand: handleExpandContext
+                                  }),
+                                  /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                                    className: "dsh-fleet-diff-hunk-header",
+                                    style: {
+                                      display: "flex",
+                                      alignItems: "center",
+                                      justifyContent: "space-between",
+                                      gap: 8,
+                                      padding: "3px 10px",
+                                      minHeight: 26,
+                                      background: isHunkActive ? "color-mix(in srgb, var(--fleet-accent) 14%, var(--fleet-bg-subtle))" : "color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg-subtle))",
+                                      color: "var(--dsw-alias-label-tertiary, var(--fleet-text-2))",
+                                      borderTop: hi > 0 ? "0.5px solid var(--fleet-border)" : "none",
+                                      borderBottom: "0.5px solid var(--fleet-border)",
+                                      whiteSpace: "pre",
+                                      fontSize: 11
+                                    },
+                                    children: [
+                                      /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                        style: { overflow: "hidden", textOverflow: "ellipsis" },
+                                        children: hunk.header
+                                      }),
+                                      /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                        className: "dsh-fleet-diff-hunk-actions",
+                                        style: { display: "inline-flex", alignItems: "center", gap: 4 },
+                                        children: [
+                                          /* @__PURE__ */ jsx_runtime13.jsxs("button", {
                                             type: "button",
-                                            className: "dsh-fleet-diff-ghost-blame",
-                                            onMouseEnter: () => handleHoverBlameStart({ file: file.path, line: row.newNum, blame: blameInfo }),
-                                            onMouseLeave: handleHoverBlameEnd,
-                                            onClick: (e) => {
-                                              e.stopPropagation();
-                                              setBlameCard({ file: file.path, line: row.newNum, blame: blameInfo });
-                                            },
-                                            title: "点击查看提交详情或对比此提交",
-                                            style: {
-                                              border: "none",
-                                              background: "transparent",
-                                              padding: "0 4px",
-                                              fontFamily: "inherit",
-                                              fontSize: 11,
-                                              color: "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
-                                              opacity: 0.78,
-                                              cursor: "pointer",
-                                              whiteSpace: "nowrap"
-                                            },
+                                            className: "dsh-fleet-ghost-btn",
+                                            onClick: () => flashCopy(hunkId, buildHunkPatch(file.path, hunk)),
+                                            title: "复制此 Hunk Patch",
                                             children: [
-                                              blameInfo.author,
-                                              ", ",
-                                              blameInfo.relativeTime || formatRelativeTime(blameInfo.timeMs),
-                                              " · ",
-                                              blameInfo.summary
+                                              hunkCopied ? /* @__PURE__ */ jsx_runtime13.jsx(IconCheck, {
+                                                size: 11
+                                              }) : /* @__PURE__ */ jsx_runtime13.jsx(IconCopy, {
+                                                size: 11
+                                              }),
+                                              /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                                children: hunkCopied ? "已复制" : "Patch"
+                                              })
+                                            ]
+                                          }),
+                                          typeof onRequestReview === "function" && /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+                                            type: "button",
+                                            className: "dsh-fleet-ghost-btn",
+                                            onClick: () => handleReviewHunk(file.path, hunk),
+                                            title: "让 Agent 审查此 Hunk",
+                                            children: [
+                                              /* @__PURE__ */ jsx_runtime13.jsx(IconMessage, {
+                                                size: 11
+                                              }),
+                                              /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                                children: "审查此段"
+                                              })
                                             ]
                                           })
                                         ]
                                       })
                                     ]
                                   }),
-                                  isCommenting && /* @__PURE__ */ jsx_runtime13.jsx(InlineCommentComposer, {
-                                    filePath: file.path,
-                                    lineNo,
-                                    codeText: row.text,
-                                    onSubmit: handleSubmitLineComment,
-                                    onCancel: () => setCommentTarget(null)
+                                  hunk.unifiedLines.map((row, ri) => {
+                                    const vis = dshRowVisual(row.type);
+                                    const sign = row.type === "add" ? "+" : row.type === "del" ? "-" : " ";
+                                    const lineNo = row.newNum ?? row.oldNum;
+                                    const rowKey = `${file.path}:u:${hi}:${ri}`;
+                                    const isHovered = activeLineKey === rowKey || selectedLineKey === rowKey;
+                                    const blameInfo = blameEnabled && row.newNum ? fileBlame?.byLine?.get(row.newNum) : null;
+                                    const isCommenting = commentTarget && commentTarget.rowKey === rowKey;
+                                    const hasCommented = lineNo && commentedLines.has(`${file.path}:${lineNo}`);
+                                    const lineMeta = lineNo && row.type !== "meta" ? { file: file.path, line: lineNo, code: row.text, rowKey } : null;
+                                    return /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                                      children: [
+                                        /* @__PURE__ */ jsx_runtime13.jsxs("div", {
+                                          className: `dsh-fleet-diff-line dsh-fleet-diff-line--${row.type}`,
+                                          onMouseEnter: () => handleHoverLine(rowKey, lineMeta),
+                                          onClick: () => handleSelectLine(rowKey, lineMeta),
+                                          style: {
+                                            display: "grid",
+                                            gridTemplateColumns: "48px 42px 18px minmax(0, 1fr)",
+                                            minHeight: 22,
+                                            lineHeight: "22px",
+                                            background: vis.bg,
+                                            whiteSpace: wrapLines ? "pre-wrap" : "pre",
+                                            minWidth: wrapLines ? "100%" : "max-content"
+                                          },
+                                          children: [
+                                            /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                              className: "dsh-fleet-diff-gutter dsh-fleet-num",
+                                              style: {
+                                                position: "relative",
+                                                display: "inline-flex",
+                                                alignItems: "center",
+                                                justifyContent: "flex-end",
+                                                paddingRight: 7,
+                                                background: vis.gutter,
+                                                color: row.type === "add" || row.type === "del" ? vis.marker : "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
+                                                boxShadow: row.type === "add" || row.type === "del" ? `inset 3px 0 0 ${vis.marker}` : "none",
+                                                userSelect: "none"
+                                              },
+                                              children: [
+                                                lineNo && row.type !== "meta" && /* @__PURE__ */ jsx_runtime13.jsx("button", {
+                                                  type: "button",
+                                                  className: "dsh-fleet-diff-line-add-comment",
+                                                  onClick: () => setCommentTarget({ file: file.path, line: lineNo, code: row.text, rowKey }),
+                                                  title: `在第 ${lineNo} 行添加审查批注 (c)`,
+                                                  "aria-label": `在第 ${lineNo} 行添加审查批注`,
+                                                  style: {
+                                                    position: "absolute",
+                                                    left: 4,
+                                                    width: 15,
+                                                    height: 15,
+                                                    borderRadius: 4,
+                                                    border: "none",
+                                                    background: "var(--fleet-accent)",
+                                                    color: "var(--fleet-btn-primary-fg)",
+                                                    fontSize: 11,
+                                                    lineHeight: "15px",
+                                                    padding: 0,
+                                                    cursor: "pointer",
+                                                    opacity: isHovered ? 1 : 0,
+                                                    pointerEvents: isHovered ? "auto" : "none"
+                                                  },
+                                                  children: "+"
+                                                }),
+                                                /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                                  children: row.oldNum ?? ""
+                                                })
+                                              ]
+                                            }),
+                                            /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                              className: "dsh-fleet-diff-gutter dsh-fleet-num",
+                                              style: {
+                                                paddingRight: 7,
+                                                textAlign: "right",
+                                                background: vis.gutter,
+                                                color: row.type === "add" || row.type === "del" ? vis.marker : "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
+                                                userSelect: "none"
+                                              },
+                                              children: row.newNum ?? ""
+                                            }),
+                                            /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                              className: "dsh-fleet-diff-sign",
+                                              style: {
+                                                textAlign: "center",
+                                                color: vis.marker,
+                                                fontWeight: 600,
+                                                userSelect: "none"
+                                              },
+                                              children: sign
+                                            }),
+                                            /* @__PURE__ */ jsx_runtime13.jsxs("span", {
+                                              className: "dsh-fleet-diff-code",
+                                              style: {
+                                                paddingRight: 16,
+                                                overflowWrap: wrapLines ? "anywhere" : "normal",
+                                                display: "inline-flex",
+                                                alignItems: "center",
+                                                gap: 14
+                                              },
+                                              children: [
+                                                /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                                  children: renderLineSegments(row.text, row.segments, row.type, file.path)
+                                                }),
+                                                hasCommented && /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                                                  className: "dsh-fleet-pill",
+                                                  style: { fontSize: 10, padding: "0 5px", height: 16 },
+                                                  children: "已批注"
+                                                }),
+                                                isHovered && blameInfo && /* @__PURE__ */ jsx_runtime13.jsxs("button", {
+                                                  type: "button",
+                                                  className: "dsh-fleet-diff-ghost-blame",
+                                                  onMouseEnter: () => handleHoverBlameStart({ file: file.path, line: row.newNum, blame: blameInfo }),
+                                                  onMouseLeave: handleHoverBlameEnd,
+                                                  onClick: (e) => {
+                                                    e.stopPropagation();
+                                                    setBlameCard({ file: file.path, line: row.newNum, blame: blameInfo });
+                                                  },
+                                                  title: "点击查看提交详情或对比此提交",
+                                                  style: {
+                                                    border: "none",
+                                                    background: "transparent",
+                                                    padding: "0 4px",
+                                                    fontFamily: "inherit",
+                                                    fontSize: 11,
+                                                    color: "var(--dsw-alias-label-tertiary, var(--fleet-text-3))",
+                                                    opacity: 0.78,
+                                                    cursor: "pointer",
+                                                    whiteSpace: "nowrap"
+                                                  },
+                                                  children: [
+                                                    blameInfo.author,
+                                                    ", ",
+                                                    blameInfo.relativeTime || formatRelativeTime(blameInfo.timeMs),
+                                                    " · ",
+                                                    blameInfo.summary
+                                                  ]
+                                                })
+                                              ]
+                                            })
+                                          ]
+                                        }),
+                                        isCommenting && /* @__PURE__ */ jsx_runtime13.jsx(InlineCommentComposer, {
+                                          filePath: file.path,
+                                          lineNo,
+                                          codeText: row.text,
+                                          onSubmit: handleSubmitLineComment,
+                                          onCancel: () => setCommentTarget(null)
+                                        })
+                                      ]
+                                    }, ri);
                                   })
                                 ]
-                              }, ri);
+                              }, hi);
                             })
-                          ]
-                        }, hi);
-                      })
+                          })
+                        ]
+                      }, file.path);
                     })
-                  ]
-                }, file.path);
-              })
+                  })
+                }),
+                overviewMarks.length > 0 && !isNarrow && /* @__PURE__ */ jsx_runtime13.jsx("div", {
+                  className: "dsh-fleet-diff-minimap",
+                  role: "navigation",
+                  "aria-label": "变更概览缩略条",
+                  title: "点击快速滚动至对应变更位置",
+                  onClick: (e) => handleMinimapClick(e, null),
+                  style: {
+                    position: "relative",
+                    width: 6,
+                    flexShrink: 0,
+                    borderRadius: 3,
+                    background: "color-mix(in srgb, var(--fleet-border) 42%, transparent)",
+                    cursor: "pointer",
+                    minHeight: 120,
+                    maxHeight: "72vh",
+                    alignSelf: "stretch"
+                  },
+                  children: overviewMarks.map((mark, idx) => /* @__PURE__ */ jsx_runtime13.jsx("span", {
+                    className: `dsh-fleet-diff-minimap-mark dsh-fleet-diff-minimap-mark--${mark.kind}`,
+                    onClick: (e) => {
+                      e.stopPropagation();
+                      handleMinimapClick(e, mark);
+                    },
+                    title: `${mark.filePath}${mark.lineNo ? `:${mark.lineNo}` : ""} (${mark.kind === "add" ? "+" : "-"}${mark.lineCount})`,
+                    style: {
+                      position: "absolute",
+                      left: 0,
+                      right: 0,
+                      top: `${(mark.position * 100).toFixed(2)}%`,
+                      height: `max(2px, ${(mark.height * 100).toFixed(2)}%)`,
+                      borderRadius: 1,
+                      background: mark.kind === "add" ? "var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))" : "var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))",
+                      opacity: 0.85
+                    }
+                  }, idx))
+                })
+              ]
             }),
             historyOpen && /* @__PURE__ */ jsx_runtime13.jsxs("aside", {
               className: "dsh-fleet-diff-history-drawer",
@@ -40373,1693 +45546,12 @@ function GitDiffView({
   });
 }
 
-// src/fleet/gates-panel.jsx
-var import_react14 = require("react");
-var jsx_runtime14 = require("react/jsx-runtime");
-var GUARDRAIL_FALLBACK_PRESETS = Object.freeze([
-  {
-    id: "test-first",
-    title: "测试先行与全量验证",
-    category: "质量",
-    description: "修改前先明确验收用例，交付前必须运行相关单元测试与构建校验。",
-    promptSnippet: "为每个新增或修改的行为补充自动化单元测试，并在汇报前运行完整相关测试确保全部通过。",
-    enabledByDefault: true
-  },
-  {
-    id: "minimal-diff",
-    title: "最小变更边界",
-    category: "范围",
-    description: "严禁顺手重构无关文件，保持变更聚焦、可读且易于回滚。",
-    promptSnippet: "严格控制改动范围，仅修改与当前任务直接相关的代码行，不做无关格式化或越界重构。",
-    enabledByDefault: true
-  },
-  {
-    id: "security-hygiene",
-    title: "零密钥与敏感路径泄露",
-    category: "安全",
-    description: "严禁提交 API Key、私钥、内网私有地址或本机个人主目录绝对路径。",
-    promptSnippet: "严禁在代码、测试或注释中硬编码密钥、Token、私有内网 IP 或个人主目录路径；子进程调用必须 shell: false。",
-    enabledByDefault: true
-  },
-  {
-    id: "strict-contract",
-    title: "向后兼容与契约守护",
-    category: "契约",
-    description: "不破坏既有 API 导出与 Schema 契约，扩展字段默认可选。",
-    promptSnippet: "保持现有公开接口、导出签名和 Schema 100% 向后兼容；新增字段必须为可选并提供安全默认值。",
-    enabledByDefault: false
-  },
-  {
-    id: "no-destructive-git",
-    title: "禁止危险 Git 操作",
-    category: "安全",
-    description: "禁止 force-push、hard reset 或跳过 pre-commit 钩子提交。",
-    promptSnippet: "禁止执行 git push --force、git reset --hard 或 --no-verify 跳过钩子；任何破坏性操作必须先征求确认。",
-    enabledByDefault: false
-  },
-  {
-    id: "ui-dsh-standards",
-    title: "DSH 视觉与双主题规范",
-    category: "界面",
-    description: "遵循 DSH 官方语义令牌、零 UI Emoji、Light 与 Quartz Dark 双主题高对比度。",
-    promptSnippet: "UI 样式严格使用 DSH 语义 CSS 变量令牌，确保浅色与 Quartz Dark 双主题清晰可读，界面中不使用 Emoji 图标。",
-    enabledByDefault: false
-  }
-]);
-function formatDurationMs(ms) {
-  if (!Number.isFinite(ms) || ms < 0)
-    return "—";
-  if (ms < 1000)
-    return `${Math.round(ms)}ms`;
-  const s = ms / 1000;
-  if (s < 60)
-    return `${s >= 10 ? Math.round(s) : s.toFixed(1)}s`;
-  const m = Math.floor(s / 60);
-  const rem = Math.round(s % 60);
-  return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
-}
-function formatAgeFromIso(isoOrMs) {
-  const ts = typeof isoOrMs === "number" ? isoOrMs : Date.parse(String(isoOrMs || ""));
-  if (!Number.isFinite(ts) || ts <= 0)
-    return "—";
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60)
-    return "刚刚";
-  if (diffSec < 3600)
-    return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400)
-    return `${Math.floor(diffSec / 3600)} 小时前`;
-  return `${Math.floor(diffSec / 86400)} 天前`;
-}
-function normalizeCustomRule(rule, idx) {
-  if (typeof rule === "string") {
-    return { id: `custom-${idx}`, text: rule };
-  }
-  return {
-    id: rule?.id || `custom-${idx}`,
-    text: String(rule?.text || rule?.pattern || rule?.title || "").trim()
-  };
-}
-function buildConstraintsInjectionPrompt(selectedPresets = [], customRules = [], projectFiles = []) {
-  const lines = ["<engineering_guardrails>"];
-  if (projectFiles.length > 0) {
-    lines.push(`项目约束文件：${projectFiles.map((f) => f.name).join(", ")}`);
-  }
-  if (selectedPresets.length > 0) {
-    lines.push("请严格遵守以下工程约束：");
-    for (const p of selectedPresets) {
-      lines.push(`- [${p.title}] ${p.promptSnippet || p.description}`);
-    }
-  }
-  const cleanCustom = customRules.map((r, i) => normalizeCustomRule(r, i)).filter((r) => r.text);
-  if (cleanCustom.length > 0) {
-    lines.push("补充自定义约束：");
-    for (const r of cleanCustom) {
-      lines.push(`- ${r.text}`);
-    }
-  }
-  lines.push("</engineering_guardrails>", "", "请在后续改动中严格落实上述约束，完成后再汇报结果。");
-  return lines.join(`
-`);
-}
-function buildGateRepairPrompt(pane, checks) {
-  const failure = checks?.failure;
-  const failedSteps = (checks?.steps ?? []).filter((s) => s.status === "failed" || s.status === "error");
-  const lines = [
-    `本地质量门禁校验失败，请根据以下失败信息定位并修复问题（面板：${pane?.title || pane?.id || "当前会话"}）：`,
-    ""
-  ];
-  if (failure) {
-    lines.push(`失败阶段：${failure.step || "gate"}`);
-    if (failure.reason)
-      lines.push(`失败原因：${failure.reason}`);
-    if (failure.excerpt) {
-      lines.push("", "```text", String(failure.excerpt).slice(-4000), "```");
-    }
-  } else if (failedSteps.length > 0) {
-    for (const st of failedSteps) {
-      lines.push(`- 失败步骤 ${st.name}: ${st.summary || st.status}`);
-    }
-  }
-  lines.push("", "修复后请重新运行相关测试与门禁校验并汇报结果。");
-  return lines.join(`
-`);
-}
-function buildCiFailureRepairPrompt({ pane, ciData, run, logs }) {
-  const runTitle = run?.displayTitle || run?.name || `#${run?.databaseId || run?.id || ""}`;
-  const sha = run?.headSha ? String(run.headSha).slice(0, 7) : "";
-  const lines = [
-    `远端 CI/CD 流水线执行失败，请排查并修复以下失败日志：`,
-    "",
-    `- 仓库 / 分支：${ciData?.repo || pane?.workspaceLabel || "当前仓库"} (${ciData?.branch || "HEAD"})`,
-    `- Workflow Run：${runTitle}${sha ? ` @ ${sha}` : ""}`
-  ];
-  if (ciData?.pr?.number) {
-    lines.push(`- 关联 PR：#${ciData.pr.number} ${ciData.pr.title || ""}`);
-  }
-  if (run?.url) {
-    lines.push(`- 链接：${run.url}`);
-  }
-  if (logs && String(logs).trim()) {
-    lines.push("", "失败日志摘录：", "```text", String(logs).trim().slice(-6000), "```");
-  }
-  lines.push("", "请定位根因、完成最小必要修复，并在本地运行测试验证通过。");
-  return lines.join(`
-`);
-}
-function verdictVisual(verdict) {
-  if (verdict === "pass") {
-    return {
-      label: "通过",
-      color: "var(--dsw-alias-state-success-primary, var(--fleet-c-success))",
-      bg: "color-mix(in srgb, var(--dsw-alias-state-success-primary, var(--fleet-c-success)) 12%, transparent)"
-    };
-  }
-  if (verdict === "warn") {
-    return {
-      label: "警告",
-      color: "var(--fleet-c-blocked)",
-      bg: "color-mix(in srgb, var(--fleet-c-blocked) 12%, transparent)"
-    };
-  }
-  return {
-    label: "阻断",
-    color: "var(--dsw-alias-state-error-primary, var(--fleet-c-error))",
-    bg: "color-mix(in srgb, var(--dsw-alias-state-error-primary, var(--fleet-c-error)) 12%, transparent)"
-  };
-}
-function ciRunTone(run) {
-  const status = String(run?.status || "").toLowerCase();
-  const conclusion = String(run?.conclusion || "").toLowerCase();
-  if (status === "in_progress" || status === "queued" || status === "waiting" || status === "pending") {
-    return { key: "working", label: status === "queued" ? "排队中" : "运行中", color: "var(--fleet-c-working)" };
-  }
-  if (conclusion === "success") {
-    return { key: "success", label: "通过", color: "var(--dsw-alias-state-success-primary, var(--fleet-c-success))" };
-  }
-  if (conclusion === "failure" || conclusion === "timed_out" || conclusion === "startup_failure") {
-    return { key: "error", label: conclusion === "timed_out" ? "超时" : "失败", color: "var(--dsw-alias-state-error-primary, var(--fleet-c-error))" };
-  }
-  if (conclusion === "cancelled" || conclusion === "skipped" || conclusion === "neutral") {
-    return { key: "idle", label: conclusion === "cancelled" ? "已取消" : "已跳过", color: "var(--fleet-text-3)" };
-  }
-  return { key: "idle", label: conclusion || status || "未知", color: "var(--fleet-text-3)" };
-}
-function summarizeRollup(rollup = []) {
-  const counts = { pass: 0, fail: 0, pending: 0, total: 0 };
-  for (const item of rollup) {
-    if (!item)
-      continue;
-    counts.total += 1;
-    const c = String(item.conclusion || item.state || "").toUpperCase();
-    const s = String(item.status || "").toUpperCase();
-    if (["SUCCESS", "NEUTRAL", "SKIPPED"].includes(c))
-      counts.pass += 1;
-    else if (["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"].includes(c))
-      counts.fail += 1;
-    else if (["IN_PROGRESS", "QUEUED", "PENDING", "EXPECTED"].includes(s) || ["PENDING", "EXPECTED"].includes(c))
-      counts.pending += 1;
-    else
-      counts.pending += 1;
-  }
-  return counts;
-}
-function RerunRiskModal({ run, busy, onCancel, onConfirm }) {
-  const [ack, setAck] = import_react14.useState(false);
-  const runId = run?.databaseId ?? run?.id ?? null;
-  import_react14.useEffect(() => {
-    setAck(false);
-  }, [runId]);
-  import_react14.useEffect(() => {
-    if (!run)
-      return;
-    const onKey = (e) => {
-      if (e.key === "Escape" && !busy)
-        onCancel();
-    };
-    globalThis.document?.addEventListener?.("keydown", onKey);
-    return () => globalThis.document?.removeEventListener?.("keydown", onKey);
-  }, [run, busy, onCancel]);
-  if (!run)
-    return null;
-  return /* @__PURE__ */ jsx_runtime14.jsx("div", {
-    className: "dsh-fleet-risk-backdrop",
-    role: "presentation",
-    onClick: (e) => {
-      if (e.target === e.currentTarget && !busy)
-        onCancel();
-    },
-    style: {
-      position: "fixed",
-      inset: 0,
-      zIndex: 80,
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "center",
-      padding: 16,
-      background: "rgba(0, 0, 0, 0.36)",
-      backdropFilter: "blur(4px)"
-    },
-    children: /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-      className: "dsh-fleet-risk-modal",
-      role: "alertdialog",
-      "aria-modal": "true",
-      "aria-label": "确认重跑远端失败 CI Job",
-      style: {
-        width: "min(440px, 100%)",
-        borderRadius: 12,
-        border: "0.5px solid var(--fleet-border-strong)",
-        background: "var(--dsw-specific-menu, var(--fleet-card))",
-        boxShadow: "var(--dsw-elevation-prominent, 0 12px 32px rgba(0, 0, 0, 0.2))",
-        padding: "16px 18px",
-        display: "flex",
-        flexDirection: "column",
-        gap: 12
-      },
-      children: [
-        /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-          style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 },
-          children: [
-            /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-              style: { display: "inline-flex", alignItems: "center", gap: 7, fontWeight: 600, fontSize: 14, color: "var(--fleet-c-blocked)" },
-              children: [
-                /* @__PURE__ */ jsx_runtime14.jsx(IconAlert, {
-                  size: 16
-                }),
-                /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                  children: "确认触发远端 CI 重跑"
-                })
-              ]
-            }),
-            /* @__PURE__ */ jsx_runtime14.jsx("button", {
-              type: "button",
-              className: "dsh-fleet-ghost-btn",
-              disabled: busy,
-              onClick: onCancel,
-              "aria-label": "关闭",
-              children: /* @__PURE__ */ jsx_runtime14.jsx(IconClose, {
-                size: 13
-              })
-            })
-          ]
-        }),
-        /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-          style: { fontSize: 12.5, lineHeight: 1.55, color: "var(--fleet-text-2)" },
-          children: [
-            /* @__PURE__ */ jsx_runtime14.jsxs("p", {
-              style: { margin: 0 },
-              children: [
-                "即将调用 ",
-                /* @__PURE__ */ jsx_runtime14.jsxs("code", {
-                  children: [
-                    "gh run rerun ",
-                    runId,
-                    " --failed"
-                  ]
-                }),
-                " 重新执行远端失败的 GitHub Actions Job，这将消耗仓库 CI 额度并可能触发外部 Webhook。"
-              ]
-            }),
-            /* @__PURE__ */ jsx_runtime14.jsxs("p", {
-              style: { margin: "8px 0 0", padding: "6px 8px", borderRadius: 6, background: "var(--fleet-bg-subtle)", color: "var(--fleet-text)", fontSize: 12 },
-              children: [
-                run.name || "Workflow",
-                " · ",
-                run.displayTitle || `#${runId}`
-              ]
-            })
-          ]
-        }),
-        /* @__PURE__ */ jsx_runtime14.jsxs("label", {
-          className: "dsh-fleet-risk-ack",
-          style: { display: "flex", alignItems: "flex-start", gap: 7, fontSize: 12, color: "var(--fleet-text)", cursor: "pointer", userSelect: "none" },
-          children: [
-            /* @__PURE__ */ jsx_runtime14.jsx("input", {
-              type: "checkbox",
-              checked: ack,
-              disabled: busy,
-              onChange: (e) => setAck(e.target.checked),
-              style: { marginTop: 2 }
-            }),
-            /* @__PURE__ */ jsx_runtime14.jsx("span", {
-              children: "我确认在远端仓库重新触发该失败 Job"
-            })
-          ]
-        }),
-        /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-          style: { display: "flex", justifyContent: "flex-end", gap: 8 },
-          children: [
-            /* @__PURE__ */ jsx_runtime14.jsx("button", {
-              type: "button",
-              className: "dsh-fleet-btn dsh-fleet-btn--sm",
-              disabled: busy,
-              onClick: onCancel,
-              children: "取消"
-            }),
-            /* @__PURE__ */ jsx_runtime14.jsx("button", {
-              type: "button",
-              className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary",
-              disabled: busy || !ack,
-              onClick: () => onConfirm(run),
-              children: busy ? "正在触发…" : "确认重跑失败 Job"
-            })
-          ]
-        })
-      ]
-    })
-  });
-}
-function GatesPanel({
-  pane,
-  transport = null,
-  baseUrl = "",
-  writable = undefined,
-  onRunGate = null,
-  onSendPrompt = null,
-  onOpenDiff = null,
-  onNotice = null
-}) {
-  const paneId = pane?.id ?? "";
-  const canWrite = typeof writable === "boolean" ? writable : Boolean(pane?.writable && pane?.status !== "offline");
-  const apiOrigin = import_react14.useMemo(() => (baseUrl || (transport?.baseUrl ?? "")).replace(/\/plugin\/fleet\/?$/, "").replace(/\/+$/, ""), [baseUrl, transport?.baseUrl]);
-  const [guardLoading, setGuardLoading] = import_react14.useState(false);
-  const [guardSaving, setGuardSaving] = import_react14.useState(false);
-  const [presets, setPresets] = import_react14.useState(GUARDRAIL_FALLBACK_PRESETS);
-  const [selectedPresetIds, setSelectedPresetIds] = import_react14.useState(() => GUARDRAIL_FALLBACK_PRESETS.filter((p) => p.enabledByDefault).map((p) => p.id));
-  const [customRules, setCustomRules] = import_react14.useState([]);
-  const [newRuleText, setNewRuleText] = import_react14.useState("");
-  const [projectFiles, setProjectFiles] = import_react14.useState([]);
-  const [expandedRuleFile, setExpandedRuleFile] = import_react14.useState(null);
-  const [autoGateOnDone, setAutoGateOnDone] = import_react14.useState(false);
-  const [auditLoading, setAuditLoading] = import_react14.useState(false);
-  const [auditResult, setAuditResult] = import_react14.useState(null);
-  const [gateRunning, setGateRunning] = import_react14.useState(false);
-  const [copiedExcerpt, setCopiedExcerpt] = import_react14.useState(false);
-  const [ciLoading, setCiLoading] = import_react14.useState(false);
-  const [ciData, setCiData] = import_react14.useState(null);
-  const [ciError, setCiError] = import_react14.useState(null);
-  const [logsBusyRunId, setLogsBusyRunId] = import_react14.useState(null);
-  const [fetchedLogs, setFetchedLogs] = import_react14.useState(null);
-  const [rerunTarget, setRerunTarget] = import_react14.useState(null);
-  const [rerunBusy, setRerunBusy] = import_react14.useState(false);
-  const loadGuardrails = import_react14.useCallback(async () => {
-    if (!paneId)
-      return;
-    const fetchFn = globalThis.fetch;
-    if (typeof fetchFn !== "function")
-      return;
-    setGuardLoading(true);
-    try {
-      const res = await fetchFn(`${apiOrigin}/plugin/fleet/guardrails?pane=${encodeURIComponent(paneId)}`, {
-        credentials: "same-origin"
-      });
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.ok) {
-        if (Array.isArray(json.presets) && json.presets.length > 0)
-          setPresets(json.presets);
-        const cfg = json.config ?? json;
-        const enabled = cfg.selectedPresetIds ?? cfg.enabledPresets ?? cfg.presets;
-        if (Array.isArray(enabled) && enabled.every((x) => typeof x === "string")) {
-          setSelectedPresetIds(enabled);
-        }
-        const custom = cfg.customRules;
-        if (Array.isArray(custom)) {
-          setCustomRules(custom.map(normalizeCustomRule).filter((r) => r.text));
-        }
-        if (typeof cfg.autoGateOnDone === "boolean") {
-          setAutoGateOnDone(cfg.autoGateOnDone);
-        }
-        const discovered = json.projectRules?.files ?? json.projectFiles ?? json.discoveredRules ?? [];
-        if (Array.isArray(discovered))
-          setProjectFiles(discovered);
-      }
-    } catch {} finally {
-      setGuardLoading(false);
-    }
-  }, [paneId, apiOrigin]);
-  const loadCiCd = import_react14.useCallback(async () => {
-    if (!paneId)
-      return;
-    const fetchFn = globalThis.fetch;
-    if (typeof fetchFn !== "function")
-      return;
-    setCiLoading(true);
-    setCiError(null);
-    try {
-      const res = await fetchFn(`${apiOrigin}/plugin/fleet/cicd?pane=${encodeURIComponent(paneId)}`, {
-        credentials: "same-origin"
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json) {
-        setCiError(json?.message || `CI/CD 状态读取失败 (${res.status})`);
-      } else {
-        setCiData(json);
-      }
-    } catch {
-      setCiError("无法连接后端 CI/CD 接口");
-    } finally {
-      setCiLoading(false);
-    }
-  }, [paneId, apiOrigin]);
-  import_react14.useEffect(() => {
-    setAuditResult(null);
-    setFetchedLogs(null);
-    setExpandedRuleFile(null);
-    setRerunTarget(null);
-    loadGuardrails();
-    loadCiCd();
-  }, [paneId, loadGuardrails, loadCiCd]);
-  const saveGuardrails = import_react14.useCallback(async (patch) => {
-    const fetchFn = globalThis.fetch;
-    if (typeof fetchFn !== "function")
-      return;
-    setGuardSaving(true);
-    try {
-      const payload = {
-        pane: paneId,
-        selectedPresetIds: patch.selectedPresetIds ?? selectedPresetIds,
-        enabledPresets: patch.selectedPresetIds ?? selectedPresetIds,
-        customRules: (patch.customRules ?? customRules).map((r) => r.text),
-        autoGateOnDone: patch.autoGateOnDone ?? autoGateOnDone
-      };
-      const res = await fetchFn(`${apiOrigin}/plugin/fleet/guardrails/save`, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json?.ok) {
-        onNotice?.({ tone: "warn", text: json?.message || "保存约束配置未同步到磁盘（已在当前视图生效）" });
-      }
-    } catch {} finally {
-      setGuardSaving(false);
-    }
-  }, [paneId, apiOrigin, selectedPresetIds, customRules, autoGateOnDone, onNotice]);
-  const handleTogglePreset = (id) => {
-    const next = selectedPresetIds.includes(id) ? selectedPresetIds.filter((x) => x !== id) : [...selectedPresetIds, id];
-    setSelectedPresetIds(next);
-    saveGuardrails({ selectedPresetIds: next });
-  };
-  const handleAddCustomRule = (e) => {
-    e.preventDefault();
-    const trimmed = newRuleText.trim();
-    if (!trimmed)
-      return;
-    const next = [...customRules, { id: `custom-${Date.now()}`, text: trimmed }];
-    setCustomRules(next);
-    setNewRuleText("");
-    saveGuardrails({ customRules: next });
-  };
-  const handleRemoveCustomRule = (id) => {
-    const next = customRules.filter((r) => r.id !== id);
-    setCustomRules(next);
-    saveGuardrails({ customRules: next });
-  };
-  const handleToggleAutoGate = (checked) => {
-    setAutoGateOnDone(checked);
-    saveGuardrails({ autoGateOnDone: checked });
-  };
-  const selectedPresets = import_react14.useMemo(() => presets.filter((p) => selectedPresetIds.includes(p.id)), [presets, selectedPresetIds]);
-  const handleInjectConstraints = () => {
-    if (typeof onSendPrompt !== "function")
-      return;
-    const prompt = buildConstraintsInjectionPrompt(selectedPresets, customRules, projectFiles);
-    onSendPrompt(prompt);
-    onNotice?.({ tone: "success", text: `已将 ${selectedPresets.length + customRules.length} 条约束注入当前 Agent 对话` });
-  };
-  const handleRunStaticAudit = async () => {
-    if (!paneId || auditLoading)
-      return;
-    const fetchFn = globalThis.fetch;
-    if (typeof fetchFn !== "function")
-      return;
-    setAuditLoading(true);
-    try {
-      const res = await fetchFn(`${apiOrigin}/plugin/fleet/guardrails/audit`, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          pane: paneId,
-          presetIds: selectedPresetIds,
-          customRules: customRules.map((r) => r.text)
-        })
-      });
-      const json = await res.json().catch(() => null);
-      if (res.ok && json?.ok) {
-        setAuditResult(json);
-      } else {
-        onNotice?.({ tone: "error", text: json?.message || "静态 Diff 护栏体检失败" });
-      }
-    } catch {
-      onNotice?.({ tone: "error", text: "无法连接静态护栏扫描接口" });
-    } finally {
-      setAuditLoading(false);
-    }
-  };
-  const handleRepairAuditFindings = () => {
-    if (typeof onSendPrompt !== "function" || !auditResult?.findings?.length)
-      return;
-    const items = auditResult.findings.slice(0, 15).map((f) => `- [${f.severity || "warn"}] ${f.rule || "guardrail"}${f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : ""}: ${f.message}`);
-    const prompt = [
-      `静态 Diff 护栏体检发现 ${auditResult.findings.length} 项问题（得分 ${auditResult.score ?? "—"}），请逐项修复：`,
-      "",
-      ...items,
-      "",
-      "修复完成后请确保不再触发静态护栏告警。"
-    ].join(`
-`);
-    onSendPrompt(prompt);
-    onNotice?.({ tone: "info", text: "已将静态护栏问题清单发送给 Agent" });
-  };
-  const handleTriggerLocalGate = async () => {
-    if (gateRunning)
-      return;
-    setGateRunning(true);
-    try {
-      if (typeof onRunGate === "function") {
-        await onRunGate(pane);
-      } else if (typeof globalThis.fetch === "function" && paneId) {
-        const res = await globalThis.fetch(`${apiOrigin}/plugin/fleet/gate/run`, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ pane: paneId })
-        });
-        const json = await res.json().catch(() => null);
-        if (!res.ok || !json?.ok) {
-          onNotice?.({ tone: "error", text: json?.message || "触发本地门禁失败" });
-        } else {
-          onNotice?.({ tone: "success", text: "已触发本地质量门禁流水线" });
-        }
-      }
-    } finally {
-      setGateRunning(false);
-    }
-  };
-  const handleFetchFailedLogsAndRepair = async (run, sendDirectly = true) => {
-    const runId = run?.databaseId ?? run?.id;
-    if (!paneId || !runId)
-      return;
-    const fetchFn = globalThis.fetch;
-    if (typeof fetchFn !== "function")
-      return;
-    setLogsBusyRunId(runId);
-    try {
-      const params = new URLSearchParams({ pane: paneId, runId: String(runId) });
-      const res = await fetchFn(`${apiOrigin}/plugin/fleet/cicd/logs?${params.toString()}`, {
-        credentials: "same-origin"
-      });
-      const json = await res.json().catch(() => null);
-      const logText = json?.logs ?? json?.text ?? json?.excerpt ?? "";
-      if (!res.ok || !json?.ok) {
-        onNotice?.({ tone: "error", text: json?.message || `拉取 Run #${runId} 失败日志出错` });
-        return;
-      }
-      setFetchedLogs({ runId, text: logText });
-      if (sendDirectly && typeof onSendPrompt === "function") {
-        const prompt = buildCiFailureRepairPrompt({ pane, ciData, run, logs: logText });
-        onSendPrompt(prompt);
-        onNotice?.({ tone: "success", text: `已提取 Run #${runId} 失败日志并生成修复提示词` });
-      }
-    } catch {
-      onNotice?.({ tone: "error", text: "无法连接 CI 日志拉取接口" });
-    } finally {
-      setLogsBusyRunId(null);
-    }
-  };
-  const handleConfirmRerun = async (run) => {
-    const runId = run?.databaseId ?? run?.id;
-    if (!paneId || !runId || !canWrite)
-      return;
-    const fetchFn = globalThis.fetch;
-    if (typeof fetchFn !== "function")
-      return;
-    setRerunBusy(true);
-    try {
-      const res = await fetchFn(`${apiOrigin}/plugin/fleet/cicd/rerun`, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ pane: paneId, runId: String(runId), confirm: true })
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json?.ok) {
-        onNotice?.({ tone: "error", text: json?.message || `重跑 Run #${runId} 失败` });
-      } else {
-        onNotice?.({ tone: "success", text: `已触发重跑 Run #${runId} 的失败 Job` });
-        setRerunTarget(null);
-        loadCiCd();
-      }
-    } catch {
-      onNotice?.({ tone: "error", text: "无法连接 CI 重跑接口" });
-    } finally {
-      setRerunBusy(false);
-    }
-  };
-  const rollup = import_react14.useMemo(() => summarizeRollup(ciData?.pr?.statusCheckRollup ?? []), [ciData?.pr?.statusCheckRollup]);
-  if (!pane) {
-    return /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-      className: "dsh-fleet-empty",
-      children: [
-        /* @__PURE__ */ jsx_runtime14.jsx("strong", {
-          children: "未选择面板"
-        }),
-        /* @__PURE__ */ jsx_runtime14.jsx("span", {
-          children: "选择一个 Agent 面板以管理工程约束、本地门禁与远端 CI/CD 状态。"
-        })
-      ]
-    });
-  }
-  const checks = pane.checks ?? { gate: "none", steps: [], failure: null, durationMs: null, baseRevision: null, headRevision: null };
-  const maxStepMs = Math.max(1, ...(checks.steps ?? []).map((s) => Number.isFinite(s?.durationMs) ? s.durationMs : 0));
-  return /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-    className: "dsh-fleet-gates-panel",
-    style: { display: "flex", flexDirection: "column", gap: 14, minWidth: 0, paddingBottom: 12 },
-    children: [
-      /* @__PURE__ */ jsx_runtime14.jsxs("section", {
-        className: "dsh-fleet-gates-section dsh-fleet-cfg-card",
-        "aria-label": "事前约束提示词与静态护栏",
-        children: [
-          /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-            className: "dsh-fleet-gates-head dsh-fleet-cfg-card-head",
-            children: [
-              /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                className: "dsh-fleet-cfg-card-title",
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsx(IconShield, {
-                    size: 14
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsx("strong", {
-                    children: "事前约束提示词 & 静态 Diff 护栏"
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                    className: "dsh-fleet-pill dsh-fleet-num",
-                    children: [
-                      selectedPresetIds.length + customRules.length,
-                      " 条生效"
-                    ]
-                  })
-                ]
-              }),
-              /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                className: "dsh-fleet-cfg-head-actions",
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsxs("label", {
-                    className: "dsh-fleet-cfg-switch",
-                    title: "Agent 完成任务后自动触发本地质量门禁",
-                    children: [
-                      /* @__PURE__ */ jsx_runtime14.jsx("input", {
-                        type: "checkbox",
-                        checked: autoGateOnDone,
-                        disabled: guardSaving,
-                        onChange: (e) => handleToggleAutoGate(e.target.checked)
-                      }),
-                      /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                        children: "完成后自动门禁"
-                      })
-                    ]
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsx("button", {
-                    type: "button",
-                    className: "dsh-fleet-ghost-btn",
-                    disabled: guardLoading,
-                    onClick: () => void loadGuardrails(),
-                    title: "重新扫描项目约束文件",
-                    children: /* @__PURE__ */ jsx_runtime14.jsx(IconRefresh, {
-                      size: 12
-                    })
-                  })
-                ]
-              })
-            ]
-          }),
-          projectFiles.length > 0 && /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-            className: "dsh-fleet-guard-project-files",
-            style: { display: "flex", flexDirection: "column", gap: 6 },
-            children: [
-              /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 11.5, color: "var(--fleet-text-2)" },
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                    children: "已发现项目约束文件："
-                  }),
-                  projectFiles.map((rf) => {
-                    const open = expandedRuleFile === rf.name;
-                    return /* @__PURE__ */ jsx_runtime14.jsxs("button", {
-                      type: "button",
-                      className: `dsh-fleet-pill dsh-fleet-guard-file-chip ${open ? "dsh-fleet-guard-file-chip--active" : ""}`,
-                      onClick: () => setExpandedRuleFile(open ? null : rf.name),
-                      style: { cursor: "pointer", fontFamily: "var(--fleet-mono)", fontSize: 11 },
-                      children: [
-                        /* @__PURE__ */ jsx_runtime14.jsx(IconFile, {
-                          size: 11
-                        }),
-                        /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                          children: rf.name
-                        }),
-                        Number.isFinite(rf.ruleCount) && rf.ruleCount > 0 && /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                          className: "dsh-fleet-num",
-                          style: { color: "var(--fleet-text-3)" },
-                          children: [
-                            "· ",
-                            rf.ruleCount
-                          ]
-                        })
-                      ]
-                    }, rf.name);
-                  })
-                ]
-              }),
-              expandedRuleFile && (() => {
-                const target = projectFiles.find((f) => f.name === expandedRuleFile);
-                if (!target?.excerpt)
-                  return null;
-                return /* @__PURE__ */ jsx_runtime14.jsx("pre", {
-                  className: "dsh-fleet-guard-file-excerpt",
-                  style: {
-                    margin: 0,
-                    padding: "8px 10px",
-                    borderRadius: 8,
-                    border: "0.5px solid var(--fleet-border)",
-                    background: "var(--fleet-bg-elev)",
-                    fontFamily: "var(--fleet-mono)",
-                    fontSize: 11,
-                    lineHeight: 1.45,
-                    maxHeight: 140,
-                    overflow: "auto",
-                    whiteSpace: "pre-wrap"
-                  },
-                  children: target.excerpt
-                });
-              })()
-            ]
-          }),
-          /* @__PURE__ */ jsx_runtime14.jsx("div", {
-            className: "dsh-fleet-guard-preset-grid",
-            style: {
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))",
-              gap: 8
-            },
-            children: presets.map((preset) => {
-              const active = selectedPresetIds.includes(preset.id);
-              return /* @__PURE__ */ jsx_runtime14.jsxs("button", {
-                type: "button",
-                "aria-pressed": active,
-                className: `dsh-fleet-guard-preset ${active ? "dsh-fleet-guard-preset--active" : ""}`,
-                onClick: () => handleTogglePreset(preset.id),
-                style: {
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 4,
-                  padding: "8px 10px",
-                  borderRadius: 9,
-                  border: active ? "0.5px solid var(--fleet-accent)" : "0.5px solid var(--fleet-border)",
-                  background: active ? "color-mix(in srgb, var(--fleet-accent) 9%, var(--fleet-bg))" : "var(--fleet-bg)",
-                  color: "var(--fleet-text)",
-                  textAlign: "left",
-                  cursor: "pointer"
-                },
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                    style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 },
-                    children: [
-                      /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                        style: { display: "inline-flex", alignItems: "center", gap: 5, fontWeight: 560, fontSize: 12 },
-                        children: [
-                          active && /* @__PURE__ */ jsx_runtime14.jsx(IconCheck, {
-                            size: 12,
-                            style: { color: "var(--fleet-accent)" }
-                          }),
-                          /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                            children: preset.title
-                          })
-                        ]
-                      }),
-                      preset.category && /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                        className: "dsh-fleet-pill",
-                        style: { fontSize: 10, padding: "0 5px" },
-                        children: preset.category
-                      })
-                    ]
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                    style: { fontSize: 11.5, color: "var(--fleet-text-2)", lineHeight: 1.4 },
-                    children: preset.description
-                  })
-                ]
-              }, preset.id);
-            })
-          }),
-          /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-            className: "dsh-fleet-guard-custom",
-            style: { display: "flex", flexDirection: "column", gap: 6 },
-            children: [
-              customRules.length > 0 && /* @__PURE__ */ jsx_runtime14.jsx("div", {
-                style: { display: "flex", flexWrap: "wrap", gap: 6 },
-                children: customRules.map((rule) => /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                  className: "dsh-fleet-pill dsh-fleet-guard-custom-chip",
-                  style: { display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 8px", fontSize: 11.5 },
-                  children: [
-                    /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                      children: rule.text
-                    }),
-                    /* @__PURE__ */ jsx_runtime14.jsx("button", {
-                      type: "button",
-                      className: "dsh-fleet-ghost-btn",
-                      onClick: () => handleRemoveCustomRule(rule.id),
-                      "aria-label": `移除约束 ${rule.text}`,
-                      style: { padding: 0 },
-                      children: /* @__PURE__ */ jsx_runtime14.jsx(IconClose, {
-                        size: 10
-                      })
-                    })
-                  ]
-                }, rule.id))
-              }),
-              /* @__PURE__ */ jsx_runtime14.jsxs("form", {
-                onSubmit: handleAddCustomRule,
-                style: { display: "flex", gap: 6, alignItems: "center" },
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsx("input", {
-                    type: "text",
-                    className: "dsh-fleet-input",
-                    value: newRuleText,
-                    onChange: (e) => setNewRuleText(e.target.value),
-                    placeholder: "添加自定义约束（例如：禁止修改数据库迁移目录）…",
-                    "aria-label": "添加自定义约束规则",
-                    style: { flex: "1 1 auto", minWidth: 0, fontSize: 12, padding: "5px 8px" }
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsx("button", {
-                    type: "submit",
-                    className: "dsh-fleet-btn dsh-fleet-btn--sm",
-                    disabled: !newRuleText.trim() || guardSaving,
-                    children: "+ 添加规则"
-                  })
-                ]
-              })
-            ]
-          }),
-          /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-            style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" },
-            children: [
-              /* @__PURE__ */ jsx_runtime14.jsxs("button", {
-                type: "button",
-                className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary",
-                disabled: !canWrite || typeof onSendPrompt !== "function" || selectedPresets.length === 0 && customRules.length === 0,
-                title: !canWrite ? "当前面板只读，无法注入对话" : "将已勾选的约束片段注入当前 Agent 对话",
-                onClick: handleInjectConstraints,
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsx(IconMessage, {
-                    size: 12
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                    children: "将已选约束注入对话"
-                  })
-                ]
-              }),
-              /* @__PURE__ */ jsx_runtime14.jsxs("button", {
-                type: "button",
-                className: "dsh-fleet-btn dsh-fleet-btn--sm",
-                disabled: auditLoading,
-                onClick: () => void handleRunStaticAudit(),
-                children: [
-                  auditLoading ? /* @__PURE__ */ jsx_runtime14.jsx(IconSpinner, {
-                    size: 12,
-                    className: "dsh-fleet-spin"
-                  }) : /* @__PURE__ */ jsx_runtime14.jsx(IconShield, {
-                    size: 12
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                    children: auditLoading ? "体检扫描中…" : "静态 Diff 护栏体检"
-                  })
-                ]
-              })
-            ]
-          }),
-          auditResult && (() => {
-            const v = verdictVisual(auditResult.verdict);
-            const findings = Array.isArray(auditResult.findings) ? auditResult.findings : [];
-            return /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-              className: "dsh-fleet-guard-audit",
-              style: {
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-                padding: "10px 12px",
-                borderRadius: 9,
-                border: "0.5px solid var(--fleet-border)",
-                background: "var(--fleet-bg-elev)"
-              },
-              children: [
-                /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                  style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" },
-                  children: [
-                    /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                      style: { display: "inline-flex", alignItems: "center", gap: 8 },
-                      children: [
-                        /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                          className: `dsh-fleet-pill dsh-fleet-guard-verdict--${auditResult.verdict}`,
-                          style: { color: v.color, background: v.bg, fontWeight: 600 },
-                          children: [
-                            v.label,
-                            " · ",
-                            Number.isFinite(auditResult.score) ? `${auditResult.score} 分` : "已检"
-                          ]
-                        }),
-                        /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                          style: { fontSize: 12, color: "var(--fleet-text-2)" },
-                          children: findings.length === 0 ? "未发现敏感泄露、越界改动或禁用模式。" : `共发现 ${findings.length} 项护栏提醒`
-                        })
-                      ]
-                    }),
-                    findings.length > 0 && canWrite && typeof onSendPrompt === "function" && /* @__PURE__ */ jsx_runtime14.jsxs("button", {
-                      type: "button",
-                      className: "dsh-fleet-btn dsh-fleet-btn--sm",
-                      onClick: handleRepairAuditFindings,
-                      children: [
-                        /* @__PURE__ */ jsx_runtime14.jsx(IconMessage, {
-                          size: 12
-                        }),
-                        /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                          children: "交 Agent 修复"
-                        })
-                      ]
-                    })
-                  ]
-                }),
-                findings.length > 0 && /* @__PURE__ */ jsx_runtime14.jsx("div", {
-                  className: "dsh-fleet-guard-findings",
-                  style: { display: "flex", flexDirection: "column", gap: 5 },
-                  children: findings.map((f, idx) => {
-                    const sevColor = f.severity === "error" ? "var(--dsw-alias-state-error-primary, var(--fleet-c-error))" : f.severity === "warn" ? "var(--fleet-c-blocked)" : "var(--fleet-accent)";
-                    return /* @__PURE__ */ jsx_runtime14.jsxs("button", {
-                      type: "button",
-                      className: "dsh-fleet-guard-finding",
-                      onClick: () => onOpenDiff?.({ file: f.file || null, line: f.line || null }),
-                      style: {
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 3,
-                        padding: "7px 9px",
-                        borderRadius: 7,
-                        border: "0.5px solid var(--fleet-border)",
-                        background: "var(--fleet-bg)",
-                        color: "var(--fleet-text)",
-                        textAlign: "left",
-                        cursor: typeof onOpenDiff === "function" ? "pointer" : "default"
-                      },
-                      children: [
-                        /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                          style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" },
-                          children: [
-                            /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                              style: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 },
-                              children: [
-                                /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                                  style: { color: sevColor, fontWeight: 600, textTransform: "uppercase", fontSize: 10.5 },
-                                  children: f.severity || "warn"
-                                }),
-                                /* @__PURE__ */ jsx_runtime14.jsx("strong", {
-                                  style: { fontWeight: 560 },
-                                  children: f.rule || "guardrail"
-                                }),
-                                /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                                  children: f.message
-                                })
-                              ]
-                            }),
-                            f.file && /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                              style: { fontFamily: "var(--fleet-mono)", fontSize: 11, color: "var(--fleet-accent)" },
-                              children: [
-                                f.file,
-                                f.line ? `:${f.line}` : ""
-                              ]
-                            })
-                          ]
-                        }),
-                        f.snippet && /* @__PURE__ */ jsx_runtime14.jsx("code", {
-                          style: { fontFamily: "var(--fleet-mono)", fontSize: 11, color: "var(--fleet-text-3)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-                          children: f.snippet
-                        })
-                      ]
-                    }, f.id || `${f.rule}-${idx}`);
-                  })
-                })
-              ]
-            });
-          })()
-        ]
-      }),
-      /* @__PURE__ */ jsx_runtime14.jsxs("section", {
-        className: "dsh-fleet-gates-section dsh-fleet-cfg-card",
-        "aria-label": "事中本地质量门禁流水线",
-        children: [
-          /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-            className: "dsh-fleet-gates-head dsh-fleet-cfg-card-head",
-            children: [
-              /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                className: "dsh-fleet-cfg-card-title",
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsx(IconActivity, {
-                    size: 14
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsx("strong", {
-                    children: "事中本地质量门禁流水线"
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                    className: `dsh-fleet-pill dsh-fleet-pill--${checks.gate || "none"}`,
-                    children: checks.gate || "none"
-                  }),
-                  checks.durationMs !== null && checks.durationMs !== undefined && /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                    className: "dsh-fleet-row-time dsh-fleet-num",
-                    children: [
-                      "总耗时 ",
-                      formatDurationMs(checks.durationMs)
-                    ]
-                  })
-                ]
-              }),
-              /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                className: "dsh-fleet-cfg-head-actions",
-                children: [
-                  checks.baseRevision && checks.headRevision && /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                    className: "dsh-fleet-pill dsh-fleet-num",
-                    style: { fontFamily: "var(--fleet-mono)", fontSize: 10.5 },
-                    children: [
-                      String(checks.baseRevision).slice(0, 7),
-                      " → ",
-                      String(checks.headRevision).slice(0, 7)
-                    ]
-                  }),
-                  (checks.gate === "failed" || checks.failure) && canWrite && typeof onSendPrompt === "function" && /* @__PURE__ */ jsx_runtime14.jsxs("button", {
-                    type: "button",
-                    className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary",
-                    onClick: () => {
-                      onSendPrompt(buildGateRepairPrompt(pane, checks));
-                      onNotice?.({ tone: "success", text: "已将本地门禁失败日志转为修复提示词发送给 Agent" });
-                    },
-                    children: [
-                      /* @__PURE__ */ jsx_runtime14.jsx(IconMessage, {
-                        size: 12
-                      }),
-                      /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                        children: "将失败日志转修复提示词"
-                      })
-                    ]
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsxs("button", {
-                    type: "button",
-                    className: "dsh-fleet-btn dsh-fleet-btn--sm",
-                    disabled: gateRunning || checks.gate === "running" || !canWrite && typeof onRunGate !== "function",
-                    onClick: () => void handleTriggerLocalGate(),
-                    children: [
-                      gateRunning || checks.gate === "running" ? /* @__PURE__ */ jsx_runtime14.jsx(IconSpinner, {
-                        size: 12,
-                        className: "dsh-fleet-spin"
-                      }) : /* @__PURE__ */ jsx_runtime14.jsx(IconPlay, {
-                        size: 12
-                      }),
-                      /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                        children: gateRunning || checks.gate === "running" ? "门禁运行中…" : "运行本地门禁"
-                      })
-                    ]
-                  })
-                ]
-              })
-            ]
-          }),
-          (checks.steps ?? []).length === 0 ? /* @__PURE__ */ jsx_runtime14.jsx("div", {
-            className: "dsh-fleet-cfg-empty",
-            children: /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-              children: [
-                "当前面板尚未运行本地质量门禁。可在仓库配置 ",
-                /* @__PURE__ */ jsx_runtime14.jsx("code", {
-                  children: ".dsh-fleet.json"
-                }),
-                " 门禁步骤后点击「运行本地门禁」。"
-              ]
-            })
-          }) : /* @__PURE__ */ jsx_runtime14.jsx("div", {
-            className: "dsh-fleet-gate-timeline",
-            style: { display: "flex", flexDirection: "column", gap: 6 },
-            children: checks.steps.map((step, i) => {
-              const isPass = step.status === "passed";
-              const isFail = step.status === "failed" || step.status === "error";
-              const isRun = step.status === "running";
-              const barColor = isPass ? "var(--dsw-alias-state-success-primary, var(--fleet-c-success))" : isFail ? "var(--dsw-alias-state-error-primary, var(--fleet-c-error))" : isRun ? "var(--fleet-c-working)" : "var(--fleet-text-3)";
-              const pct = Number.isFinite(step.durationMs) ? Math.max(6, Math.min(100, Math.round(step.durationMs / maxStepMs * 100))) : 0;
-              return /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                className: `dsh-fleet-gate-step dsh-fleet-gate-step--${step.status || "pending"}`,
-                style: {
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 5,
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  border: "0.5px solid var(--fleet-border)",
-                  background: "var(--fleet-bg)"
-                },
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                    style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 },
-                    children: [
-                      /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                        style: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 },
-                        children: [
-                          /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                            style: { color: barColor, display: "inline-flex" },
-                            children: isPass ? /* @__PURE__ */ jsx_runtime14.jsx(IconCheck, {
-                              size: 13
-                            }) : isFail ? /* @__PURE__ */ jsx_runtime14.jsx(IconAlert, {
-                              size: 13
-                            }) : isRun ? /* @__PURE__ */ jsx_runtime14.jsx(IconSpinner, {
-                              size: 13,
-                              className: "dsh-fleet-spin"
-                            }) : /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                              className: "dsh-fleet-dot dsh-fleet-dot--idle"
-                            })
-                          }),
-                          /* @__PURE__ */ jsx_runtime14.jsx("strong", {
-                            children: step.name
-                          }),
-                          /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                            className: "dsh-fleet-pill",
-                            style: { color: barColor, fontSize: 10.5 },
-                            children: step.status
-                          })
-                        ]
-                      }),
-                      /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                        className: "dsh-fleet-num",
-                        style: { fontFamily: "var(--fleet-mono)", fontSize: 11.5, color: "var(--fleet-text-2)" },
-                        children: formatDurationMs(step.durationMs)
-                      })
-                    ]
-                  }),
-                  pct > 0 && /* @__PURE__ */ jsx_runtime14.jsx("div", {
-                    className: "dsh-fleet-gate-bar-track",
-                    style: {
-                      height: 4,
-                      borderRadius: 99,
-                      background: "var(--fleet-bg-subtle)",
-                      overflow: "hidden"
-                    },
-                    children: /* @__PURE__ */ jsx_runtime14.jsx("div", {
-                      className: "dsh-fleet-gate-bar-fill",
-                      style: {
-                        width: `${pct}%`,
-                        height: "100%",
-                        borderRadius: 99,
-                        background: barColor
-                      }
-                    })
-                  }),
-                  step.summary && /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                    style: { fontSize: 11.5, color: "var(--fleet-text-2)" },
-                    children: step.summary
-                  })
-                ]
-              }, `${step.name}-${i}`);
-            })
-          }),
-          checks.failure && /* @__PURE__ */ jsx_runtime14.jsxs("details", {
-            className: "dsh-fleet-gate-failure",
-            open: true,
-            style: { borderRadius: 8, border: "0.5px solid color-mix(in srgb, var(--fleet-c-error) 35%, var(--fleet-border))", background: "color-mix(in srgb, var(--fleet-c-error) 5%, var(--fleet-bg))", padding: "8px 10px" },
-            children: [
-              /* @__PURE__ */ jsx_runtime14.jsxs("summary", {
-                style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, cursor: "pointer", fontSize: 12, fontWeight: 580, color: "var(--dsw-alias-state-error-primary, var(--fleet-c-error))" },
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                    children: [
-                      "失败详情：",
-                      checks.failure.step,
-                      " — ",
-                      checks.failure.reason
-                    ]
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsxs("button", {
-                    type: "button",
-                    className: "dsh-fleet-ghost-btn",
-                    onClick: (e) => {
-                      e.preventDefault();
-                      globalThis.navigator?.clipboard?.writeText?.(String(checks.failure.excerpt || "")).catch(() => {});
-                      setCopiedExcerpt(true);
-                      setTimeout(() => setCopiedExcerpt(false), 1500);
-                    },
-                    children: [
-                      copiedExcerpt ? /* @__PURE__ */ jsx_runtime14.jsx(IconCheck, {
-                        size: 11
-                      }) : /* @__PURE__ */ jsx_runtime14.jsx(IconCopy, {
-                        size: 11
-                      }),
-                      /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                        children: copiedExcerpt ? "已复制" : "复制日志"
-                      })
-                    ]
-                  })
-                ]
-              }),
-              checks.failure.excerpt && /* @__PURE__ */ jsx_runtime14.jsx("pre", {
-                className: "dsh-fleet-check-excerpt",
-                style: { marginTop: 8 },
-                children: checks.failure.excerpt
-              })
-            ]
-          })
-        ]
-      }),
-      /* @__PURE__ */ jsx_runtime14.jsxs("section", {
-        className: "dsh-fleet-gates-section dsh-fleet-cfg-card",
-        "aria-label": "事后远端 CI/CD 联防",
-        children: [
-          /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-            className: "dsh-fleet-gates-head dsh-fleet-cfg-card-head",
-            children: [
-              /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                className: "dsh-fleet-cfg-card-title",
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsx(IconGitBranch, {
-                    size: 14
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsx("strong", {
-                    children: "事后 CI/CD 联防（GitHub Actions / PR Checks）"
-                  }),
-                  ciData?.provider && /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                    className: "dsh-fleet-pill",
-                    children: ciData.provider
-                  }),
-                  ciData?.branch && /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                    className: "dsh-fleet-pill",
-                    style: { fontFamily: "var(--fleet-mono)", fontSize: 10.5 },
-                    children: ciData.branch
-                  })
-                ]
-              }),
-              /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                className: "dsh-fleet-cfg-head-actions",
-                children: [
-                  ciData && /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                    className: "dsh-fleet-pill",
-                    style: {
-                      color: ciData.cliAvailable && ciData.authOk ? "var(--dsw-alias-state-success-primary, var(--fleet-c-success))" : "var(--fleet-text-3)"
-                    },
-                    children: ciData.cliAvailable ? ciData.authOk ? "CLI 已鉴权" : "CLI 未登录" : "本地离线视图"
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsxs("button", {
-                    type: "button",
-                    className: "dsh-fleet-ghost-btn",
-                    disabled: ciLoading,
-                    onClick: () => void loadCiCd(),
-                    title: "刷新 CI/CD 与 PR 状态",
-                    children: [
-                      /* @__PURE__ */ jsx_runtime14.jsx(IconRefresh, {
-                        size: 12
-                      }),
-                      /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                        children: ciLoading ? "查询中…" : "刷新"
-                      })
-                    ]
-                  })
-                ]
-              })
-            ]
-          }),
-          ciError && /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-            className: "dsh-fleet-cfg-empty",
-            children: [
-              /* @__PURE__ */ jsx_runtime14.jsx(IconAlert, {
-                size: 14
-              }),
-              /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                children: ciError
-              })
-            ]
-          }),
-          ciLoading && !ciData && /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-            className: "dsh-fleet-cfg-empty",
-            children: [
-              /* @__PURE__ */ jsx_runtime14.jsx(IconSpinner, {
-                size: 13,
-                className: "dsh-fleet-spin"
-              }),
-              /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                children: "正在读取当前分支的 PR 与 Workflow Runs…"
-              })
-            ]
-          }),
-          Array.isArray(ciData?.workflows) && ciData.workflows.length > 0 && /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-            className: "dsh-fleet-cicd-workflows",
-            style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" },
-            children: [
-              /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                style: { fontSize: 11.5, color: "var(--fleet-text-3)" },
-                children: "本地工作流："
-              }),
-              ciData.workflows.map((wf, idx) => /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                className: "dsh-fleet-pill dsh-fleet-cicd-wf-badge",
-                title: wf.path || wf.file,
-                style: { fontSize: 11 },
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsx(IconLink, {
-                    size: 10
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                    children: wf.name || wf.file
-                  }),
-                  Array.isArray(wf.triggers) && wf.triggers.length > 0 && /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                    style: { color: "var(--fleet-text-3)" },
-                    children: [
-                      "(",
-                      wf.triggers.slice(0, 2).join(", "),
-                      ")"
-                    ]
-                  })
-                ]
-              }, wf.file || wf.path || idx))
-            ]
-          }),
-          ciData?.pr && /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-            className: "dsh-fleet-cicd-pr-card",
-            style: {
-              display: "flex",
-              flexDirection: "column",
-              gap: 8,
-              padding: "10px 12px",
-              borderRadius: 9,
-              border: "0.5px solid var(--fleet-border)",
-              background: "var(--fleet-bg)"
-            },
-            children: [
-              /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" },
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                    style: { display: "inline-flex", alignItems: "center", gap: 7, minWidth: 0 },
-                    children: [
-                      /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                        className: "dsh-fleet-pill dsh-fleet-num",
-                        style: { fontWeight: 600, color: "var(--fleet-accent)" },
-                        children: [
-                          "PR #",
-                          ciData.pr.number
-                        ]
-                      }),
-                      /* @__PURE__ */ jsx_runtime14.jsx("strong", {
-                        style: { fontSize: 13 },
-                        children: ciData.pr.title
-                      })
-                    ]
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                    style: { display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 },
-                    children: [
-                      ciData.pr.reviewDecision && /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                        className: "dsh-fleet-pill",
-                        style: {
-                          color: ciData.pr.reviewDecision === "APPROVED" ? "var(--dsw-alias-state-success-primary, var(--fleet-c-success))" : ciData.pr.reviewDecision === "CHANGES_REQUESTED" ? "var(--dsw-alias-state-error-primary, var(--fleet-c-error))" : "var(--fleet-c-blocked)"
-                        },
-                        children: ciData.pr.reviewDecision
-                      }),
-                      ciData.pr.mergeable && /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                        className: "dsh-fleet-pill",
-                        style: {
-                          color: ciData.pr.mergeable === "MERGEABLE" ? "var(--dsw-alias-state-success-primary, var(--fleet-c-success))" : ciData.pr.mergeable === "CONFLICTING" ? "var(--dsw-alias-state-error-primary, var(--fleet-c-error))" : "var(--fleet-text-3)"
-                        },
-                        children: ciData.pr.mergeable
-                      }),
-                      ciData.pr.url && /* @__PURE__ */ jsx_runtime14.jsxs("a", {
-                        href: ciData.pr.url,
-                        target: "_blank",
-                        rel: "noopener noreferrer",
-                        className: "dsh-fleet-ghost-btn",
-                        style: { textDecoration: "none" },
-                        children: [
-                          /* @__PURE__ */ jsx_runtime14.jsx(IconExternal, {
-                            size: 12
-                          }),
-                          /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                            children: "GitHub"
-                          })
-                        ]
-                      })
-                    ]
-                  })
-                ]
-              }),
-              rollup.total > 0 && /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                className: "dsh-fleet-cicd-rollup",
-                style: { display: "flex", flexDirection: "column", gap: 5 },
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                    style: { display: "flex", height: 6, borderRadius: 99, overflow: "hidden", background: "var(--fleet-bg-subtle)" },
-                    children: [
-                      rollup.pass > 0 && /* @__PURE__ */ jsx_runtime14.jsx("div", {
-                        style: { width: `${rollup.pass / rollup.total * 100}%`, background: "var(--dsw-alias-state-success-primary, var(--fleet-c-success))" }
-                      }),
-                      rollup.pending > 0 && /* @__PURE__ */ jsx_runtime14.jsx("div", {
-                        style: { width: `${rollup.pending / rollup.total * 100}%`, background: "var(--fleet-c-working)" }
-                      }),
-                      rollup.fail > 0 && /* @__PURE__ */ jsx_runtime14.jsx("div", {
-                        style: { width: `${rollup.fail / rollup.total * 100}%`, background: "var(--dsw-alias-state-error-primary, var(--fleet-c-error))" }
-                      })
-                    ]
-                  }),
-                  /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                    className: "dsh-fleet-num",
-                    style: { display: "flex", alignItems: "center", gap: 10, fontSize: 11.5, color: "var(--fleet-text-2)" },
-                    children: [
-                      /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                        children: [
-                          "PR Checks (",
-                          rollup.total,
-                          ")"
-                        ]
-                      }),
-                      /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                        style: { color: "var(--dsw-alias-state-success-primary, var(--fleet-c-success))" },
-                        children: [
-                          "通过 ",
-                          rollup.pass
-                        ]
-                      }),
-                      rollup.pending > 0 && /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                        style: { color: "var(--fleet-c-working)" },
-                        children: [
-                          "进行中 ",
-                          rollup.pending
-                        ]
-                      }),
-                      rollup.fail > 0 && /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                        style: { color: "var(--dsw-alias-state-error-primary, var(--fleet-c-error))" },
-                        children: [
-                          "失败 ",
-                          rollup.fail
-                        ]
-                      })
-                    ]
-                  })
-                ]
-              })
-            ]
-          }),
-          ciData && Array.isArray(ciData.runs) && ciData.runs.length > 0 ? /* @__PURE__ */ jsx_runtime14.jsx("div", {
-            className: "dsh-fleet-cicd-runs",
-            style: { display: "flex", flexDirection: "column", gap: 6 },
-            children: ciData.runs.map((run) => {
-              const runId = run.databaseId ?? run.id;
-              const tone = ciRunTone(run);
-              const isFailed = tone.key === "error";
-              const startTs = Date.parse(run.createdAt || "");
-              const endTs = Date.parse(run.updatedAt || "");
-              const durMs = Number.isFinite(startTs) && Number.isFinite(endTs) && endTs >= startTs ? endTs - startTs : null;
-              const logsBusy = logsBusyRunId === runId;
-              return /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                className: `dsh-fleet-cicd-run-row dsh-fleet-cicd-run-row--${tone.key}`,
-                style: {
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  border: "0.5px solid var(--fleet-border)",
-                  background: "var(--fleet-bg)"
-                },
-                children: [
-                  /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                    style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" },
-                    children: [
-                      /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                        style: { display: "flex", alignItems: "center", gap: 7, minWidth: 0, flex: "1 1 220px" },
-                        children: [
-                          /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                            style: { color: tone.color, display: "inline-flex", flexShrink: 0 },
-                            children: tone.key === "success" ? /* @__PURE__ */ jsx_runtime14.jsx(IconCheck, {
-                              size: 13
-                            }) : tone.key === "error" ? /* @__PURE__ */ jsx_runtime14.jsx(IconAlert, {
-                              size: 13
-                            }) : tone.key === "working" ? /* @__PURE__ */ jsx_runtime14.jsx(IconSpinner, {
-                              size: 13,
-                              className: "dsh-fleet-spin"
-                            }) : /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                              className: "dsh-fleet-dot dsh-fleet-dot--idle"
-                            })
-                          }),
-                          /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                            style: { minWidth: 0 },
-                            children: [
-                              /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                                style: { fontSize: 12.5, fontWeight: 560, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-                                children: [
-                                  run.name || "Workflow",
-                                  run.displayTitle && run.displayTitle !== run.name && /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                                    style: { fontWeight: 420, color: "var(--fleet-text-2)" },
-                                    children: [
-                                      " · ",
-                                      run.displayTitle
-                                    ]
-                                  })
-                                ]
-                              }),
-                              /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                                className: "dsh-fleet-num",
-                                style: { display: "inline-flex", alignItems: "center", gap: 7, flexWrap: "wrap", fontSize: 11, color: "var(--fleet-text-3)" },
-                                children: [
-                                  /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                                    style: { color: tone.color },
-                                    children: tone.label
-                                  }),
-                                  run.headSha && /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                                    style: { display: "inline-flex", alignItems: "center", gap: 3, fontFamily: "var(--fleet-mono)" },
-                                    children: [
-                                      /* @__PURE__ */ jsx_runtime14.jsx(IconGitCommit, {
-                                        size: 10
-                                      }),
-                                      String(run.headSha).slice(0, 7)
-                                    ]
-                                  }),
-                                  run.event && /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                                    children: run.event
-                                  }),
-                                  /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                                    children: formatAgeFromIso(run.createdAt)
-                                  }),
-                                  durMs !== null && /* @__PURE__ */ jsx_runtime14.jsxs("span", {
-                                    children: [
-                                      "耗时 ",
-                                      formatDurationMs(durMs)
-                                    ]
-                                  })
-                                ]
-                              })
-                            ]
-                          })
-                        ]
-                      }),
-                      /* @__PURE__ */ jsx_runtime14.jsxs("div", {
-                        style: { display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0, flexWrap: "wrap" },
-                        children: [
-                          isFailed && /* @__PURE__ */ jsx_runtime14.jsxs(jsx_runtime14.Fragment, {
-                            children: [
-                              /* @__PURE__ */ jsx_runtime14.jsxs("button", {
-                                type: "button",
-                                className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary",
-                                disabled: logsBusy || !canWrite && typeof onSendPrompt !== "function",
-                                onClick: () => void handleFetchFailedLogsAndRepair(run, true),
-                                children: [
-                                  logsBusy ? /* @__PURE__ */ jsx_runtime14.jsx(IconSpinner, {
-                                    size: 11,
-                                    className: "dsh-fleet-spin"
-                                  }) : /* @__PURE__ */ jsx_runtime14.jsx(IconMessage, {
-                                    size: 11
-                                  }),
-                                  /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                                    children: logsBusy ? "拉取日志…" : "拉取失败日志并交 Agent 修复"
-                                  })
-                                ]
-                              }),
-                              canWrite && /* @__PURE__ */ jsx_runtime14.jsxs("button", {
-                                type: "button",
-                                className: "dsh-fleet-btn dsh-fleet-btn--sm",
-                                onClick: () => setRerunTarget(run),
-                                children: [
-                                  /* @__PURE__ */ jsx_runtime14.jsx(IconRefresh, {
-                                    size: 11
-                                  }),
-                                  /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                                    children: "重跑失败 Job"
-                                  })
-                                ]
-                              })
-                            ]
-                          }),
-                          run.url && /* @__PURE__ */ jsx_runtime14.jsx("a", {
-                            href: run.url,
-                            target: "_blank",
-                            rel: "noopener noreferrer",
-                            className: "dsh-fleet-ghost-btn",
-                            title: "在浏览器查看 Workflow Run",
-                            style: { textDecoration: "none" },
-                            children: /* @__PURE__ */ jsx_runtime14.jsx(IconExternal, {
-                              size: 12
-                            })
-                          })
-                        ]
-                      })
-                    ]
-                  }),
-                  fetchedLogs && fetchedLogs.runId === runId && /* @__PURE__ */ jsx_runtime14.jsxs("details", {
-                    open: true,
-                    style: { borderTop: "0.5px solid var(--fleet-border)", paddingTop: 6 },
-                    children: [
-                      /* @__PURE__ */ jsx_runtime14.jsxs("summary", {
-                        style: { fontSize: 11, color: "var(--fleet-text-2)", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 },
-                        children: [
-                          /* @__PURE__ */ jsx_runtime14.jsx(IconChevronDown, {
-                            size: 11
-                          }),
-                          /* @__PURE__ */ jsx_runtime14.jsx("span", {
-                            children: "失败日志摘录"
-                          })
-                        ]
-                      }),
-                      /* @__PURE__ */ jsx_runtime14.jsx("pre", {
-                        className: "dsh-fleet-check-excerpt",
-                        style: { marginTop: 6, maxHeight: 180 },
-                        children: fetchedLogs.text || "（无失败日志输出）"
-                      })
-                    ]
-                  })
-                ]
-              }, runId);
-            })
-          }) : !ciLoading && !ciError && ciData && /* @__PURE__ */ jsx_runtime14.jsx("div", {
-            className: "dsh-fleet-cfg-empty",
-            children: /* @__PURE__ */ jsx_runtime14.jsx("span", {
-              children: ciData.error ? ciData.error : ciData.provider === "other" || ciData.provider === "none" ? "当前仓库未配置 GitHub / GitLab 远端，已展示本地工作流清单。" : !ciData.cliAvailable ? "未检测到可用的 gh / glab CLI，已展示本地工作流清单。安装并登录 gh CLI 后可实时联动 GitHub Actions 与 PR Checks。" : !ciData.authOk ? "检测到 CI CLI 但尚未完成鉴权，请在终端运行 gh auth login 后刷新。" : "当前分支暂无关联的 Workflow Runs。"
-            })
-          })
-        ]
-      }),
-      /* @__PURE__ */ jsx_runtime14.jsx(RerunRiskModal, {
-        run: rerunTarget,
-        busy: rerunBusy,
-        onCancel: () => setRerunTarget(null),
-        onConfirm: (r) => void handleConfirmRerun(r)
-      })
-    ]
-  });
-}
-
 // src/fleet/interactive-tui.jsx
-var import_react16 = require("react");
+var import_react15 = require("react");
 
 // src/fleet/xterm-terminal.jsx
-var import_react15 = require("react");
-var jsx_runtime15 = require("react/jsx-runtime");
+var import_react14 = require("react");
+var jsx_runtime14 = require("react/jsx-runtime");
 var cachedXtermModules = null;
 function loadXtermModules() {
   if (cachedXtermModules)
@@ -42093,6 +45585,16 @@ var ANSI_KEYS = [
 var SPECIAL_KEYS = ["foreground", "background", "cursor"];
 var RESIZE_DEBOUNCE_MS = 120;
 var WHEEL_THROTTLE_MS = 90;
+var CURSOR_SYNC_THROTTLE_MS = 300;
+var INPUT_BATCH_MS = 12;
+function readStoredCursorStyle() {
+  try {
+    const raw = globalThis.localStorage?.getItem(CURSOR_STYLE_STORAGE_KEY);
+    return normalizeCursorStyle(raw, "bar");
+  } catch {
+    return "bar";
+  }
+}
 var XTERM_BASE_CSS = `
 .xterm {
   cursor: text;
@@ -42231,14 +45733,26 @@ var XTERM_BASE_CSS = `
   color: var(--terminal-cursor-accent) !important;
 }
 .dsh-fleet-xterm-screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-outline { outline-color: var(--terminal-cursor); }
-.dsh-fleet-xterm-screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-bar { box-shadow: 1px 0 0 var(--terminal-cursor) inset; }
-.dsh-fleet-xterm-screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-underline { border-bottom-color: var(--terminal-cursor); }
+.dsh-fleet-xterm-screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-bar {
+  box-shadow: 2px 0 0 var(--terminal-cursor) inset;
+}
+.dsh-fleet-xterm-screen .xterm .xterm-rows .xterm-cursor.xterm-cursor-underline {
+  border-bottom: 2px solid var(--terminal-cursor);
+}
 .dsh-fleet-xterm-screen .xterm .xterm-rows.xterm-focus .xterm-cursor.xterm-cursor-block.xterm-cursor-blink {
   animation: dsh-fleet-terminal-cursor-blink 1s step-end infinite;
+}
+.dsh-fleet-xterm-screen .xterm .xterm-rows.xterm-focus .xterm-cursor.xterm-cursor-bar.xterm-cursor-blink,
+.dsh-fleet-xterm-screen .xterm .xterm-rows.xterm-focus .xterm-cursor.xterm-cursor-underline.xterm-cursor-blink {
+  animation: dsh-fleet-terminal-bar-blink 1s step-end infinite;
 }
 @keyframes dsh-fleet-terminal-cursor-blink {
   0% { background-color: var(--terminal-cursor); color: var(--terminal-cursor-accent); }
   50% { background-color: var(--terminal-cursor-cell-background); color: var(--terminal-cursor-cell-foreground); }
+}
+@keyframes dsh-fleet-terminal-bar-blink {
+  0% { opacity: 1; }
+  50% { opacity: 0.15; }
 }
 `;
 function ensureXtermStyles() {
@@ -42319,7 +45833,7 @@ function resolveDshTerminalColors(node) {
 }
 
 class FleetTerminalTheme {
-  constructor(terminal, hostNode = null) {
+  constructor(terminal, hostNode = null, opts = {}) {
     this.terminal = terminal;
     this.hostNode = hostNode;
     this.defaults = {};
@@ -42329,6 +45843,7 @@ class FleetTerminalTheme {
     this._mutationObserver = null;
     this._mediaQuery = null;
     this._mediaListener = null;
+    this._onThemeChange = typeof opts?.onThemeChange === "function" ? opts.onThemeChange : null;
     if (terminal?.parser?.registerOscHandler) {
       const observe = (code, change) => terminal.parser.registerOscHandler(code, (data) => {
         change(data);
@@ -42364,6 +45879,7 @@ class FleetTerminalTheme {
               if (target !== undefined && color !== undefined)
                 this.special.set(target, color);
             }
+            this._onThemeChange?.();
           }),
           observe(110 + offset, () => {
             this.special.delete(key);
@@ -42426,6 +45942,12 @@ class FleetTerminalTheme {
   get cursor() {
     return this.special.get("cursor") ?? this.defaults.cursor ?? "#1d1d1f";
   }
+  get background() {
+    return this.special.get("background") ?? this.defaults.background ?? "#ffffff";
+  }
+  get foreground() {
+    return this.special.get("foreground") ?? this.defaults.foreground ?? "#1d1d1f";
+  }
   apply() {
     if (!this.terminal?.options)
       return;
@@ -42439,6 +45961,7 @@ class FleetTerminalTheme {
       }
     }
     this.terminal.options.theme = theme;
+    this._onThemeChange?.();
   }
   dispose() {
     for (const sub of this.subscriptions) {
@@ -42454,36 +45977,96 @@ class FleetTerminalTheme {
     }
     this._mediaQuery = null;
     this._mediaListener = null;
+    this._onThemeChange = null;
   }
 }
-function observeFleetCursor(terminal, node, preferredCursor) {
-  if (!terminal?.onRender || !node)
-    return { dispose() {} };
-  return terminal.onRender(() => {
-    const cursor = node.querySelector(".xterm-cursor");
-    if (!cursor)
+function observeFleetCursor(terminal, node, palette, { shouldSkip = () => false, minIntervalMs = CURSOR_SYNC_THROTTLE_MS } = {}) {
+  if (!node)
+    return { schedule() {}, dispose() {} };
+  const raf = typeof globalThis.requestAnimationFrame === "function" ? globalThis.requestAnimationFrame.bind(globalThis) : (cb) => setTimeout(cb, 16);
+  const cancelRaf = typeof globalThis.cancelAnimationFrame === "function" ? globalThis.cancelAnimationFrame.bind(globalThis) : clearTimeout;
+  let disposed = false;
+  let rafId = null;
+  let throttleTimer = null;
+  let lastRunAt = 0;
+  let lastSignature = "";
+  const applyCursorVars = () => {
+    if (disposed || shouldSkip())
       return;
-    cursor.classList.remove("xterm-cursor");
-    let background;
-    let foreground;
-    try {
-      const style = globalThis.getComputedStyle(cursor);
-      foreground = style.color;
-      const scrollEl = node.querySelector(".xterm-scrollable-element") || node;
-      background = opaqueColor(style.backgroundColor, () => globalThis.getComputedStyle(scrollEl).backgroundColor);
-    } finally {
-      cursor.classList.add("xterm-cursor");
+    lastRunAt = Date.now();
+    const fallbackBg = palette?.background || "#ffffff";
+    const fallbackFg = palette?.foreground || "#1d1d1f";
+    let background = fallbackBg;
+    let foreground = fallbackFg;
+    if (!palette?.background && typeof globalThis.getComputedStyle === "function") {
+      const style = globalThis.getComputedStyle(node);
+      if (style.backgroundColor && style.backgroundColor !== "transparent") {
+        background = opaqueColor(style.backgroundColor, () => fallbackBg);
+      }
+      if (style.color && style.color !== "transparent") {
+        foreground = style.color;
+      }
     }
-    const preferred = opaqueColor(preferredCursor(), () => background);
+    const preferred = opaqueColor(palette?.cursor || foreground, () => background);
     const bgLum = relativeLuminance(background);
     const prefLum = relativeLuminance(preferred);
     const contrast = (Math.max(bgLum, prefLum) + 0.05) / (Math.min(bgLum, prefLum) + 0.05);
     const fill = contrast >= 3 ? preferred : bgLum > 0.179 ? "#000000" : "#ffffff";
+    const accent = relativeLuminance(fill) > 0.179 ? "#000000" : "#ffffff";
+    const sig = `${fill}|${accent}|${background}|${foreground}`;
+    if (sig === lastSignature)
+      return;
+    lastSignature = sig;
     node.style.setProperty("--terminal-cursor", fill);
-    node.style.setProperty("--terminal-cursor-accent", relativeLuminance(fill) > 0.179 ? "#000000" : "#ffffff");
+    node.style.setProperty("--terminal-cursor-accent", accent);
     node.style.setProperty("--terminal-cursor-cell-background", background);
     node.style.setProperty("--terminal-cursor-cell-foreground", foreground);
-  });
+  };
+  const schedule = (force = false) => {
+    if (disposed || shouldSkip())
+      return;
+    if (rafId !== null)
+      return;
+    if (!force) {
+      const elapsed = Date.now() - lastRunAt;
+      if (elapsed < minIntervalMs) {
+        if (throttleTimer === null) {
+          throttleTimer = setTimeout(() => {
+            throttleTimer = null;
+            schedule(true);
+          }, Math.max(16, minIntervalMs - elapsed));
+        }
+        return;
+      }
+    }
+    if (throttleTimer !== null) {
+      clearTimeout(throttleTimer);
+      throttleTimer = null;
+    }
+    rafId = raf(() => {
+      rafId = null;
+      applyCursorVars();
+    });
+  };
+  schedule(true);
+  const renderSub = typeof terminal?.onRender === "function" ? terminal.onRender(() => schedule(false)) : null;
+  return {
+    schedule,
+    dispose() {
+      disposed = true;
+      if (rafId !== null) {
+        cancelRaf(rafId);
+        rafId = null;
+      }
+      if (throttleTimer !== null) {
+        clearTimeout(throttleTimer);
+        throttleTimer = null;
+      }
+      try {
+        renderSub?.dispose?.();
+      } catch {}
+    }
+  };
 }
 function decodePtyChunk(payload) {
   if (typeof payload === "string")
@@ -42530,6 +46113,18 @@ function clampGrid(cols, rows) {
     rows: Math.max(5, Math.min(200, Math.floor(Number.isFinite(rows) ? rows : 24)))
   };
 }
+function resolveExplicitScreenCursor(screenData) {
+  const c = screenData?.cursor;
+  if (!c || typeof c !== "object")
+    return null;
+  if (Number.isInteger(c.row) && c.row >= 1 && Number.isInteger(c.col) && c.col >= 1) {
+    return { row: c.row, col: c.col };
+  }
+  if (Number.isInteger(c.y) && c.y >= 0 && Number.isInteger(c.x) && c.x >= 0) {
+    return { row: c.y + 1, col: c.x + 1 };
+  }
+  return null;
+}
 function XtermTerminal({
   mode = "herdr",
   pane = null,
@@ -42543,26 +46138,34 @@ function XtermTerminal({
   onPtyMeta = null,
   onScrollDelta = null,
   fontSize = 12.5,
-  visible = true
+  visible = true,
+  cursorStyle = null
 }) {
-  const hostRef = import_react15.useRef(null);
-  const terminalRef = import_react15.useRef(null);
-  const fitRef = import_react15.useRef(null);
-  const themeRef = import_react15.useRef(null);
-  const sessionIdRef = import_react15.useRef(null);
-  const lastFrameKeyRef = import_react15.useRef("");
-  const resizeTimerRef = import_react15.useRef(null);
-  const wheelAccumRef = import_react15.useRef(0);
-  const wheelTimerRef = import_react15.useRef(null);
-  const [ptyStatus, setPtyStatus] = import_react15.useState({ phase: "idle", message: "", exitCode: null });
-  const [reconnectSeq, setReconnectSeq] = import_react15.useState(0);
+  const hostRef = import_react14.useRef(null);
+  const terminalRef = import_react14.useRef(null);
+  const fitRef = import_react14.useRef(null);
+  const themeRef = import_react14.useRef(null);
+  const cursorObserverRef = import_react14.useRef(null);
+  const inputQueueRef = import_react14.useRef(null);
+  const sessionIdRef = import_react14.useRef(null);
+  const lastFrameKeyRef = import_react14.useRef("");
+  const prevLinesRef = import_react14.useRef([]);
+  const prevGridKeyRef = import_react14.useRef("");
+  const herdrCursorHiddenRef = import_react14.useRef(true);
+  const resizeTimerRef = import_react14.useRef(null);
+  const wheelAccumRef = import_react14.useRef(0);
+  const wheelTimerRef = import_react14.useRef(null);
+  const [ptyStatus, setPtyStatus] = import_react14.useState({ phase: "idle", message: "", exitCode: null });
+  const [reconnectSeq, setReconnectSeq] = import_react14.useState(0);
   const paneId = pane?.id ?? ptyConfig?.paneId ?? "";
   const isFixture = transport?.kind === "fixture";
   const normalizedBaseUrl = String(baseUrl || "").replace(/\/+$/, "");
-  const latestRef = import_react15.useRef({
+  const resolvedCursorStyle = normalizeCursorStyle(cursorStyle ?? readStoredCursorStyle(), "bar");
+  const latestRef = import_react14.useRef({
     mode,
     paneId,
     writable,
+    visible,
     isFixture,
     transport,
     baseUrl: normalizedBaseUrl,
@@ -42575,6 +46178,7 @@ function XtermTerminal({
     mode,
     paneId,
     writable,
+    visible,
     isFixture,
     transport,
     baseUrl: normalizedBaseUrl,
@@ -42590,18 +46194,21 @@ function XtermTerminal({
     machine: ptyConfig?.machine ?? "",
     session: ptyConfig?.session ?? ""
   }) : "";
-  import_react15.useLayoutEffect(() => {
+  import_react14.useLayoutEffect(() => {
     ensureXtermStyles();
   }, []);
-  import_react15.useLayoutEffect(() => {
+  import_react14.useLayoutEffect(() => {
     const node = hostRef.current;
     if (!node)
       return;
     const { Terminal, FitAddon } = loadXtermModules();
     const xterm = new Terminal({
       minimumContrastRatio: 4.5,
-      cursorBlink: mode === "pty" && writable,
-      disableStdin: !writable,
+      cursorStyle: mode === "pty" ? resolvedCursorStyle : "block",
+      cursorBlink: mode === "pty" && writable && visible,
+      smoothScrollDuration: 60,
+      fastScrollModifier: "alt",
+      disableStdin: !writable || !visible,
       fontSize,
       fontFamily: TERMINAL_FONT_STACK,
       scrollback: mode === "pty" ? 5000 : 1000,
@@ -42610,8 +46217,16 @@ function XtermTerminal({
     const fitAddon = new FitAddon;
     xterm.loadAddon(fitAddon);
     xterm.open(node);
-    const palette = new FleetTerminalTheme(xterm, node);
-    const cursorObserver = observeFleetCursor(xterm, node, () => palette.cursor);
+    let cursorObserver = null;
+    const palette = new FleetTerminalTheme(xterm, node, {
+      onThemeChange: () => {
+        cursorObserver?.schedule(true);
+      }
+    });
+    cursorObserver = observeFleetCursor(xterm, node, palette, {
+      shouldSkip: () => latestRef.current.mode === "herdr" && herdrCursorHiddenRef.current,
+      minIntervalMs: CURSOR_SYNC_THROTTLE_MS
+    });
     xterm.textarea?.setAttribute("aria-label", mode === "pty" ? `交互终端 ${ptyConfig?.machine || pane?.sessionTitle || pane?.title || "Shell"}` : `Pane 终端 ${pane?.sessionTitle || pane?.title || paneId || "未命名"}`);
     xterm.attachCustomKeyEventHandler((ev) => {
       if ((ev.metaKey || ev.ctrlKey) && ev.key && ev.key.toLowerCase() === "c" && xterm.hasSelection()) {
@@ -42627,42 +46242,53 @@ function XtermTerminal({
     terminalRef.current = xterm;
     fitRef.current = fitAddon;
     themeRef.current = palette;
+    cursorObserverRef.current = cursorObserver;
     lastFrameKeyRef.current = "";
-    const dataSub = xterm.onData((data) => {
+    prevLinesRef.current = [];
+    prevGridKeyRef.current = "";
+    herdrCursorHiddenRef.current = true;
+    const inputQueue = createSerialInputQueue(async (chunk) => {
       const cur = latestRef.current;
-      if (!cur.writable || FOCUS_REPORTS.has(data))
+      if (!cur.writable)
         return;
       if (cur.mode === "pty") {
         const sid = sessionIdRef.current;
         if (!sid)
           return;
         if (typeof cur.transport?.ptyInput === "function") {
-          cur.transport.ptyInput(sid, data);
+          await cur.transport.ptyInput(sid, chunk);
         } else {
-          postJson(`${cur.baseUrl}/plugin/fleet/pty/input`, { id: sid, sessionId: sid, data });
+          await postJson(`${cur.baseUrl}/plugin/fleet/pty/input`, { id: sid, sessionId: sid, data: chunk });
         }
         return;
       }
       if (!cur.paneId || cur.isFixture)
         return;
-      const payload = mapXtermDataToHerdrPayload(data);
+      const payload = mapXtermDataToHerdrPayload(chunk);
       if (!payload)
         return;
       if (payload.type === "keys") {
         if (typeof cur.transport?.terminalKeys === "function") {
-          cur.transport.terminalKeys(cur.paneId, payload.keys);
+          await cur.transport.terminalKeys(cur.paneId, payload.keys);
         } else if (typeof cur.transport?.terminalInput === "function") {
-          cur.transport.terminalInput(cur.paneId, { keys: payload.keys });
+          await cur.transport.terminalInput(cur.paneId, { keys: payload.keys });
         } else {
-          postJson(`${cur.baseUrl}/plugin/fleet/terminal/input`, { pane: cur.paneId, keys: payload.keys });
+          await postJson(`${cur.baseUrl}/plugin/fleet/terminal/input`, { pane: cur.paneId, keys: payload.keys });
         }
       } else if (payload.type === "text") {
         if (typeof cur.transport?.terminalInput === "function") {
-          cur.transport.terminalInput(cur.paneId, { text: payload.text });
+          await cur.transport.terminalInput(cur.paneId, { text: payload.text });
         } else {
-          postJson(`${cur.baseUrl}/plugin/fleet/terminal/input`, { pane: cur.paneId, text: payload.text });
+          await postJson(`${cur.baseUrl}/plugin/fleet/terminal/input`, { pane: cur.paneId, text: payload.text });
         }
       }
+    }, { batchMs: INPUT_BATCH_MS });
+    inputQueueRef.current = inputQueue;
+    const dataSub = xterm.onData((data) => {
+      const cur = latestRef.current;
+      if (!cur.writable || FOCUS_REPORTS.has(data))
+        return;
+      inputQueue.push(data);
     });
     const applyFit = () => {
       if (!node || node.clientWidth === 0 || node.clientHeight === 0)
@@ -42676,10 +46302,15 @@ function XtermTerminal({
       if (!dims || !Number.isFinite(dims.cols) || !Number.isFinite(dims.rows))
         return;
       const clamped = clampGrid(dims.cols, dims.rows);
-      if (xterm.cols !== clamped.cols || xterm.rows !== clamped.rows) {
+      const sizeChanged = xterm.cols !== clamped.cols || xterm.rows !== clamped.rows;
+      if (sizeChanged) {
         try {
           xterm.resize(clamped.cols, clamped.rows);
         } catch {}
+        if (latestRef.current.mode === "herdr") {
+          prevGridKeyRef.current = "";
+          lastFrameKeyRef.current = "";
+        }
       }
       latestRef.current.onPtyMeta?.({
         sessionId: sessionIdRef.current,
@@ -42715,21 +46346,28 @@ function XtermTerminal({
       clearTimeout(wheelTimerRef.current);
       ro?.disconnect();
       dataSub.dispose();
+      inputQueue.dispose();
       cursorObserver.dispose();
       palette.dispose();
       xterm.dispose();
       terminalRef.current = null;
       fitRef.current = null;
       themeRef.current = null;
+      cursorObserverRef.current = null;
+      inputQueueRef.current = null;
       lastFrameKeyRef.current = "";
+      prevLinesRef.current = [];
+      prevGridKeyRef.current = "";
+      herdrCursorHiddenRef.current = true;
     };
   }, [mode, paneId]);
-  import_react15.useEffect(() => {
+  import_react14.useEffect(() => {
     const xterm = terminalRef.current;
     if (!xterm)
       return;
     xterm.options.disableStdin = !writable || !visible;
     xterm.options.cursorBlink = mode === "pty" && writable && visible;
+    xterm.options.cursorStyle = mode === "pty" ? resolvedCursorStyle : "block";
     if (!visible) {
       try {
         xterm.blur?.();
@@ -42741,13 +46379,16 @@ function XtermTerminal({
         fitRef.current?.fit();
       } catch {}
     }
-  }, [writable, visible, mode, fontSize]);
-  import_react15.useEffect(() => {
+    if (mode === "pty" && visible) {
+      cursorObserverRef.current?.schedule(true);
+    }
+  }, [writable, visible, mode, fontSize, resolvedCursorStyle]);
+  import_react14.useEffect(() => {
     if (visible && writable && mode === "pty") {
       terminalRef.current?.focus();
     }
   }, [visible, writable, mode]);
-  import_react15.useEffect(() => {
+  import_react14.useEffect(() => {
     if (mode !== "herdr")
       return;
     const xterm = terminalRef.current;
@@ -42757,14 +46398,38 @@ function XtermTerminal({
     if (typeof raw !== "string")
       return;
     const rev = screenData?.revision ?? "";
-    const frameKey = `${paneId}:${rev}:${raw.length}:${raw.slice(0, 48)}:${raw.slice(-48)}`;
+    const gridKey = `${xterm.cols}x${xterm.rows}`;
+    const explicitCursor = resolveExplicitScreenCursor(screenData);
+    const cursorKey = explicitCursor ? `${explicitCursor.row},${explicitCursor.col}` : "";
+    const frameKey = `${paneId}:${gridKey}:${rev}:${cursorKey}:${raw.length}:${raw.slice(0, 48)}:${raw.slice(-48)}`;
     if (frameKey === lastFrameKeyRef.current)
       return;
     lastFrameKeyRef.current = frameKey;
-    const normalized = normalizeAnsiForXterm(raw);
-    xterm.write(`\x1B[2J\x1B[H${normalized}`);
-  }, [mode, paneId, screenData?.ansi, screenData?.text, screenData?.revision]);
-  import_react15.useEffect(() => {
+    const nextLines = splitAnsiLines(raw);
+    const cursorState = detectTuiCursorState(nextLines);
+    let hideCursor = cursorState.shouldHideXtermCursor;
+    let cursorPos = cursorState.cursorPos;
+    if (!cursorState.hasInverseCursor && explicitCursor) {
+      hideCursor = false;
+      cursorPos = explicitCursor;
+    }
+    herdrCursorHiddenRef.current = hideCursor;
+    const gridChanged = prevGridKeyRef.current !== gridKey;
+    const patch = buildDifferentialAnsiPatch(prevLinesRef.current, nextLines, {
+      forceFull: gridChanged || prevLinesRef.current.length === 0,
+      hideCursor,
+      cursorPos
+    });
+    prevLinesRef.current = nextLines;
+    prevGridKeyRef.current = gridKey;
+    if (patch.payload) {
+      xterm.write(patch.payload);
+    }
+    if (!hideCursor) {
+      cursorObserverRef.current?.schedule(false);
+    }
+  }, [mode, paneId, screenData?.ansi, screenData?.text, screenData?.revision, screenData?.cursor]);
+  import_react14.useEffect(() => {
     if (mode !== "pty") {
       setPtyStatus({ phase: "idle", message: "", exitCode: null });
       return;
@@ -42804,7 +46469,8 @@ function XtermTerminal({
       }
     };
     const startSession = async () => {
-      updateStatus({ phase: "connecting", message: cfg.machine ? `正在连接 ${cfg.machine}…` : "正在启动交互终端…", exitCode: null });
+      const connectingMsg = cfg.mode === "herdr-attach" ? "正在附着 Herdr 原生 PTY…" : cfg.mode === "ssh-herdr" && cfg.machine ? `正在附着远程 Herdr (${cfg.machine})…` : cfg.machine ? `正在连接 ${cfg.machine}…` : "正在启动交互终端…";
+      updateStatus({ phase: "connecting", message: connectingMsg, exitCode: null });
       let proposed = { cols: 80, rows: 24 };
       try {
         const dims = fitRef.current?.proposeDimensions();
@@ -42812,10 +46478,12 @@ function XtermTerminal({
           proposed = clampGrid(dims.cols, dims.rows);
         }
       } catch {}
+      const isLocalMode = (cfg.mode || "shell") === "shell" || cfg.mode === "herdr-attach";
+      const safeLocalCwd = typeof cfg.cwd === "string" && (!isLocalMode || cfg.cwd.startsWith("/")) ? cfg.cwd : undefined;
       const openPayload = {
         mode: cfg.mode || "shell",
         ...cfg.paneId ? { paneId: cfg.paneId } : {},
-        ...cfg.cwd ? { cwd: cfg.cwd } : {},
+        ...safeLocalCwd ? { cwd: safeLocalCwd } : {},
         ...cfg.machine ? { machine: cfg.machine } : {},
         ...cfg.session ? { session: cfg.session } : {},
         cols: proposed.cols,
@@ -42907,9 +46575,10 @@ function XtermTerminal({
       es.onopen = () => {
         if (disposed)
           return;
+        const connectedMsg = cfg.mode === "herdr-attach" ? "Herdr PTY 已附着" : cfg.machine ? `SSH · ${cfg.machine}` : "已连接";
         updateStatus({
           phase: "connected",
-          message: cfg.machine ? `SSH · ${cfg.machine}` : "已连接",
+          message: connectedMsg,
           exitCode: null
         });
         terminalRef.current?.focus();
@@ -42993,50 +46662,51 @@ function XtermTerminal({
   };
   const showStatusBanner = mode === "pty" && ptyStatus.phase !== "idle" && ptyStatus.phase !== "connected";
   const canReconnect = mode === "pty" && writable && !isFixture && (ptyStatus.phase === "disconnected" || ptyStatus.phase === "exited" || ptyStatus.phase === "error");
-  return /* @__PURE__ */ jsx_runtime15.jsxs("div", {
+  return /* @__PURE__ */ jsx_runtime14.jsxs("div", {
     className: `dsh-fleet-xterm-root ${mode === "pty" ? "dsh-fleet-xterm-root--pty" : "dsh-fleet-xterm-root--herdr"}`,
     "data-xterm-mode": mode,
+    "data-xterm-cursor-style": mode === "pty" ? resolvedCursorStyle : "hidden",
     "data-xterm-readonly": !writable ? "" : undefined,
     children: [
-      showStatusBanner && /* @__PURE__ */ jsx_runtime15.jsxs("div", {
+      showStatusBanner && /* @__PURE__ */ jsx_runtime14.jsxs("div", {
         className: `dsh-fleet-xterm-status dsh-fleet-xterm-status--${ptyStatus.phase}`,
         role: ptyStatus.phase === "error" ? "alert" : "status",
         children: [
-          /* @__PURE__ */ jsx_runtime15.jsxs("span", {
+          /* @__PURE__ */ jsx_runtime14.jsxs("span", {
             className: "dsh-fleet-xterm-status-lead",
             children: [
-              ptyStatus.phase === "readonly" ? /* @__PURE__ */ jsx_runtime15.jsx(IconEye, {
+              ptyStatus.phase === "readonly" ? /* @__PURE__ */ jsx_runtime14.jsx(IconEye, {
                 size: 13
-              }) : ptyStatus.phase === "disconnected" ? /* @__PURE__ */ jsx_runtime15.jsx(IconWifiOff, {
+              }) : ptyStatus.phase === "disconnected" ? /* @__PURE__ */ jsx_runtime14.jsx(IconWifiOff, {
                 size: 13
-              }) : ptyStatus.phase === "error" ? /* @__PURE__ */ jsx_runtime15.jsx(IconAlert, {
+              }) : ptyStatus.phase === "error" ? /* @__PURE__ */ jsx_runtime14.jsx(IconAlert, {
                 size: 13
-              }) : ptyConfig?.machine ? /* @__PURE__ */ jsx_runtime15.jsx(IconServer, {
+              }) : ptyConfig?.machine ? /* @__PURE__ */ jsx_runtime14.jsx(IconServer, {
                 size: 13
-              }) : /* @__PURE__ */ jsx_runtime15.jsx(IconTerminal, {
+              }) : /* @__PURE__ */ jsx_runtime14.jsx(IconTerminal, {
                 size: 13
               }),
-              /* @__PURE__ */ jsx_runtime15.jsx("span", {
+              /* @__PURE__ */ jsx_runtime14.jsx("span", {
                 children: ptyStatus.message || "准备终端会话…"
               })
             ]
           }),
-          canReconnect && /* @__PURE__ */ jsx_runtime15.jsxs("button", {
+          canReconnect && /* @__PURE__ */ jsx_runtime14.jsxs("button", {
             type: "button",
             className: "dsh-fleet-btn dsh-fleet-btn--sm",
             onClick: () => setReconnectSeq((n) => n + 1),
             children: [
-              /* @__PURE__ */ jsx_runtime15.jsx(IconRefresh, {
+              /* @__PURE__ */ jsx_runtime14.jsx(IconRefresh, {
                 size: 12
               }),
-              /* @__PURE__ */ jsx_runtime15.jsx("span", {
+              /* @__PURE__ */ jsx_runtime14.jsx("span", {
                 children: "重新连接"
               })
             ]
           })
         ]
       }),
-      /* @__PURE__ */ jsx_runtime15.jsx("div", {
+      /* @__PURE__ */ jsx_runtime14.jsx("div", {
         ref: hostRef,
         className: "dsh-fleet-xterm-screen",
         onWheel: handleWheel,
@@ -43050,9 +46720,14 @@ function XtermTerminal({
 }
 
 // src/fleet/interactive-tui.jsx
-var jsx_runtime16 = require("react/jsx-runtime");
+var jsx_runtime15 = require("react/jsx-runtime");
 var TUI_MODE_STORAGE_KEY = "dsh-fleet:tui-v6-mode";
-var VALID_MODES = new Set(["herdr", "pty-shell", "ssh-shell", "reflow"]);
+var VALID_MODES = new Set(["herdr", "herdr-attach", "pty-shell", "ssh-shell", "reflow"]);
+var CURSOR_STYLE_LABELS = {
+  bar: "竖线光标",
+  block: "方块光标",
+  underline: "下划线光标"
+};
 var SPECIAL_KEY_CHORDS = {
   Enter: "enter",
   Escape: "esc",
@@ -43109,6 +46784,58 @@ function saveMode(mode) {
       globalThis.localStorage?.setItem(TUI_MODE_STORAGE_KEY, mode);
     }
   } catch {}
+}
+function loadSavedCursorStyle() {
+  try {
+    return normalizeCursorStyle(globalThis.localStorage?.getItem(CURSOR_STYLE_STORAGE_KEY), "bar");
+  } catch {
+    return "bar";
+  }
+}
+function saveCursorStyle(style) {
+  try {
+    const normalized = normalizeCursorStyle(style, "bar");
+    globalThis.localStorage?.setItem(CURSOR_STYLE_STORAGE_KEY, normalized);
+  } catch {}
+}
+function CursorStyleGlyph({ style }) {
+  if (style === "block") {
+    return /* @__PURE__ */ jsx_runtime15.jsx("span", {
+      className: "dsh-fleet-tui-cursor-glyph dsh-fleet-tui-cursor-glyph--block",
+      "aria-hidden": "true",
+      style: {
+        display: "inline-block",
+        width: 6,
+        height: 11,
+        borderRadius: 1,
+        background: "currentColor"
+      }
+    });
+  }
+  if (style === "underline") {
+    return /* @__PURE__ */ jsx_runtime15.jsx("span", {
+      className: "dsh-fleet-tui-cursor-glyph dsh-fleet-tui-cursor-glyph--underline",
+      "aria-hidden": "true",
+      style: {
+        display: "inline-block",
+        width: 8,
+        height: 11,
+        borderBottom: "2px solid currentColor",
+        boxSizing: "border-box"
+      }
+    });
+  }
+  return /* @__PURE__ */ jsx_runtime15.jsx("span", {
+    className: "dsh-fleet-tui-cursor-glyph dsh-fleet-tui-cursor-glyph--bar",
+    "aria-hidden": "true",
+    style: {
+      display: "inline-block",
+      width: 2,
+      height: 11,
+      borderRadius: 1,
+      background: "currentColor"
+    }
+  });
 }
 function mapKeyEventToPayload(e, selectedText = "") {
   if (!e || e.isComposing || e.keyCode === 229)
@@ -43215,6 +46942,7 @@ function InteractiveTui({
   const paneId = pane?.id ?? "";
   const remoteLabelFromPane = extractRemoteLabel(pane, sshMachine);
   const isRemotePane = Boolean(pane?.isRemote || remoteLabelFromPane);
+  const writable = Boolean(pane?.writable);
   const resolveInitialMode = () => {
     if (initialMode && VALID_MODES.has(initialMode))
       return initialMode;
@@ -43222,62 +46950,86 @@ function InteractiveTui({
     if (saved === "ssh-shell" && !isRemotePane && (!Array.isArray(machines) || machines.length === 0)) {
       return "herdr";
     }
+    if (saved === "herdr-attach" && !writable) {
+      return "herdr";
+    }
     return saved;
   };
-  const [termMode, setTermMode] = import_react16.useState(resolveInitialMode);
-  const [selectedSshLabel, setSelectedSshLabel] = import_react16.useState(() => remoteLabelFromPane || machines?.[0]?.label || "");
-  const [liveScreen, setLiveScreen] = import_react16.useState(null);
-  const [streamMode, setStreamMode] = import_react16.useState(() => isFixture ? "fixture" : "connecting");
-  const [ptyState, setPtyState] = import_react16.useState({ phase: "idle", message: "" });
-  const [ptyMeta, setPtyMeta] = import_react16.useState(null);
-  const [focused, setFocused] = import_react16.useState(false);
-  const [measuredDims, setMeasuredDims] = import_react16.useState({ cols: 80, rows: 24 });
-  const [scrollState, setScrollState] = import_react16.useState({ offsetFromBottom: 0, maxOffsetFromBottom: null, viewportRows: null });
-  const [zoomBusy, setZoomBusy] = import_react16.useState(false);
-  const [reconnectTick, setReconnectTick] = import_react16.useState(0);
-  const [localKeysOpen, setLocalKeysOpen] = import_react16.useState(false);
-  const surfaceRef = import_react16.useRef(null);
-  const measureRef = import_react16.useRef(null);
-  const wheelAccumRef = import_react16.useRef(0);
-  const wheelTimerRef = import_react16.useRef(null);
-  const hasLiveFrameRef = import_react16.useRef(false);
-  const onStatusHintRef = import_react16.useRef(onStatusHint);
+  const [termMode, setTermMode] = import_react15.useState(resolveInitialMode);
+  const [cursorStyle, setCursorStyle] = import_react15.useState(loadSavedCursorStyle);
+  const [selectedSshLabel, setSelectedSshLabel] = import_react15.useState(() => remoteLabelFromPane || machines?.[0]?.label || "");
+  const [liveScreen, setLiveScreen] = import_react15.useState(null);
+  const [streamMode, setStreamMode] = import_react15.useState(() => isFixture ? "fixture" : "connecting");
+  const [ptyState, setPtyState] = import_react15.useState({ phase: "idle", message: "" });
+  const [ptyMeta, setPtyMeta] = import_react15.useState(null);
+  const [focused, setFocused] = import_react15.useState(false);
+  const [measuredDims, setMeasuredDims] = import_react15.useState({ cols: 80, rows: 24 });
+  const [scrollState, setScrollState] = import_react15.useState({ offsetFromBottom: 0, maxOffsetFromBottom: null, viewportRows: null });
+  const [zoomBusy, setZoomBusy] = import_react15.useState(false);
+  const [reconnectTick, setReconnectTick] = import_react15.useState(0);
+  const [localKeysOpen, setLocalKeysOpen] = import_react15.useState(false);
+  const lastNonReflowModeRef = import_react15.useRef(termMode === "reflow" ? "herdr" : termMode);
+  const surfaceRef = import_react15.useRef(null);
+  const measureRef = import_react15.useRef(null);
+  const wheelAccumRef = import_react15.useRef(0);
+  const wheelTimerRef = import_react15.useRef(null);
+  const hasLiveFrameRef = import_react15.useRef(false);
+  const onStatusHintRef = import_react15.useRef(onStatusHint);
   onStatusHintRef.current = onStatusHint;
-  const onSourceChangeRef = import_react16.useRef(onSourceChange);
+  const onSourceChangeRef = import_react15.useRef(onSourceChange);
   onSourceChangeRef.current = onSourceChange;
-  const writable = Boolean(pane?.writable);
   const showSshTab = Boolean(isRemotePane || initialMode === "ssh-shell" || sshMachine || Array.isArray(machines) && machines.length > 0);
-  import_react16.useEffect(() => {
+  import_react15.useEffect(() => {
     if (remoteLabelFromPane) {
       setSelectedSshLabel(remoteLabelFromPane);
     } else if (!selectedSshLabel && Array.isArray(machines) && machines.length > 0) {
       setSelectedSshLabel(machines[0].label || "");
     }
   }, [remoteLabelFromPane, machines, selectedSshLabel]);
-  import_react16.useEffect(() => {
+  import_react15.useEffect(() => {
     if (initialMode && VALID_MODES.has(initialMode)) {
+      if (initialMode !== "reflow")
+        lastNonReflowModeRef.current = initialMode;
       setTermMode(initialMode);
     }
   }, [initialMode, sshMachine]);
   const desiredSource = termMode === "reflow" ? "recent_unwrapped" : "visible";
   const usesHerdrStream = termMode === "herdr" || termMode === "reflow";
-  const handleModeChange = import_react16.useCallback((nextMode) => {
+  const handleModeChange = import_react15.useCallback((nextMode) => {
     if (!VALID_MODES.has(nextMode))
       return;
+    if (nextMode !== "reflow") {
+      lastNonReflowModeRef.current = nextMode;
+    }
     setTermMode(nextMode);
     saveMode(nextMode);
   }, []);
-  import_react16.useEffect(() => {
+  const handleToggleReflow = import_react15.useCallback(() => {
+    setTermMode((prev) => {
+      const next = prev === "reflow" ? lastNonReflowModeRef.current || "herdr" : "reflow";
+      saveMode(next);
+      return next;
+    });
+  }, []);
+  const handleCycleCursorStyle = import_react15.useCallback(() => {
+    setCursorStyle((prev) => {
+      const idx = VALID_CURSOR_STYLES.indexOf(prev);
+      const next = VALID_CURSOR_STYLES[(idx + 1) % VALID_CURSOR_STYLES.length];
+      saveCursorStyle(next);
+      return next;
+    });
+  }, []);
+  import_react15.useEffect(() => {
     onSourceChangeRef.current?.(desiredSource);
   }, [desiredSource]);
-  import_react16.useEffect(() => {
+  import_react15.useEffect(() => {
     setLiveScreen(null);
     hasLiveFrameRef.current = false;
     setScrollState({ offsetFromBottom: 0, maxOffsetFromBottom: null, viewportRows: null });
     setStreamMode(isFixture ? "fixture" : "connecting");
     setPtyMeta(null);
   }, [paneId, isFixture]);
-  import_react16.useEffect(() => {
+  import_react15.useEffect(() => {
     if (!paneId || !usesHerdrStream)
       return;
     if (isFixture || transport?.kind === "fixture") {
@@ -43362,7 +47114,7 @@ function InteractiveTui({
     };
   }, [paneId, baseUrl, transport, isFixture, desiredSource, usesHerdrStream, reconnectTick, Boolean(screenData)]);
   const effectiveScreen = streamMode === "live" && liveScreen ? liveScreen : liveScreen ?? screenData;
-  import_react16.useEffect(() => {
+  import_react15.useEffect(() => {
     if (termMode !== "reflow")
       return;
     const el = surfaceRef.current;
@@ -43397,17 +47149,17 @@ function InteractiveTui({
     ro.observe(el);
     return () => ro.disconnect();
   }, [paneId, termMode]);
-  import_react16.useEffect(() => () => clearTimeout(wheelTimerRef.current), []);
-  const { cols: gridCols, rows: gridRows } = import_react16.useMemo(() => resolveGridDimensions(effectiveScreen, pane, measuredDims), [effectiveScreen, pane, measuredDims]);
+  import_react15.useEffect(() => () => clearTimeout(wheelTimerRef.current), []);
+  const { cols: gridCols, rows: gridRows } = import_react15.useMemo(() => resolveGridDimensions(effectiveScreen, pane, measuredDims), [effectiveScreen, pane, measuredDims]);
   const displayCols = ptyMeta?.cols ?? gridCols;
   const displayRows = ptyMeta?.rows ?? gridRows;
-  const emitHint = import_react16.useCallback((kind, text) => {
+  const emitHint = import_react15.useCallback((kind, text) => {
     const fn = onStatusHintRef.current;
     if (typeof fn !== "function")
       return;
     fn({ kind, text });
   }, []);
-  const sendInput = import_react16.useCallback(async (payload) => {
+  const sendInput = import_react15.useCallback(async (payload) => {
     if (!paneId || !writable)
       return;
     if (isFixture || streamMode === "fixture") {
@@ -43422,7 +47174,7 @@ function InteractiveTui({
       emitHint("error", res.message);
     }
   }, [paneId, writable, isFixture, streamMode, transport, baseUrl, emitHint]);
-  const sendScroll = import_react16.useCallback(async (opts) => {
+  const sendScroll = import_react15.useCallback(async (opts) => {
     if (!paneId || isFixture || streamMode !== "live")
       return null;
     const body = { pane: paneId, paneId, ...opts };
@@ -43436,11 +47188,11 @@ function InteractiveTui({
     }
     return res;
   }, [paneId, isFixture, streamMode, transport, baseUrl]);
-  const handleJumpToBottom = import_react16.useCallback(() => {
+  const handleJumpToBottom = import_react15.useCallback(() => {
     setScrollState((prev) => ({ ...prev, offsetFromBottom: 0 }));
     sendScroll({ offsetFromBottom: 0 });
   }, [sendScroll]);
-  const handleZoomToggle = import_react16.useCallback(async () => {
+  const handleZoomToggle = import_react15.useCallback(async () => {
     if (!paneId || !writable || zoomBusy)
       return;
     if (isFixture || streamMode === "fixture") {
@@ -43458,13 +47210,13 @@ function InteractiveTui({
       setZoomBusy(false);
     }
   }, [paneId, writable, zoomBusy, isFixture, streamMode, transport, baseUrl, emitHint]);
-  const handleRefresh = import_react16.useCallback(() => {
+  const handleRefresh = import_react15.useCallback(() => {
     if (typeof onRefresh === "function") {
       onRefresh();
     }
     setReconnectTick((n) => n + 1);
   }, [onRefresh]);
-  const handleKeyDown = import_react16.useCallback((e) => {
+  const handleKeyDown = import_react15.useCallback((e) => {
     if (!writable)
       return;
     const composing = Boolean(e.isComposing || e.nativeEvent?.isComposing || e.keyCode === 229);
@@ -43482,7 +47234,7 @@ function InteractiveTui({
       sendInput({ text: mapped.text });
     }
   }, [writable, sendInput]);
-  const handlePaste = import_react16.useCallback((e) => {
+  const handlePaste = import_react15.useCallback((e) => {
     if (!writable)
       return;
     const raw = e.clipboardData?.getData("text/plain") ?? "";
@@ -43499,7 +47251,7 @@ function InteractiveTui({
       }
     })();
   }, [writable, sendInput]);
-  const handleWheel = import_react16.useCallback((e) => {
+  const handleWheel = import_react15.useCallback((e) => {
     if (!paneId || isFixture || streamMode !== "live")
       return;
     if (!Number.isFinite(e.deltaY) || e.deltaY === 0)
@@ -43518,10 +47270,10 @@ function InteractiveTui({
       sendScroll({ deltaLines });
     }, WHEEL_THROTTLE_MS2);
   }, [paneId, isFixture, streamMode, sendScroll]);
-  const parsedLines = import_react16.useMemo(() => termMode === "reflow" ? parseAnsi(effectiveScreen?.text ?? "") : [], [termMode, effectiveScreen?.text]);
-  import_react16.useMemo(() => computeAutoFitMetrics({ containerWidth: 0, cols: displayCols, rows: displayRows }), [displayCols, displayRows]);
+  const parsedLines = import_react15.useMemo(() => termMode === "reflow" ? parseAnsi(effectiveScreen?.text ?? "") : [], [termMode, effectiveScreen?.text]);
+  import_react15.useMemo(() => computeAutoFitMetrics({ containerWidth: 0, cols: displayCols, rows: displayRows }), [displayCols, displayRows]);
   const effectiveOffsetFromBottom = typeof effectiveScreen?.offsetFromBottom === "number" ? Math.max(0, effectiveScreen.offsetFromBottom) : scrollState.offsetFromBottom;
-  const activeSshMachine = import_react16.useMemo(() => {
+  const activeSshMachine = import_react15.useMemo(() => {
     const label = selectedSshLabel || remoteLabelFromPane;
     if (!label)
       return null;
@@ -43529,7 +47281,24 @@ function InteractiveTui({
       return sshMachine;
     return (machines ?? []).find((m) => m.label === label) ?? { label, readOnly: false };
   }, [selectedSshLabel, remoteLabelFromPane, sshMachine, machines]);
-  const ptyConfig = import_react16.useMemo(() => {
+  const safeLocalCwd = typeof pane?.cwd === "string" && pane.cwd.startsWith("/") ? pane.cwd : undefined;
+  const ptyConfig = import_react15.useMemo(() => {
+    if (termMode === "herdr-attach") {
+      if (isRemotePane && activeSshMachine?.label) {
+        return {
+          mode: "ssh-herdr",
+          paneId,
+          machine: activeSshMachine.label,
+          session: pane?.herdrSession || undefined
+        };
+      }
+      return {
+        mode: "herdr-attach",
+        paneId,
+        cwd: safeLocalCwd,
+        session: pane?.herdrSession || undefined
+      };
+    }
     if (termMode === "ssh-shell") {
       return {
         mode: "ssh-shell",
@@ -43541,30 +47310,30 @@ function InteractiveTui({
     return {
       mode: "shell",
       paneId,
-      cwd: pane?.cwd || undefined
+      cwd: safeLocalCwd
     };
-  }, [termMode, paneId, pane?.cwd, activeSshMachine?.label, selectedSshLabel]);
-  const effectiveWritable = import_react16.useMemo(() => {
-    if (termMode === "ssh-shell") {
+  }, [termMode, isRemotePane, paneId, safeLocalCwd, pane?.cwd, pane?.herdrSession, activeSshMachine?.label, selectedSshLabel]);
+  const effectiveWritable = import_react15.useMemo(() => {
+    if (termMode === "ssh-shell" || termMode === "herdr-attach" && isRemotePane) {
       if (activeSshMachine?.readOnly === true)
         return false;
       return Boolean(pane ? pane.writable : true);
     }
     return writable;
-  }, [termMode, activeSshMachine?.readOnly, pane, writable]);
-  const effectiveReadOnlyReason = import_react16.useMemo(() => {
-    if (termMode === "ssh-shell" && activeSshMachine?.readOnly === true) {
+  }, [termMode, isRemotePane, activeSshMachine?.readOnly, pane, writable]);
+  const effectiveReadOnlyReason = import_react15.useMemo(() => {
+    if ((termMode === "ssh-shell" || termMode === "herdr-attach" && isRemotePane) && activeSshMachine?.readOnly === true) {
       return `远程主机 ${activeSshMachine.label} 已开启只读保护，请先在连接管理中解锁。`;
     }
     if (!effectiveWritable) {
       return pane?.writableReason === "policy-read-only" ? "当前写策略为只读（read-only），交互终端仅允许查看。" : "当前会话为只读模式，禁止向终端写入。";
     }
     return null;
-  }, [termMode, activeSshMachine, effectiveWritable, pane?.writableReason]);
-  const isPtyTab = termMode === "pty-shell" || termMode === "ssh-shell";
+  }, [termMode, isRemotePane, activeSshMachine, effectiveWritable, pane?.writableReason]);
+  const isPtyTab = termMode === "herdr-attach" || termMode === "pty-shell" || termMode === "ssh-shell";
   const effectiveStatusPhase = isPtyTab ? ptyState.phase : streamMode;
   const modeDotClass = effectiveStatusPhase === "live" || effectiveStatusPhase === "connected" ? "dsh-fleet-dot dsh-fleet-dot--success" : effectiveStatusPhase === "reconnecting" || effectiveStatusPhase === "connecting" || effectiveStatusPhase === "disconnected" ? "dsh-fleet-dot dsh-fleet-dot--blocked" : "dsh-fleet-dot dsh-fleet-dot--idle";
-  const modeLabel = isPtyTab ? ptyState.phase === "connected" ? termMode === "ssh-shell" && activeSshMachine?.label ? `SSH · ${activeSshMachine.label}` : "PTY live" : ptyState.phase === "connecting" ? "connecting" : ptyState.phase === "exited" ? "exited" : ptyState.phase === "readonly" ? "只读" : ptyState.phase === "fixture" ? "fixture" : "disconnected" : streamMode === "live" ? "live" : streamMode === "reconnecting" ? "reconnecting" : "fixture";
+  const modeLabel = isPtyTab ? ptyState.phase === "connected" ? termMode === "herdr-attach" ? isRemotePane && activeSshMachine?.label ? `Herdr · ${activeSshMachine.label}` : "Herdr PTY" : termMode === "ssh-shell" && activeSshMachine?.label ? `SSH · ${activeSshMachine.label}` : "PTY live" : ptyState.phase === "connecting" ? "connecting" : ptyState.phase === "exited" ? "exited" : ptyState.phase === "readonly" ? "只读" : ptyState.phase === "fixture" ? "fixture" : "disconnected" : streamMode === "live" ? "live" : streamMode === "reconnecting" ? "reconnecting" : "fixture";
   const isStandaloneKeys = typeof onToggleKeys !== "function";
   const effectiveKeysOpen = isStandaloneKeys ? localKeysOpen : keysOpen;
   const handleToggleKeys = isStandaloneKeys ? () => setLocalKeysOpen((v) => !v) : onToggleKeys;
@@ -43573,27 +47342,28 @@ function InteractiveTui({
       return;
     sendInput({ keys: [keyChord] });
   };
-  return /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+  const nextCursorStyle = VALID_CURSOR_STYLES[(VALID_CURSOR_STYLES.indexOf(cursorStyle) + 1) % VALID_CURSOR_STYLES.length];
+  return /* @__PURE__ */ jsx_runtime15.jsxs("div", {
     className: "dsh-fleet-screen-wrap dsh-fleet-tui-shell",
     children: [
-      /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+      /* @__PURE__ */ jsx_runtime15.jsxs("div", {
         className: "dsh-fleet-tui-bar",
         children: [
-          /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime15.jsxs("div", {
             className: "dsh-fleet-tui-bar-left",
             children: [
-              /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+              /* @__PURE__ */ jsx_runtime15.jsxs("span", {
                 className: "dsh-fleet-tui-status",
                 children: [
-                  /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                  /* @__PURE__ */ jsx_runtime15.jsx("span", {
                     className: modeDotClass
                   }),
-                  /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                  /* @__PURE__ */ jsx_runtime15.jsx("span", {
                     children: modeLabel
                   })
                 ]
               }),
-              /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+              /* @__PURE__ */ jsx_runtime15.jsxs("span", {
                 className: "dsh-fleet-num dsh-fleet-tui-dim",
                 title: `终端网格 ${displayCols}×${displayRows}`,
                 children: [
@@ -43602,12 +47372,12 @@ function InteractiveTui({
                   displayRows
                 ]
               }),
-              termMode === "ssh-shell" && Array.isArray(machines) && machines.length > 1 && /* @__PURE__ */ jsx_runtime16.jsx("select", {
+              termMode === "ssh-shell" && Array.isArray(machines) && machines.length > 1 && /* @__PURE__ */ jsx_runtime15.jsx("select", {
                 className: "dsh-fleet-tui-host-select",
                 value: selectedSshLabel,
                 onChange: (e) => setSelectedSshLabel(e.target.value),
                 "aria-label": "选择 SSH 远程主机",
-                children: machines.map((m) => /* @__PURE__ */ jsx_runtime16.jsxs("option", {
+                children: machines.map((m) => /* @__PURE__ */ jsx_runtime15.jsxs("option", {
                   value: m.label,
                   children: [
                     m.label,
@@ -43617,42 +47387,59 @@ function InteractiveTui({
               })
             ]
           }),
-          /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+          /* @__PURE__ */ jsx_runtime15.jsxs("div", {
             className: "dsh-fleet-tui-bar-right",
             children: [
-              /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+              /* @__PURE__ */ jsx_runtime15.jsxs("div", {
                 className: "dsh-fleet-tui-modes",
                 role: "tablist",
                 "aria-label": "终端引擎模式",
                 children: [
-                  /* @__PURE__ */ jsx_runtime16.jsxs("button", {
+                  /* @__PURE__ */ jsx_runtime15.jsxs("button", {
                     type: "button",
                     role: "tab",
                     "aria-selected": termMode === "herdr",
                     className: `dsh-fleet-tui-mode-btn ${termMode === "herdr" ? "dsh-fleet-tui-mode-btn--active" : ""}`,
                     onClick: () => handleModeChange("herdr"),
-                    title: "Pane 终端 (Herdr)：使用 DSH 同源 xterm.js v6 渲染当前 Pane 实时画面",
+                    title: "Pane 画面：DEC 2026 零闪烁差异行渲染 + FIFO 串行低延迟输入",
                     children: [
-                      /* @__PURE__ */ jsx_runtime16.jsx(IconTerminal, {
+                      /* @__PURE__ */ jsx_runtime15.jsx(IconTerminal, {
                         size: 11
                       }),
-                      /* @__PURE__ */ jsx_runtime16.jsx("span", {
-                        children: "Pane 终端"
+                      /* @__PURE__ */ jsx_runtime15.jsx("span", {
+                        children: "Pane 画面"
                       })
                     ]
                   }),
-                  /* @__PURE__ */ jsx_runtime16.jsx("button", {
+                  /* @__PURE__ */ jsx_runtime15.jsxs("button", {
+                    type: "button",
+                    role: "tab",
+                    "aria-selected": termMode === "herdr-attach",
+                    disabled: !writable,
+                    className: `dsh-fleet-tui-mode-btn dsh-fleet-tui-mode-btn--attach ${termMode === "herdr-attach" ? "dsh-fleet-tui-mode-btn--active" : ""}`,
+                    onClick: () => handleModeChange("herdr-attach"),
+                    title: writable ? "Herdr 附着 (真 PTY)：60fps 原生字节流与原生光标，适合重度 TUI/vim 交互" : "只读模式下不可附着 Herdr 原生 PTY",
+                    children: [
+                      /* @__PURE__ */ jsx_runtime15.jsx(IconPlug, {
+                        size: 11
+                      }),
+                      /* @__PURE__ */ jsx_runtime15.jsx("span", {
+                        children: "Herdr 附着"
+                      })
+                    ]
+                  }),
+                  /* @__PURE__ */ jsx_runtime15.jsx("button", {
                     type: "button",
                     role: "tab",
                     "aria-selected": termMode === "pty-shell",
                     className: `dsh-fleet-tui-mode-btn ${termMode === "pty-shell" ? "dsh-fleet-tui-mode-btn--active" : ""}`,
                     onClick: () => handleModeChange("pty-shell"),
-                    title: "本机 Shell (PTY)：通过 DSH node-pty 在工作目录启动真交互本地 Shell",
-                    children: /* @__PURE__ */ jsx_runtime16.jsx("span", {
-                      children: "本机 Shell"
+                    title: "交互 Shell (PTY)：通过 DSH node-pty 在工作目录启动真交互本地 Shell",
+                    children: /* @__PURE__ */ jsx_runtime15.jsx("span", {
+                      children: "交互 Shell"
                     })
                   }),
-                  showSshTab && /* @__PURE__ */ jsx_runtime16.jsxs("button", {
+                  showSshTab && /* @__PURE__ */ jsx_runtime15.jsxs("button", {
                     type: "button",
                     role: "tab",
                     "aria-selected": termMode === "ssh-shell",
@@ -43660,90 +47447,100 @@ function InteractiveTui({
                     onClick: () => handleModeChange("ssh-shell"),
                     title: "SSH 远程交互：通过 ssh -tt 启动远程主机真交互终端",
                     children: [
-                      /* @__PURE__ */ jsx_runtime16.jsx(IconServer, {
+                      /* @__PURE__ */ jsx_runtime15.jsx(IconServer, {
                         size: 11
                       }),
-                      /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                      /* @__PURE__ */ jsx_runtime15.jsx("span", {
                         children: "SSH 远程"
-                      })
-                    ]
-                  }),
-                  /* @__PURE__ */ jsx_runtime16.jsxs("button", {
-                    type: "button",
-                    role: "tab",
-                    "aria-selected": termMode === "reflow",
-                    className: `dsh-fleet-tui-mode-btn ${termMode === "reflow" ? "dsh-fleet-tui-mode-btn--active" : ""}`,
-                    onClick: () => handleModeChange("reflow"),
-                    title: "流式重排：按无硬折行文本自动换行阅读（V5 文本重排视图）",
-                    children: [
-                      /* @__PURE__ */ jsx_runtime16.jsx(IconWrap, {
-                        size: 11
-                      }),
-                      /* @__PURE__ */ jsx_runtime16.jsx("span", {
-                        children: "流式重排"
                       })
                     ]
                   })
                 ]
               }),
-              typeof onOpenOfficialTerminal === "function" && /* @__PURE__ */ jsx_runtime16.jsxs("button", {
+              /* @__PURE__ */ jsx_runtime15.jsxs("button", {
+                type: "button",
+                className: `dsh-fleet-ghost-btn dsh-fleet-tui-reflow-btn ${termMode === "reflow" ? "dsh-fleet-ghost-btn--active" : ""}`,
+                "aria-pressed": termMode === "reflow",
+                onClick: handleToggleReflow,
+                title: "重排：切换无硬折行自动换行阅读模式",
+                "aria-label": "切换重排阅读模式",
+                children: [
+                  /* @__PURE__ */ jsx_runtime15.jsx(IconWrap, {
+                    size: 12
+                  }),
+                  /* @__PURE__ */ jsx_runtime15.jsx("span", {
+                    children: "重排"
+                  })
+                ]
+              }),
+              isPtyTab && /* @__PURE__ */ jsx_runtime15.jsx("button", {
+                type: "button",
+                className: "dsh-fleet-ghost-btn dsh-fleet-tui-cursor-btn",
+                onClick: handleCycleCursorStyle,
+                title: `当前：${CURSOR_STYLE_LABELS[cursorStyle]}，点击切换为${CURSOR_STYLE_LABELS[nextCursorStyle]}`,
+                "aria-label": `切换光标样式（当前：${CURSOR_STYLE_LABELS[cursorStyle]}）`,
+                children: /* @__PURE__ */ jsx_runtime15.jsx(CursorStyleGlyph, {
+                  style: cursorStyle
+                })
+              }),
+              typeof onOpenOfficialTerminal === "function" && /* @__PURE__ */ jsx_runtime15.jsxs("button", {
                 type: "button",
                 className: "dsh-fleet-ghost-btn dsh-fleet-tui-official-btn",
                 onClick: () => onOpenOfficialTerminal(pane),
                 title: "在 DSH 原生右侧栏打开官方终端标签页",
                 children: [
-                  /* @__PURE__ */ jsx_runtime16.jsx(IconExternal, {
+                  /* @__PURE__ */ jsx_runtime15.jsx(IconExternal, {
                     size: 11
                   }),
-                  /* @__PURE__ */ jsx_runtime16.jsx("span", {
-                    children: "在 DSH 官方终端打开"
+                  /* @__PURE__ */ jsx_runtime15.jsx("span", {
+                    children: "官方终端"
                   })
                 ]
               }),
-              writable && usesHerdrStream && /* @__PURE__ */ jsx_runtime16.jsx("button", {
+              writable && usesHerdrStream && /* @__PURE__ */ jsx_runtime15.jsx("button", {
                 type: "button",
                 className: "dsh-fleet-ghost-btn",
                 disabled: zoomBusy || isFixture || streamMode === "fixture",
                 onClick: handleZoomToggle,
                 title: "切换 Herdr 终端缩放 (pane.zoom)",
                 "aria-label": "切换终端缩放",
-                children: /* @__PURE__ */ jsx_runtime16.jsx(IconZoom, {
+                children: /* @__PURE__ */ jsx_runtime15.jsx(IconZoom, {
                   size: 12
                 })
               }),
-              !effectiveWritable && /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+              !effectiveWritable && /* @__PURE__ */ jsx_runtime15.jsxs("span", {
                 className: "dsh-fleet-tui-focus",
                 children: [
-                  /* @__PURE__ */ jsx_runtime16.jsx(IconEye, {
+                  /* @__PURE__ */ jsx_runtime15.jsx(IconEye, {
                     size: 12
                   }),
-                  /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                  /* @__PURE__ */ jsx_runtime15.jsx("span", {
                     children: "只读"
                   })
                 ]
               }),
-              effectiveWritable && usesHerdrStream && /* @__PURE__ */ jsx_runtime16.jsxs("button", {
+              effectiveWritable && usesHerdrStream && /* @__PURE__ */ jsx_runtime15.jsxs("button", {
                 type: "button",
                 className: `dsh-fleet-ghost-btn ${effectiveKeysOpen ? "dsh-fleet-ghost-btn--active" : ""}`,
                 "aria-expanded": effectiveKeysOpen,
                 onClick: handleToggleKeys,
                 title: "展开或收起快捷按键条",
                 children: [
-                  /* @__PURE__ */ jsx_runtime16.jsx(IconKeyboard, {
+                  /* @__PURE__ */ jsx_runtime15.jsx(IconKeyboard, {
                     size: 12
                   }),
-                  /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                  /* @__PURE__ */ jsx_runtime15.jsx("span", {
                     children: "按键"
                   })
                 ]
               }),
-              /* @__PURE__ */ jsx_runtime16.jsx("button", {
+              /* @__PURE__ */ jsx_runtime15.jsx("button", {
                 type: "button",
                 className: "dsh-fleet-ghost-btn",
                 onClick: handleRefresh,
                 title: "刷新终端连接",
                 "aria-label": "刷新终端连接",
-                children: /* @__PURE__ */ jsx_runtime16.jsx(IconRefresh, {
+                children: /* @__PURE__ */ jsx_runtime15.jsx(IconRefresh, {
                   size: 12
                 })
               })
@@ -43751,10 +47548,10 @@ function InteractiveTui({
           })
         ]
       }),
-      /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+      /* @__PURE__ */ jsx_runtime15.jsxs("div", {
         className: "dsh-fleet-tui-viewport",
         children: [
-          termMode === "herdr" && /* @__PURE__ */ jsx_runtime16.jsx(XtermTerminal, {
+          termMode === "herdr" && /* @__PURE__ */ jsx_runtime15.jsx(XtermTerminal, {
             mode: "herdr",
             pane,
             screenData: effectiveScreen,
@@ -43767,18 +47564,19 @@ function InteractiveTui({
               sendScroll({ deltaLines });
             }
           }, `herdr:${paneId}:${reconnectTick}`),
-          isPtyTab && /* @__PURE__ */ jsx_runtime16.jsx(XtermTerminal, {
+          isPtyTab && /* @__PURE__ */ jsx_runtime15.jsx(XtermTerminal, {
             mode: "pty",
             pane,
             transport,
             baseUrl,
             ptyConfig,
+            cursorStyle,
             writable: effectiveWritable,
             readOnlyReason: effectiveReadOnlyReason,
             onStatusChange: setPtyState,
             onPtyMeta: setPtyMeta
           }, `pty:${termMode}:${activeSshMachine?.label || paneId}:${reconnectTick}`),
-          termMode === "reflow" && /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+          termMode === "reflow" && /* @__PURE__ */ jsx_runtime15.jsxs("div", {
             ref: surfaceRef,
             tabIndex: 0,
             role: "application",
@@ -43798,7 +47596,7 @@ function InteractiveTui({
               lineHeight: REFLOW_LINE_HEIGHT
             },
             children: [
-              /* @__PURE__ */ jsx_runtime16.jsx("span", {
+              /* @__PURE__ */ jsx_runtime15.jsx("span", {
                 ref: measureRef,
                 "aria-hidden": "true",
                 style: {
@@ -43812,27 +47610,27 @@ function InteractiveTui({
                 },
                 children: "MMMMMMMMMM"
               }),
-              effectiveScreen?.text != null ? parsedLines.map((spans, li) => /* @__PURE__ */ jsx_runtime16.jsx("div", {
-                children: spans.length === 0 ? " " : spans.map((span, si) => /* @__PURE__ */ jsx_runtime16.jsx("span", {
+              effectiveScreen?.text != null ? parsedLines.map((spans, li) => /* @__PURE__ */ jsx_runtime15.jsx("div", {
+                children: spans.length === 0 ? " " : spans.map((span, si) => /* @__PURE__ */ jsx_runtime15.jsx("span", {
                   style: spanToReactStyle(span.style),
                   children: span.text
                 }, si))
-              }, li)) : /* @__PURE__ */ jsx_runtime16.jsx("div", {
+              }, li)) : /* @__PURE__ */ jsx_runtime15.jsx("div", {
                 className: "dsh-fleet-empty",
                 style: { minHeight: 140 },
-                children: /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                children: /* @__PURE__ */ jsx_runtime15.jsx("span", {
                   children: effectiveScreen?.message || "等待终端画面流…"
                 })
               })
             ]
           }),
-          usesHerdrStream && effectiveOffsetFromBottom > 0 && /* @__PURE__ */ jsx_runtime16.jsxs("button", {
+          usesHerdrStream && effectiveOffsetFromBottom > 0 && /* @__PURE__ */ jsx_runtime15.jsxs("button", {
             type: "button",
             className: "dsh-fleet-tui-scroll-pill",
             onClick: handleJumpToBottom,
             "aria-label": `已向上翻阅 ${effectiveOffsetFromBottom} 行，点击回到最新`,
             children: [
-              /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+              /* @__PURE__ */ jsx_runtime15.jsxs("span", {
                 className: "dsh-fleet-num",
                 children: [
                   "已向上翻阅 ",
@@ -43840,17 +47638,17 @@ function InteractiveTui({
                   " 行 · 回到最新"
                 ]
               }),
-              /* @__PURE__ */ jsx_runtime16.jsx(IconArrowDown, {
+              /* @__PURE__ */ jsx_runtime15.jsx(IconArrowDown, {
                 size: 12
               })
             ]
           })
         ]
       }),
-      isStandaloneKeys && effectiveWritable && usesHerdrStream && effectiveKeysOpen && /* @__PURE__ */ jsx_runtime16.jsx("div", {
+      isStandaloneKeys && effectiveWritable && usesHerdrStream && effectiveKeysOpen && /* @__PURE__ */ jsx_runtime15.jsx("div", {
         className: "dsh-fleet-keybar",
         "aria-label": "终端快捷按键条",
-        children: QUICK_KEYS.map(({ key, label }) => /* @__PURE__ */ jsx_runtime16.jsx("button", {
+        children: QUICK_KEYS.map(({ key, label }) => /* @__PURE__ */ jsx_runtime15.jsx("button", {
           type: "button",
           className: "dsh-fleet-btn dsh-fleet-btn--sm",
           onClick: () => handleQuickKeyClick(key),
@@ -43864,7 +47662,431 @@ function InteractiveTui({
 
 // src/fleet/rich-render.jsx
 var import_react17 = require("react");
+
+// src/fleet/swarm-card.jsx
+var import_react16 = require("react");
+var jsx_runtime16 = require("react/jsx-runtime");
+var WORKER_STATUS_LABEL = {
+  working: "运行中",
+  waiting: "等待中",
+  done: "已完成",
+  killed: "已结束",
+  error: "异常",
+  idle: "空闲"
+};
+function workerDotClass(status) {
+  if (status === "working")
+    return "dsh-fleet-dot dsh-fleet-dot--working";
+  if (status === "done")
+    return "dsh-fleet-dot dsh-fleet-dot--success";
+  if (status === "error")
+    return "dsh-fleet-dot dsh-fleet-dot--error";
+  return "dsh-fleet-dot dsh-fleet-dot--idle";
+}
+function renderCompactionInline(text) {
+  const source = String(text ?? "");
+  const out = [];
+  const re = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+  let last = 0;
+  let m;
+  let key = 0;
+  while ((m = re.exec(source)) !== null) {
+    if (m.index > last)
+      out.push(source.slice(last, m.index));
+    const seg = m[0];
+    if (seg.startsWith("`")) {
+      out.push(/* @__PURE__ */ jsx_runtime16.jsx("code", {
+        children: seg.slice(1, -1)
+      }, key++));
+    } else if (seg.startsWith("**")) {
+      out.push(/* @__PURE__ */ jsx_runtime16.jsx("strong", {
+        children: seg.slice(2, -2)
+      }, key++));
+    }
+    last = re.lastIndex;
+  }
+  if (last < source.length)
+    out.push(source.slice(last));
+  return out;
+}
+function CompactionSummaryBody({ summary }) {
+  const blocks = import_react16.useMemo(() => {
+    const lines = String(summary ?? "").replace(/\r\n/g, `
+`).split(`
+`);
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) {
+        i += 1;
+        continue;
+      }
+      if (/^#{1,4}\s+/.test(line)) {
+        out.push({ type: "heading", text: line.replace(/^#{1,4}\s+/, "").trim() });
+        i += 1;
+        continue;
+      }
+      if (/^[-*+]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^[-*+]\s+/.test(lines[i])) {
+          items.push(lines[i].replace(/^[-*+]\s+/, "").trim());
+          i += 1;
+        }
+        out.push({ type: "ul", items });
+        continue;
+      }
+      const para = [];
+      while (i < lines.length && lines[i].trim() !== "" && !/^#{1,4}\s+/.test(lines[i]) && !/^[-*+]\s+/.test(lines[i])) {
+        para.push(lines[i]);
+        i += 1;
+      }
+      out.push({ type: "p", text: para.join(`
+`) });
+    }
+    return out;
+  }, [summary]);
+  return /* @__PURE__ */ jsx_runtime16.jsx("div", {
+    className: "dsh-fleet-compaction-md dsh-fleet-md",
+    children: blocks.map((block, idx) => {
+      if (block.type === "heading") {
+        return /* @__PURE__ */ jsx_runtime16.jsx("h4", {
+          children: renderCompactionInline(block.text)
+        }, idx);
+      }
+      if (block.type === "ul") {
+        return /* @__PURE__ */ jsx_runtime16.jsx("ul", {
+          children: block.items.map((item, ii) => /* @__PURE__ */ jsx_runtime16.jsx("li", {
+            children: renderCompactionInline(item)
+          }, ii))
+        }, idx);
+      }
+      return /* @__PURE__ */ jsx_runtime16.jsx("p", {
+        children: renderCompactionInline(block.text)
+      }, idx);
+    })
+  });
+}
+function CompactionCard({
+  title = "上下文已压缩",
+  stats = null,
+  summary = "",
+  defaultOpen = false,
+  renderSummary = null
+}) {
+  const cleanSummary = typeof summary === "string" ? summary.trim() : "";
+  const hasSummary = cleanSummary.length > 0;
+  const [open, setOpen] = import_react16.useState(() => Boolean(defaultOpen && hasSummary));
+  const statList = import_react16.useMemo(() => {
+    if (Array.isArray(stats)) {
+      return stats.map((s) => String(s ?? "").trim()).filter(Boolean);
+    }
+    if (typeof stats === "string" && stats.trim()) {
+      return stats.split(/\s*[·•]\s*/).map((s) => s.trim()).filter(Boolean);
+    }
+    return [];
+  }, [stats]);
+  const pillContent = /* @__PURE__ */ jsx_runtime16.jsxs(jsx_runtime16.Fragment, {
+    children: [
+      /* @__PURE__ */ jsx_runtime16.jsx("span", {
+        className: "dsh-fleet-compaction-icon",
+        children: /* @__PURE__ */ jsx_runtime16.jsx(IconContext, {
+          size: 12
+        })
+      }),
+      /* @__PURE__ */ jsx_runtime16.jsx("span", {
+        className: "dsh-fleet-compaction-title",
+        children: title || "上下文已压缩"
+      }),
+      statList.length > 0 && /* @__PURE__ */ jsx_runtime16.jsx("span", {
+        className: "dsh-fleet-compaction-stats dsh-fleet-num",
+        children: statList.map((stat, idx) => /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+          className: "dsh-fleet-compaction-stat",
+          children: [
+            /* @__PURE__ */ jsx_runtime16.jsx("span", {
+              className: "dsh-fleet-compaction-dot",
+              "aria-hidden": "true",
+              children: "·"
+            }),
+            /* @__PURE__ */ jsx_runtime16.jsx("span", {
+              children: stat
+            })
+          ]
+        }, idx))
+      }),
+      hasSummary && /* @__PURE__ */ jsx_runtime16.jsx("span", {
+        className: `dsh-fleet-compaction-chev ${open ? "dsh-fleet-compaction-chev--open" : ""}`,
+        children: /* @__PURE__ */ jsx_runtime16.jsx(IconChevronRight, {
+          size: 11
+        })
+      })
+    ]
+  });
+  return /* @__PURE__ */ jsx_runtime16.jsxs("section", {
+    className: `dsh-fleet-compaction ${open ? "dsh-fleet-compaction--open" : ""}`,
+    "aria-label": title || "上下文已压缩",
+    children: [
+      /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+        className: "dsh-fleet-compaction-divider",
+        children: [
+          /* @__PURE__ */ jsx_runtime16.jsx("span", {
+            className: "dsh-fleet-compaction-line",
+            "aria-hidden": "true"
+          }),
+          hasSummary ? /* @__PURE__ */ jsx_runtime16.jsx("button", {
+            type: "button",
+            className: "dsh-fleet-compaction-pill dsh-fleet-compaction-pill--interactive",
+            "aria-expanded": open,
+            onClick: () => setOpen((v) => !v),
+            title: open ? "收起压缩摘要" : "展开压缩摘要",
+            children: pillContent
+          }) : /* @__PURE__ */ jsx_runtime16.jsx("span", {
+            className: "dsh-fleet-compaction-pill",
+            children: pillContent
+          }),
+          /* @__PURE__ */ jsx_runtime16.jsx("span", {
+            className: "dsh-fleet-compaction-line",
+            "aria-hidden": "true"
+          })
+        ]
+      }),
+      hasSummary && /* @__PURE__ */ jsx_runtime16.jsx("div", {
+        className: `dsh-fleet-accordion ${open ? "dsh-fleet-accordion--open" : ""}`,
+        style: {
+          display: "grid",
+          gridTemplateRows: open ? "1fr" : "0fr"
+        },
+        children: /* @__PURE__ */ jsx_runtime16.jsx("div", {
+          className: "dsh-fleet-accordion-inner",
+          style: { overflow: "hidden", minHeight: 0 },
+          children: /* @__PURE__ */ jsx_runtime16.jsx("div", {
+            className: "dsh-fleet-compaction-body",
+            children: typeof renderSummary === "function" ? renderSummary(cleanSummary) : /* @__PURE__ */ jsx_runtime16.jsx(CompactionSummaryBody, {
+              summary: cleanSummary
+            })
+          })
+        })
+      })
+    ]
+  });
+}
+function SwarmMissionCard({ swarm, compact = false, defaultOpen = false }) {
+  const data = import_react16.useMemo(() => normalizeSwarmData(swarm), [swarm]);
+  const hasDetails = Boolean(data && (data.threads.length > 0 || data.timeline.length > 0));
+  const [open, setOpen] = import_react16.useState(() => Boolean(defaultOpen && hasDetails));
+  if (!data)
+    return null;
+  const stateDot = data.state === "working" ? "dsh-fleet-dot dsh-fleet-dot--working" : data.state === "done" ? "dsh-fleet-dot dsh-fleet-dot--success" : data.state === "error" ? "dsh-fleet-dot dsh-fleet-dot--error" : "dsh-fleet-dot dsh-fleet-dot--idle";
+  const headerInner = /* @__PURE__ */ jsx_runtime16.jsxs(jsx_runtime16.Fragment, {
+    children: [
+      /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+        className: "dsh-fleet-swarm-head-main",
+        children: [
+          /* @__PURE__ */ jsx_runtime16.jsx("span", {
+            className: "dsh-fleet-swarm-glyph",
+            "aria-hidden": "true",
+            children: /* @__PURE__ */ jsx_runtime16.jsx(IconWorktree, {
+              size: 13
+            })
+          }),
+          /* @__PURE__ */ jsx_runtime16.jsx("span", {
+            className: "dsh-fleet-swarm-kicker",
+            children: "Swarm"
+          }),
+          /* @__PURE__ */ jsx_runtime16.jsx("span", {
+            className: "dsh-fleet-swarm-title",
+            title: data.title,
+            children: data.title
+          })
+        ]
+      }),
+      /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+        className: "dsh-fleet-swarm-head-meta",
+        children: [
+          /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+            className: `dsh-fleet-swarm-state dsh-fleet-swarm-state--${data.state}`,
+            children: [
+              /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                className: stateDot
+              }),
+              /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                children: data.stateLabel
+              })
+            ]
+          }),
+          data.posts !== null && /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+            className: "dsh-fleet-swarm-posts dsh-fleet-num",
+            title: `Board 共 ${data.posts} 条消息`,
+            children: [
+              /* @__PURE__ */ jsx_runtime16.jsx(IconMessage, {
+                size: 11
+              }),
+              /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+                children: [
+                  data.posts,
+                  " posts"
+                ]
+              })
+            ]
+          }),
+          hasDetails && /* @__PURE__ */ jsx_runtime16.jsx("span", {
+            className: `dsh-fleet-swarm-chev ${open ? "dsh-fleet-swarm-chev--open" : ""}`,
+            children: /* @__PURE__ */ jsx_runtime16.jsx(IconChevronRight, {
+              size: 11
+            })
+          })
+        ]
+      })
+    ]
+  });
+  return /* @__PURE__ */ jsx_runtime16.jsxs("section", {
+    className: [
+      "dsh-fleet-swarm-card",
+      compact ? "dsh-fleet-swarm-card--compact" : "",
+      `dsh-fleet-swarm-card--${data.state}`,
+      open ? "dsh-fleet-swarm-card--open" : ""
+    ].filter(Boolean).join(" "),
+    "aria-label": `Swarm 编排：${data.title}`,
+    children: [
+      hasDetails ? /* @__PURE__ */ jsx_runtime16.jsx("button", {
+        type: "button",
+        className: "dsh-fleet-swarm-head dsh-fleet-swarm-head--interactive",
+        "aria-expanded": open,
+        onClick: () => setOpen((v) => !v),
+        children: headerInner
+      }) : /* @__PURE__ */ jsx_runtime16.jsx("div", {
+        className: "dsh-fleet-swarm-head",
+        children: headerInner
+      }),
+      data.workers.length > 0 && /* @__PURE__ */ jsx_runtime16.jsx("div", {
+        className: "dsh-fleet-swarm-workers",
+        role: "list",
+        "aria-label": "Swarm 成员状态",
+        children: data.workers.map((worker) => {
+          const statusText = WORKER_STATUS_LABEL[worker.status] || worker.status;
+          const tooltip = [
+            `${worker.name} · ${statusText}`,
+            worker.model ? `[${worker.model}]` : "",
+            worker.task || ""
+          ].filter(Boolean).join(" — ");
+          return /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+            role: "listitem",
+            className: `dsh-fleet-swarm-worker dsh-fleet-swarm-worker--${worker.status}`,
+            title: tooltip,
+            children: [
+              /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                className: workerDotClass(worker.status)
+              }),
+              /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                className: "dsh-fleet-swarm-worker-name",
+                children: worker.name
+              })
+            ]
+          }, worker.name);
+        })
+      }),
+      hasDetails && /* @__PURE__ */ jsx_runtime16.jsx("div", {
+        className: `dsh-fleet-accordion ${open ? "dsh-fleet-accordion--open" : ""}`,
+        style: {
+          display: "grid",
+          gridTemplateRows: open ? "1fr" : "0fr"
+        },
+        children: /* @__PURE__ */ jsx_runtime16.jsx("div", {
+          className: "dsh-fleet-accordion-inner",
+          style: { overflow: "hidden", minHeight: 0 },
+          children: /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+            className: "dsh-fleet-swarm-details",
+            children: [
+              data.threads.length > 0 && /* @__PURE__ */ jsx_runtime16.jsx("div", {
+                className: "dsh-fleet-swarm-threads",
+                children: data.threads.map((thread, idx) => /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+                  className: "dsh-fleet-swarm-thread",
+                  children: [
+                    /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                      className: workerDotClass(thread.status)
+                    }),
+                    /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+                      className: "dsh-fleet-swarm-thread-main",
+                      children: [
+                        /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+                          className: "dsh-fleet-swarm-thread-top",
+                          children: [
+                            /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                              className: "dsh-fleet-swarm-thread-title",
+                              children: thread.title
+                            }),
+                            thread.owner && /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+                              className: "dsh-fleet-swarm-thread-owner",
+                              children: [
+                                "@",
+                                thread.owner
+                              ]
+                            })
+                          ]
+                        }),
+                        thread.goal && /* @__PURE__ */ jsx_runtime16.jsx("div", {
+                          className: "dsh-fleet-swarm-thread-goal",
+                          children: thread.goal
+                        })
+                      ]
+                    })
+                  ]
+                }, idx))
+              }),
+              data.timeline.length > 0 && /* @__PURE__ */ jsx_runtime16.jsx("div", {
+                className: "dsh-fleet-swarm-timeline",
+                children: data.timeline.map((ev, idx) => /* @__PURE__ */ jsx_runtime16.jsxs("div", {
+                  className: "dsh-fleet-swarm-event",
+                  children: [
+                    /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                      className: workerDotClass(ev.status)
+                    }),
+                    ev.seq !== null && ev.seq !== undefined && /* @__PURE__ */ jsx_runtime16.jsxs("span", {
+                      className: "dsh-fleet-swarm-seq dsh-fleet-num",
+                      children: [
+                        "#",
+                        ev.seq
+                      ]
+                    }),
+                    ev.actor && /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                      className: "dsh-fleet-swarm-actor",
+                      children: ev.actor
+                    }),
+                    /* @__PURE__ */ jsx_runtime16.jsx("span", {
+                      className: "dsh-fleet-swarm-event-text",
+                      title: ev.text,
+                      children: ev.text
+                    })
+                  ]
+                }, idx))
+              })
+            ]
+          })
+        })
+      })
+    ]
+  });
+}
+
+// src/fleet/rich-render.jsx
 var jsx_runtime17 = require("react/jsx-runtime");
+var MAX_HIGHLIGHT_LINES = 300;
+var ALERT_META = {
+  note: { title: "Note", Icon: IconContext },
+  tip: { title: "Tip", Icon: IconCheck },
+  important: { title: "Important", Icon: IconActivity },
+  warning: { title: "Warning", Icon: IconAlert },
+  caution: { title: "Caution", Icon: IconAlert }
+};
+var SYNTAX_TOKEN_STYLE = {
+  keyword: { color: "var(--fleet-syn-keyword)" },
+  string: { color: "var(--fleet-syn-string)" },
+  comment: { color: "var(--fleet-syn-comment)", fontStyle: "italic" },
+  number: { color: "var(--fleet-syn-number)" },
+  type: { color: "var(--fleet-syn-type)" },
+  attr: { color: "var(--fleet-syn-attr)" },
+  heading: { color: "var(--fleet-syn-heading)", fontWeight: 600 }
+};
 function sanitizeUrl(raw) {
   if (typeof raw !== "string")
     return null;
@@ -43881,7 +48103,7 @@ function sanitizeUrl(raw) {
     return null;
   }
 }
-function renderInline(text) {
+function renderInline(text, onOpenFile = null) {
   const source = String(text ?? "");
   const tokens = [];
   const re = /(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|\[[^\]]+\]\(([^)\s]+)\))/g;
@@ -43893,9 +48115,23 @@ function renderInline(text) {
       tokens.push(source.slice(last, m.index));
     const seg = m[0];
     if (seg.startsWith("`")) {
-      tokens.push(/* @__PURE__ */ jsx_runtime17.jsx("code", {
-        children: seg.slice(1, -1)
-      }, k++));
+      const codeBody = seg.slice(1, -1);
+      const relFile = typeof onOpenFile === "function" ? extractSingleRelativeFilePath(codeBody) : null;
+      if (relFile) {
+        tokens.push(/* @__PURE__ */ jsx_runtime17.jsx("button", {
+          type: "button",
+          className: "dsh-fleet-md-file-link",
+          onClick: () => onOpenFile(relFile),
+          title: `在变更 Diff 中查看 ${relFile}`,
+          children: /* @__PURE__ */ jsx_runtime17.jsx("code", {
+            children: codeBody
+          })
+        }, k++));
+      } else {
+        tokens.push(/* @__PURE__ */ jsx_runtime17.jsx("code", {
+          children: codeBody
+        }, k++));
+      }
     } else if (seg.startsWith("**")) {
       tokens.push(/* @__PURE__ */ jsx_runtime17.jsx("strong", {
         children: seg.slice(2, -2)
@@ -43921,9 +48157,20 @@ function renderInline(text) {
           children: label
         }, k++));
       } else {
-        tokens.push(/* @__PURE__ */ jsx_runtime17.jsx("span", {
-          children: label
-        }, k++));
+        const relFile = typeof onOpenFile === "function" ? extractRelativeFromFileUrl(rawHref) : null;
+        if (relFile) {
+          tokens.push(/* @__PURE__ */ jsx_runtime17.jsx("button", {
+            type: "button",
+            className: "dsh-fleet-md-file-link",
+            onClick: () => onOpenFile(relFile),
+            title: `在变更 Diff 中查看 ${relFile}`,
+            children: label
+          }, k++));
+        } else {
+          tokens.push(/* @__PURE__ */ jsx_runtime17.jsx("span", {
+            children: label
+          }, k++));
+        }
       }
     }
     last = re.lastIndex;
@@ -43971,8 +48218,23 @@ function parseMarkdownBlocks(text) {
         quoteLines.push(lines[i].replace(/^>\s?/, ""));
         i += 1;
       }
-      out.push({ type: "quote", content: quoteLines.join(`
+      const firstLine = (quoteLines[0] || "").trim();
+      const alertMatch = firstLine.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i);
+      if (alertMatch) {
+        const alertKind = alertMatch[1].toLowerCase();
+        const inlineFirst = (alertMatch[2] || "").trim();
+        const bodyLines = inlineFirst ? [inlineFirst, ...quoteLines.slice(1)] : quoteLines.slice(1);
+        out.push({
+          type: "alert",
+          alertKind,
+          title: ALERT_META[alertKind]?.title || alertMatch[1],
+          content: bodyLines.join(`
+`).trim()
+        });
+      } else {
+        out.push({ type: "quote", content: quoteLines.join(`
 `) });
+      }
       continue;
     }
     if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
@@ -43993,7 +48255,8 @@ function parseMarkdownBlocks(text) {
         items.push(lines[i].replace(/^[-*+]\s+/, ""));
         i += 1;
       }
-      out.push({ type: "ul", items });
+      const hasTasks = items.some((item) => /^\[[ xX]\]\s+/.test(item));
+      out.push({ type: "ul", items, ...hasTasks ? { hasTasks: true } : {} });
       continue;
     }
     if (/^\d+\.\s+/.test(line)) {
@@ -44023,6 +48286,19 @@ function CodeBlock({ lang, content }) {
   const [copied, setCopied] = import_react17.useState(false);
   const lowerLang = (lang || "").toLowerCase();
   const isDiff = lowerLang === "diff" || lowerLang === "patch";
+  const highlightedLines = import_react17.useMemo(() => {
+    if (isDiff || !lowerLang)
+      return null;
+    const lines = String(content ?? "").split(`
+`);
+    if (lines.length === 0)
+      return null;
+    return lines.map((line, idx) => {
+      if (idx >= MAX_HIGHLIGHT_LINES)
+        return [{ text: line, kind: "plain" }];
+      return tokenizeCodeLine(line, lowerLang);
+    });
+  }, [content, lowerLang, isDiff]);
   async function handleCopy() {
     try {
       await globalThis.navigator?.clipboard?.writeText(content);
@@ -44077,6 +48353,21 @@ function CodeBlock({ lang, content }) {
               children: line || " "
             }, idx);
           })
+        }) : highlightedLines ? /* @__PURE__ */ jsx_runtime17.jsx("code", {
+          children: highlightedLines.map((tokens, lineIdx) => /* @__PURE__ */ jsx_runtime17.jsxs("span", {
+            className: "dsh-fleet-codeblock-line",
+            children: [
+              tokens.map((tok, tokIdx) => tok.kind === "plain" ? /* @__PURE__ */ jsx_runtime17.jsx("span", {
+                children: tok.text
+              }, tokIdx) : /* @__PURE__ */ jsx_runtime17.jsx("span", {
+                className: `dsh-fleet-syn-${tok.kind}`,
+                style: SYNTAX_TOKEN_STYLE[tok.kind],
+                children: tok.text
+              }, tokIdx)),
+              lineIdx < highlightedLines.length - 1 ? `
+` : ""
+            ]
+          }, lineIdx))
         }) : /* @__PURE__ */ jsx_runtime17.jsx("code", {
           children: content
         })
@@ -44084,7 +48375,7 @@ function CodeBlock({ lang, content }) {
     ]
   });
 }
-function RichMarkdown({ text }) {
+function RichMarkdown({ text, onOpenFile = null }) {
   const blocks = import_react17.useMemo(() => parseMarkdownBlocks(text), [text]);
   return /* @__PURE__ */ jsx_runtime17.jsx("div", {
     className: "dsh-fleet-md",
@@ -44098,7 +48389,7 @@ function RichMarkdown({ text }) {
       if (b.type === "heading") {
         const Tag = b.level === 1 ? "h1" : b.level === 2 ? "h2" : b.level === 3 ? "h3" : "h4";
         return /* @__PURE__ */ jsx_runtime17.jsx(Tag, {
-          children: renderInline(b.content)
+          children: renderInline(b.content, onOpenFile)
         }, idx);
       }
       if (b.type === "hr") {
@@ -44106,9 +48397,39 @@ function RichMarkdown({ text }) {
           className: "dsh-fleet-md-hr"
         }, idx);
       }
+      if (b.type === "alert") {
+        const meta = ALERT_META[b.alertKind] || ALERT_META.note;
+        const AlertIcon = meta.Icon;
+        const alertLines = String(b.content || "").split(`
+`).filter((l) => l.trim().length > 0);
+        return /* @__PURE__ */ jsx_runtime17.jsxs("aside", {
+          className: `dsh-fleet-md-alert dsh-fleet-md-alert--${b.alertKind}`,
+          role: "note",
+          "aria-label": b.title || meta.title,
+          children: [
+            /* @__PURE__ */ jsx_runtime17.jsxs("div", {
+              className: "dsh-fleet-md-alert-head",
+              children: [
+                /* @__PURE__ */ jsx_runtime17.jsx(AlertIcon, {
+                  size: 13
+                }),
+                /* @__PURE__ */ jsx_runtime17.jsx("span", {
+                  children: b.title || meta.title
+                })
+              ]
+            }),
+            alertLines.length > 0 && /* @__PURE__ */ jsx_runtime17.jsx("div", {
+              className: "dsh-fleet-md-alert-body",
+              children: alertLines.map((line, li) => /* @__PURE__ */ jsx_runtime17.jsx("p", {
+                children: renderInline(line, onOpenFile)
+              }, li))
+            })
+          ]
+        }, idx);
+      }
       if (b.type === "quote") {
         return /* @__PURE__ */ jsx_runtime17.jsx("blockquote", {
-          children: renderInline(b.content)
+          children: renderInline(b.content, onOpenFile)
         }, idx);
       }
       if (b.type === "table") {
@@ -44119,14 +48440,14 @@ function RichMarkdown({ text }) {
               /* @__PURE__ */ jsx_runtime17.jsx("thead", {
                 children: /* @__PURE__ */ jsx_runtime17.jsx("tr", {
                   children: b.header.map((h, hi) => /* @__PURE__ */ jsx_runtime17.jsx("th", {
-                    children: renderInline(h)
+                    children: renderInline(h, onOpenFile)
                   }, hi))
                 })
               }),
               /* @__PURE__ */ jsx_runtime17.jsx("tbody", {
                 children: b.rows.map((r, ri) => /* @__PURE__ */ jsx_runtime17.jsx("tr", {
                   children: r.map((c, ci) => /* @__PURE__ */ jsx_runtime17.jsx("td", {
-                    children: renderInline(c)
+                    children: renderInline(c, onOpenFile)
                   }, ci))
                 }, ri))
               })
@@ -44136,58 +48457,200 @@ function RichMarkdown({ text }) {
       }
       if (b.type === "ul") {
         return /* @__PURE__ */ jsx_runtime17.jsx("ul", {
-          children: b.items.map((item, ii) => /* @__PURE__ */ jsx_runtime17.jsx("li", {
-            children: renderInline(item)
-          }, ii))
+          className: b.hasTasks ? "dsh-fleet-md-tasklist" : undefined,
+          children: b.items.map((item, ii) => {
+            const taskMatch = item.match(/^\[([ xX])\]\s+(.*)$/);
+            if (taskMatch) {
+              const checked = taskMatch[1].toLowerCase() === "x";
+              return /* @__PURE__ */ jsx_runtime17.jsxs("li", {
+                className: "dsh-fleet-md-task-item",
+                children: [
+                  /* @__PURE__ */ jsx_runtime17.jsx("span", {
+                    className: `dsh-fleet-md-checkbox ${checked ? "dsh-fleet-md-checkbox--checked" : ""}`,
+                    role: "checkbox",
+                    "aria-checked": checked,
+                    children: checked ? /* @__PURE__ */ jsx_runtime17.jsx(IconCheck, {
+                      size: 10
+                    }) : null
+                  }),
+                  /* @__PURE__ */ jsx_runtime17.jsx("span", {
+                    className: checked ? "dsh-fleet-md-task-done" : "dsh-fleet-md-task-label",
+                    children: renderInline(taskMatch[2], onOpenFile)
+                  })
+                ]
+              }, ii);
+            }
+            return /* @__PURE__ */ jsx_runtime17.jsx("li", {
+              children: renderInline(item, onOpenFile)
+            }, ii);
+          })
         }, idx);
       }
       if (b.type === "ol") {
         return /* @__PURE__ */ jsx_runtime17.jsx("ol", {
           children: b.items.map((item, ii) => /* @__PURE__ */ jsx_runtime17.jsx("li", {
-            children: renderInline(item)
+            children: renderInline(item, onOpenFile)
           }, ii))
         }, idx);
       }
       return /* @__PURE__ */ jsx_runtime17.jsx("p", {
-        children: renderInline(b.content)
+        children: renderInline(b.content, onOpenFile)
       }, idx);
     })
   });
 }
 function classifyVerb(rawVerb) {
   const v = String(rawVerb || "").trim().toLowerCase();
-  if (/^(read|view|cat|open|ls|list|stat|inspect)/.test(v)) {
-    return { label: "Read", color: "var(--fleet-accent)" };
+  if (/^(read|view|cat|open|ls|list|stat|inspect|explored)/.test(v)) {
+    return { label: "Read", kind: "read", color: "var(--fleet-accent)" };
   }
-  if (/^(edit|write|patch|apply|create|update|delete|rm|mv|replace)/.test(v)) {
-    return { label: "Edit", color: "var(--fleet-c-blocked)" };
+  if (/^(edit|write|patch|apply|create|update|delete|rm|mv|replace|multiedit)/.test(v)) {
+    return { label: "Edit", kind: "edit", color: "var(--fleet-c-blocked)" };
   }
-  if (/^(bash|exec|run|shell|cmd|sh|test|build|npm|bun|node|git)/.test(v)) {
-    return { label: "Bash", color: "var(--fleet-text-2)" };
+  if (/^(bash|exec|run|shell|cmd|sh|test|build|npm|bun|node|git|terminal)/.test(v)) {
+    return { label: "Bash", kind: "bash", color: "var(--fleet-text-2)" };
   }
-  if (/^(search|grep|rg|find|glob|web|fetch)/.test(v)) {
-    return { label: "Search", color: "var(--fleet-c-working)" };
+  if (/^(search|grep|rg|find|glob|web|fetch|codebase)/.test(v)) {
+    return { label: "Search", kind: "search", color: "var(--fleet-c-working)" };
   }
-  if (/^(swarm|agent|handoff|spawn|delegate|message|board|bot)/.test(v)) {
-    return { label: "Swarm", color: "var(--fleet-c-success)" };
+  if (/^(swarm|post_message|read_board|swarm_wait|invoke_subagent|send_message|define_subagent|update_steps|agent|handoff|spawn|delegate|message|board|bot)/.test(v)) {
+    return { label: "Swarm", kind: "swarm", color: "var(--fleet-c-success)" };
   }
   return {
     label: rawVerb ? String(rawVerb) : "Tool",
+    kind: "other",
     color: "var(--fleet-text-2)"
   };
 }
-function formatDurationMs2(ms) {
+function formatDurationMs(ms) {
   if (!Number.isFinite(ms) || ms < 0)
     return "—";
   if (ms < 1000)
     return `${Math.round(ms)}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
 }
-function RichToolCard({ frame, defaultOpen = false }) {
+function parseDiffStatHint(text) {
+  const m = String(text ?? "").match(/\(\+(\d+)\s*\/\s*-(\d+)\)|\+(\d+)\s*\/\s*-(\d+)/);
+  if (!m)
+    return null;
+  const added = Number.parseInt(m[1] ?? m[3], 10);
+  const removed = Number.parseInt(m[2] ?? m[4], 10);
+  if (!Number.isFinite(added) || !Number.isFinite(removed))
+    return null;
+  return { added, removed, raw: m[0] };
+}
+function formatSwarmRowObject(verb, objectText) {
+  const raw = String(objectText || "").trim();
+  if (!raw)
+    return { tag: null, detail: "—" };
+  const seqMatch = raw.match(/#(\d+)/);
+  const mentionMatch = raw.match(/@([a-z0-9][a-z0-9_-]*)/i);
+  const isDone = /\[done\]/i.test(raw);
+  const tag = seqMatch ? `#${seqMatch[1]}` : isDone ? "done" : mentionMatch ? `@${mentionMatch[1]}` : null;
+  return { tag, detail: raw };
+}
+function ToolRowObject({ row, verbInfo, isSwarmMode, onOpenFile }) {
+  const rawObj = String(row?.object || "").trim();
+  const files = import_react17.useMemo(() => extractFilePathsFromText(rawObj), [rawObj]);
+  const diffStat = import_react17.useMemo(() => parseDiffStatHint(rawObj), [rawObj]);
+  if (!rawObj) {
+    return /* @__PURE__ */ jsx_runtime17.jsx("span", {
+      className: "dsh-fleet-work-obj",
+      children: "—"
+    });
+  }
+  if (isSwarmMode || verbInfo.kind === "swarm") {
+    const formatted = formatSwarmRowObject(row?.verb, rawObj);
+    return /* @__PURE__ */ jsx_runtime17.jsxs("span", {
+      className: "dsh-fleet-work-obj dsh-fleet-work-obj--swarm",
+      title: rawObj,
+      children: [
+        formatted.tag && /* @__PURE__ */ jsx_runtime17.jsx("span", {
+          className: "dsh-fleet-work-swarm-tag dsh-fleet-num",
+          children: formatted.tag
+        }),
+        /* @__PURE__ */ jsx_runtime17.jsx("span", {
+          className: "dsh-fleet-work-obj-text",
+          children: formatted.detail
+        })
+      ]
+    });
+  }
+  if (files.length > 0 && (verbInfo.kind === "edit" || verbInfo.kind === "read" || verbInfo.kind === "search" || verbInfo.kind === "other")) {
+    const canClick = typeof onOpenFile === "function";
+    const primaryFile = files[0];
+    const extraCount = files.length - 1;
+    const remainder = rawObj.replace(primaryFile, "").replace(diffStat?.raw || "", "").replace(/^[\s:()·,-]+|[\s:()·,-]+$/g, "").trim();
+    return /* @__PURE__ */ jsx_runtime17.jsxs("span", {
+      className: "dsh-fleet-work-obj dsh-fleet-work-obj--files",
+      title: rawObj,
+      children: [
+        files.slice(0, 2).map((fp) => /* @__PURE__ */ jsx_runtime17.jsxs("button", {
+          type: "button",
+          className: "dsh-fleet-file-chip",
+          disabled: !canClick,
+          onClick: (e) => {
+            e.stopPropagation();
+            onOpenFile?.(fp);
+          },
+          title: canClick ? `在变更 Diff 中查看 ${fp}` : fp,
+          children: [
+            /* @__PURE__ */ jsx_runtime17.jsx(IconFile, {
+              size: 11
+            }),
+            /* @__PURE__ */ jsx_runtime17.jsx("span", {
+              className: "dsh-fleet-file-chip-path",
+              children: fp
+            })
+          ]
+        }, fp)),
+        extraCount > 1 && /* @__PURE__ */ jsx_runtime17.jsxs("span", {
+          className: "dsh-fleet-work-extra dsh-fleet-num",
+          children: [
+            "+",
+            extraCount - 1
+          ]
+        }),
+        diffStat && /* @__PURE__ */ jsx_runtime17.jsxs("span", {
+          className: "dsh-fleet-work-diffstat dsh-fleet-num",
+          children: [
+            /* @__PURE__ */ jsx_runtime17.jsxs("span", {
+              className: "dsh-fleet-work-diffstat-add",
+              children: [
+                "+",
+                diffStat.added
+              ]
+            }),
+            /* @__PURE__ */ jsx_runtime17.jsxs("span", {
+              className: "dsh-fleet-work-diffstat-del",
+              children: [
+                "-",
+                diffStat.removed
+              ]
+            })
+          ]
+        }),
+        remainder && files.length === 1 && remainder.length <= 48 && /* @__PURE__ */ jsx_runtime17.jsx("span", {
+          className: "dsh-fleet-work-obj-note",
+          children: remainder
+        })
+      ]
+    });
+  }
+  return /* @__PURE__ */ jsx_runtime17.jsx("span", {
+    className: "dsh-fleet-work-obj",
+    title: rawObj,
+    children: rawObj
+  });
+}
+function RichToolCard({ frame, defaultOpen = false, onOpenFile = null }) {
   const rows = Array.isArray(frame?.rows) ? frame.rows : [];
   const hasError = rows.some((r) => r?.outcome === "error");
   const hasRunning = rows.some((r) => r?.outcome && r.outcome !== "ok" && r.outcome !== "error");
   const [open, setOpen] = import_react17.useState(() => Boolean(defaultOpen || hasError || hasRunning));
+  const analysis = import_react17.useMemo(() => analyzeToolFrame(frame), [frame]);
+  const isSwarm = analysis.mode === "swarm";
+  const isExplored = analysis.mode === "explored";
   const badges = import_react17.useMemo(() => {
     const seen = new Set;
     const out = [];
@@ -44215,9 +48678,15 @@ function RichToolCard({ frame, defaultOpen = false }) {
     }
     return any ? sum : null;
   }, [frame?.ms, frame?.durationMs, rows]);
-  const dotClass = hasError ? "dsh-fleet-dot dsh-fleet-dot--unknown" : hasRunning ? "dsh-fleet-dot dsh-fleet-dot--working" : "dsh-fleet-dot dsh-fleet-dot--done";
+  const dotClass = hasError ? "dsh-fleet-dot dsh-fleet-dot--error" : hasRunning ? "dsh-fleet-dot dsh-fleet-dot--working" : "dsh-fleet-dot dsh-fleet-dot--success";
+  const cardClasses = [
+    "dsh-fleet-frame-work",
+    isExplored ? "dsh-fleet-frame-work--explored" : "",
+    isSwarm ? "dsh-fleet-frame-work--swarm" : "",
+    open ? "dsh-fleet-frame-work--open" : ""
+  ].filter(Boolean).join(" ");
   return /* @__PURE__ */ jsx_runtime17.jsxs("div", {
-    className: "dsh-fleet-frame-work",
+    className: cardClasses,
     children: [
       /* @__PURE__ */ jsx_runtime17.jsxs("button", {
         type: "button",
@@ -44229,25 +48698,36 @@ function RichToolCard({ frame, defaultOpen = false }) {
             className: "dsh-fleet-work-head-main",
             children: [
               /* @__PURE__ */ jsx_runtime17.jsx("span", {
-                className: "dsh-fleet-work-chev",
-                children: open ? /* @__PURE__ */ jsx_runtime17.jsx(IconChevronDown, {
-                  size: 11
-                }) : /* @__PURE__ */ jsx_runtime17.jsx(IconChevronRight, {
+                className: `dsh-fleet-work-chev ${open ? "dsh-fleet-work-chev--open" : ""}`,
+                children: /* @__PURE__ */ jsx_runtime17.jsx(IconChevronRight, {
                   size: 11
                 })
               }),
               /* @__PURE__ */ jsx_runtime17.jsx("span", {
                 className: dotClass
               }),
-              badges.slice(0, 3).map((b) => /* @__PURE__ */ jsx_runtime17.jsx("span", {
+              isSwarm ? /* @__PURE__ */ jsx_runtime17.jsxs("span", {
+                className: "dsh-fleet-work-tag dsh-fleet-work-tag--swarm",
+                children: [
+                  /* @__PURE__ */ jsx_runtime17.jsx(IconWorktree, {
+                    size: 11
+                  }),
+                  /* @__PURE__ */ jsx_runtime17.jsx("span", {
+                    children: "Swarm"
+                  })
+                ]
+              }) : isExplored ? /* @__PURE__ */ jsx_runtime17.jsx("span", {
+                className: "dsh-fleet-work-tag dsh-fleet-work-tag--explored",
+                children: "Explored"
+              }) : badges.slice(0, 3).map((b) => /* @__PURE__ */ jsx_runtime17.jsx("span", {
                 className: "dsh-fleet-work-tag",
                 style: { color: b.color },
                 children: b.label
               }, b.label)),
               /* @__PURE__ */ jsx_runtime17.jsx("span", {
                 className: "dsh-fleet-work-summary",
-                title: frame?.summary || "工具执行",
-                children: frame?.summary || "工具执行"
+                title: analysis.summary,
+                children: analysis.summary
               })
             ]
           }),
@@ -44267,247 +48747,63 @@ function RichToolCard({ frame, defaultOpen = false }) {
                 ]
               }),
               totalMs !== null && /* @__PURE__ */ jsx_runtime17.jsx("span", {
-                children: formatDurationMs2(totalMs)
+                children: formatDurationMs(totalMs)
               })
             ]
           })
         ]
       }),
-      open && rows.length > 0 && /* @__PURE__ */ jsx_runtime17.jsx("div", {
-        className: "dsh-fleet-work-list",
-        children: rows.map((row, idx) => {
-          const info = classifyVerb(row?.verb);
-          const isOk = row?.outcome === "ok";
-          const isErr = row?.outcome === "error";
-          const rowDot = isOk ? "dsh-fleet-dot dsh-fleet-dot--done" : isErr ? "dsh-fleet-dot dsh-fleet-dot--unknown" : "dsh-fleet-dot dsh-fleet-dot--working";
-          return /* @__PURE__ */ jsx_runtime17.jsxs("div", {
-            className: "dsh-fleet-work-row",
-            children: [
-              /* @__PURE__ */ jsx_runtime17.jsxs("span", {
-                className: "dsh-fleet-work-verb",
-                style: { color: info.color },
-                title: row?.verb,
+      rows.length > 0 && /* @__PURE__ */ jsx_runtime17.jsx("div", {
+        className: `dsh-fleet-accordion ${open ? "dsh-fleet-accordion--open" : ""}`,
+        style: {
+          display: "grid",
+          gridTemplateRows: open ? "1fr" : "0fr"
+        },
+        children: /* @__PURE__ */ jsx_runtime17.jsx("div", {
+          className: "dsh-fleet-accordion-inner",
+          style: { overflow: "hidden", minHeight: 0 },
+          children: /* @__PURE__ */ jsx_runtime17.jsx("div", {
+            className: `dsh-fleet-work-list ${isSwarm ? "dsh-fleet-work-list--swarm" : ""}`,
+            children: rows.map((row, idx) => {
+              const info = classifyVerb(row?.verb);
+              const isOk = row?.outcome === "ok";
+              const isErr = row?.outcome === "error";
+              const rowDot = isOk ? "dsh-fleet-dot dsh-fleet-dot--success" : isErr ? "dsh-fleet-dot dsh-fleet-dot--error" : "dsh-fleet-dot dsh-fleet-dot--working";
+              return /* @__PURE__ */ jsx_runtime17.jsxs("div", {
+                className: `dsh-fleet-work-row ${isSwarm ? "dsh-fleet-work-row--swarm" : ""}`,
                 children: [
-                  /* @__PURE__ */ jsx_runtime17.jsx("span", {
-                    className: rowDot
+                  /* @__PURE__ */ jsx_runtime17.jsxs("span", {
+                    className: "dsh-fleet-work-verb",
+                    style: { color: info.color },
+                    title: row?.verb,
+                    children: [
+                      /* @__PURE__ */ jsx_runtime17.jsx("span", {
+                        className: rowDot
+                      }),
+                      /* @__PURE__ */ jsx_runtime17.jsx("span", {
+                        children: row?.verb || info.label
+                      })
+                    ]
+                  }),
+                  /* @__PURE__ */ jsx_runtime17.jsx(ToolRowObject, {
+                    row,
+                    verbInfo: info,
+                    isSwarmMode: isSwarm,
+                    onOpenFile
                   }),
                   /* @__PURE__ */ jsx_runtime17.jsx("span", {
-                    children: row?.verb || info.label
+                    className: "dsh-fleet-row-time dsh-fleet-num",
+                    style: { textAlign: "right" },
+                    children: formatDurationMs(row?.ms)
                   })
                 ]
-              }),
-              /* @__PURE__ */ jsx_runtime17.jsx("span", {
-                className: "dsh-fleet-work-obj",
-                title: row?.object || "",
-                children: row?.object || "—"
-              }),
-              /* @__PURE__ */ jsx_runtime17.jsx("span", {
-                className: "dsh-fleet-row-time dsh-fleet-num",
-                style: { textAlign: "right" },
-                children: formatDurationMs2(row?.ms)
-              })
-            ]
-          }, idx);
+              }, idx);
+            })
+          })
         })
       })
     ]
   });
-}
-
-// src/fleet/screen-digest.js
-var DECORATIVE_LINE_RE = /^[\s─━═┄┈┌┐└┘├┤┬┴┼╭╮╰╯│┃║▀▄█▌▐░▒▓·•*_=~-]+$/;
-var TERMINAL_CHROME_RE = /^(?:esc\s+to\s+cancel|ctrl\+[a-z]\s+to\s+\S+|\?\s+for\s+shortcuts|shift\+tab\s+to\s+\S+|enter\s+to\s+\S+|auto\s*[·•]\s*.*|press\s+.*to\s+.*|>\s*|❯\s*)$/i;
-var ATTACHMENT_META_RE = /^(?:[▸▶•●]\s*)?(?:📎\s*)?(\d+\s+(?:image|file|attachment)\(?s?\)?(?:\s*\([^)]*\))?)(?:\s*\(ctrl\+o[^)]*\))?$/i;
-var THOUGHT_START_RE = /^(?:[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏●•▸▶◆◇○◌⏺\s]*)(Thought\s+for\s+[^\n]+|Thinking(?:\s+for\s+[^\n]+|\.{1,3})?|思考(?:了\s*[^\n]+|过程|中\.{0,3}))$/i;
-var TOOL_VERBS = [
-  "Used",
-  "Agent",
-  "MCP",
-  "Checked",
-  "Edited",
-  "Ran",
-  "Explored",
-  "Read",
-  "Bash",
-  "Swarm",
-  "Write",
-  "Wrote",
-  "Created",
-  "Updated",
-  "Deleted",
-  "Searched",
-  "Search",
-  "Grep",
-  "Glob",
-  "Listed",
-  "Viewed",
-  "Fetched",
-  "Called",
-  "Executed",
-  "Applied",
-  "Patched",
-  "Running",
-  "Reading",
-  "Editing",
-  "Searching",
-  "Tool"
-];
-var TOOL_LINE_RE = new RegExp(`^(?:[•●▸▶✓✔✗✕⚡⏺○◆◇+-]\\s*)?(${TOOL_VERBS.join("|")})(?:\\s*[:\\(]\\s*|\\s+)(.+)$`);
-var TOOL_SUBLINE_RE = /^(?:\s{2,}|\s*[└├│┃╰┣])/;
-var PROMPT_LINE_RE = /^(?:(?:❯|›|»|\$|%|λ)\s+|>\s+(?!>)|(?:user|you)\s*:\s*)(.+)$/i;
-function normalizeLine(rawLine) {
-  if (!rawLine)
-    return "";
-  if (rawLine.includes("\r")) {
-    const parts = rawLine.split("\r").map((p) => p.trimEnd()).filter((p) => p.length > 0);
-    return parts.length > 0 ? parts[parts.length - 1] : "";
-  }
-  return rawLine.trimEnd();
-}
-function isDecorativeLine(trimmed) {
-  if (!trimmed)
-    return true;
-  if (trimmed.length >= 3 && DECORATIVE_LINE_RE.test(trimmed))
-    return true;
-  return false;
-}
-function isNoiseChromeLine(trimmed) {
-  return TERMINAL_CHROME_RE.test(trimmed);
-}
-function cleanInlineChrome(text) {
-  return String(text ?? "").replace(/\s*\(ctrl\+o\s+to\s+(?:expand|collapse)\)/gi, "").trim();
-}
-function parseScreenDigest(ansiText) {
-  if (typeof ansiText !== "string" || ansiText.trim() === "")
-    return [];
-  const plain = stripAnsi(ansiText);
-  const rawLines = plain.split(`
-`).map(normalizeLine);
-  const blocks = [];
-  let i = 0;
-  while (i < rawLines.length) {
-    const line = rawLines[i];
-    const trimmed = line.trim();
-    if (isDecorativeLine(trimmed) || isNoiseChromeLine(trimmed)) {
-      i += 1;
-      continue;
-    }
-    const metaMatch = trimmed.match(ATTACHMENT_META_RE);
-    if (metaMatch) {
-      blocks.push({
-        kind: "meta",
-        body: metaMatch[1].trim()
-      });
-      i += 1;
-      continue;
-    }
-    const thoughtMatch = trimmed.match(THOUGHT_START_RE);
-    if (thoughtMatch) {
-      let title = thoughtMatch[1].trim();
-      const detailLines = [];
-      i += 1;
-      while (i < rawLines.length) {
-        const nextLine = rawLines[i];
-        const nextTrim = nextLine.trim();
-        if (!nextTrim || isDecorativeLine(nextTrim) || isNoiseChromeLine(nextTrim)) {
-          i += 1;
-          break;
-        }
-        if (THOUGHT_START_RE.test(nextTrim) || TOOL_LINE_RE.test(nextTrim) || PROMPT_LINE_RE.test(nextTrim) || ATTACHMENT_META_RE.test(nextTrim)) {
-          break;
-        }
-        if (title.includes("(") && !title.endsWith(")") && detailLines.length === 0) {
-          title = `${title} ${nextTrim}`.trim();
-          i += 1;
-          continue;
-        }
-        if (/^\s{2,}/.test(nextLine) || /^[│┃└├]/.test(nextTrim)) {
-          detailLines.push(nextTrim.replace(/^[│┃└├]\s*/, ""));
-          i += 1;
-        } else {
-          break;
-        }
-      }
-      blocks.push({
-        kind: "thought",
-        title,
-        body: detailLines.length > 0 ? detailLines.join(`
-`) : title
-      });
-      continue;
-    }
-    const toolMatch = trimmed.match(TOOL_LINE_RE);
-    if (toolMatch) {
-      const verb = toolMatch[1];
-      const headDetail = cleanInlineChrome(toolMatch[2]);
-      const subLines = [];
-      i += 1;
-      while (i < rawLines.length) {
-        const nextLine = rawLines[i];
-        const nextTrim = nextLine.trim();
-        if (!nextTrim || isDecorativeLine(nextTrim) || isNoiseChromeLine(nextTrim))
-          break;
-        if (THOUGHT_START_RE.test(nextTrim) || TOOL_LINE_RE.test(nextTrim) || PROMPT_LINE_RE.test(nextTrim) || ATTACHMENT_META_RE.test(nextTrim)) {
-          break;
-        }
-        if (TOOL_SUBLINE_RE.test(nextLine)) {
-          subLines.push(cleanInlineChrome(nextTrim.replace(/^[└├│┃╰┣─\s]+/, "")));
-          i += 1;
-        } else {
-          break;
-        }
-      }
-      const cleanSubs = subLines.filter(Boolean);
-      blocks.push({
-        kind: "tool",
-        title: verb,
-        body: cleanSubs.length > 0 ? `${headDetail}
-${cleanSubs.join(`
-`)}` : headDetail
-      });
-      continue;
-    }
-    const promptMatch = trimmed.match(PROMPT_LINE_RE);
-    if (promptMatch) {
-      const promptBody = promptMatch[1].trim();
-      i += 1;
-      if (promptBody) {
-        blocks.push({
-          kind: "prompt",
-          body: promptBody
-        });
-      }
-      continue;
-    }
-    const paraLines = [];
-    while (i < rawLines.length) {
-      const curLine = rawLines[i];
-      const curTrim = curLine.trim();
-      if (!curTrim || isDecorativeLine(curTrim) || isNoiseChromeLine(curTrim))
-        break;
-      if (THOUGHT_START_RE.test(curTrim) || TOOL_LINE_RE.test(curTrim) || PROMPT_LINE_RE.test(curTrim) || ATTACHMENT_META_RE.test(curTrim)) {
-        break;
-      }
-      paraLines.push(cleanInlineChrome(curTrim));
-      i += 1;
-    }
-    const cleanPara = paraLines.filter(Boolean).join(`
-`);
-    if (cleanPara) {
-      const prev = blocks[blocks.length - 1];
-      if (prev && prev.kind === "text") {
-        prev.body = `${prev.body}
-
-${cleanPara}`;
-      } else {
-        blocks.push({
-          kind: "text",
-          body: cleanPara
-        });
-      }
-    }
-  }
-  return blocks;
 }
 
 // src/fleet/stage.jsx
@@ -44533,7 +48829,7 @@ var APPROVAL_KEYS = [
   { key: "enter", label: "Enter" },
   { key: "esc", label: "Esc" }
 ];
-function FrameItem({ frame, now }) {
+function FrameItem({ frame, now, onOpenFile = null }) {
   if (frame.kind === "session") {
     return /* @__PURE__ */ jsx_runtime18.jsxs("div", {
       className: "dsh-fleet-frame-session",
@@ -44563,7 +48859,8 @@ function FrameItem({ frame, now }) {
           /* @__PURE__ */ jsx_runtime18.jsx("div", {
             className: "dsh-fleet-user-bubble",
             children: /* @__PURE__ */ jsx_runtime18.jsx(RichMarkdown, {
-              text: frame.text
+              text: frame.text,
+              onOpenFile
             })
           }),
           typeof frame.at === "number" && /* @__PURE__ */ jsx_runtime18.jsxs("span", {
@@ -44576,6 +48873,20 @@ function FrameItem({ frame, now }) {
         ]
       });
     }
+    if (frame.role === "system") {
+      const compaction = parseCompactionSystemText(frame.text);
+      if (compaction) {
+        return /* @__PURE__ */ jsx_runtime18.jsx(CompactionCard, {
+          title: compaction.title,
+          stats: compaction.stats,
+          summary: compaction.summary,
+          renderSummary: (summaryText) => /* @__PURE__ */ jsx_runtime18.jsx(RichMarkdown, {
+            text: summaryText,
+            onOpenFile
+          })
+        });
+      }
+    }
     return /* @__PURE__ */ jsx_runtime18.jsxs("article", {
       className: "dsh-fleet-frame-prose",
       children: [
@@ -44584,7 +48895,8 @@ function FrameItem({ frame, now }) {
           children: "系统消息"
         }),
         /* @__PURE__ */ jsx_runtime18.jsx(RichMarkdown, {
-          text: frame.text
+          text: frame.text,
+          onOpenFile
         })
       ]
     });
@@ -44607,7 +48919,8 @@ function FrameItem({ frame, now }) {
         /* @__PURE__ */ jsx_runtime18.jsx("div", {
           className: "dsh-fleet-reasoning-body",
           children: /* @__PURE__ */ jsx_runtime18.jsx(RichMarkdown, {
-            text: frame.text
+            text: frame.text,
+            onOpenFile
           })
         })
       ]
@@ -44615,7 +48928,8 @@ function FrameItem({ frame, now }) {
   }
   if (frame.kind === "work") {
     return /* @__PURE__ */ jsx_runtime18.jsx(RichToolCard, {
-      frame
+      frame,
+      onOpenFile
     });
   }
   if (frame.kind === "final") {
@@ -44638,7 +48952,8 @@ function FrameItem({ frame, now }) {
           ]
         }),
         /* @__PURE__ */ jsx_runtime18.jsx(RichMarkdown, {
-          text: frame.text
+          text: frame.text,
+          onOpenFile
         })
       ]
     });
@@ -44668,12 +48983,10 @@ function formatAgentHandoffMessage(pane, frames) {
   const latestText = [...relevant].reverse().find((f) => f.kind === "text" && f.role !== "user") ?? [...relevant].reverse().find((f) => f.kind === "text");
   const rawSummary = latestFinal?.text || latestText?.text || pane.summary || "（暂无摘要）";
   const summary = rawSummary.length > 1200 ? `${rawSummary.slice(0, 1200)}…` : rawSummary;
-  const gate = pane.checks?.gate ?? "none";
   const lines = [
     `<来自 ${sourceName} 的交接>`,
     `来源：${pane.title || pane.id} (${pane.id})`,
     `目录：${pane.cwd || "—"}`,
-    `门禁状态：${gate}`,
     "",
     "最新进展：",
     summary,
@@ -44687,7 +49000,7 @@ function formatAgentHandoffMessage(pane, frames) {
 …（已截断）
 </来自 ${sourceName} 的交接>` : joined;
 }
-function LiveScreenDigest({ blocks, onSwitchToScreen }) {
+function LiveScreenDigest({ blocks, onSwitchToScreen, onOpenFile = null }) {
   return /* @__PURE__ */ jsx_runtime18.jsxs("div", {
     className: "dsh-fleet-digest-stream",
     children: [
@@ -44716,7 +49029,7 @@ function LiveScreenDigest({ blocks, onSwitchToScreen }) {
         if (block.kind === "thought") {
           const hasDetail = Boolean(block.body && block.body !== block.title);
           return /* @__PURE__ */ jsx_runtime18.jsxs("details", {
-            className: "dsh-fleet-frame-reasoning",
+            className: "dsh-fleet-frame-reasoning dsh-fleet-frame-enter",
             children: [
               /* @__PURE__ */ jsx_runtime18.jsxs("summary", {
                 children: [
@@ -44732,7 +49045,8 @@ function LiveScreenDigest({ blocks, onSwitchToScreen }) {
               hasDetail && /* @__PURE__ */ jsx_runtime18.jsx("div", {
                 className: "dsh-fleet-reasoning-body",
                 children: /* @__PURE__ */ jsx_runtime18.jsx(RichMarkdown, {
-                  text: block.body
+                  text: block.body,
+                  onOpenFile
                 })
               })
             ]
@@ -44740,7 +49054,7 @@ function LiveScreenDigest({ blocks, onSwitchToScreen }) {
         }
         if (block.kind === "tool") {
           return /* @__PURE__ */ jsx_runtime18.jsxs("div", {
-            className: "dsh-fleet-digest-tool",
+            className: "dsh-fleet-digest-tool dsh-fleet-frame-enter",
             children: [
               /* @__PURE__ */ jsx_runtime18.jsx("span", {
                 className: "dsh-fleet-dot dsh-fleet-dot--done",
@@ -44765,19 +49079,21 @@ function LiveScreenDigest({ blocks, onSwitchToScreen }) {
         }
         if (block.kind === "prompt") {
           return /* @__PURE__ */ jsx_runtime18.jsx("div", {
-            className: "dsh-fleet-user-turn",
+            className: "dsh-fleet-user-turn dsh-fleet-frame-enter",
             children: /* @__PURE__ */ jsx_runtime18.jsx("div", {
               className: "dsh-fleet-user-bubble",
               children: /* @__PURE__ */ jsx_runtime18.jsx(RichMarkdown, {
-                text: block.body
+                text: block.body,
+                onOpenFile
               })
             })
           }, idx);
         }
         return /* @__PURE__ */ jsx_runtime18.jsx("article", {
-          className: "dsh-fleet-frame-prose",
+          className: "dsh-fleet-frame-prose dsh-fleet-frame-enter",
           children: /* @__PURE__ */ jsx_runtime18.jsx(RichMarkdown, {
-            text: block.body
+            text: block.body,
+            onOpenFile
           })
         }, idx);
       })
@@ -44807,10 +49123,11 @@ function Stage({
   transport = null,
   baseUrl = "",
   machines = [],
-  guardrailPresets = null,
   onOpenMachines = null,
   onOpenOfficialTerminal = null,
   onOpenSshTerminal = null,
+  onRenamePane = null,
+  onMetricsChange = null,
   terminalInitialMode = null,
   sshMachine = null,
   onTerminalSourceChange = null
@@ -44829,6 +49146,8 @@ function Stage({
   const [keysOpen, setKeysOpen] = import_react18.useState(false);
   const [metrics, setMetrics] = import_react18.useState(null);
   const [showScrollBottom, setShowScrollBottom] = import_react18.useState(false);
+  const [hasUnreadBelow, setHasUnreadBelow] = import_react18.useState(false);
+  const [visibleFrameLimit, setVisibleFrameLimit] = import_react18.useState(80);
   const [diffFocusFile, setDiffFocusFile] = import_react18.useState(null);
   const [diffBase, setDiffBase] = import_react18.useState(null);
   const [externalInsert, setExternalInsert] = import_react18.useState(null);
@@ -44836,6 +49155,7 @@ function Stage({
   const moreRef = import_react18.useRef(null);
   const scrollRef = import_react18.useRef(null);
   const stickToBottomRef = import_react18.useRef(true);
+  const prevFrameMetaRef = import_react18.useRef({ paneId: null, count: 0, lastId: null });
   const originBase = import_react18.useMemo(() => (baseUrl || (transport?.baseUrl ?? "")).replace(/\/plugin\/fleet\/?$/, ""), [baseUrl, transport?.baseUrl]);
   import_react18.useEffect(() => {
     setActionNotice(null);
@@ -44850,13 +49170,17 @@ function Stage({
     setDiffFocusFile(null);
     setDiffBase(null);
     setExternalInsert(null);
+    setVisibleFrameLimit(80);
+    setHasUnreadBelow(false);
     stickToBottomRef.current = true;
+    prevFrameMetaRef.current = { paneId: pane?.id ?? null, count: 0, lastId: null };
     setShowScrollBottom(false);
   }, [pane?.id]);
   import_react18.useEffect(() => {
     const paneId = pane?.id;
     if (!paneId || !pane?.agent || pane?.status === "offline") {
       setMetrics(null);
+      onMetricsChange?.(paneId ?? null, null);
       return;
     }
     let cancelled = false;
@@ -44865,8 +49189,11 @@ function Stage({
       try {
         if (typeof transport?.getMetrics === "function") {
           const res = await transport.getMetrics(paneId);
-          if (!cancelled)
-            setMetrics(res?.ok && res.available ? res : null);
+          if (!cancelled) {
+            const next = res?.ok && res.available ? res : null;
+            setMetrics(next);
+            onMetricsChange?.(paneId, next);
+          }
           return;
         }
         const fetchFn = globalThis.fetch;
@@ -44874,11 +49201,16 @@ function Stage({
           return;
         const res = await fetchFn(`${originBase}/plugin/fleet/metrics?pane=${encodeURIComponent(paneId)}`, { credentials: "same-origin", ...controller ? { signal: controller.signal } : {} });
         const json = await res.json().catch(() => null);
-        if (!cancelled)
-          setMetrics(res.ok && json?.ok && json.available ? json : null);
+        if (!cancelled) {
+          const next = res.ok && json?.ok && json.available ? json : null;
+          setMetrics(next);
+          onMetricsChange?.(paneId, next);
+        }
       } catch {
-        if (!cancelled)
+        if (!cancelled) {
           setMetrics(null);
+          onMetricsChange?.(paneId, null);
+        }
       }
     };
     fetchMetrics();
@@ -44886,7 +49218,7 @@ function Stage({
       cancelled = true;
       controller?.abort();
     };
-  }, [transport, originBase, pane?.id, pane?.revision, pane?.status, Boolean(pane?.agent)]);
+  }, [transport, originBase, pane?.id, pane?.revision, pane?.status, Boolean(pane?.agent), onMetricsChange]);
   const handleStageScroll = import_react18.useCallback(() => {
     const el = scrollRef.current;
     if (!el || activeTab !== "transcript") {
@@ -44894,7 +49226,10 @@ function Stage({
       return;
     }
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    stickToBottomRef.current = dist <= 80;
+    const atBottom = dist <= 80;
+    stickToBottomRef.current = atBottom;
+    if (atBottom)
+      setHasUnreadBelow(false);
     setShowScrollBottom(dist > 120);
   }, [activeTab]);
   const scrollToBottom = import_react18.useCallback((smooth = true) => {
@@ -44903,6 +49238,7 @@ function Stage({
       return;
     stickToBottomRef.current = true;
     setShowScrollBottom(false);
+    setHasUnreadBelow(false);
     if (typeof el.scrollTo === "function") {
       el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
     } else {
@@ -44912,12 +49248,19 @@ function Stage({
   const frameCount = framesData?.frames?.length ?? 0;
   const lastFrameId = frameCount > 0 ? framesData.frames[frameCount - 1]?.id : null;
   import_react18.useEffect(() => {
+    const prev = prevFrameMetaRef.current;
+    const samePane = prev.paneId === (pane?.id ?? null);
+    const arrivedNew = samePane && prev.count > 0 && (frameCount > prev.count || lastFrameId && lastFrameId !== prev.lastId);
+    prevFrameMetaRef.current = { paneId: pane?.id ?? null, count: frameCount, lastId: lastFrameId };
     if (activeTab !== "transcript") {
       setShowScrollBottom(false);
       return;
     }
-    if (!stickToBottomRef.current)
+    if (!stickToBottomRef.current) {
+      if (arrivedNew)
+        setHasUnreadBelow(true);
       return;
+    }
     const raf = globalThis.requestAnimationFrame ?? ((cb) => setTimeout(cb, 0));
     const cancelRaf = globalThis.cancelAnimationFrame ?? clearTimeout;
     const id = raf(() => {
@@ -44926,6 +49269,7 @@ function Stage({
         return;
       el.scrollTop = el.scrollHeight;
       setShowScrollBottom(false);
+      setHasUnreadBelow(false);
     });
     return () => cancelRaf(id);
   }, [activeTab, pane?.id, frameCount, lastFrameId]);
@@ -44974,9 +49318,19 @@ function Stage({
       return [];
     return parseScreenDigest(screenData.text);
   }, [screenData?.ok, screenData?.text]);
+  const screenFooter = import_react18.useMemo(() => extractRuntimeFooter(screenData?.ansi || screenData?.text || ""), [screenData?.ansi, screenData?.text]);
+  const runtimeInfo = import_react18.useMemo(() => mergeRuntimeInfo(screenFooter.runtime, metrics?.runtime ?? pane?.runtime ?? null), [screenFooter.runtime, metrics?.runtime, pane?.runtime]);
+  const swarmInfo = import_react18.useMemo(() => metrics?.swarm || screenFooter.swarm || pane?.swarm || null, [metrics?.swarm, screenFooter.swarm, pane?.swarm]);
+  const liveActivity = screenFooter.liveActivity;
+  const handleOpenDiffFile = import_react18.useCallback((target) => {
+    const file = typeof target === "string" ? target : target?.file;
+    if (file)
+      setDiffFocusFile(file);
+    onTabChange("diff");
+  }, [onTabChange]);
   const machineKey = pane ? machineKeyOf(pane) : "local";
   const isRemotePane = Boolean(pane && (pane.isRemote || machineKey !== "local"));
-  const isBot = pane ? isBotPane5(pane) : false;
+  const isBot = pane ? isBotPane6(pane) : false;
   const machineInfo = import_react18.useMemo(() => isRemotePane ? (machines ?? []).find((m) => m.label === machineKey) ?? { label: machineKey, target: pane?.remoteTarget ?? null } : null, [isRemotePane, machines, machineKey, pane?.remoteTarget]);
   const isOfflinePane = pane?.status === "offline";
   const canWritePane = Boolean(pane?.writable && !isOfflinePane);
@@ -45023,7 +49377,6 @@ function Stage({
     });
   }
   const label = statusLabelFor(pane, now, seen);
-  const checks = pane.checks ?? { gate: "none", steps: [], failure: null, durationMs: null, baseRevision: null, headRevision: null };
   async function dispatchAct(req) {
     setSending(true);
     setActionNotice(null);
@@ -45065,8 +49418,6 @@ function Stage({
       onTabChange("diff");
     } else if (cmd === "tui") {
       onTabChange("screen");
-    } else if (cmd === "checks" || cmd === "gate") {
-      onTabChange("checks");
     } else if (cmd === "handoff") {
       if (pane.agent && pane.writable && pane.status !== "offline") {
         if (!handoffOpen)
@@ -45114,64 +49465,11 @@ function Stage({
     });
     onTabChange("transcript");
   }
-  function handleGatesSendPrompt(promptText) {
-    const clean = String(promptText ?? "").trim();
-    if (!clean)
-      return;
-    setExternalInsert({
-      id: `ins-${insertSeqRef.current++}`,
-      text: clean,
-      focus: true
-    });
-    onTabChange("transcript");
-  }
-  function handleOpenDiffFile(target) {
-    const file = typeof target === "string" ? target : target?.file;
-    if (file)
-      setDiffFocusFile(file);
-    onTabChange("diff");
-  }
   function handleSelectDiffBase(base) {
     if (typeof base === "string" && base.trim()) {
       setDiffBase(base.trim());
     }
     onTabChange("diff");
-  }
-  async function handleRunGate(targetPaneOrAction) {
-    const targetId = typeof targetPaneOrAction === "object" && targetPaneOrAction?.id ? targetPaneOrAction.id : pane.id;
-    if (typeof targetPaneOrAction === "string" && targetPaneOrAction === "audit") {
-      onTabChange("checks");
-      return { ok: true };
-    }
-    if (typeof transport?.runGate === "function") {
-      const res = await transport.runGate(targetId);
-      if (res?.ok) {
-        handleStageNotice({ tone: "success", text: "已触发本地质量门禁流水线" });
-      } else {
-        handleStageNotice({ tone: "error", text: res?.message || "触发本地门禁失败" });
-      }
-      return res;
-    }
-    if (typeof globalThis.fetch === "function") {
-      try {
-        const res = await globalThis.fetch(`${originBase}/plugin/fleet/gate/run`, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ pane: targetId })
-        });
-        const json = await res.json().catch(() => null);
-        if (!res.ok || !json?.ok) {
-          handleStageNotice({ tone: "error", text: json?.message || "触发本地门禁失败" });
-        } else {
-          handleStageNotice({ tone: "success", text: "已触发本地质量门禁流水线" });
-        }
-        return json;
-      } catch {
-        handleStageNotice({ tone: "error", text: "无法连接本地门禁接口" });
-      }
-    }
-    return { ok: false };
   }
   function handleComposerHandoff(target) {
     const targetId = typeof target === "string" ? target : target?.id ?? target?.paneId ?? "";
@@ -45266,8 +49564,11 @@ function Stage({
   const showComposer = activeTab !== "screen" && canWritePane && pane.status !== "blocked";
   const showReadonlyBar = activeTab !== "screen" && !canWritePane;
   const showHandoffDrawer = Boolean(pane.agent && canWritePane && handoffOpen);
-  const showDock = activeTab !== "screen" && pane.agent !== null;
-  const showFooter = showComposer || showReadonlyBar || showHandoffDrawer || activeTab !== "screen" && Boolean(dockNotice || showDock && (metrics || isRemotePane));
+  const showFooter = showComposer || showReadonlyBar || showHandoffDrawer || activeTab !== "screen" && Boolean(dockNotice);
+  const allFrames = framesData?.frames ?? [];
+  const hiddenLocalCount = allFrames.length > 100 ? Math.max(0, allFrames.length - visibleFrameLimit) : 0;
+  const visibleFrames = hiddenLocalCount > 0 ? allFrames.slice(-visibleFrameLimit) : allFrames;
+  const workingPresenceLabel = liveActivity?.label || displayBrief || "正在处理中…";
   return /* @__PURE__ */ jsx_runtime18.jsxs("main", {
     className: `dsh-fleet-stage ${compact ? "dsh-fleet-stage--compact" : ""}`,
     "data-pane-readonly": !canWritePane ? "" : undefined,
@@ -45634,22 +49935,6 @@ function Stage({
             className: `dsh-fleet-tab ${activeTab === "diff" ? "dsh-fleet-tab--active" : ""}`,
             onClick: () => onTabChange("diff"),
             children: "变更 Diff"
-          }),
-          /* @__PURE__ */ jsx_runtime18.jsxs("button", {
-            type: "button",
-            role: "tab",
-            "aria-selected": activeTab === "checks",
-            className: `dsh-fleet-tab ${activeTab === "checks" ? "dsh-fleet-tab--active" : ""}`,
-            onClick: () => onTabChange("checks"),
-            children: [
-              /* @__PURE__ */ jsx_runtime18.jsx("span", {
-                children: "门禁"
-              }),
-              checks.gate !== "none" && /* @__PURE__ */ jsx_runtime18.jsx("span", {
-                className: `dsh-fleet-pill dsh-fleet-pill--${checks.gate}`,
-                children: checks.gate
-              })
-            ]
           })
         ]
       }),
@@ -45771,14 +50056,33 @@ function Stage({
               activeTab === "transcript" && /* @__PURE__ */ jsx_runtime18.jsxs("div", {
                 className: "dsh-fleet-dialogue",
                 children: [
-                  framesData?.hasEarlier && /* @__PURE__ */ jsx_runtime18.jsx("div", {
+                  hiddenLocalCount > 0 ? /* @__PURE__ */ jsx_runtime18.jsx("div", {
+                    style: { display: "flex", justifyContent: "center", paddingBottom: 4 },
+                    children: /* @__PURE__ */ jsx_runtime18.jsxs("button", {
+                      type: "button",
+                      className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-load-earlier-btn",
+                      onClick: () => {
+                        stickToBottomRef.current = false;
+                        setVisibleFrameLimit((n) => n + 50);
+                      },
+                      children: [
+                        "加载更早记录 (+",
+                        Math.min(50, hiddenLocalCount),
+                        " 条)"
+                      ]
+                    })
+                  }) : framesData?.hasEarlier && /* @__PURE__ */ jsx_runtime18.jsx("div", {
                     style: { display: "flex", justifyContent: "center", paddingBottom: 4 },
                     children: /* @__PURE__ */ jsx_runtime18.jsx("button", {
                       type: "button",
-                      className: "dsh-fleet-btn dsh-fleet-btn--sm",
+                      className: "dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-load-earlier-btn",
                       disabled: framesLoading,
-                      onClick: () => onLoadEarlier(framesData.cursor?.start),
-                      children: framesLoading ? "加载中…" : "加载更早记录"
+                      onClick: () => {
+                        stickToBottomRef.current = false;
+                        setVisibleFrameLimit((n) => n + 80);
+                        onLoadEarlier(framesData.cursor?.start);
+                      },
+                      children: framesLoading ? "加载中…" : "加载更早记录 (+50 条)"
                     })
                   }),
                   framesData?.partial && /* @__PURE__ */ jsx_runtime18.jsx("div", {
@@ -45787,7 +50091,8 @@ function Stage({
                   }),
                   framesData && framesData.source !== "transcript" ? screenData?.ok && screenData.text && digestBlocks.length > 0 ? /* @__PURE__ */ jsx_runtime18.jsx(LiveScreenDigest, {
                     blocks: digestBlocks,
-                    onSwitchToScreen: () => onTabChange("screen")
+                    onSwitchToScreen: () => onTabChange("screen"),
+                    onOpenFile: handleOpenDiffFile
                   }) : /* @__PURE__ */ jsx_runtime18.jsxs("div", {
                     className: "dsh-fleet-empty",
                     children: [
@@ -45811,15 +50116,46 @@ function Stage({
                     ]
                   }) : /* @__PURE__ */ jsx_runtime18.jsxs(jsx_runtime18.Fragment, {
                     children: [
-                      (framesData?.frames ?? []).map((frame) => /* @__PURE__ */ jsx_runtime18.jsx(FrameItem, {
-                        frame,
-                        now
+                      visibleFrames.map((frame) => /* @__PURE__ */ jsx_runtime18.jsx("div", {
+                        className: "dsh-fleet-frame-enter",
+                        children: /* @__PURE__ */ jsx_runtime18.jsx(FrameItem, {
+                          frame,
+                          now,
+                          onOpenFile: handleOpenDiffFile
+                        })
                       }, frame.id)),
-                      !framesLoading && (framesData?.frames?.length ?? 0) === 0 && /* @__PURE__ */ jsx_runtime18.jsx("div", {
+                      !framesLoading && allFrames.length === 0 && /* @__PURE__ */ jsx_runtime18.jsx("div", {
                         className: "dsh-fleet-empty",
                         children: /* @__PURE__ */ jsx_runtime18.jsx("span", {
                           children: "暂无对话帧"
                         })
+                      })
+                    ]
+                  }),
+                  swarmInfo && /* @__PURE__ */ jsx_runtime18.jsx(SwarmMissionCard, {
+                    swarm: swarmInfo,
+                    compact
+                  }),
+                  pane.status === "working" && /* @__PURE__ */ jsx_runtime18.jsxs("div", {
+                    className: "dsh-fleet-live-presence",
+                    role: "status",
+                    "aria-live": "polite",
+                    children: [
+                      /* @__PURE__ */ jsx_runtime18.jsx("span", {
+                        className: "dsh-fleet-live-presence-shimmer",
+                        "aria-hidden": "true"
+                      }),
+                      /* @__PURE__ */ jsx_runtime18.jsx("span", {
+                        className: "dsh-fleet-dot dsh-fleet-dot--working"
+                      }),
+                      /* @__PURE__ */ jsx_runtime18.jsx("span", {
+                        className: "dsh-fleet-live-presence-label",
+                        title: workingPresenceLabel,
+                        children: workingPresenceLabel
+                      }),
+                      /* @__PURE__ */ jsx_runtime18.jsx("span", {
+                        className: "dsh-fleet-live-presence-elapsed dsh-fleet-num",
+                        children: formatElapsed(Math.max(0, now - (pane.stateSince ?? now)))
                       })
                     ]
                   }),
@@ -45871,28 +50207,24 @@ function Stage({
                 onRequestReview: handleRequestDiffReview,
                 onInsertComment: handleInsertDiffComment,
                 onNotice: handleStageNotice
-              }),
-              activeTab === "checks" && /* @__PURE__ */ jsx_runtime18.jsx(GatesPanel, {
-                pane,
-                transport,
-                baseUrl: originBase,
-                writable: canWritePane,
-                onRunGate: handleRunGate,
-                onSendPrompt: handleGatesSendPrompt,
-                onOpenDiff: handleOpenDiffFile,
-                onNotice: handleStageNotice
               })
             ]
           }),
-          activeTab === "transcript" && showScrollBottom && /* @__PURE__ */ jsx_runtime18.jsx("button", {
+          activeTab === "transcript" && showScrollBottom && /* @__PURE__ */ jsx_runtime18.jsxs("button", {
             type: "button",
             className: "dsh-fleet-scroll-bottom-btn",
             onClick: () => scrollToBottom(true),
             "aria-label": "回到底部",
-            title: "回到底部",
-            children: /* @__PURE__ */ jsx_runtime18.jsx(IconArrowDown, {
-              size: 15
-            })
+            title: hasUnreadBelow ? "有新消息，点击回到底部" : "回到底部",
+            children: [
+              /* @__PURE__ */ jsx_runtime18.jsx(IconArrowDown, {
+                size: 15
+              }),
+              hasUnreadBelow && /* @__PURE__ */ jsx_runtime18.jsx("span", {
+                className: "dsh-fleet-scroll-bottom-dot",
+                "aria-label": "有新消息"
+              })
+            ]
           })
         ]
       }),
@@ -46010,7 +50342,6 @@ function Stage({
             panes,
             framesData,
             machines,
-            guardrailPresets,
             onSend: handleSendPromptText,
             onFleetCommand: handleFleetCommand,
             onInterrupt: () => {
@@ -46018,7 +50349,6 @@ function Stage({
             },
             onOpenSshTerminal,
             onSelectDiffBase: handleSelectDiffBase,
-            onRunGate: handleRunGate,
             onHandoff: handleComposerHandoff,
             externalInsert,
             sending,
@@ -46035,17 +50365,20 @@ function Stage({
                 children: WRITABLE_REASON_TEXT[pane.writableReason] ?? "该面板只读，不提供输入框"
               })
             ]
-          }),
-          showDock && /* @__PURE__ */ jsx_runtime18.jsx(ComposerDock, {
-            pane,
-            metrics,
-            machineInfo,
-            onRunSlash: canWritePane ? (cmd) => {
-              handleSendPromptText(cmd);
-            } : null,
-            onOpenMachines
           })
         ]
+      }),
+      /* @__PURE__ */ jsx_runtime18.jsx(ComposerDock, {
+        pane,
+        metrics,
+        runtimeInfo,
+        swarmInfo,
+        machineInfo,
+        onRunSlash: canWritePane ? (cmd) => {
+          handleSendPromptText(cmd);
+        } : null,
+        onOpenMachines,
+        compact
       })
     ]
   });
@@ -46066,14 +50399,8 @@ var STATUS_COLORS = {
   offline: "var(--fleet-c-idle, #8e8e93)",
   unknown: "var(--fleet-c-idle, #8e8e93)"
 };
-var GATE_LABELS4 = {
-  passed: "通过",
-  failed: "失败",
-  running: "运行中",
-  stale: "过期"
-};
-var finite6 = (v) => typeof v === "number" && Number.isFinite(v);
-function isBotPane6(pane) {
+var finite7 = (v) => typeof v === "number" && Number.isFinite(v);
+function isBotPane7(pane) {
   return Boolean(pane && (pane.id?.startsWith("bot:") || pane.workspaceId === "bots"));
 }
 function dotClassFor2(status) {
@@ -46094,6 +50421,156 @@ function pathBasename(p) {
     return "";
   const parts = p.trim().replace(/\/+$/, "").split("/").filter(Boolean);
   return parts[parts.length - 1] || "";
+}
+function summarizeRollup(panes, now) {
+  const res = { total: 0, working: 0, blocked: 0, stalled: 0, done: 0, idle: 0 };
+  for (const p of Array.isArray(panes) ? panes : []) {
+    if (!p)
+      continue;
+    res.total += 1;
+    if (p.agent === null) {
+      res.idle += 1;
+      continue;
+    }
+    const st = paneEffectiveStatus(p, now);
+    if (st === "working")
+      res.working += 1;
+    else if (st === "blocked")
+      res.blocked += 1;
+    else if (st === "stalled")
+      res.stalled += 1;
+    else if (st === "done")
+      res.done += 1;
+    else
+      res.idle += 1;
+  }
+  return res;
+}
+function dominantStatusOfRollup(rollup) {
+  if (!rollup)
+    return "idle";
+  if (rollup.blocked > 0)
+    return "blocked";
+  if (rollup.stalled > 0)
+    return "stalled";
+  if (rollup.working > 0)
+    return "working";
+  if (rollup.done > 0)
+    return "done";
+  return "idle";
+}
+function CollapsedStatusRollup({ rollup }) {
+  if (!rollup)
+    return null;
+  const pending = rollup.blocked + rollup.stalled;
+  const pills = [];
+  if (rollup.working > 0) {
+    pills.push({ key: "working", dot: "dsh-fleet-dot dsh-fleet-dot--working", label: `${rollup.working} 运行` });
+  }
+  if (pending > 0) {
+    pills.push({
+      key: "pending",
+      dot: rollup.blocked > 0 ? "dsh-fleet-dot dsh-fleet-dot--blocked" : "dsh-fleet-dot dsh-fleet-dot--stalled",
+      label: `${pending} 待处理`
+    });
+  }
+  if (pills.length === 0 && rollup.done > 0) {
+    pills.push({ key: "done", dot: "dsh-fleet-dot dsh-fleet-dot--done", label: `${rollup.done} 完成` });
+  }
+  if (pills.length === 0)
+    return null;
+  return /* @__PURE__ */ jsx_runtime19.jsx("span", {
+    className: "dsh-fleet-tree-rollup dsh-fleet-num",
+    style: { display: "inline-flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--fleet-text-2)" },
+    children: pills.map((it) => /* @__PURE__ */ jsx_runtime19.jsxs("span", {
+      className: "dsh-fleet-tree-rollup-item",
+      style: { display: "inline-flex", alignItems: "center", gap: 4 },
+      children: [
+        /* @__PURE__ */ jsx_runtime19.jsx("span", {
+          className: it.dot
+        }),
+        /* @__PURE__ */ jsx_runtime19.jsx("span", {
+          children: it.label
+        })
+      ]
+    }, it.key))
+  });
+}
+function InlineEditableTitle({
+  paneId,
+  title,
+  editing,
+  onStartRename,
+  onCommitRename,
+  onCancelRename,
+  style
+}) {
+  const [draft, setDraft] = import_react19.useState(title);
+  const inputRef = import_react19.useRef(null);
+  import_react19.useEffect(() => {
+    if (editing) {
+      setDraft(title);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      });
+    }
+  }, [editing, title]);
+  const commit = () => {
+    const clean = draft.trim();
+    if (clean && clean !== title)
+      onCommitRename?.(paneId, clean);
+    else
+      onCancelRename?.();
+  };
+  if (editing) {
+    return /* @__PURE__ */ jsx_runtime19.jsx("input", {
+      ref: inputRef,
+      type: "text",
+      className: "dsh-fleet-row-rename-input",
+      value: draft,
+      "aria-label": `重命名会话 ${title}`,
+      onClick: (e) => e.stopPropagation(),
+      onMouseDown: (e) => e.stopPropagation(),
+      onDoubleClick: (e) => e.stopPropagation(),
+      onChange: (e) => setDraft(e.target.value),
+      onBlur: commit,
+      onKeyDown: (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          onCancelRename?.();
+        }
+      },
+      style: {
+        flex: "1 1 auto",
+        minWidth: 0,
+        fontSize: 12.5,
+        fontWeight: 580,
+        padding: "1px 6px",
+        borderRadius: 5,
+        border: "1px solid var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))",
+        background: "var(--fleet-bg)",
+        color: "var(--fleet-text)",
+        outline: "none"
+      }
+    });
+  }
+  return /* @__PURE__ */ jsx_runtime19.jsx("span", {
+    title: onStartRename ? `${title}（双击重命名）` : title,
+    onDoubleClick: (e) => {
+      if (!onStartRename)
+        return;
+      e.preventDefault();
+      e.stopPropagation();
+      onStartRename(paneId);
+    },
+    style,
+    children: title
+  });
 }
 function parseRepoAndWorktree(cwd, pane) {
   const clean = typeof cwd === "string" ? cwd.trim().replace(/\/+$/, "") : "";
@@ -46133,9 +50610,15 @@ function WorktreeTreeView({
   onOpenDiff,
   onSpawnInWorktree,
   onPinRight,
-  onOpenTerminal
+  onOpenTerminal,
+  onRenamePane = null
 }) {
-  const [collapsedRepos, setCollapsedRepos] = import_react19.useState(() => new Set);
+  const [collapsedKeys, setCollapsedKeys] = import_react19.useState(() => new Set);
+  const [focusedId, setFocusedId] = import_react19.useState(null);
+  const [hoveredBranch, setHoveredBranch] = import_react19.useState(null);
+  const [editingPaneId, setEditingPaneId] = import_react19.useState(null);
+  const [titleOverrides, setTitleOverrides] = import_react19.useState(() => ({}));
+  const nodeRefs = import_react19.useRef(new Map);
   const repos = import_react19.useMemo(() => {
     const repoMap = new Map;
     const ensureRepo = (repoKey, meta) => {
@@ -46147,6 +50630,7 @@ function WorktreeTreeView({
           machine: meta.machine || "local",
           isRemote: Boolean(meta.isRemote),
           branches: new Map,
+          allPanes: [],
           paneCount: 0
         });
       }
@@ -46182,9 +50666,9 @@ function WorktreeTreeView({
             isMain,
             machine,
             isRemote: machine !== "local",
-            ahead: finite6(wt.ahead) ? wt.ahead : 0,
-            behind: finite6(wt.behind) ? wt.behind : 0,
-            dirtyCount: finite6(wt.dirtyCount) ? wt.dirtyCount : 0,
+            ahead: finite7(wt.ahead) ? wt.ahead : 0,
+            behind: finite7(wt.behind) ? wt.behind : 0,
+            dirtyCount: finite7(wt.dirtyCount) ? wt.dirtyCount : 0,
             conflict: Boolean(wt.conflict),
             panes: []
           });
@@ -46192,7 +50676,7 @@ function WorktreeTreeView({
       }
     }
     for (const pane of Array.isArray(panes) ? panes : []) {
-      if (!pane || isBotPane6(pane))
+      if (!pane || isBotPane7(pane))
         continue;
       const parsed = parseRepoAndWorktree(pane.cwd, pane);
       const repo = ensureRepo(parsed.repoKey, parsed);
@@ -46206,9 +50690,9 @@ function WorktreeTreeView({
           isMain: parsed.isMain,
           machine: parsed.machine,
           isRemote: parsed.isRemote,
-          ahead: finite6(pane.ahead) ? pane.ahead : 0,
-          behind: finite6(pane.behind) ? pane.behind : 0,
-          dirtyCount: finite6(pane.dirtyCount) ? pane.dirtyCount : 0,
+          ahead: finite7(pane.ahead) ? pane.ahead : 0,
+          behind: finite7(pane.behind) ? pane.behind : 0,
+          dirtyCount: finite7(pane.dirtyCount) ? pane.dirtyCount : 0,
           conflict: Boolean(pane.conflict),
           panes: []
         };
@@ -46216,19 +50700,21 @@ function WorktreeTreeView({
       } else {
         if (pane.branch && branchNode.branch === "main")
           branchNode.branch = pane.branch;
-        if (finite6(pane.dirtyCount))
+        if (finite7(pane.dirtyCount))
           branchNode.dirtyCount = Math.max(branchNode.dirtyCount, pane.dirtyCount);
-        if (finite6(pane.ahead))
+        if (finite7(pane.ahead))
           branchNode.ahead = Math.max(branchNode.ahead, pane.ahead);
-        if (finite6(pane.behind))
+        if (finite7(pane.behind))
           branchNode.behind = Math.max(branchNode.behind, pane.behind);
       }
       branchNode.panes.push(pane);
+      repo.allPanes.push(pane);
       repo.paneCount += 1;
     }
     return Array.from(repoMap.values()).map((repo) => ({
       ...repo,
-      branchList: Array.from(repo.branches.values()).sort((a, b) => {
+      rollup: summarizeRollup(repo.allPanes, now),
+      branchList: Array.from(repo.branches.values()).map((wt) => ({ ...wt, rollup: summarizeRollup(wt.panes, now) })).sort((a, b) => {
         if (a.isMain !== b.isMain)
           return a.isMain ? -1 : 1;
         return b.panes.length - a.panes.length || a.branch.localeCompare(b.branch);
@@ -46238,9 +50724,58 @@ function WorktreeTreeView({
         return a.isRemote ? 1 : -1;
       return b.paneCount - a.paneCount || a.label.localeCompare(b.label);
     });
-  }, [panes, worktrees]);
-  const toggleRepo = (key) => {
-    setCollapsedRepos((prev) => {
+  }, [panes, worktrees, now]);
+  const visibleItems = import_react19.useMemo(() => {
+    const list = [];
+    for (const repo of repos) {
+      const repoId = `repo:${repo.key}`;
+      const repoExpanded = !collapsedKeys.has(repoId);
+      list.push({
+        id: repoId,
+        parentId: null,
+        isExpandable: repo.branchList.length > 0,
+        expanded: repoExpanded,
+        firstChildId: repoExpanded && repo.branchList[0] ? `wt:${repo.branchList[0].key}` : null,
+        paneId: null
+      });
+      if (!repoExpanded)
+        continue;
+      for (const wt of repo.branchList) {
+        const wtId = `wt:${wt.key}`;
+        const wtExpanded = !collapsedKeys.has(wtId);
+        list.push({
+          id: wtId,
+          parentId: repoId,
+          isExpandable: wt.panes.length > 0,
+          expanded: wtExpanded,
+          firstChildId: wtExpanded && wt.panes[0] ? `pane:${wt.panes[0].id}` : null,
+          paneId: null
+        });
+        if (!wtExpanded)
+          continue;
+        for (const pane of wt.panes) {
+          list.push({
+            id: `pane:${pane.id}`,
+            parentId: wtId,
+            isExpandable: false,
+            expanded: false,
+            firstChildId: null,
+            paneId: pane.id
+          });
+        }
+      }
+    }
+    return list;
+  }, [repos, collapsedKeys]);
+  const effectiveFocusedId = import_react19.useMemo(() => {
+    if (focusedId && visibleItems.some((it) => it.id === focusedId))
+      return focusedId;
+    if (selectedId && visibleItems.some((it) => it.paneId === selectedId))
+      return `pane:${selectedId}`;
+    return visibleItems[0]?.id ?? null;
+  }, [focusedId, visibleItems, selectedId]);
+  const toggleKey = import_react19.useCallback((key) => {
+    setCollapsedKeys((prev) => {
       const next = new Set(prev);
       if (next.has(key))
         next.delete(key);
@@ -46248,7 +50783,111 @@ function WorktreeTreeView({
         next.add(key);
       return next;
     });
-  };
+  }, []);
+  const setKeyCollapsed = import_react19.useCallback((key, shouldCollapse) => {
+    setCollapsedKeys((prev) => {
+      const has = prev.has(key);
+      if (has === shouldCollapse)
+        return prev;
+      const next = new Set(prev);
+      if (shouldCollapse)
+        next.add(key);
+      else
+        next.delete(key);
+      return next;
+    });
+  }, []);
+  const registerNode = import_react19.useCallback((id) => (el) => {
+    if (el)
+      nodeRefs.current.set(id, el);
+    else
+      nodeRefs.current.delete(id);
+  }, []);
+  const focusNode = import_react19.useCallback((id) => {
+    if (!id)
+      return;
+    setFocusedId(id);
+    requestAnimationFrame(() => {
+      const el = nodeRefs.current.get(id);
+      el?.focus?.();
+      el?.scrollIntoView?.({ block: "nearest" });
+    });
+  }, []);
+  const handleTreeKeyDown = import_react19.useCallback((e) => {
+    if (editingPaneId)
+      return;
+    const len = visibleItems.length;
+    if (len === 0)
+      return;
+    const curIdx = visibleItems.findIndex((it) => it.id === effectiveFocusedId);
+    const idx = curIdx >= 0 ? curIdx : 0;
+    const cur = visibleItems[idx];
+    if (!cur)
+      return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = visibleItems[Math.min(len - 1, idx + 1)];
+      if (next)
+        focusNode(next.id);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      const prev = visibleItems[Math.max(0, idx - 1)];
+      if (prev)
+        focusNode(prev.id);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      e.stopPropagation();
+      focusNode(visibleItems[0].id);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      e.stopPropagation();
+      focusNode(visibleItems[len - 1].id);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (cur.isExpandable && !cur.expanded)
+        setKeyCollapsed(cur.id, false);
+      else if (cur.isExpandable && cur.expanded && cur.firstChildId)
+        focusNode(cur.firstChildId);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (cur.isExpandable && cur.expanded)
+        setKeyCollapsed(cur.id, true);
+      else if (cur.parentId)
+        focusNode(cur.parentId);
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (cur.paneId)
+        onSelectPane?.(cur.paneId);
+      else if (cur.isExpandable)
+        toggleKey(cur.id);
+    } else if (e.key === "F2" && cur.paneId && onRenamePane) {
+      e.preventDefault();
+      e.stopPropagation();
+      setEditingPaneId(cur.paneId);
+    }
+  }, [editingPaneId, visibleItems, effectiveFocusedId, focusNode, setKeyCollapsed, toggleKey, onSelectPane, onRenamePane]);
+  const handleCommitRename = import_react19.useCallback(async (paneId, nextTitle) => {
+    setEditingPaneId(null);
+    const clean = String(nextTitle || "").trim();
+    if (!paneId || !clean)
+      return;
+    setTitleOverrides((prev) => ({ ...prev, [paneId]: clean }));
+    if (typeof onRenamePane === "function") {
+      const res = await onRenamePane(paneId, clean);
+      if (res && res.ok === false) {
+        setTitleOverrides((prev) => {
+          const copy = { ...prev };
+          delete copy[paneId];
+          return copy;
+        });
+      }
+    }
+  }, [onRenamePane]);
   if (repos.length === 0) {
     return /* @__PURE__ */ jsx_runtime19.jsxs("div", {
       className: "dsh-fleet-empty dsh-fleet-structure-empty",
@@ -46265,13 +50904,21 @@ function WorktreeTreeView({
     });
   }
   return /* @__PURE__ */ jsx_runtime19.jsx("div", {
-    className: "dsh-fleet-worktree-tree",
+    className: "dsh-fleet-worktree-tree dsh-fleet-tree-guides",
+    role: "tree",
+    "aria-label": "Worktree 结构树",
     "data-structure-lens": "worktrees",
+    onKeyDown: handleTreeKeyDown,
+    onMouseLeave: () => setHoveredBranch(null),
     style: { display: "flex", flexDirection: "column", gap: 12 },
     children: repos.map((repo) => {
-      const isCollapsed = collapsedRepos.has(repo.key);
+      const repoId = `repo:${repo.key}`;
+      const isCollapsed = collapsedKeys.has(repoId);
+      const repoFocused = effectiveFocusedId === repoId;
+      const repoGuideActive = hoveredBranch === repoId;
       return /* @__PURE__ */ jsx_runtime19.jsxs("section", {
         className: "dsh-fleet-wt-repo",
+        onMouseEnter: () => setHoveredBranch(repoId),
         style: {
           borderRadius: 11,
           border: "0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))",
@@ -46292,9 +50939,18 @@ function WorktreeTreeView({
             },
             children: [
               /* @__PURE__ */ jsx_runtime19.jsxs("button", {
+                ref: registerNode(repoId),
                 type: "button",
-                className: "dsh-fleet-wt-collapse-btn",
-                onClick: () => toggleRepo(repo.key),
+                role: "treeitem",
+                tabIndex: repoFocused ? 0 : -1,
+                "aria-expanded": !isCollapsed,
+                "data-tree-node-id": repoId,
+                className: `dsh-fleet-wt-collapse-btn dsh-fleet-tree-node${repoFocused ? " dsh-fleet-tree-node--focused" : ""}`,
+                onClick: () => {
+                  setFocusedId(repoId);
+                  toggleKey(repoId);
+                },
+                onFocus: () => setFocusedId(repoId),
                 style: {
                   display: "inline-flex",
                   alignItems: "center",
@@ -46303,7 +50959,8 @@ function WorktreeTreeView({
                   background: "transparent",
                   color: "var(--fleet-text)",
                   cursor: "pointer",
-                  padding: 0,
+                  padding: "1px 3px",
+                  borderRadius: 5,
                   minWidth: 0,
                   textAlign: "left"
                 },
@@ -46337,8 +50994,11 @@ function WorktreeTreeView({
               }),
               /* @__PURE__ */ jsx_runtime19.jsxs("div", {
                 className: "dsh-fleet-num",
-                style: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--fleet-text-3)" },
+                style: { display: "inline-flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--fleet-text-3)" },
                 children: [
+                  isCollapsed && /* @__PURE__ */ jsx_runtime19.jsx(CollapsedStatusRollup, {
+                    rollup: repo.rollup
+                  }),
                   /* @__PURE__ */ jsx_runtime19.jsxs("span", {
                     className: "dsh-fleet-pill",
                     children: [
@@ -46358,7 +51018,8 @@ function WorktreeTreeView({
             ]
           }),
           !isCollapsed && /* @__PURE__ */ jsx_runtime19.jsxs("div", {
-            className: "dsh-fleet-wt-branches",
+            className: `dsh-fleet-wt-branches dsh-fleet-tree-branch${repoGuideActive ? " dsh-fleet-tree-branch--active" : ""}`,
+            role: "group",
             style: {
               position: "relative",
               display: "flex",
@@ -46376,17 +51037,29 @@ function WorktreeTreeView({
                   top: 10,
                   bottom: 18,
                   width: 1,
-                  background: "var(--dsw-alias-border-l2, var(--fleet-border-strong))"
+                  background: repoGuideActive ? "var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))" : "var(--dsw-alias-border-l2, var(--fleet-border-strong))",
+                  transition: "background 140ms ease"
                 }
               }),
               repo.branchList.map((wt) => {
+                const wtId = `wt:${wt.key}`;
+                const wtCollapsed = collapsedKeys.has(wtId);
+                const wtFocused = effectiveFocusedId === wtId;
+                const wtGuideActive = hoveredBranch === wtId;
                 const primaryPane = wt.panes.find((p) => p.agent !== null) || wt.panes[0] || null;
+                const domStatus = dominantStatusOfRollup(wt.rollup);
+                const branchAccent = domStatus === "idle" ? "var(--dsw-alias-border-l2, var(--fleet-border-strong))" : STATUS_COLORS[domStatus];
                 return /* @__PURE__ */ jsx_runtime19.jsxs("div", {
-                  className: `dsh-fleet-wt-branch-node${wt.isMain ? " dsh-fleet-wt-branch-node--main" : ""}`,
+                  className: `dsh-fleet-wt-branch-node${wt.isMain ? " dsh-fleet-wt-branch-node--main" : ""}${wtGuideActive ? " dsh-fleet-tree-branch--active" : ""}`,
+                  onMouseEnter: (e) => {
+                    e.stopPropagation();
+                    setHoveredBranch(wtId);
+                  },
                   style: {
                     position: "relative",
                     borderRadius: 9,
                     border: "0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))",
+                    borderLeft: `2.5px solid ${branchAccent}`,
                     background: "var(--fleet-bg-elev)",
                     padding: "9px 11px",
                     display: "flex",
@@ -46399,11 +51072,12 @@ function WorktreeTreeView({
                       className: "dsh-fleet-tree-branch-tick",
                       style: {
                         position: "absolute",
-                        left: -10,
+                        left: -12,
                         top: 17,
                         width: 10,
                         height: 1,
-                        background: "var(--dsw-alias-border-l2, var(--fleet-border-strong))"
+                        background: wtGuideActive || repoGuideActive ? "var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))" : "var(--dsw-alias-border-l2, var(--fleet-border-strong))",
+                        transition: "background 140ms ease"
                       }
                     }),
                     /* @__PURE__ */ jsx_runtime19.jsxs("div", {
@@ -46416,9 +51090,39 @@ function WorktreeTreeView({
                         flexWrap: "wrap"
                       },
                       children: [
-                        /* @__PURE__ */ jsx_runtime19.jsxs("div", {
-                          style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", minWidth: 0 },
+                        /* @__PURE__ */ jsx_runtime19.jsxs("button", {
+                          ref: registerNode(wtId),
+                          type: "button",
+                          role: "treeitem",
+                          tabIndex: wtFocused ? 0 : -1,
+                          "aria-expanded": !wtCollapsed,
+                          "data-tree-node-id": wtId,
+                          className: `dsh-fleet-tree-node${wtFocused ? " dsh-fleet-tree-node--focused" : ""}`,
+                          onClick: () => {
+                            setFocusedId(wtId);
+                            toggleKey(wtId);
+                          },
+                          onFocus: () => setFocusedId(wtId),
+                          style: {
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 6,
+                            flexWrap: "wrap",
+                            minWidth: 0,
+                            border: "none",
+                            background: "transparent",
+                            color: "var(--fleet-text)",
+                            padding: "1px 3px",
+                            borderRadius: 5,
+                            cursor: "pointer",
+                            textAlign: "left"
+                          },
                           children: [
+                            wtCollapsed ? /* @__PURE__ */ jsx_runtime19.jsx(IconChevronRight, {
+                              size: 12
+                            }) : /* @__PURE__ */ jsx_runtime19.jsx(IconChevronDown, {
+                              size: 12
+                            }),
                             wt.isMain ? /* @__PURE__ */ jsx_runtime19.jsx(IconGitBranch, {
                               size: 13,
                               style: { color: "var(--fleet-accent)" }
@@ -46448,7 +51152,7 @@ function WorktreeTreeView({
                               className: "dsh-fleet-pill dsh-fleet-pill--stale dsh-fleet-num",
                               children: [
                                 wt.dirtyCount,
-                                " 脏文件"
+                                " 改动"
                               ]
                             }),
                             wt.conflict && /* @__PURE__ */ jsx_runtime19.jsx("span", {
@@ -46460,6 +51164,9 @@ function WorktreeTreeView({
                         /* @__PURE__ */ jsx_runtime19.jsxs("div", {
                           style: { display: "inline-flex", alignItems: "center", gap: 6 },
                           children: [
+                            wtCollapsed && /* @__PURE__ */ jsx_runtime19.jsx(CollapsedStatusRollup, {
+                              rollup: wt.rollup
+                            }),
                             onOpenDiff && primaryPane && /* @__PURE__ */ jsx_runtime19.jsxs("button", {
                               type: "button",
                               className: "dsh-fleet-btn dsh-fleet-btn--sm",
@@ -46495,11 +51202,12 @@ function WorktreeTreeView({
                         })
                       ]
                     }),
-                    wt.panes.length === 0 ? /* @__PURE__ */ jsx_runtime19.jsx("div", {
+                    !wtCollapsed && (wt.panes.length === 0 ? /* @__PURE__ */ jsx_runtime19.jsx("div", {
                       style: { fontSize: 11.5, color: "var(--fleet-text-3)", paddingLeft: 6 },
                       children: "暂无驻留 Agent"
                     }) : /* @__PURE__ */ jsx_runtime19.jsxs("div", {
-                      className: "dsh-fleet-wt-agents",
+                      className: `dsh-fleet-wt-agents dsh-fleet-tree-branch${wtGuideActive ? " dsh-fleet-tree-branch--active" : ""}`,
+                      role: "group",
                       style: {
                         position: "relative",
                         display: "flex",
@@ -46516,34 +51224,41 @@ function WorktreeTreeView({
                             top: 4,
                             bottom: 10,
                             width: 1,
-                            background: "var(--dsw-alias-border-l2, var(--fleet-border))"
+                            background: wtGuideActive ? "var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))" : "var(--dsw-alias-border-l2, var(--fleet-border))",
+                            transition: "background 140ms ease"
                           }
                         }),
                         wt.panes.map((pane) => {
+                          const paneNodeId = `pane:${pane.id}`;
                           const status = paneEffectiveStatus(pane, now);
-                          const title = paneDisplayTitle(pane);
+                          const title = titleOverrides[pane.id] || paneDisplayTitle(pane);
                           const brief = paneWorkBrief(pane);
                           const selected = pane.id === selectedId;
+                          const isFocused = effectiveFocusedId === paneNodeId;
                           const isShell = pane.agent === null;
-                          const gate = pane.checks?.gate;
-                          const elapsed = finite6(pane.stateSince) ? formatElapsed(Math.max(0, now - pane.stateSince)) : "—";
+                          const runtime = extractRuntimeBadge(pane);
+                          const elapsed = finite7(pane.stateSince) ? formatElapsed(Math.max(0, now - pane.stateSince)) : "—";
                           return /* @__PURE__ */ jsx_runtime19.jsx(WithTaskHover, {
                             pane,
                             now,
+                            disabled: editingPaneId === pane.id,
                             onSelect: onSelectPane,
                             onPinRight,
                             onOpenTerminal,
                             children: /* @__PURE__ */ jsx_runtime19.jsxs("div", {
-                              role: "button",
-                              tabIndex: 0,
-                              className: `dsh-fleet-wt-pane-row${selected ? " dsh-fleet-wt-pane-row--selected" : ""}`,
-                              onClick: () => onSelectPane?.(pane.id),
-                              onKeyDown: (e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  onSelectPane?.(pane.id);
-                                }
+                              ref: registerNode(paneNodeId),
+                              role: "treeitem",
+                              tabIndex: isFocused ? 0 : -1,
+                              "aria-selected": selected,
+                              "data-tree-node-id": paneNodeId,
+                              className: `dsh-fleet-wt-pane-row dsh-fleet-tree-node${selected ? " dsh-fleet-wt-pane-row--selected" : ""}${isFocused ? " dsh-fleet-tree-node--focused" : ""}`,
+                              onClick: () => {
+                                if (editingPaneId === pane.id)
+                                  return;
+                                setFocusedId(paneNodeId);
+                                onSelectPane?.(pane.id);
                               },
+                              onFocus: () => setFocusedId(paneNodeId),
                               style: {
                                 position: "relative",
                                 display: "flex",
@@ -46564,7 +51279,8 @@ function WorktreeTreeView({
                                     top: 15,
                                     width: 9,
                                     height: 1,
-                                    background: "var(--dsw-alias-border-l2, var(--fleet-border))"
+                                    background: wtGuideActive ? "var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))" : "var(--dsw-alias-border-l2, var(--fleet-border))",
+                                    transition: "background 140ms ease"
                                   }
                                 }),
                                 /* @__PURE__ */ jsx_runtime19.jsxs("div", {
@@ -46578,7 +51294,13 @@ function WorktreeTreeView({
                                       isRemote: wt.isRemote,
                                       size: 15
                                     }),
-                                    /* @__PURE__ */ jsx_runtime19.jsx("strong", {
+                                    /* @__PURE__ */ jsx_runtime19.jsx(InlineEditableTitle, {
+                                      paneId: pane.id,
+                                      title,
+                                      editing: editingPaneId === pane.id,
+                                      onStartRename: onRenamePane ? setEditingPaneId : null,
+                                      onCommitRename: handleCommitRename,
+                                      onCancelRename: () => setEditingPaneId(null),
                                       style: {
                                         fontSize: 12.5,
                                         fontWeight: 580,
@@ -46587,19 +51309,12 @@ function WorktreeTreeView({
                                         whiteSpace: "nowrap",
                                         flex: "1 1 auto",
                                         minWidth: 0
-                                      },
-                                      children: title
+                                      }
                                     }),
-                                    gate && gate !== "none" && /* @__PURE__ */ jsx_runtime19.jsxs("span", {
-                                      className: `dsh-fleet-pill dsh-fleet-pill--${gate}`,
-                                      children: [
-                                        /* @__PURE__ */ jsx_runtime19.jsx(IconShield, {
-                                          size: 10
-                                        }),
-                                        /* @__PURE__ */ jsx_runtime19.jsx("span", {
-                                          children: GATE_LABELS4[gate] || gate
-                                        })
-                                      ]
+                                    runtime?.model && /* @__PURE__ */ jsx_runtime19.jsx("span", {
+                                      className: "dsh-fleet-pill",
+                                      style: { fontSize: 10, fontFamily: "var(--fleet-mono)" },
+                                      children: runtime.model
                                     }),
                                     /* @__PURE__ */ jsx_runtime19.jsx("span", {
                                       className: dotClassFor2(status)
@@ -46627,7 +51342,7 @@ function WorktreeTreeView({
                           }, pane.id);
                         })
                       ]
-                    })
+                    }))
                   ]
                 }, wt.key);
               })
@@ -46711,10 +51426,10 @@ function synthesizeTabLayouts(panes = [], layouts = [], workspaces = []) {
     for (const snap of layouts) {
       if (!snap || typeof snap !== "object" || !Array.isArray(snap.panes) || snap.panes.length === 0)
         continue;
-      const areaW = finite6(snap.area?.width) && snap.area.width > 0 ? snap.area.width : 100;
-      const areaH = finite6(snap.area?.height) && snap.area.height > 0 ? snap.area.height : 100;
-      const areaX = finite6(snap.area?.x) ? snap.area.x : 0;
-      const areaY = finite6(snap.area?.y) ? snap.area.y : 0;
+      const areaW = finite7(snap.area?.width) && snap.area.width > 0 ? snap.area.width : 100;
+      const areaH = finite7(snap.area?.height) && snap.area.height > 0 ? snap.area.height : 100;
+      const areaX = finite7(snap.area?.x) ? snap.area.x : 0;
+      const areaY = finite7(snap.area?.y) ? snap.area.y : 0;
       let firstPane = null;
       const normalizedCells = snap.panes.map((entry, idx) => {
         const pid = entry.paneId || entry.pane_id || `cell-${idx}`;
@@ -46724,10 +51439,10 @@ function synthesizeTabLayouts(panes = [], layouts = [], workspaces = []) {
           if (!firstPane)
             firstPane = pane;
         }
-        const rx = finite6(entry.rect?.x) ? entry.rect.x : areaX;
-        const ry = finite6(entry.rect?.y) ? entry.rect.y : areaY;
-        const rw = finite6(entry.rect?.width) && entry.rect.width > 0 ? entry.rect.width : areaW;
-        const rh = finite6(entry.rect?.height) && entry.rect.height > 0 ? entry.rect.height : areaH;
+        const rx = finite7(entry.rect?.x) ? entry.rect.x : areaX;
+        const ry = finite7(entry.rect?.y) ? entry.rect.y : areaY;
+        const rw = finite7(entry.rect?.width) && entry.rect.width > 0 ? entry.rect.width : areaW;
+        const rh = finite7(entry.rect?.height) && entry.rect.height > 0 ? entry.rect.height : areaH;
         return {
           paneId: pane?.id || pid,
           pane,
@@ -46743,7 +51458,7 @@ function synthesizeTabLayouts(panes = [], layouts = [], workspaces = []) {
       const normalizedSplits = (Array.isArray(snap.splits) ? snap.splits : []).map((sp, i) => ({
         id: sp.id || `sp-${i}`,
         direction: sp.direction || "vertical",
-        ratio: finite6(sp.ratio) ? sp.ratio : 0.5,
+        ratio: finite7(sp.ratio) ? sp.ratio : 0.5,
         pct: sp.rect ? {
           left: Math.max(0, Math.min(100, ((sp.rect.x ?? areaX) - areaX) / areaW * 100)),
           top: Math.max(0, Math.min(100, ((sp.rect.y ?? areaY) - areaY) / areaH * 100)),
@@ -46773,7 +51488,7 @@ function synthesizeTabLayouts(panes = [], layouts = [], workspaces = []) {
   }
   const remainingByTab = new Map;
   for (const pane of safePanes) {
-    if (coveredPaneIds.has(pane.id) || isBotPane6(pane))
+    if (coveredPaneIds.has(pane.id) || isBotPane7(pane))
       continue;
     const machine = paneMachineKey(pane);
     const wsId = pane.workspaceId || "default";
@@ -46860,9 +51575,29 @@ function TabSpatialBlueprint({
   onSelectPane,
   onZoomPane,
   onPinRight,
-  onOpenTerminal
+  onOpenTerminal,
+  onRenamePane = null
 }) {
+  const [editingPaneId, setEditingPaneId] = import_react19.useState(null);
+  const [titleOverrides, setTitleOverrides] = import_react19.useState(() => ({}));
   const wsGroups = import_react19.useMemo(() => synthesizeTabLayouts(panes, layouts, workspaces), [panes, layouts, workspaces]);
+  const handleCommitRename = import_react19.useCallback(async (paneId, nextTitle) => {
+    setEditingPaneId(null);
+    const clean = String(nextTitle || "").trim();
+    if (!paneId || !clean)
+      return;
+    setTitleOverrides((prev) => ({ ...prev, [paneId]: clean }));
+    if (typeof onRenamePane === "function") {
+      const res = await onRenamePane(paneId, clean);
+      if (res && res.ok === false) {
+        setTitleOverrides((prev) => {
+          const copy = { ...prev };
+          delete copy[paneId];
+          return copy;
+        });
+      }
+    }
+  }, [onRenamePane]);
   if (wsGroups.length === 0) {
     return /* @__PURE__ */ jsx_runtime19.jsxs("div", {
       className: "dsh-fleet-empty dsh-fleet-structure-empty",
@@ -47044,9 +51779,11 @@ function TabSpatialBlueprint({
                     const status = pane ? paneEffectiveStatus(pane, now) : "idle";
                     const accent = STATUS_COLORS[status] || STATUS_COLORS.idle;
                     const selected = selectedId === cell.paneId;
-                    const title = pane ? paneDisplayTitle(pane) : cell.paneId;
+                    const title = titleOverrides[cell.paneId] || (pane ? paneDisplayTitle(pane) : cell.paneId);
                     const brief = pane ? paneWorkBrief(pane) : "";
+                    const runtime = pane ? extractRuntimeBadge(pane) : null;
                     const showBrief = cell.pct.height >= 45 && cell.pct.width >= 35 && Boolean(brief);
+                    const elapsed = pane && finite7(pane.stateSince) ? formatElapsed(Math.max(0, now - pane.stateSince)) : null;
                     return /* @__PURE__ */ jsx_runtime19.jsx("div", {
                       style: {
                         position: "absolute",
@@ -47059,7 +51796,7 @@ function TabSpatialBlueprint({
                       children: /* @__PURE__ */ jsx_runtime19.jsx(WithTaskHover, {
                         pane,
                         now,
-                        disabled: !pane,
+                        disabled: !pane || editingPaneId === cell.paneId,
                         onSelect: onSelectPane,
                         onPinRight,
                         onOpenTerminal,
@@ -47070,11 +51807,20 @@ function TabSpatialBlueprint({
                           tabIndex: 0,
                           "data-blueprint-pane-id": cell.paneId,
                           className: `dsh-fleet-blueprint-cell${isShell ? " dsh-fleet-blueprint-cell--shell" : " dsh-fleet-blueprint-cell--agent"}${selected ? " dsh-fleet-blueprint-cell--selected" : ""}${cell.focused ? " dsh-fleet-blueprint-cell--focused" : ""}`,
-                          onClick: () => onSelectPane?.(cell.paneId),
+                          onClick: () => {
+                            if (editingPaneId === cell.paneId)
+                              return;
+                            onSelectPane?.(cell.paneId);
+                          },
                           onKeyDown: (e) => {
+                            if (editingPaneId === cell.paneId)
+                              return;
                             if (e.key === "Enter" || e.key === " ") {
                               e.preventDefault();
                               onSelectPane?.(cell.paneId);
+                            } else if (e.key === "F2" && pane && onRenamePane) {
+                              e.preventDefault();
+                              setEditingPaneId(cell.paneId);
                             }
                           },
                           style: {
@@ -47105,8 +51851,13 @@ function TabSpatialBlueprint({
                                   isRemote: tab.isRemote,
                                   size: 13
                                 }),
-                                /* @__PURE__ */ jsx_runtime19.jsx("span", {
+                                /* @__PURE__ */ jsx_runtime19.jsx(InlineEditableTitle, {
+                                  paneId: cell.paneId,
                                   title,
+                                  editing: editingPaneId === cell.paneId,
+                                  onStartRename: pane && onRenamePane ? setEditingPaneId : null,
+                                  onCommitRename: handleCommitRename,
+                                  onCancelRename: () => setEditingPaneId(null),
                                   style: {
                                     fontSize: 11.5,
                                     fontWeight: isShell ? 480 : 600,
@@ -47116,8 +51867,7 @@ function TabSpatialBlueprint({
                                     whiteSpace: "nowrap",
                                     flex: "1 1 auto",
                                     minWidth: 0
-                                  },
-                                  children: title
+                                  }
                                 }),
                                 !isShell && /* @__PURE__ */ jsx_runtime19.jsx("span", {
                                   className: dotClassFor2(status)
@@ -47172,14 +51922,11 @@ function TabSpatialBlueprint({
                               children: [
                                 /* @__PURE__ */ jsx_runtime19.jsx("span", {
                                   style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
-                                  children: isShell ? "Shell" : pane.agent?.kind || "agent"
+                                  children: isShell ? "Shell" : runtime?.model || pane.agent?.kind || "agent"
                                 }),
-                                pane?.checks?.gate && pane.checks.gate !== "none" && /* @__PURE__ */ jsx_runtime19.jsx("span", {
-                                  style: {
-                                    color: pane.checks.gate === "passed" ? STATUS_COLORS.done : pane.checks.gate === "failed" ? STATUS_COLORS.stalled : STATUS_COLORS.working,
-                                    fontWeight: 560
-                                  },
-                                  children: GATE_LABELS4[pane.checks.gate] || pane.checks.gate
+                                elapsed && /* @__PURE__ */ jsx_runtime19.jsx("span", {
+                                  style: { flexShrink: 0 },
+                                  children: elapsed
                                 })
                               ]
                             })
@@ -47204,10 +51951,16 @@ function HostHierarchyTree({
   selectedId = null,
   onSelectPane,
   onPinRight,
-  onOpenTerminal
+  onOpenTerminal,
+  onRenamePane = null
 }) {
   const [collapsed, setCollapsed] = import_react19.useState(() => new Set);
   const [showShells, setShowShells] = import_react19.useState(true);
+  const [focusedId, setFocusedId] = import_react19.useState(null);
+  const [hoveredBranch, setHoveredBranch] = import_react19.useState(null);
+  const [editingPaneId, setEditingPaneId] = import_react19.useState(null);
+  const [titleOverrides, setTitleOverrides] = import_react19.useState(() => ({}));
+  const nodeRefs = import_react19.useRef(new Map);
   const tree = import_react19.useMemo(() => {
     const machineMeta = new Map;
     if (Array.isArray(machines)) {
@@ -47236,21 +51989,16 @@ function HostHierarchyTree({
           machineKey: mKey,
           label: mKey === "local" ? meta?.label && meta.label !== "local" ? meta.label : "本机" : mKey,
           isRemote: mKey !== "local",
-          latencyMs: finite6(meta?.latencyMs) ? Math.round(meta.latencyMs) : null,
+          latencyMs: finite7(meta?.latencyMs) ? Math.round(meta.latencyMs) : null,
           readOnly: Boolean(meta?.readOnly || mKey !== "local" && pane.writable === false),
           workspaces: new Map,
-          paneCount: 0,
-          working: 0,
-          blocked: 0
+          allPanes: [],
+          paneCount: 0
         });
       }
       const host = hostMap.get(mKey);
       host.paneCount += 1;
-      const st = paneEffectiveStatus(pane, now);
-      if (st === "working")
-        host.working += 1;
-      else if (st === "blocked")
-        host.blocked += 1;
+      host.allPanes.push(pane);
       const wsId = pane.workspaceId || "default";
       const wsKey = `ws:${mKey}:${wsId}`;
       if (!host.workspaces.has(wsKey)) {
@@ -47259,11 +52007,13 @@ function HostHierarchyTree({
           id: wsId,
           label: typeof pane.workspaceLabel === "string" && pane.workspaceLabel.trim() || pathBasename(pane.cwd) || wsId,
           tabs: new Map,
+          allPanes: [],
           paneCount: 0
         });
       }
       const ws = host.workspaces.get(wsKey);
       ws.paneCount += 1;
+      ws.allPanes.push(pane);
       const tabId = pane.tabId || "main";
       const tabKey = `tab:${mKey}:${wsId}:${tabId}`;
       if (!ws.tabs.has(tabKey)) {
@@ -47278,9 +52028,14 @@ function HostHierarchyTree({
     }
     return Array.from(hostMap.values()).map((host) => ({
       ...host,
+      rollup: summarizeRollup(host.allPanes, now),
       wsList: Array.from(host.workspaces.values()).map((ws) => ({
         ...ws,
-        tabList: Array.from(ws.tabs.values())
+        rollup: summarizeRollup(ws.allPanes, now),
+        tabList: Array.from(ws.tabs.values()).map((tab) => ({
+          ...tab,
+          rollup: summarizeRollup(tab.panes, now)
+        }))
       }))
     })).sort((a, b) => {
       if (a.isRemote !== b.isRemote)
@@ -47300,8 +52055,68 @@ function HostHierarchyTree({
     }
     return keys;
   }, [tree]);
+  const visibleItems = import_react19.useMemo(() => {
+    const list = [];
+    for (const h of tree) {
+      const hExp = !collapsed.has(h.key);
+      list.push({
+        id: h.key,
+        parentId: null,
+        isExpandable: h.wsList.length > 0,
+        expanded: hExp,
+        firstChildId: hExp && h.wsList[0] ? h.wsList[0].key : null,
+        paneId: null
+      });
+      if (!hExp)
+        continue;
+      for (const w of h.wsList) {
+        const wExp = !collapsed.has(w.key);
+        list.push({
+          id: w.key,
+          parentId: h.key,
+          isExpandable: w.tabList.length > 0,
+          expanded: wExp,
+          firstChildId: wExp && w.tabList[0] ? w.tabList[0].key : null,
+          paneId: null
+        });
+        if (!wExp)
+          continue;
+        for (const t of w.tabList) {
+          const tExp = !collapsed.has(t.key);
+          list.push({
+            id: t.key,
+            parentId: w.key,
+            isExpandable: t.panes.length > 0,
+            expanded: tExp,
+            firstChildId: tExp && t.panes[0] ? `pane:${t.panes[0].id}` : null,
+            paneId: null
+          });
+          if (!tExp)
+            continue;
+          for (const p of t.panes) {
+            list.push({
+              id: `pane:${p.id}`,
+              parentId: t.key,
+              isExpandable: false,
+              expanded: false,
+              firstChildId: null,
+              paneId: p.id
+            });
+          }
+        }
+      }
+    }
+    return list;
+  }, [tree, collapsed]);
+  const effectiveFocusedId = import_react19.useMemo(() => {
+    if (focusedId && visibleItems.some((it) => it.id === focusedId))
+      return focusedId;
+    if (selectedId && visibleItems.some((it) => it.paneId === selectedId))
+      return `pane:${selectedId}`;
+    return visibleItems[0]?.id ?? null;
+  }, [focusedId, visibleItems, selectedId]);
   const allCollapsed = allCollapsibleKeys.length > 0 && collapsed.size >= allCollapsibleKeys.length;
-  const toggleKey = (key) => {
+  const toggleKey = import_react19.useCallback((key) => {
     setCollapsed((prev) => {
       const next = new Set(prev);
       if (next.has(key))
@@ -47310,13 +52125,117 @@ function HostHierarchyTree({
         next.add(key);
       return next;
     });
-  };
+  }, []);
+  const setKeyCollapsed = import_react19.useCallback((key, shouldCollapse) => {
+    setCollapsed((prev) => {
+      const has = prev.has(key);
+      if (has === shouldCollapse)
+        return prev;
+      const next = new Set(prev);
+      if (shouldCollapse)
+        next.add(key);
+      else
+        next.delete(key);
+      return next;
+    });
+  }, []);
   const toggleExpandAll = () => {
     if (allCollapsed)
       setCollapsed(new Set);
     else
       setCollapsed(new Set(allCollapsibleKeys));
   };
+  const registerNode = import_react19.useCallback((id) => (el) => {
+    if (el)
+      nodeRefs.current.set(id, el);
+    else
+      nodeRefs.current.delete(id);
+  }, []);
+  const focusNode = import_react19.useCallback((id) => {
+    if (!id)
+      return;
+    setFocusedId(id);
+    requestAnimationFrame(() => {
+      const el = nodeRefs.current.get(id);
+      el?.focus?.();
+      el?.scrollIntoView?.({ block: "nearest" });
+    });
+  }, []);
+  const handleTreeKeyDown = import_react19.useCallback((e) => {
+    if (editingPaneId)
+      return;
+    const len = visibleItems.length;
+    if (len === 0)
+      return;
+    const curIdx = visibleItems.findIndex((it) => it.id === effectiveFocusedId);
+    const idx = curIdx >= 0 ? curIdx : 0;
+    const cur = visibleItems[idx];
+    if (!cur)
+      return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = visibleItems[Math.min(len - 1, idx + 1)];
+      if (next)
+        focusNode(next.id);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      const prev = visibleItems[Math.max(0, idx - 1)];
+      if (prev)
+        focusNode(prev.id);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      e.stopPropagation();
+      focusNode(visibleItems[0].id);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      e.stopPropagation();
+      focusNode(visibleItems[len - 1].id);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (cur.isExpandable && !cur.expanded)
+        setKeyCollapsed(cur.id, false);
+      else if (cur.isExpandable && cur.expanded && cur.firstChildId)
+        focusNode(cur.firstChildId);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (cur.isExpandable && cur.expanded)
+        setKeyCollapsed(cur.id, true);
+      else if (cur.parentId)
+        focusNode(cur.parentId);
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (cur.paneId)
+        onSelectPane?.(cur.paneId);
+      else if (cur.isExpandable)
+        toggleKey(cur.id);
+    } else if (e.key === "F2" && cur.paneId && onRenamePane) {
+      e.preventDefault();
+      e.stopPropagation();
+      setEditingPaneId(cur.paneId);
+    }
+  }, [editingPaneId, visibleItems, effectiveFocusedId, focusNode, setKeyCollapsed, toggleKey, onSelectPane, onRenamePane]);
+  const handleCommitRename = import_react19.useCallback(async (paneId, nextTitle) => {
+    setEditingPaneId(null);
+    const clean = String(nextTitle || "").trim();
+    if (!paneId || !clean)
+      return;
+    setTitleOverrides((prev) => ({ ...prev, [paneId]: clean }));
+    if (typeof onRenamePane === "function") {
+      const res = await onRenamePane(paneId, clean);
+      if (res && res.ok === false) {
+        setTitleOverrides((prev) => {
+          const copy = { ...prev };
+          delete copy[paneId];
+          return copy;
+        });
+      }
+    }
+  }, [onRenamePane]);
   if (tree.length === 0) {
     return /* @__PURE__ */ jsx_runtime19.jsxs("div", {
       className: "dsh-fleet-empty dsh-fleet-structure-empty",
@@ -47333,8 +52252,12 @@ function HostHierarchyTree({
     });
   }
   return /* @__PURE__ */ jsx_runtime19.jsxs("div", {
-    className: "dsh-fleet-host-tree",
+    className: "dsh-fleet-host-tree dsh-fleet-tree-guides",
+    role: "tree",
+    "aria-label": "主机层级结构树",
     "data-structure-lens": "hierarchy",
+    onKeyDown: handleTreeKeyDown,
+    onMouseLeave: () => setHoveredBranch(null),
     style: { display: "flex", flexDirection: "column", gap: 10 },
     children: [
       /* @__PURE__ */ jsx_runtime19.jsxs("div", {
@@ -47405,8 +52328,9 @@ function HostHierarchyTree({
             children: [
               /* @__PURE__ */ jsx_runtime19.jsxs("button", {
                 type: "button",
-                className: `dsh-fleet-btn dsh-fleet-btn--sm${showShells ? " dsh-fleet-btn--active" : ""}`,
+                className: `dsh-fleet-btn dsh-fleet-btn--sm${!showShells ? " dsh-fleet-btn--active" : ""}`,
                 onClick: () => setShowShells((v) => !v),
+                "aria-pressed": !showShells,
                 children: [
                   /* @__PURE__ */ jsx_runtime19.jsx(IconTerminal, {
                     size: 11
@@ -47428,8 +52352,11 @@ function HostHierarchyTree({
       }),
       tree.map((host) => {
         const hostClosed = collapsed.has(host.key);
+        const hostFocused = effectiveFocusedId === host.key;
+        const hostActive = hoveredBranch === host.key;
         return /* @__PURE__ */ jsx_runtime19.jsxs("div", {
           className: `dsh-fleet-tier-host${host.isRemote ? " dsh-fleet-tier-host--remote" : ""}`,
+          onMouseEnter: () => setHoveredBranch(host.key),
           style: {
             borderRadius: 11,
             border: "0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))",
@@ -47438,9 +52365,18 @@ function HostHierarchyTree({
           },
           children: [
             /* @__PURE__ */ jsx_runtime19.jsxs("button", {
+              ref: registerNode(host.key),
               type: "button",
-              className: "dsh-fleet-tier-row dsh-fleet-tier-row--host",
-              onClick: () => toggleKey(host.key),
+              role: "treeitem",
+              tabIndex: hostFocused ? 0 : -1,
+              "aria-expanded": !hostClosed,
+              "data-tree-node-id": host.key,
+              className: `dsh-fleet-tier-row dsh-fleet-tier-row--host dsh-fleet-tree-node${hostFocused ? " dsh-fleet-tree-node--focused" : ""}`,
+              onClick: () => {
+                setFocusedId(host.key);
+                toggleKey(host.key);
+              },
+              onFocus: () => setFocusedId(host.key),
               style: {
                 width: "100%",
                 display: "flex",
@@ -47491,20 +52427,26 @@ function HostHierarchyTree({
                 }),
                 /* @__PURE__ */ jsx_runtime19.jsxs("span", {
                   className: "dsh-fleet-num",
-                  style: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--fleet-text-3)" },
+                  style: { display: "inline-flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--fleet-text-3)" },
                   children: [
-                    host.working > 0 && /* @__PURE__ */ jsx_runtime19.jsxs("span", {
-                      style: { color: STATUS_COLORS.working },
+                    hostClosed ? /* @__PURE__ */ jsx_runtime19.jsx(CollapsedStatusRollup, {
+                      rollup: host.rollup
+                    }) : /* @__PURE__ */ jsx_runtime19.jsxs(jsx_runtime19.Fragment, {
                       children: [
-                        "运行 ",
-                        host.working
-                      ]
-                    }),
-                    host.blocked > 0 && /* @__PURE__ */ jsx_runtime19.jsxs("span", {
-                      style: { color: STATUS_COLORS.blocked },
-                      children: [
-                        "待审 ",
-                        host.blocked
+                        host.rollup.working > 0 && /* @__PURE__ */ jsx_runtime19.jsxs("span", {
+                          style: { color: STATUS_COLORS.working },
+                          children: [
+                            "运行 ",
+                            host.rollup.working
+                          ]
+                        }),
+                        host.rollup.blocked > 0 && /* @__PURE__ */ jsx_runtime19.jsxs("span", {
+                          style: { color: STATUS_COLORS.blocked },
+                          children: [
+                            "待审 ",
+                            host.rollup.blocked
+                          ]
+                        })
                       ]
                     }),
                     host.latencyMs !== null && /* @__PURE__ */ jsx_runtime19.jsxs("span", {
@@ -47525,17 +52467,34 @@ function HostHierarchyTree({
               ]
             }),
             !hostClosed && /* @__PURE__ */ jsx_runtime19.jsx("div", {
+              role: "group",
+              className: `dsh-fleet-tree-branch${hostActive ? " dsh-fleet-tree-branch--active" : ""}`,
               style: { padding: "8px 12px 10px 18px", display: "flex", flexDirection: "column", gap: 8 },
               children: host.wsList.map((ws) => {
                 const wsClosed = collapsed.has(ws.key);
+                const wsFocused = effectiveFocusedId === ws.key;
+                const wsActive = hoveredBranch === ws.key;
                 return /* @__PURE__ */ jsx_runtime19.jsxs("div", {
                   className: "dsh-fleet-tier-ws",
+                  onMouseEnter: (e) => {
+                    e.stopPropagation();
+                    setHoveredBranch(ws.key);
+                  },
                   style: { display: "flex", flexDirection: "column", gap: 5 },
                   children: [
                     /* @__PURE__ */ jsx_runtime19.jsxs("button", {
+                      ref: registerNode(ws.key),
                       type: "button",
-                      className: "dsh-fleet-tier-row dsh-fleet-tier-row--ws",
-                      onClick: () => toggleKey(ws.key),
+                      role: "treeitem",
+                      tabIndex: wsFocused ? 0 : -1,
+                      "aria-expanded": !wsClosed,
+                      "data-tree-node-id": ws.key,
+                      className: `dsh-fleet-tier-row dsh-fleet-tier-row--ws dsh-fleet-tree-node${wsFocused ? " dsh-fleet-tree-node--focused" : ""}`,
+                      onClick: () => {
+                        setFocusedId(ws.key);
+                        toggleKey(ws.key);
+                      },
+                      onFocus: () => setFocusedId(ws.key),
                       style: {
                         display: "flex",
                         alignItems: "center",
@@ -47570,35 +52529,60 @@ function HostHierarchyTree({
                         }),
                         /* @__PURE__ */ jsx_runtime19.jsxs("span", {
                           className: "dsh-fleet-num",
-                          style: { fontSize: 11, color: "var(--fleet-text-3)" },
+                          style: { display: "inline-flex", alignItems: "center", gap: 8, fontSize: 11, color: "var(--fleet-text-3)" },
                           children: [
-                            ws.tabList.length,
-                            " Tab · ",
-                            ws.paneCount,
-                            " Pane"
+                            wsClosed && /* @__PURE__ */ jsx_runtime19.jsx(CollapsedStatusRollup, {
+                              rollup: ws.rollup
+                            }),
+                            /* @__PURE__ */ jsx_runtime19.jsxs("span", {
+                              children: [
+                                ws.tabList.length,
+                                " Tab · ",
+                                ws.paneCount,
+                                " Pane"
+                              ]
+                            })
                           ]
                         })
                       ]
                     }),
                     !wsClosed && /* @__PURE__ */ jsx_runtime19.jsx("div", {
+                      role: "group",
+                      className: `dsh-fleet-tree-branch${wsActive ? " dsh-fleet-tree-branch--active" : ""}`,
                       style: {
                         paddingLeft: 18,
                         marginLeft: 10,
-                        borderLeft: "1px solid var(--dsw-alias-border-l2, var(--fleet-border))",
+                        borderLeft: `1px solid ${wsActive ? "var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))" : "var(--dsw-alias-border-l2, var(--fleet-border))"}`,
                         display: "flex",
                         flexDirection: "column",
-                        gap: 6
+                        gap: 6,
+                        transition: "border-color 140ms ease"
                       },
                       children: ws.tabList.map((tab) => {
                         const tabClosed = collapsed.has(tab.key);
+                        const tabFocused = effectiveFocusedId === tab.key;
+                        const tabActive = hoveredBranch === tab.key;
                         return /* @__PURE__ */ jsx_runtime19.jsxs("div", {
                           className: "dsh-fleet-tier-tab",
+                          onMouseEnter: (e) => {
+                            e.stopPropagation();
+                            setHoveredBranch(tab.key);
+                          },
                           style: { display: "flex", flexDirection: "column", gap: 4 },
                           children: [
                             /* @__PURE__ */ jsx_runtime19.jsxs("button", {
+                              ref: registerNode(tab.key),
                               type: "button",
-                              className: "dsh-fleet-tier-row dsh-fleet-tier-row--tab",
-                              onClick: () => toggleKey(tab.key),
+                              role: "treeitem",
+                              tabIndex: tabFocused ? 0 : -1,
+                              "aria-expanded": !tabClosed,
+                              "data-tree-node-id": tab.key,
+                              className: `dsh-fleet-tier-row dsh-fleet-tier-row--tab dsh-fleet-tree-node${tabFocused ? " dsh-fleet-tree-node--focused" : ""}`,
+                              onClick: () => {
+                                setFocusedId(tab.key);
+                                toggleKey(tab.key);
+                              },
+                              onFocus: () => setFocusedId(tab.key),
                               style: {
                                 display: "flex",
                                 alignItems: "center",
@@ -47631,46 +52615,62 @@ function HostHierarchyTree({
                                     })
                                   ]
                                 }),
-                                /* @__PURE__ */ jsx_runtime19.jsx("span", {
+                                /* @__PURE__ */ jsx_runtime19.jsxs("span", {
                                   className: "dsh-fleet-num",
-                                  style: { fontSize: 10.5, color: "var(--fleet-text-3)" },
-                                  children: tab.panes.length
+                                  style: { display: "inline-flex", alignItems: "center", gap: 8, fontSize: 10.5, color: "var(--fleet-text-3)" },
+                                  children: [
+                                    tabClosed && /* @__PURE__ */ jsx_runtime19.jsx(CollapsedStatusRollup, {
+                                      rollup: tab.rollup
+                                    }),
+                                    /* @__PURE__ */ jsx_runtime19.jsx("span", {
+                                      children: tab.panes.length
+                                    })
+                                  ]
                                 })
                               ]
                             }),
                             !tabClosed && /* @__PURE__ */ jsx_runtime19.jsx("div", {
+                              role: "group",
+                              className: `dsh-fleet-tree-branch${tabActive ? " dsh-fleet-tree-branch--active" : ""}`,
                               style: {
                                 paddingLeft: 16,
                                 marginLeft: 9,
-                                borderLeft: "1px solid var(--dsw-alias-border-l2, var(--fleet-border))",
+                                borderLeft: `1px solid ${tabActive ? "var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))" : "var(--dsw-alias-border-l2, var(--fleet-border))"}`,
                                 display: "flex",
                                 flexDirection: "column",
-                                gap: 4
+                                gap: 4,
+                                transition: "border-color 140ms ease"
                               },
                               children: tab.panes.map((pane) => {
+                                const pNodeId = `pane:${pane.id}`;
                                 const isShell = pane.agent === null;
                                 const status = paneEffectiveStatus(pane, now);
-                                const title = paneDisplayTitle(pane);
+                                const title = titleOverrides[pane.id] || paneDisplayTitle(pane);
                                 const brief = paneWorkBrief(pane);
                                 const selected = pane.id === selectedId;
-                                const elapsed = finite6(pane.stateSince) ? formatElapsed(Math.max(0, now - pane.stateSince)) : "—";
+                                const pFocused = effectiveFocusedId === pNodeId;
+                                const elapsed = finite7(pane.stateSince) ? formatElapsed(Math.max(0, now - pane.stateSince)) : "—";
                                 return /* @__PURE__ */ jsx_runtime19.jsx(WithTaskHover, {
                                   pane,
                                   now,
+                                  disabled: editingPaneId === pane.id,
                                   onSelect: onSelectPane,
                                   onPinRight,
                                   onOpenTerminal,
                                   children: /* @__PURE__ */ jsx_runtime19.jsxs("div", {
-                                    role: "button",
-                                    tabIndex: 0,
-                                    className: `dsh-fleet-tier-pane${selected ? " dsh-fleet-tier-pane--selected" : ""}`,
-                                    onClick: () => onSelectPane?.(pane.id),
-                                    onKeyDown: (e) => {
-                                      if (e.key === "Enter" || e.key === " ") {
-                                        e.preventDefault();
-                                        onSelectPane?.(pane.id);
-                                      }
+                                    ref: registerNode(pNodeId),
+                                    role: "treeitem",
+                                    tabIndex: pFocused ? 0 : -1,
+                                    "aria-selected": selected,
+                                    "data-tree-node-id": pNodeId,
+                                    className: `dsh-fleet-tier-pane dsh-fleet-tree-node${selected ? " dsh-fleet-tier-pane--selected" : ""}${pFocused ? " dsh-fleet-tree-node--focused" : ""}`,
+                                    onClick: () => {
+                                      if (editingPaneId === pane.id)
+                                        return;
+                                      setFocusedId(pNodeId);
+                                      onSelectPane?.(pane.id);
                                     },
+                                    onFocus: () => setFocusedId(pNodeId),
                                     style: {
                                       display: "flex",
                                       flexDirection: "column",
@@ -47690,11 +52690,17 @@ function HostHierarchyTree({
                                             style: { color: "var(--fleet-text-3)" }
                                           }) : /* @__PURE__ */ jsx_runtime19.jsx(AgentGlyph, {
                                             kind: pane.agent?.kind,
-                                            isBot: isBotPane6(pane),
+                                            isBot: isBotPane7(pane),
                                             isRemote: host.isRemote,
                                             size: 14
                                           }),
-                                          /* @__PURE__ */ jsx_runtime19.jsx("span", {
+                                          /* @__PURE__ */ jsx_runtime19.jsx(InlineEditableTitle, {
+                                            paneId: pane.id,
+                                            title,
+                                            editing: editingPaneId === pane.id,
+                                            onStartRename: onRenamePane ? setEditingPaneId : null,
+                                            onCommitRename: handleCommitRename,
+                                            onCancelRename: () => setEditingPaneId(null),
                                             style: {
                                               fontSize: 12,
                                               fontWeight: isShell ? 480 : 580,
@@ -47703,8 +52709,7 @@ function HostHierarchyTree({
                                               whiteSpace: "nowrap",
                                               flex: "1 1 auto",
                                               minWidth: 0
-                                            },
-                                            children: title
+                                            }
                                           }),
                                           pane.branch && /* @__PURE__ */ jsx_runtime19.jsxs("span", {
                                             className: "dsh-fleet-pill",
@@ -47777,11 +52782,14 @@ var STATUS_COLORS2 = {
   idle: "var(--fleet-c-idle, #8e8e93)",
   unknown: "var(--fleet-c-idle, #8e8e93)"
 };
-var GATE_LABELS5 = {
-  passed: "门禁通过",
-  failed: "门禁失败",
-  running: "门禁运行中",
-  stale: "门禁过期"
+var SWARM_STATE_LABELS = {
+  working: "运行中",
+  running: "运行中",
+  waiting: "等待中",
+  done: "已完成",
+  killed: "已结束",
+  stopped: "已暂停",
+  idle: "空闲"
 };
 function loadStoredLens(fallback = "graph") {
   try {
@@ -47796,7 +52804,7 @@ function saveStoredLens(lens) {
     globalThis.localStorage?.setItem(LENS_STORAGE_KEY, lens);
   } catch {}
 }
-function isBotPane7(pane) {
+function isBotPane8(pane) {
   return Boolean(pane && (pane.id?.startsWith("bot:") || pane.workspaceId === "bots"));
 }
 function isAcpPane(pane) {
@@ -47898,6 +52906,7 @@ function TopologyView({
   onOpenDiff,
   onSpawnInWorktree,
   onZoomPane,
+  onRenamePane = null,
   worktrees = null,
   machines = null,
   initialLens = null
@@ -47972,8 +52981,8 @@ function TopologyView({
         ws.stalled += 1;
     }
     const workspaces = Array.from(wsMap.values());
-    const codingAgents = agentPanes.filter((p) => !isBotPane7(p));
-    const botAgents = agentPanes.filter((p) => isBotPane7(p));
+    const codingAgents = agentPanes.filter((p) => !isBotPane8(p));
+    const botAgents = agentPanes.filter((p) => isBotPane8(p));
     const codingGroupMap = new Map;
     for (const pane of codingAgents) {
       const key = paneMachineKey(pane);
@@ -47992,19 +53001,51 @@ function TopologyView({
         return a.isRemote ? 1 : -1;
       return a.label.localeCompare(b.label);
     });
-    const gateNodes = codingAgents.filter((p) => p.checks?.gate && p.checks.gate !== "none").map((p) => ({
-      id: `gate:${p.id}`,
-      kind: "gate",
-      pane: p,
-      machine: paneMachineKey(p),
-      gate: p.checks.gate,
-      title: paneDisplayTitle(p),
-      durationMs: p.checks?.durationMs ?? null,
-      summary: p.checks?.failure?.message || p.checks?.steps?.[0]?.summary || GATE_LABELS5[p.checks.gate] || p.checks.gate
-    }));
+    const swarmNodes = [];
+    for (const p of codingAgents) {
+      const swarm = extractSwarmSummary(p);
+      if (!swarm)
+        continue;
+      if (swarm.workers.length > 0) {
+        for (let idx = 0;idx < swarm.workers.length; idx += 1) {
+          const w = swarm.workers[idx];
+          const wName = String(w.name || w.id || `worker-${idx + 1}`);
+          const rawState = String(w.state || w.status || swarm.state || "idle").toLowerCase();
+          const mappedStatus = rawState === "working" || rawState === "running" ? "working" : rawState === "done" || rawState === "killed" ? "done" : rawState === "blocked" ? "blocked" : "idle";
+          swarmNodes.push({
+            id: `swarm:${p.id}:${wName}`,
+            kind: "swarm-worker",
+            pane: p,
+            machine: paneMachineKey(p),
+            workerName: wName,
+            swarmTitle: swarm.title,
+            state: rawState,
+            mappedStatus,
+            model: w.model || null,
+            summary: w.summary || w.role || w.brief || `隶属 ${paneDisplayTitle(p)}`,
+            posts: typeof w.posts === "number" ? w.posts : null
+          });
+        }
+      } else {
+        const rawState = String(swarm.state || "running").toLowerCase();
+        swarmNodes.push({
+          id: `swarm:${p.id}:mission`,
+          kind: "swarm-worker",
+          pane: p,
+          machine: paneMachineKey(p),
+          workerName: swarm.title,
+          swarmTitle: paneDisplayTitle(p),
+          state: rawState,
+          mappedStatus: rawState === "done" ? "done" : "working",
+          model: null,
+          summary: swarm.posts !== null ? `Swarm Board · ${swarm.posts} 帖` : "Swarm 多代理协同中",
+          posts: swarm.posts
+        });
+      }
+    }
     const tier3Items = [
       ...botAgents.map((p) => ({ id: `node:${p.id}`, kind: "bot", machine: paneMachineKey(p), pane: p })),
-      ...gateNodes
+      ...swarmNodes
     ];
     const edges = [];
     for (const ws of workspaces) {
@@ -48023,16 +53064,16 @@ function TopologyView({
         });
       }
     }
-    for (const g of gateNodes) {
+    for (const sw of swarmNodes) {
       edges.push({
-        id: `node:${g.pane.id}->${g.id}`,
-        from: `node:${g.pane.id}`,
-        to: g.id,
-        paneId: g.pane.id,
-        wsId: workspaceIdFor(g.pane),
-        machine: g.machine,
-        status: g.gate === "failed" ? "stalled" : g.gate === "passed" ? "done" : "working",
-        active: g.gate === "running" || g.gate === "failed" || g.pane.id === selectedId
+        id: `node:${sw.pane.id}->${sw.id}`,
+        from: `node:${sw.pane.id}`,
+        to: sw.id,
+        paneId: sw.pane.id,
+        wsId: workspaceIdFor(sw.pane),
+        machine: sw.machine,
+        status: sw.mappedStatus,
+        active: sw.mappedStatus === "working" || sw.pane.id === selectedId
       });
     }
     return {
@@ -48276,7 +53317,8 @@ function TopologyView({
         onOpenDiff,
         onSpawnInWorktree,
         onPinRight: effectivePin,
-        onOpenTerminal
+        onOpenTerminal,
+        onRenamePane
       }),
       lens === "spatial" && /* @__PURE__ */ jsx_runtime20.jsx(TabSpatialBlueprint, {
         panes: allPanes,
@@ -48287,7 +53329,8 @@ function TopologyView({
         onSelectPane,
         onZoomPane,
         onPinRight: effectivePin,
-        onOpenTerminal
+        onOpenTerminal,
+        onRenamePane
       }),
       lens === "hierarchy" && /* @__PURE__ */ jsx_runtime20.jsx(HostHierarchyTree, {
         panes: allPanes,
@@ -48296,7 +53339,8 @@ function TopologyView({
         selectedId,
         onSelectPane,
         onPinRight: effectivePin,
-        onOpenTerminal
+        onOpenTerminal,
+        onRenamePane
       }),
       lens === "graph" && (graph.agentPanes.length === 0 ? /* @__PURE__ */ jsx_runtime20.jsxs("div", {
         className: "dsh-fleet-empty",
@@ -48575,7 +53619,7 @@ function TopologyView({
             children: [
               /* @__PURE__ */ jsx_runtime20.jsx("div", {
                 style: tierHeaderStyle,
-                children: "外部 Bot 与门禁验证"
+                children: "外部 Bot 与 Swarm Workers"
               }),
               graph.tier3Items.map((item) => {
                 if (item.kind === "bot") {
@@ -48591,7 +53635,7 @@ function TopologyView({
                     onOpenTerminal
                   }, item.id);
                 }
-                const gateColor = item.gate === "passed" ? STATUS_COLORS2.done : item.gate === "failed" ? STATUS_COLORS2.stalled : item.gate === "running" ? STATUS_COLORS2.working : STATUS_COLORS2.blocked;
+                const swColor = STATUS_COLORS2[item.mappedStatus] || STATUS_COLORS2.idle;
                 const dimmed = isDimmedByFilter(workspaceIdFor(item.pane), item.machine);
                 return /* @__PURE__ */ jsx_runtime20.jsx(WithTaskHover, {
                   pane: item.pane,
@@ -48603,7 +53647,7 @@ function TopologyView({
                   children: /* @__PURE__ */ jsx_runtime20.jsxs("button", {
                     ref: registerNode(item.id),
                     type: "button",
-                    className: "dsh-fleet-topology-gate",
+                    className: "dsh-fleet-topology-swarm-node",
                     onClick: () => onSelectPane?.(item.pane.id),
                     style: {
                       display: "flex",
@@ -48612,7 +53656,8 @@ function TopologyView({
                       width: "100%",
                       padding: "9px 10px",
                       borderRadius: 9,
-                      border: `0.5px solid color-mix(in srgb, ${gateColor} 42%, var(--fleet-border))`,
+                      border: `0.5px solid color-mix(in srgb, ${swColor} 40%, var(--fleet-border))`,
+                      borderLeft: `3px solid ${swColor}`,
                       background: "var(--fleet-bg)",
                       color: "var(--fleet-text)",
                       textAlign: "left",
@@ -48625,32 +53670,32 @@ function TopologyView({
                         style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 },
                         children: [
                           /* @__PURE__ */ jsx_runtime20.jsxs("span", {
-                            className: `dsh-fleet-pill dsh-fleet-pill--${item.gate}`,
+                            style: { display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11, color: swColor, fontWeight: 560 },
                             children: [
-                              /* @__PURE__ */ jsx_runtime20.jsx(IconShield, {
-                                size: 10
+                              /* @__PURE__ */ jsx_runtime20.jsx(IconActivity, {
+                                size: 11
                               }),
                               /* @__PURE__ */ jsx_runtime20.jsx("span", {
-                                children: GATE_LABELS5[item.gate] || item.gate
+                                children: SWARM_STATE_LABELS[item.state] || item.state
                               })
                             ]
                           }),
-                          item.durationMs != null && /* @__PURE__ */ jsx_runtime20.jsx("span", {
-                            className: "dsh-fleet-num",
-                            style: { fontSize: 11, color: "var(--fleet-text-3)" },
-                            children: formatElapsed(item.durationMs)
+                          /* @__PURE__ */ jsx_runtime20.jsx("span", {
+                            className: "dsh-fleet-pill",
+                            style: { fontSize: 10 },
+                            children: "Swarm"
                           })
                         ]
                       }),
                       /* @__PURE__ */ jsx_runtime20.jsx("div", {
                         style: {
-                          fontSize: 12,
+                          fontSize: 12.5,
                           fontWeight: 580,
                           overflow: "hidden",
                           textOverflow: "ellipsis",
                           whiteSpace: "nowrap"
                         },
-                        children: item.title
+                        children: item.workerName
                       }),
                       /* @__PURE__ */ jsx_runtime20.jsx("div", {
                         style: {
@@ -48689,8 +53734,9 @@ function AgentTopologyCard({
   const title = paneDisplayTitle(pane);
   const brief = paneWorkBrief(pane);
   const elapsed = formatElapsed(now - (pane.stateSince ?? now));
-  const gate = pane.checks?.gate;
-  const bot = isBotPane7(pane);
+  const runtime = extractRuntimeBadge(pane);
+  const swarm = extractSwarmSummary(pane);
+  const bot = isBotPane8(pane);
   const acp = isAcpPane(pane);
   const remote = isRemotePane3(pane);
   const machine = paneMachineKey(pane);
@@ -48793,6 +53839,12 @@ function AgentTopologyCard({
               className: `dsh-fleet-pill${bot ? " dsh-fleet-pill--bot" : ""}`,
               children: bot ? "Bot" : acp ? "ACP" : pane.agent.kind
             }),
+            runtime?.model && /* @__PURE__ */ jsx_runtime20.jsx("span", {
+              className: "dsh-fleet-pill",
+              style: { fontFamily: "var(--fleet-mono)" },
+              title: runtime.label,
+              children: runtime.model
+            }),
             remote && /* @__PURE__ */ jsx_runtime20.jsxs("span", {
               className: "dsh-fleet-pill dsh-fleet-topology-host-pill",
               title: `远程主机：${machine}`,
@@ -48838,15 +53890,11 @@ function AgentTopologyCard({
                 dirtyCount
               ]
             }),
-            gate && gate !== "none" && /* @__PURE__ */ jsx_runtime20.jsxs("span", {
-              className: `dsh-fleet-pill dsh-fleet-pill--${gate}`,
+            swarm && /* @__PURE__ */ jsx_runtime20.jsxs("span", {
+              className: "dsh-fleet-pill dsh-fleet-pill--running",
               children: [
-                /* @__PURE__ */ jsx_runtime20.jsx(IconShield, {
-                  size: 10
-                }),
-                /* @__PURE__ */ jsx_runtime20.jsx("span", {
-                  children: GATE_LABELS5[gate] || gate
-                })
+                "Swarm",
+                swarm.totalWorkers > 0 ? ` · ${swarm.totalWorkers}` : ""
               ]
             }),
             unread && /* @__PURE__ */ jsx_runtime20.jsx("span", {
@@ -49789,7 +54837,7 @@ function PaneContextMenu({
   onSplitCompare,
   onOpenTerminal,
   onOpenSsh,
-  onRunGate,
+  onRenamePane,
   onInterrupt,
   onCopySummary
 }) {
@@ -49939,17 +54987,17 @@ function PaneContextMenu({
         type: "button",
         role: "menuitem",
         className: "dsh-fleet-context-menu-item",
-        disabled: !pane.writable,
+        disabled: pane.writable === false && pane.writableReason !== "not-an-agent",
         onClick: () => {
           onClose();
-          onRunGate(pane);
+          onRenamePane?.(pane);
         },
         children: [
-          /* @__PURE__ */ jsx_runtime21.jsx(IconShield, {
+          /* @__PURE__ */ jsx_runtime21.jsx(IconSliders, {
             size: 13
           }),
           /* @__PURE__ */ jsx_runtime21.jsx("span", {
-            children: "运行门禁"
+            children: "重命名会话"
           })
         ]
       }),
@@ -50030,6 +55078,9 @@ function FleetView({
   const [toast, setToast] = import_react21.useState(null);
   const [paletteOpen, setPaletteOpen] = import_react21.useState(false);
   const [contextMenu, setContextMenu] = import_react21.useState(null);
+  const [rosterViewMode, setRosterViewMode] = import_react21.useState("attention");
+  const [renamePaneSignal, setRenamePaneSignal] = import_react21.useState({ paneId: null, seq: 0 });
+  const [selectedMetrics, setSelectedMetrics] = import_react21.useState(null);
   const [terminalIntent, setTerminalIntent] = import_react21.useState({ mode: null, sshMachine: null, seq: 0 });
   const [splitPaneId, setSplitPaneId] = import_react21.useState(null);
   const [splitTab, setSplitTab] = import_react21.useState("transcript");
@@ -50526,6 +55577,69 @@ function FleetView({
     }
   }, [transport, showToast]);
   const handleAct = import_react21.useCallback((req) => transport.act(req), [transport]);
+  const handleSelectedMetricsChange = import_react21.useCallback((paneId, nextMetrics) => {
+    setSelectedMetrics((prev) => {
+      if (!paneId || paneId !== selectedId)
+        return prev;
+      return nextMetrics;
+    });
+  }, [selectedId]);
+  import_react21.useEffect(() => {
+    setSelectedMetrics(null);
+  }, [selectedId]);
+  const triggerInlineRename = import_react21.useCallback((paneOrId = null) => {
+    const targetId = typeof paneOrId === "string" ? paneOrId : paneOrId?.id || selectedId;
+    if (!targetId)
+      return;
+    setSelectedId(targetId);
+    setPageView("workspace");
+    setRenamePaneSignal((prev) => ({ paneId: targetId, seq: prev.seq + 1 }));
+  }, [selectedId]);
+  const handleRenamePane = import_react21.useCallback(async (paneId, newTitle) => {
+    const clean = String(newTitle ?? "").trim();
+    if (!paneId || !clean) {
+      return { ok: false, reason: "invalid-request", message: "名称不能为空" };
+    }
+    let res;
+    if (typeof transport?.renamePane === "function") {
+      res = await transport.renamePane(paneId, clean);
+    } else if (typeof globalThis.fetch === "function") {
+      try {
+        const base = (transport?.baseUrl || "/plugin/fleet").replace(/\/+$/, "");
+        const reply = await globalThis.fetch(`${base}/pane/rename`, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ pane: paneId, title: clean })
+        });
+        res = await reply.json().catch(() => ({ ok: reply.ok }));
+      } catch (err) {
+        res = { ok: false, message: String(err?.message ?? err) };
+      }
+    } else {
+      res = { ok: false, reason: "unsupported", message: "当前传输层不支持重命名" };
+    }
+    if (res?.ok) {
+      setState((prev) => {
+        if (!prev || !Array.isArray(prev.panes))
+          return prev;
+        return {
+          ...prev,
+          panes: prev.panes.map((p) => p.id === paneId ? { ...p, sessionTitle: clean } : p)
+        };
+      });
+      showToast({ kind: "success", text: `已将面板重命名为「${clean}」` });
+      if (typeof transport?.getState === "function") {
+        transport.getState().then((fresh) => {
+          if (fresh?.ok)
+            setState(fresh);
+        }).catch(() => {});
+      }
+    } else {
+      showToast({ kind: "error", text: res?.message || `重命名失败：${res?.reason ?? "unknown"}` });
+    }
+    return res;
+  }, [transport, showToast]);
   const handleSetPolicy = import_react21.useCallback(async (nextPolicy) => {
     if (typeof transport.setPolicy !== "function")
       return;
@@ -51147,6 +56261,7 @@ function FleetView({
             setMachinesDrawerOpen(false);
             setSpawnDrawerOpen(true);
           },
+          onRenamePane: handleRenamePane,
           onZoomPane: handleZoomPane
         })
       }) : pageView === "connections" ? /* @__PURE__ */ jsx_runtime21.jsx("div", {
@@ -51177,6 +56292,10 @@ function FleetView({
             searchInputRef,
             onSetPolicy: handleSetPolicy,
             policyUpdating,
+            viewMode: rosterViewMode,
+            onViewModeChange: setRosterViewMode,
+            renamePaneSignal,
+            onRenamePane: handleRenamePane,
             onPinRight: onPinToRightPane,
             onOpenTerminal: handleOpenPaneTerminal,
             onContextMenu: openPaneContextMenu,
@@ -51225,6 +56344,8 @@ function FleetView({
                   onAct: handleAct,
                   onHandoff: handleAgentHandoff,
                   onHandoffContinue: handleHandoff,
+                  onRenamePane: handleRenamePane,
+                  onMetricsChange: handleSelectedMetricsChange,
                   inspectorOpen: false,
                   onToggleInspector: null,
                   transport,
@@ -51297,6 +56418,7 @@ function FleetView({
                     onAct: handleAct,
                     onHandoff: handleAgentHandoff,
                     onHandoffContinue: handleHandoff,
+                    onRenamePane: handleRenamePane,
                     inspectorOpen: false,
                     onToggleInspector: null,
                     transport,
@@ -51325,6 +56447,8 @@ function FleetView({
             onAct: handleAct,
             onHandoff: handleAgentHandoff,
             onHandoffContinue: handleHandoff,
+            onRenamePane: handleRenamePane,
+            onMetricsChange: handleSelectedMetricsChange,
             inspectorOpen,
             onToggleInspector: () => setInspectorOpen((v) => !v),
             transport,
@@ -51353,7 +56477,9 @@ function FleetView({
               /* @__PURE__ */ jsx_runtime21.jsx(Inspector, {
                 pane: selectedPane,
                 now,
+                metrics: selectedMetrics,
                 onAct: handleAct,
+                onRenamePane: handleRenamePane,
                 onClose: () => setInspectorOpen(false)
               })
             ]
@@ -51385,9 +56511,24 @@ function FleetView({
           setPageView("workspace");
           jumpNextAttention();
         },
+        onRenameCurrentPane: () => {
+          triggerInlineRename(selectedId);
+        },
+        onToggleRosterMode: () => {
+          setPageView("workspace");
+          setRosterViewMode((m) => m === "tree" ? "attention" : "tree");
+        },
         onRunAction: (actionName) => {
           if (actionName === "split" || actionName === "toggle-split") {
             handleToggleSplitCompare();
+          } else if (actionName === "rename-pane") {
+            triggerInlineRename(selectedId);
+          } else if (actionName === "toggle-roster-mode") {
+            setPageView("workspace");
+            setRosterViewMode((m) => m === "tree" ? "attention" : "tree");
+          } else if (actionName === "refresh") {
+            transport.reconnect?.();
+            refreshTelemetry();
           } else if (actionName === "refresh-machines") {
             refreshMachines({ refresh: true });
           } else if (actionName === "connect-bot") {
@@ -51410,18 +56551,7 @@ function FleetView({
         onSplitCompare: (pane) => handleToggleSplitCompare(pane),
         onOpenTerminal: handleOpenPaneTerminal,
         onOpenSsh: handleOpenSshTerminal,
-        onRunGate: async (pane) => {
-          setSelectedId(pane.id);
-          setPageView("workspace");
-          setActiveTab("checks");
-          if (typeof transport?.runGate === "function") {
-            const res = await transport.runGate(pane.id);
-            showToast({
-              kind: res?.ok ? "success" : "error",
-              text: res?.ok ? `已为 ${paneDisplayTitle(pane)} 触发本地门禁` : res?.message || "触发门禁失败"
-            });
-          }
-        },
+        onRenamePane: (pane) => triggerInlineRename(pane),
         onInterrupt: async (pane) => {
           const res = await handleAct({ verb: "interrupt", pane: pane.id });
           showToast({
@@ -51606,6 +56736,7 @@ function FleetPaneView({
   onOpenMain,
   onOpenPane,
   onHandoffContinue,
+  onRenamePane = null,
   onOpenOfficialTerminal = null,
   onOpenSshTerminal = null
 }) {
@@ -51816,6 +56947,7 @@ function FleetPaneView({
         onAct: handleAct,
         onHandoff: handleAgentHandoff,
         onHandoffContinue: handleContinue,
+        onRenamePane: onRenamePane || (typeof transport?.renamePane === "function" ? (id, title) => transport.renamePane(id, title) : null),
         inspectorOpen: false,
         onToggleInspector: null,
         compact: true,
@@ -51839,7 +56971,7 @@ function FleetGuideCard({ onOpenMain, onOpenPane }) {
       return null;
     return sortByAttention(agents, { now: Date.now(), seen })[0] ?? null;
   }, [state, seen]);
-  const subtitle = summary.blocked > 0 ? `${summary.blocked} 个等审批 · ${summary.agents} 个在线` : summary.agents > 0 ? `${summary.working} 运行中 · 共 ${summary.agents} 个 Agent/Bot` : "打开全宽 Agent 舰队指挥部（派活 / 审批 / 门禁 / 外部 Bots）";
+  const subtitle = summary.blocked > 0 ? `${summary.blocked} 个等审批 · ${summary.agents} 个在线` : summary.agents > 0 ? `${summary.working} 运行中 · 共 ${summary.agents} 个 Agent/Bot` : "打开全宽 Agent 舰队指挥部（派活 / 审批 / 终端 / 外部 Bots）";
   return /* @__PURE__ */ jsx_runtime23.jsxs("div", {
     className: "dsh-fleet-guide-card",
     children: [

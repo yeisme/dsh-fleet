@@ -1,8 +1,8 @@
 /**
- * Interactive Multi-Dimensional Structure & Semantic Topology View (V6).
+ * Interactive Multi-Dimensional Structure & Semantic Topology View (V7).
  * Provides a clean DSH segmented 4-lens switcher persisted to `localStorage['dsh-fleet:structure-lens']`:
- *   - 'graph'     : Semantic Team & Worktree Topology (3-tier hairline Bézier graph with bold sessionTitle,
- *                   2-line taskBrief, Worktree/Branch/Host/Gate badges, and Portal TaskHoverCard)
+ *   - 'graph'     : Semantic Team & Swarm Topology (3-tier hairline Bézier graph:
+ *                   Workspaces -> Coding Agents -> External Bots & Swarm Workers, with Portal TaskHoverCard)
  *   - 'worktrees' : WorktreeTreeView (Git Repo -> Main / Worktrees -> Resident Agents)
  *   - 'spatial'   : TabSpatialBlueprint (Proportional split-pane maps from Herdr layouts[])
  *   - 'hierarchy' : HostHierarchyTree (Collapsible Host -> Workspace -> Tab -> Pane tree)
@@ -16,17 +16,19 @@ import {
 } from '../../lib/fleet/attention.js'
 import {
   WithTaskHover,
+  extractRuntimeBadge,
+  extractSwarmSummary,
   paneDisplayTitle,
   paneMachineKey,
   paneWorkBrief,
 } from './hover-card.jsx'
 import {
   AgentGlyph,
+  IconActivity,
   IconGitBranch,
   IconLayout,
   IconLock,
   IconServer,
-  IconShield,
   IconSplit,
   IconWorktree,
 } from './icons.jsx'
@@ -55,11 +57,14 @@ const STATUS_COLORS = {
   unknown: 'var(--fleet-c-idle, #8e8e93)',
 }
 
-const GATE_LABELS = {
-  passed: '门禁通过',
-  failed: '门禁失败',
-  running: '门禁运行中',
-  stale: '门禁过期',
+const SWARM_STATE_LABELS = {
+  working: '运行中',
+  running: '运行中',
+  waiting: '等待中',
+  done: '已完成',
+  killed: '已结束',
+  stopped: '已暂停',
+  idle: '空闲',
 }
 
 function loadStoredLens(fallback = 'graph') {
@@ -168,6 +173,7 @@ export function TopologyView({
   onOpenDiff,
   onSpawnInWorktree,
   onZoomPane,
+  onRenamePane = null,
   worktrees = null,
   machines = null,
   initialLens = null,
@@ -272,22 +278,57 @@ export function TopologyView({
       return a.label.localeCompare(b.label)
     })
 
-    const gateNodes = codingAgents
-      .filter((p) => p.checks?.gate && p.checks.gate !== 'none')
-      .map((p) => ({
-        id: `gate:${p.id}`,
-        kind: 'gate',
-        pane: p,
-        machine: paneMachineKey(p),
-        gate: p.checks.gate,
-        title: paneDisplayTitle(p),
-        durationMs: p.checks?.durationMs ?? null,
-        summary: p.checks?.failure?.message || p.checks?.steps?.[0]?.summary || GATE_LABELS[p.checks.gate] || p.checks.gate,
-      }))
+    const swarmNodes = []
+    for (const p of codingAgents) {
+      const swarm = extractSwarmSummary(p)
+      if (!swarm) continue
+      if (swarm.workers.length > 0) {
+        for (let idx = 0; idx < swarm.workers.length; idx += 1) {
+          const w = swarm.workers[idx]
+          const wName = String(w.name || w.id || `worker-${idx + 1}`)
+          const rawState = String(w.state || w.status || swarm.state || 'idle').toLowerCase()
+          const mappedStatus = rawState === 'working' || rawState === 'running'
+            ? 'working'
+            : rawState === 'done' || rawState === 'killed'
+              ? 'done'
+              : rawState === 'blocked'
+                ? 'blocked'
+                : 'idle'
+          swarmNodes.push({
+            id: `swarm:${p.id}:${wName}`,
+            kind: 'swarm-worker',
+            pane: p,
+            machine: paneMachineKey(p),
+            workerName: wName,
+            swarmTitle: swarm.title,
+            state: rawState,
+            mappedStatus,
+            model: w.model || null,
+            summary: w.summary || w.role || w.brief || `隶属 ${paneDisplayTitle(p)}`,
+            posts: typeof w.posts === 'number' ? w.posts : null,
+          })
+        }
+      } else {
+        const rawState = String(swarm.state || 'running').toLowerCase()
+        swarmNodes.push({
+          id: `swarm:${p.id}:mission`,
+          kind: 'swarm-worker',
+          pane: p,
+          machine: paneMachineKey(p),
+          workerName: swarm.title,
+          swarmTitle: paneDisplayTitle(p),
+          state: rawState,
+          mappedStatus: rawState === 'done' ? 'done' : 'working',
+          model: null,
+          summary: swarm.posts !== null ? `Swarm Board · ${swarm.posts} 帖` : 'Swarm 多代理协同中',
+          posts: swarm.posts,
+        })
+      }
+    }
 
     const tier3Items = [
       ...botAgents.map((p) => ({ id: `node:${p.id}`, kind: 'bot', machine: paneMachineKey(p), pane: p })),
-      ...gateNodes,
+      ...swarmNodes,
     ]
 
     const edges = []
@@ -307,16 +348,16 @@ export function TopologyView({
         })
       }
     }
-    for (const g of gateNodes) {
+    for (const sw of swarmNodes) {
       edges.push({
-        id: `node:${g.pane.id}->${g.id}`,
-        from: `node:${g.pane.id}`,
-        to: g.id,
-        paneId: g.pane.id,
-        wsId: workspaceIdFor(g.pane),
-        machine: g.machine,
-        status: g.gate === 'failed' ? 'stalled' : g.gate === 'passed' ? 'done' : 'working',
-        active: g.gate === 'running' || g.gate === 'failed' || g.pane.id === selectedId,
+        id: `node:${sw.pane.id}->${sw.id}`,
+        from: `node:${sw.pane.id}`,
+        to: sw.id,
+        paneId: sw.pane.id,
+        wsId: workspaceIdFor(sw.pane),
+        machine: sw.machine,
+        status: sw.mappedStatus,
+        active: sw.mappedStatus === 'working' || sw.pane.id === selectedId,
       })
     }
 
@@ -550,6 +591,7 @@ export function TopologyView({
           onSpawnInWorktree={onSpawnInWorktree}
           onPinRight={effectivePin}
           onOpenTerminal={onOpenTerminal}
+          onRenamePane={onRenamePane}
         />
       )}
 
@@ -565,6 +607,7 @@ export function TopologyView({
           onZoomPane={onZoomPane}
           onPinRight={effectivePin}
           onOpenTerminal={onOpenTerminal}
+          onRenamePane={onRenamePane}
         />
       )}
 
@@ -578,6 +621,7 @@ export function TopologyView({
           onSelectPane={onSelectPane}
           onPinRight={effectivePin}
           onOpenTerminal={onOpenTerminal}
+          onRenamePane={onRenamePane}
         />
       )}
 
@@ -813,10 +857,10 @@ export function TopologyView({
               )}
             </div>
 
-            {/* Tier 3: External Bots & Gate Verifiers */}
+            {/* Tier 3: External Bots & Swarm Workers */}
             {graph.tier3Items.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10, position: 'relative', zIndex: 1 }}>
-                <div style={tierHeaderStyle}>外部 Bot 与门禁验证</div>
+                <div style={tierHeaderStyle}>外部 Bot 与 Swarm Workers</div>
                 {graph.tier3Items.map((item) => {
                   if (item.kind === 'bot') {
                     return (
@@ -834,13 +878,7 @@ export function TopologyView({
                       />
                     )
                   }
-                  const gateColor = item.gate === 'passed'
-                    ? STATUS_COLORS.done
-                    : item.gate === 'failed'
-                      ? STATUS_COLORS.stalled
-                      : item.gate === 'running'
-                        ? STATUS_COLORS.working
-                        : STATUS_COLORS.blocked
+                  const swColor = STATUS_COLORS[item.mappedStatus] || STATUS_COLORS.idle
                   const dimmed = isDimmedByFilter(workspaceIdFor(item.pane), item.machine)
                   return (
                     <WithTaskHover
@@ -855,7 +893,7 @@ export function TopologyView({
                       <button
                         ref={registerNode(item.id)}
                         type="button"
-                        className="dsh-fleet-topology-gate"
+                        className="dsh-fleet-topology-swarm-node"
                         onClick={() => onSelectPane?.(item.pane.id)}
                         style={{
                           display: 'flex',
@@ -864,7 +902,8 @@ export function TopologyView({
                           width: '100%',
                           padding: '9px 10px',
                           borderRadius: 9,
-                          border: `0.5px solid color-mix(in srgb, ${gateColor} 42%, var(--fleet-border))`,
+                          border: `0.5px solid color-mix(in srgb, ${swColor} 40%, var(--fleet-border))`,
+                          borderLeft: `3px solid ${swColor}`,
                           background: 'var(--fleet-bg)',
                           color: 'var(--fleet-text)',
                           textAlign: 'left',
@@ -874,26 +913,24 @@ export function TopologyView({
                         }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                          <span className={`dsh-fleet-pill dsh-fleet-pill--${item.gate}`}>
-                            <IconShield size={10} />
-                            <span>{GATE_LABELS[item.gate] || item.gate}</span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: swColor, fontWeight: 560 }}>
+                            <IconActivity size={11} />
+                            <span>{SWARM_STATE_LABELS[item.state] || item.state}</span>
                           </span>
-                          {item.durationMs != null && (
-                            <span className="dsh-fleet-num" style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>
-                              {formatElapsed(item.durationMs)}
-                            </span>
-                          )}
+                          <span className="dsh-fleet-pill" style={{ fontSize: 10 }}>
+                            Swarm
+                          </span>
                         </div>
                         <div
                           style={{
-                            fontSize: 12,
+                            fontSize: 12.5,
                             fontWeight: 580,
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
                           }}
                         >
-                          {item.title}
+                          {item.workerName}
                         </div>
                         <div
                           style={{
@@ -935,7 +972,8 @@ function AgentTopologyCard({
   const title = paneDisplayTitle(pane)
   const brief = paneWorkBrief(pane)
   const elapsed = formatElapsed(now - (pane.stateSince ?? now))
-  const gate = pane.checks?.gate
+  const runtime = extractRuntimeBadge(pane)
+  const swarm = extractSwarmSummary(pane)
   const bot = isBotPane(pane)
   const acp = isAcpPane(pane)
   const remote = isRemotePane(pane)
@@ -1034,11 +1072,16 @@ function AgentTopologyCard({
           </div>
         )}
 
-        {/* Metadata Badges: Runtime / Worktree / Branch / Host / Gate */}
+        {/* Metadata Badges: Runtime / Worktree / Branch / Host / Swarm */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
           {pane.agent?.kind && (
             <span className={`dsh-fleet-pill${bot ? ' dsh-fleet-pill--bot' : ''}`}>
               {bot ? 'Bot' : acp ? 'ACP' : pane.agent.kind}
+            </span>
+          )}
+          {runtime?.model && (
+            <span className="dsh-fleet-pill" style={{ fontFamily: 'var(--fleet-mono)' }} title={runtime.label}>
+              {runtime.model}
             </span>
           )}
           {remote && (
@@ -1064,10 +1107,9 @@ function AgentTopologyCard({
               +{dirtyCount}
             </span>
           )}
-          {gate && gate !== 'none' && (
-            <span className={`dsh-fleet-pill dsh-fleet-pill--${gate}`}>
-              <IconShield size={10} />
-              <span>{GATE_LABELS[gate] || gate}</span>
+          {swarm && (
+            <span className="dsh-fleet-pill dsh-fleet-pill--running">
+              Swarm{swarm.totalWorkers > 0 ? ` · ${swarm.totalWorkers}` : ''}
             </span>
           )}
           {unread && (

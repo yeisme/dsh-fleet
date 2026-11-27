@@ -635,6 +635,16 @@ export class LiveTransport {
     return await this._json(`${this.baseUrl}/git/blame?${params.toString()}`)
   }
 
+  async getGitContext(paneId, file, start = 1, end = 40) {
+    const params = new URLSearchParams({
+      pane: paneId,
+      file,
+      start: String(start),
+      end: String(end),
+    })
+    return await this._json(`${this.baseUrl}/git/context?${params.toString()}`)
+  }
+
   async getGitHistory(paneId, { file, limit = 20 } = {}) {
     const params = new URLSearchParams({ pane: paneId, limit: String(limit) })
     if (file) params.set('file', file)
@@ -645,7 +655,20 @@ export class LiveTransport {
     return await this._json(`${this.baseUrl}/git/action`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ pane: paneId, action, file, ...(confirm ? { confirm: true } : {}) }),
+      body: JSON.stringify({
+        pane: paneId,
+        action,
+        ...(file ? { file } : {}),
+        ...(confirm ? { confirm: true } : {}),
+      }),
+    })
+  }
+
+  async renamePane(paneId, title) {
+    return await this._json(`${this.baseUrl}/pane/rename`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pane: paneId, title }),
     })
   }
 
@@ -941,11 +964,26 @@ export class FixtureTransport {
     const cacheHitPercent = cacheDenom > 0 ? Math.round((cacheReadTokens / cacheDenom) * 1000) / 10 : null
     const windowTokens = 200_000
     const usedTokens = uncachedInputTokens + cacheReadTokens + cacheWriteTokens
+    const kind = String(pane.agent.kind || 'agent').toLowerCase()
+    const modelLabel = kind === 'claude'
+      ? 'Claude Sonnet 4.5'
+      : kind === 'codex'
+        ? 'GPT-5 Codex'
+        : kind === 'pi'
+          ? 'Pi Runtime'
+          : 'Gemini 4 Neon'
     return {
       ok: true,
       paneId,
       available: true,
       model: `${pane.agent.kind}-demo`,
+      runtime: {
+        mode: 'auto',
+        profile: kind === 'agy' ? 'Orchestrator' : null,
+        model: modelLabel,
+        modelId: `${pane.agent.kind}-demo`,
+        effort: kind === 'agy' ? 'xhigh' : 'high',
+      },
       activity: {
         turns,
         steps,
@@ -1157,11 +1195,17 @@ export class FixtureTransport {
     return { ok: true, paneId, file, lines: [] }
   }
 
+  async getGitContext(paneId, file, start = 1, end = 40) {
+    const s = Number.isFinite(Number(start)) ? Math.max(1, Math.floor(Number(start))) : 1
+    const e = Number.isFinite(Number(end)) ? Math.max(s, Math.floor(Number(end))) : s + 19
+    return { ok: true, paneId, file, start: s, end: e, totalLines: e, lines: [] }
+  }
+
   async getGitHistory(paneId, { file = null } = {}) {
     return { ok: true, paneId, file, commits: [] }
   }
 
-  async gitAction(paneId, { action, file, confirm = false } = {}) {
+  async gitAction(paneId, { action, file = null, confirm = false } = {}) {
     if (this._state.policy.write === 'read-only') {
       return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止执行 Git 写操作' }
     }
@@ -1169,6 +1213,33 @@ export class FixtureTransport {
       return { ok: false, status: 400, reason: 'confirm-required', message: 'discard 需要 confirm: true' }
     }
     return { ok: true, paneId, action, file }
+  }
+
+  async renamePane(paneId, title) {
+    if (typeof title !== 'string') {
+      return { ok: false, status: 400, reason: 'invalid-request', message: '标题不能为空' }
+    }
+    const clean = title.trim()
+    if (!clean || [...clean].length > 80 || /[\u0000-\u001F\u007F-\u009F]/.test(clean)) {
+      return { ok: false, status: 400, reason: 'invalid-request', message: '标题需为 1..80 字符的单行文本' }
+    }
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止重命名会话' }
+    }
+    const pane = this._state.panes.find((p) => p.id === paneId)
+    if (!pane) {
+      return { ok: false, status: 404, reason: 'unknown-pane', message: `pane 不存在：${paneId}` }
+    }
+    if (pane.writable === false && pane.writableReason !== 'not-an-agent') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前面板只读，无法重命名' }
+    }
+    pane.sessionTitle = clean
+    pane.title = clean
+    pane.revision += 1
+    this._state.now = this._now()
+    this._state.revision += 1
+    this._notify()
+    return { ok: true, pane: paneId, title: clean, applied: true }
   }
 
   async getGuardrails(paneId) {
@@ -1225,7 +1296,7 @@ export class FixtureTransport {
 
   async runGate(paneId) {
     if (this._state.policy.write === 'read-only') {
-      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止触发门禁' }
+      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止执行检查流水线' }
     }
     return { ok: true, paneId, started: true }
   }

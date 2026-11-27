@@ -839,7 +839,7 @@ describe('V6 Pane Metrics & 12-Chart Telemetry (pane-metrics.js + telemetry.js)'
     assert.equal(claudeToUncached.value, 3000)
 
     // 3. radarSeries
-    assert.deepEqual(snap.radarSeries.axes, ['速度', '缓存', '余量', '门禁', '流畅'])
+    assert.deepEqual(snap.radarSeries.axes, ['速度', '缓存', '余量', '完成度', '流畅'])
     assert.equal(snap.radarSeries.baseline.length, 5)
     assert.equal(snap.radarSeries.agents.length, 2)
     for (const v of snap.radarSeries.baseline) {
