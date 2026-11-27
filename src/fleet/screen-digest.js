@@ -17,6 +17,9 @@ const ATTACHMENT_META_RE = /^(?:[▸▶•●]\s*)?(?:📎\s*)?(\d+\s+(?:image|f
 const THOUGHT_START_RE = /^(?:[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏●•▸▶◆◇○◌⏺\s]*)(Thought\s+for\s+[^\n]+|Thinking(?:\s+for\s+[^\n]+|\.{1,3})?|思考(?:了\s*[^\n]+|过程|中\.{0,3}))$/i
 
 const TOOL_VERBS = [
+  'Used',
+  'Agent',
+  'MCP',
   'Checked',
   'Edited',
   'Ran',

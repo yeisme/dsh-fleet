@@ -862,6 +862,16 @@ export const FLEET_CSS = `
   margin-bottom: 0;
 }
 
+.dsh-fleet-user-bubble .dsh-fleet-md ul,
+.dsh-fleet-user-bubble .dsh-fleet-md ol {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.dsh-fleet-user-bubble .dsh-fleet-md li {
+  margin-bottom: 2px;
+}
+
 .dsh-fleet-turn-time {
   font-size: 11px;
   color: var(--fleet-text-3);

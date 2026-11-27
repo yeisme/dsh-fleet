@@ -415,6 +415,7 @@ describe('parseScreenDigest V4 editorial coalescing & chrome filtering', () => {
       '> /plan 优化对话流去框化',
       '▸ 📎 1 image(s) (201 KB) (ctrl+o to expand)',
       '▸ Thought for 15s, 638 tokens',
+      '• Used 2 tools (ExitPlanMode, Swarm)',
       '• Edited 2 files (stage.jsx, styles.js) (ctrl+o to expand)',
       '已完成全部改造。',
       'esc to cancel',
@@ -424,14 +425,16 @@ describe('parseScreenDigest V4 editorial coalescing & chrome filtering', () => {
     const blocks = parseScreenDigest(screen)
     assert.deepEqual(
       blocks.map((b) => b.kind),
-      ['text', 'prompt', 'meta', 'thought', 'tool', 'text'],
+      ['text', 'prompt', 'meta', 'thought', 'tool', 'tool', 'text'],
     )
     assert.equal(blocks[0].body, '第一段说明文本。\n\n第二段补充说明文本。')
     assert.equal(blocks[1].body, '/plan 优化对话流去框化')
     assert.equal(blocks[2].body, '1 image(s) (201 KB)')
     assert.equal(blocks[3].title, 'Thought for 15s, 638 tokens')
-    assert.equal(blocks[4].title, 'Edited')
-    assert.equal(blocks[4].body, '2 files (stage.jsx, styles.js)')
-    assert.equal(blocks[5].body, '已完成全部改造。')
+    assert.equal(blocks[4].title, 'Used')
+    assert.equal(blocks[4].body, '2 tools (ExitPlanMode, Swarm)')
+    assert.equal(blocks[5].title, 'Edited')
+    assert.equal(blocks[5].body, '2 files (stage.jsx, styles.js)')
+    assert.equal(blocks[6].body, '已完成全部改造。')
   })
 })

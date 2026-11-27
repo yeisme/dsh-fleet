@@ -74,12 +74,21 @@ function waitForAbort(signal) {
 function registerFleet(ctx) {
   const jumpBus = createSignalBus()
   let pendingSelectedPaneId = null
+  let layoutService = null
+
+  ctx.inject(['layout'], (scope) => {
+    layoutService = scope.layout
+    scope.effect(() => () => {
+      if (layoutService === scope.layout) layoutService = null
+    }, 'fleet: bind layout service')
+  })
 
   const openMainFleet = (scope, paneId = null) => {
     if (paneId) pendingSelectedPaneId = paneId
     try {
-      if (typeof scope?.layout?.selectPanel === 'function') {
-        scope.layout.selectPanel(FLEET_PANEL_KEY)
+      const layout = scope?.layout ?? layoutService
+      if (typeof layout?.selectPanel === 'function') {
+        layout.selectPanel(FLEET_PANEL_KEY)
         return
       }
       if (typeof scope?.sidebar?.selectPanel === 'function') {

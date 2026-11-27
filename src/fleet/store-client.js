@@ -71,7 +71,9 @@ export function createFleetClientStore({ transport = new LiveTransport() } = {})
       state = nextState
       emit()
     })
-    transport.start()
+    if (typeof transport.start === 'function') {
+      transport.start()
+    }
   }
 
   function scheduleStopIfEmpty() {
@@ -83,7 +85,10 @@ export function createFleetClientStore({ transport = new LiveTransport() } = {})
         try { unsubTransport() } catch { /* ignore */ }
         unsubTransport = null
       }
-      try { transport.stop() } catch { /* ignore */ }
+      try {
+        if (typeof transport.stop === 'function') transport.stop()
+        else if (typeof transport.close === 'function') transport.close()
+      } catch { /* ignore */ }
     }, IDLE_DISCONNECT_MS)
   }
 

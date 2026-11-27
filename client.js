@@ -3611,7 +3611,9 @@ function createFleetClientStore({ transport = new LiveTransport } = {}) {
       state = nextState;
       emit();
     });
-    transport.start();
+    if (typeof transport.start === "function") {
+      transport.start();
+    }
   }
   function scheduleStopIfEmpty() {
     if (listeners.size > 0 || stopTimer !== null)
@@ -3627,7 +3629,10 @@ function createFleetClientStore({ transport = new LiveTransport } = {}) {
         unsubTransport = null;
       }
       try {
-        transport.stop();
+        if (typeof transport.stop === "function")
+          transport.stop();
+        else if (typeof transport.close === "function")
+          transport.close();
       } catch {}
     }, IDLE_DISCONNECT_MS);
   }
@@ -4541,6 +4546,16 @@ var FLEET_CSS = `
 
 .dsh-fleet-user-bubble .dsh-fleet-md p:last-child {
   margin-bottom: 0;
+}
+
+.dsh-fleet-user-bubble .dsh-fleet-md ul,
+.dsh-fleet-user-bubble .dsh-fleet-md ol {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.dsh-fleet-user-bubble .dsh-fleet-md li {
+  margin-bottom: 2px;
 }
 
 .dsh-fleet-turn-time {
@@ -12228,6 +12243,9 @@ var TERMINAL_CHROME_RE = /^(?:esc\s+to\s+cancel|ctrl\+[a-z]\s+to\s+\S+|\?\s+for\
 var ATTACHMENT_META_RE = /^(?:[▸▶•●]\s*)?(?:📎\s*)?(\d+\s+(?:image|file|attachment)\(?s?\)?(?:\s*\([^)]*\))?)(?:\s*\(ctrl\+o[^)]*\))?$/i;
 var THOUGHT_START_RE = /^(?:[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏●•▸▶◆◇○◌⏺\s]*)(Thought\s+for\s+[^\n]+|Thinking(?:\s+for\s+[^\n]+|\.{1,3})?|思考(?:了\s*[^\n]+|过程|中\.{0,3}))$/i;
 var TOOL_VERBS = [
+  "Used",
+  "Agent",
+  "MCP",
   "Checked",
   "Edited",
   "Ran",
@@ -16002,12 +16020,21 @@ function waitForAbort(signal) {
 function registerFleet(ctx) {
   const jumpBus = createSignalBus();
   let pendingSelectedPaneId = null;
+  let layoutService = null;
+  ctx.inject(["layout"], (scope) => {
+    layoutService = scope.layout;
+    scope.effect(() => () => {
+      if (layoutService === scope.layout)
+        layoutService = null;
+    }, "fleet: bind layout service");
+  });
   const openMainFleet = (scope, paneId = null) => {
     if (paneId)
       pendingSelectedPaneId = paneId;
     try {
-      if (typeof scope?.layout?.selectPanel === "function") {
-        scope.layout.selectPanel(FLEET_PANEL_KEY);
+      const layout = scope?.layout ?? layoutService;
+      if (typeof layout?.selectPanel === "function") {
+        layout.selectPanel(FLEET_PANEL_KEY);
         return;
       }
       if (typeof scope?.sidebar?.selectPanel === "function") {
