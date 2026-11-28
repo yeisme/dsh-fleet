@@ -86,6 +86,22 @@ export function getMacPalette(isDark = false) {
   return isDark ? MAC_PALETTE.dark : MAC_PALETTE.light
 }
 
+export function sliceMonitorRows(rows = [], selection = null) {
+  const list = Array.isArray(rows) ? rows : []
+  if (!selection?.type || selection.id == null) return list
+  const id = String(selection.id)
+  if (selection.type === 'project') return list.filter((row) => String(row?.projectId ?? row?.project?.id ?? '') === id)
+  if (selection.type === 'host') return list.filter((row) => String(row?.hostKey ?? row?.machine ?? row?.host ?? '') === id)
+  return list
+}
+
+export function monitorCoverageLabel(coverage = {}, fallbackTotal = 0) {
+  const total = Number.isFinite(coverage?.total) ? coverage.total : fallbackTotal
+  const covered = Number.isFinite(coverage?.covered) ? coverage.covered : null
+  const source = coverage?.source === 'server' ? 'L-B' : coverage?.source === 'client' ? 'L-A' : '未知来源'
+  return covered === null ? '覆盖 —/' + total + ' · ' + source : '覆盖 ' + covered + '/' + total + ' · ' + source
+}
+
 const finite = (v) => typeof v === 'number' && Number.isFinite(v)
 
 function safeNum(v, fallback = 0) {

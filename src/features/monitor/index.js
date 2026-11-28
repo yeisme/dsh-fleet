@@ -1,2 +1,3 @@
-export const commands = [{ id: 'view-monitor', label: '打开监控大盘', view: 'monitor' }]
+export { monitorCommands as commands } from './commands.js'
+export { MonitorScope, createMonitorScope, scopeForProject, scopeForHost, clearScope, coverageBadge, costDisplay, sliceTelemetry } from './scope.js'
 export { MonitorView } from '../../fleet/monitor-view.jsx'
