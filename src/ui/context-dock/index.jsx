@@ -6,7 +6,7 @@ import { current, push, pop, replace, clear, getStack, subscribe } from './index
 const snapshot = getStack
 
 export function ContextDock({ className = '' }) {
-  const items = useSyncExternalStore(subscribe, snapshot, () => [])
+  const items = useSyncExternalStore(subscribe, snapshot, snapshot)
   const item = items.at(-1)
   const Component = item ? getDockEntry(item.type) : null
   if (!item || !Component) return null
