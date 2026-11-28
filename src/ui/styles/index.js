@@ -15,7 +15,7 @@ import connections from './13-connections.css' with { type: 'text' }
 
 export const FLEET_STYLE_ID = 'dsh-fleet-control-room-styles'
 const groups = { base: [tokens, surfaces, motion, primitives], monitor: [monitor, planetary], topology: [topology], workbench: [workbench, roster, stageTrace, preview, composer, delivery], connections: [connections] }
-export const FLEET_CSS = Object.values(groups).flat().join('\\n')
+export const FLEET_CSS = Object.values(groups).flat().join('\n')
 const installed = new WeakMap()
 export function ensureStyles(group = 'all', doc = globalThis.document) {
   if (!doc?.head) return
@@ -26,7 +26,7 @@ export function ensureStyles(group = 'all', doc = globalThis.document) {
     const style = doc.createElement('style')
     style.id = name === 'base' ? FLEET_STYLE_ID : FLEET_STYLE_ID + '-' + name
     style.setAttribute('data-fl-style', name)
-    style.textContent = groups[name].join('\\n')
+    style.textContent = groups[name].join('\n')
     doc.head.appendChild(style)
     active.add(name)
   }
