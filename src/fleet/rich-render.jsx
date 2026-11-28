@@ -44,6 +44,8 @@ import {
 } from './screen-digest.js'
 import { extractFileReferences, parseFileRefString } from './file-link-helpers.js'
 import { CompactionCard, SwarmMissionCard, parseCompactionSystemText } from './swarm-card.jsx'
+import { fold } from '../features/workbench/trace/fold-trace.js'
+import { ExplorationCapsule } from '../features/workbench/trace/exploration-capsule.jsx'
 
 export { CompactionCard, SwarmMissionCard, parseCompactionSystemText }
 
@@ -952,6 +954,7 @@ function ToolRowObject({ row, verbInfo, isSwarmMode, onOpenFile }) {
 
 export function RichToolCard({ frame, defaultOpen = false, onOpenFile = null }) {
   const rows = Array.isArray(frame?.rows) ? frame.rows : []
+  const foldedRows = useMemo(() => fold(rows.map((row, index) => ({ ...row, id: row.id || `${frame?.id || 'tool'}-${index}`, tool: row.tool || row.verb, object: row.object }))), [rows, frame?.id])
   const hasError = rows.some((r) => r?.outcome === 'error')
   const hasRunning = rows.some((r) => r?.outcome && r.outcome !== 'ok' && r.outcome !== 'error')
 
@@ -1000,6 +1003,9 @@ export function RichToolCard({ frame, defaultOpen = false, onOpenFile = null }) 
     isSwarm ? 'dsh-fleet-frame-work--swarm' : '',
     open ? 'dsh-fleet-frame-work--open' : '',
   ].filter(Boolean).join(' ')
+  if (foldedRows.length === 1 && foldedRows[0]?.type === 'exploration-capsule') {
+    return <ExplorationCapsule block={foldedRows[0]} renderStep={(step) => <span className="dsh-fleet-work-obj">{step.object || step.output || step.verb || ''}</span>} />
+  }
 
   return (
     <div className={cardClasses}>

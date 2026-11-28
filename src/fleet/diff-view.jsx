@@ -1893,18 +1893,13 @@ export function GitDiffView({
       return
     }
     if (!paneId) return
-    const fetchFn = globalThis.fetch
-    if (typeof fetchFn !== 'function') return
+    if (typeof transport?.getGitDiff !== 'function') return
     setLoading(true)
     setError(null)
     try {
-      const params = new URLSearchParams({ pane: paneId })
-      if (overrideBase && overrideBase !== 'working') params.set('base', overrideBase)
-      if (overrideIgnoreWs) params.set('ignoreWhitespace', '1')
-      const res = await fetchFn(`${apiOrigin}/plugin/fleet/git?${params.toString()}`, { credentials: 'same-origin' })
-      const json = await res.json().catch(() => null)
-      if (!res.ok || !json?.ok) {
-        setError(json?.message || `Git 状态获取失败 (${res.status})`)
+      const json = await transport.getGitDiff(paneId, { base: overrideBase, ignoreWhitespace: overrideIgnoreWs })
+      if (!json?.ok) {
+        setError(json?.message || 'Git 状态获取失败')
       } else {
         setGitData(json)
       }
@@ -1973,13 +1968,6 @@ export function GitDiffView({
         let json = null
         if (typeof transport?.getCiCd === 'function') {
           json = await transport.getCiCd(paneId)
-        } else if (typeof globalThis.fetch === 'function') {
-          const params = new URLSearchParams({ pane: paneId })
-          const res = await globalThis.fetch(
-            `${apiOrigin}/plugin/fleet/cicd?${params.toString()}`,
-            { credentials: 'same-origin', ...(controller ? { signal: controller.signal } : {}) },
-          )
-          if (res.ok) json = await res.json().catch(() => null)
         }
         if (cancelled) return
         const pr = json?.pr ?? null
@@ -2170,18 +2158,6 @@ export function GitDiffView({
         json = { ok: true, lines: slice }
       } else if (typeof transport?.getGitContext === 'function') {
         json = await transport.getGitContext(paneId, filePath, nextStart, nextEnd)
-      } else if (typeof globalThis.fetch === 'function' && paneId) {
-        const params = new URLSearchParams({
-          pane: paneId,
-          file: filePath,
-          start: String(nextStart),
-          end: String(nextEnd),
-        })
-        const res = await globalThis.fetch(
-          `${apiOrigin}/plugin/fleet/git/context?${params.toString()}`,
-          { credentials: 'same-origin' },
-        )
-        json = await res.json().catch(() => null)
       }
 
       if (!json?.ok || !Array.isArray(json.lines)) {
@@ -2239,15 +2215,12 @@ export function GitDiffView({
     }
 
     if (!paneId || fixtureDiff) return
-    const fetchFn = globalThis.fetch
-    if (typeof fetchFn !== 'function') return
+    if (typeof transport?.getGitBlame !== 'function') return
 
     blameInflightRef.current.add(filePath)
     setBlameCache((prev) => new Map(prev).set(filePath, { loading: true, error: null, byLine: new Map() }))
     try {
-      const params = new URLSearchParams({ pane: paneId, file: filePath })
-      const res = await fetchFn(`${apiOrigin}/plugin/fleet/git/blame?${params.toString()}`, { credentials: 'same-origin' })
-      const json = await res.json().catch(() => null)
+      const json = await transport.getGitBlame(paneId, filePath)
       const byLine = new Map()
       if (res.ok && json?.ok && Array.isArray(json.lines)) {
         for (const item of json.lines) {
@@ -2284,15 +2257,11 @@ export function GitDiffView({
       return
     }
     if (!paneId) return
-    const fetchFn = globalThis.fetch
-    if (typeof fetchFn !== 'function') return
+    if (typeof transport?.getGitHistory !== 'function') return
     setHistoryData((prev) => ({ ...prev, loading: true, error: null, file: fileOpt || null }))
     try {
-      const params = new URLSearchParams({ pane: paneId, limit: '20' })
-      if (fileOpt) params.set('file', fileOpt)
-      const res = await fetchFn(`${apiOrigin}/plugin/fleet/git/history?${params.toString()}`, { credentials: 'same-origin' })
-      const json = await res.json().catch(() => null)
-      if (res.ok && json?.ok && Array.isArray(json.commits)) {
+      const json = await transport.getGitHistory(paneId, { file: fileOpt, limit: 20 })
+      if (json?.ok && Array.isArray(json.commits)) {
         setHistoryData({ loading: false, error: null, commits: json.commits, file: json.file ?? (fileOpt || null) })
       } else {
         setHistoryData({ loading: false, error: json?.message || '无法加载提交历史', commits: [], file: fileOpt || null })
@@ -2320,20 +2289,6 @@ export function GitDiffView({
           ...(filePath ? { file: filePath } : {}),
           ...(confirm ? { confirm: true } : {}),
         })
-      } else if (typeof globalThis.fetch === 'function') {
-        const res = await globalThis.fetch(`${apiOrigin}/plugin/fleet/git/action`, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            pane: paneId,
-            action,
-            ...(filePath ? { file: filePath } : {}),
-            ...(confirm ? { confirm: true } : {}),
-          }),
-        })
-        json = await res.json().catch(() => null)
-        if (!res.ok && json) json = { ...json, ok: false }
       }
       if (!json?.ok) {
         const msg = json?.message || `Git ${action} 失败`

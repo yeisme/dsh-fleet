@@ -1,0 +1,2 @@
+import { canDraftPr } from './delivery-loop.js'
+export function PrDraftDialog({ capabilities, description = '', onConfirm, onCopy }) { if (!canDraftPr(capabilities)) return <div className="wb-delivery-pr-fallback"><button type="button" onClick={() => onCopy?.(description)}>复制 PR 描述</button></div>; return <form onSubmit={(e) => { e.preventDefault(); onConfirm?.({ action: 'pr-draft', description, confirm: true }) }}><textarea value={description} readOnly aria-label="PR 描述" /><button type="submit">创建草稿 PR</button></form> }

@@ -473,13 +473,8 @@ export function Stage({
           }
           return
         }
-        const fetchFn = globalThis.fetch
-        if (typeof fetchFn !== 'function') return
-        const res = await fetchFn(
-          `${originBase}/plugin/fleet/metrics?pane=${encodeURIComponent(paneId)}`,
-          { credentials: 'same-origin', ...(controller ? { signal: controller.signal } : {}) },
-        )
-        const json = await res.json().catch(() => null)
+        if (typeof transport?.getMetrics !== 'function') return
+        const json = await transport.getMetrics(paneId)
         if (!cancelled) {
           const next = res.ok && json?.ok && json.available ? json : null
           setMetrics(next)
