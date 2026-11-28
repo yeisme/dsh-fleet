@@ -1346,7 +1346,7 @@ export function FleetView({
         setSplitPaneId(targetPane.id)
       }
       setPageView('workspace')
-      setInspectorOpen(false)
+      setRightPanelMode(null)
       return
     }
     if (splitPaneId) {
@@ -1363,7 +1363,7 @@ export function FleetView({
     }
     setSplitPaneId(other.id)
     setPageView('workspace')
-    setInspectorOpen(false)
+    setRightPanelMode(null)
   }, [splitPaneId, selectedId, selectedPane, state?.panes, showToast])
 
   const openPaneContextMenu = useCallback((event, pane) => {

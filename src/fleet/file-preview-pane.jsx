@@ -340,6 +340,18 @@ export function FilePreviewWorkbench({
     setCopiedPath(false)
   }, [activeTab?.id])
 
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      const target = event.target
+      const panel = target?.closest?.('[data-dsh-fleet-preview-workbench]')
+      if (!panel || target.closest('[data-fleet-terminal]')) return
+      onClose?.()
+    }
+    globalThis.document?.addEventListener('keydown', onKeyDown)
+    return () => globalThis.document?.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
   const resolveRawUrl = useCallback((filePath, opts = {}) => {
     if (!pane?.id || !filePath) return ''
     if (typeof transport?.getFileRawUrl === 'function') {

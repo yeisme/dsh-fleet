@@ -1409,6 +1409,7 @@ export function XtermTerminal({
     <div
       ref={rootRef}
       className={`dsh-fleet-xterm-root ${mode === 'pty' ? 'dsh-fleet-xterm-root--pty' : 'dsh-fleet-xterm-root--herdr'}`}
+      data-fleet-terminal=""
       data-xterm-mode={mode}
       data-xterm-cursor-style={mode === 'pty' ? resolvedCursorStyle : 'hidden'}
       data-xterm-readonly={!writable ? '' : undefined}

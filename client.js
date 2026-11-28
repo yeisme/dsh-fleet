@@ -131223,6 +131223,19 @@ function FilePreviewWorkbench({
     setAltsOpen(false);
     setCopiedPath(false);
   }, [activeTab?.id]);
+  import_react16.useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape" || event.isComposing)
+        return;
+      const target = event.target;
+      const panel = target?.closest?.("[data-dsh-fleet-preview-workbench]");
+      if (!panel || target.closest("[data-fleet-terminal]"))
+        return;
+      onClose?.();
+    };
+    globalThis.document?.addEventListener("keydown", onKeyDown);
+    return () => globalThis.document?.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
   const resolveRawUrl = import_react16.useCallback((filePath, opts = {}) => {
     if (!pane?.id || !filePath)
       return "";
@@ -146638,6 +146651,7 @@ function XtermTerminal({
   return /* @__PURE__ */ jsx_runtime22.jsxs("div", {
     ref: rootRef,
     className: `dsh-fleet-xterm-root ${mode === "pty" ? "dsh-fleet-xterm-root--pty" : "dsh-fleet-xterm-root--herdr"}`,
+    "data-fleet-terminal": "",
     "data-xterm-mode": mode,
     "data-xterm-cursor-style": mode === "pty" ? resolvedCursorStyle : "hidden",
     "data-xterm-readonly": !writable ? "" : undefined,
@@ -155304,7 +155318,7 @@ function FleetView({
         setSplitPaneId(targetPane.id);
       }
       setPageView("workspace");
-      setInspectorOpen(false);
+      setRightPanelMode(null);
       return;
     }
     if (splitPaneId) {
@@ -155319,7 +155333,7 @@ function FleetView({
     }
     setSplitPaneId(other.id);
     setPageView("workspace");
-    setInspectorOpen(false);
+    setRightPanelMode(null);
   }, [splitPaneId, selectedId, selectedPane, state?.panes, showToast]);
   const openPaneContextMenu = import_react30.useCallback((event, pane) => {
     if (!pane)

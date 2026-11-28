@@ -1,4 +1,4 @@
-# The repo is dependency-free on purpose (see README), so there is nothing to install: CI is just Node + bun scripts.
+# The client bundle uses five devDependencies. Install the frozen lockfile before validation.
 name: CI
 
 on:
@@ -16,7 +16,9 @@ jobs:
           bun-version: latest
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
       # Tests first: a red suite is the only signal that matters.
       - name: Test
         run: bun run test
