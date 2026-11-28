@@ -1,0 +1,1 @@
+export function PlanetDetailSheet({ project, onClose }) { return <section aria-label="项目详情"><header><strong>{project?.name || '项目详情'}</strong><button type="button" onClick={onClose}>关闭</button></header></section> }

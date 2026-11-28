@@ -13,6 +13,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { getPortalRoot } from '../ui/primitives/portal-root.jsx'
 import { formatDurationCompact, formatTokensCompact } from './composer-helpers.js'
 import {
   AgentGlyph,
@@ -231,7 +232,7 @@ export function ComposerDock({
       ? Math.max(0, Math.min(100, Math.round(mergedRuntime.contextPercent)))
       : 0
   const contextTone = contextPercent >= 92 ? 'danger' : contextPercent >= 80 ? 'warn' : 'normal'
-  const portalTarget = typeof globalThis.document !== 'undefined' ? globalThis.document.body : null
+  const portalTarget = typeof globalThis.document !== 'undefined' ? getPortalRoot() : null
 
   function togglePopover(key) {
     setOpenPopover((prev) => (prev === key ? null : key))

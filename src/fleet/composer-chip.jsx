@@ -7,6 +7,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { getPortalRoot } from '../ui/primitives/portal-root.jsx'
 import { isStalled, isUnread, sortByAttention } from '../../lib/fleet/attention.js'
 import { useFleetStore } from './store-client.js'
 import { ensureFleetStyles } from './styles.js'
@@ -105,7 +106,7 @@ export function FleetComposerChip({ inputActions, useInput, onOpenMain, onOpenPa
   }
 
   const now = Date.now()
-  const portalTarget = typeof document !== 'undefined' ? document.body : null
+  const portalTarget = typeof document !== 'undefined' ? getPortalRoot() : null
 
   return (
     <span className="dsh-fleet-composer-wrap">
