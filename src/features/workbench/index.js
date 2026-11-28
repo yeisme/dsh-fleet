@@ -1,2 +1,4 @@
-export const commands = [{ id: 'view-workbench', label: '打开工作台', view: 'workbench' }]
-export { Stage } from '../../fleet/stage.jsx'
+export { commands } from './commands.js'
+export { WorkbenchView, ComposerSlot, StageSlot, AttachSlot, TraceSlot, PreviewSlot, DeliverySlot } from './workbench-view.jsx'
+export * from './roster/index.js'
+export * from './handoff/index.js'
