@@ -19,7 +19,7 @@
 import React, { useEffect, useState } from 'react'
 import { FleetComposerAlert, FleetComposerChip } from './fleet/composer-chip.jsx'
 import { FleetErrorBoundary } from './fleet/error-boundary.jsx'
-import { FleetView } from './fleet/fleet-view.jsx'
+import { FleetShell } from './app/fleet-shell.jsx'
 import { FleetNavIcon } from './fleet/nav-icon.jsx'
 import {
   FLEET_PANE_PREFIX,
@@ -272,7 +272,7 @@ function registerFleet(ctx) {
       return React.createElement(
         FleetErrorBoundary,
         { onFallbackDemo: () => setDemoMode(true) },
-        React.createElement(FleetView, {
+        React.createElement(FleetShell, {
           initialMode: demoMode ? 'busy' : 'live',
           initialSelectedId,
           jumpSignal: jump.seq,
