@@ -29,6 +29,7 @@ export class PlanetaryEngine {
     this.diffCount = 0
     this.frameCount = 0
     this.lastFrameAt = 0
+    this.pointer = { active: false, x: 0, y: 0, mode: 'orbit' }
     this.scene = null
     this.renderer = null
     this.camera3d = null
@@ -53,6 +54,9 @@ export class PlanetaryEngine {
     host.replaceChildren(this.canvas)
     this.canvas.addEventListener('pointerdown', this._boundPointer)
     this.canvas.addEventListener('pointermove', this._boundPointer)
+    this.canvas.addEventListener('pointerup', this._boundPointer)
+    this.canvas.addEventListener('pointercancel', this._boundPointer)
+    this.canvas.addEventListener('wheel', this._boundPointer, { passive: false })
     this.canvas.addEventListener('pointerleave', () => this.onHover?.(null))
     this.canvas.addEventListener('webglcontextlost', this._boundContextLost)
     this.canvas.addEventListener('webglcontextrestored', this._boundContextRestored)
@@ -89,6 +93,7 @@ export class PlanetaryEngine {
     this.layout = layoutProjects(next.projects, this.layoutMode)
     this.diffCount += 1
     if (this.mode === 'webgl' && topologyChanged) this.rebuildSceneObjects()
+    else if (this.mode === 'webgl') this.updateSceneObjects()
     this.drawCanvas()
     return { topologyChanged, projectCount: next.projects.length }
   }
@@ -108,10 +113,22 @@ export class PlanetaryEngine {
     this.rebuildCount += 1
   }
 
+  updateSceneObjects() {
+    for (const item of this.layout.items) {
+      const mesh = this.projectMeshes.get(item.id)
+      if (!mesh) continue
+      mesh.position.set(item.x, item.y, item.z)
+      mesh.material?.color?.setHex?.(TONE_COLORS[item.project?.tone] ?? TONE_COLORS.dormant)
+    }
+  }
+
   setSelection(selection) { this.selection = selection || null; if (selection?.id) this.flyTo(selection.id); this.drawCanvas() }
   setFilter(filter = {}) { this.filter = { ...filter }; this.drawCanvas() }
   setTheme(isDark) { this.theme = isDark ? 'quartz' : 'porcelain'; if (this.renderer) this.renderer.setClearColor?.(isDark ? 0x111319 : 0xf4f7fc, 0); this.drawCanvas() }
   setLayoutMode(mode = 'galaxy') { this.layoutMode = mode === 'sector' ? 'sector' : 'galaxy'; this.layout = layoutProjects(this.model.projects, this.layoutMode); if (this.mode === 'webgl') this.rebuildSceneObjects(); this.drawCanvas() }
+  orbit(deltaX = 0, deltaY = 0) { this.camera.targetTheta += deltaX * 0.0085; this.camera.targetPhi = Math.max(0.18, Math.min(1.5, this.camera.targetPhi + deltaY * 0.007)); this.drawCanvas() }
+  pan(deltaX = 0, deltaY = 0) { this.camera.targetLookAt = { ...this.camera.targetLookAt, x: this.camera.targetLookAt.x - deltaX * 0.01, y: this.camera.targetLookAt.y + deltaY * 0.01 }; this.drawCanvas() }
+  zoom(delta = 0) { this.camera.targetRadius = Math.max(4.4, Math.min(80, this.camera.targetRadius * Math.exp(delta * 0.0011))); this.drawCanvas() }
   flyTo(target) {
     const item = this.layout.items.find((entry) => entry.id === String(target) || entry.project?.id === target)
     if (!item) return false
@@ -149,6 +166,10 @@ export class PlanetaryEngine {
   }
   handlePointer(event) {
     const rect = this.canvas?.getBoundingClientRect?.() || { left: 0, top: 0 }; const x = event.clientX - rect.left; const y = event.clientY - rect.top
+    if (event.type === 'wheel') { event.preventDefault?.(); this.zoom(event.deltaY || 0); return }
+    if (event.type === 'pointerdown') { this.pointer = { active: true, moved: false, item: pickPoint(x, y, this.projected || []), x, y, mode: event.shiftKey ? 'pan' : 'orbit' }; this.canvas?.setPointerCapture?.(event.pointerId); return }
+    if (event.type === 'pointerup' || event.type === 'pointercancel') { const clickItem = event.type === 'pointerup' && !this.pointer.moved ? this.pointer.item : null; this.pointer.active = false; this.canvas?.releasePointerCapture?.(event.pointerId); if (clickItem) { this.selection = { id: clickItem.id }; this.onSelect?.(clickItem.project || clickItem); this.drawCanvas() } return }
+    if (event.type === 'pointermove' && this.pointer.active) { const dx = x - this.pointer.x; const dy = y - this.pointer.y; this.pointer.x = x; this.pointer.y = y; if (Math.hypot(dx, dy) > 2) this.pointer.moved = true; this.pointer.mode === 'pan' ? this.pan(dx, dy) : this.orbit(dx, dy); return }
     const item = pickPoint(x, y, this.projected || [])
     if (event.type === 'pointermove') { this.onHover?.(item?.project || null); return }
     if (event.type === 'pointerdown' && item) { this.selection = { id: item.id }; this.onSelect?.(item.project || item); this.drawCanvas() }
@@ -156,7 +177,7 @@ export class PlanetaryEngine {
   getProjected() { return this.projected || projectLayout(this.layout, this.camera, this.canvas?.clientWidth || 480, this.canvas?.clientHeight || 340) }
   getStats() { return { mode: this.mode, rebuilds: this.rebuildCount, diffs: this.diffCount, frames: this.frameCount, drawCalls: this.mode === 'webgl' ? this.projectMeshes.size : 0, recipe: LIGHTING_RECIPES[this.theme === 'quartz' ? 'quartz' : 'porcelain'] } }
   dispose() {
-    this.destroyed = true; if (this.raf && globalThis.cancelAnimationFrame) globalThis.cancelAnimationFrame(this.raf); globalThis.window?.removeEventListener?.('resize', this._boundResize); this.canvas?.removeEventListener?.('pointerdown', this._boundPointer); this.canvas?.removeEventListener?.('pointermove', this._boundPointer); this.canvas?.removeEventListener?.('webglcontextlost', this._boundContextLost); this.canvas?.removeEventListener?.('webglcontextrestored', this._boundContextRestored)
+    this.destroyed = true; if (this.raf && globalThis.cancelAnimationFrame) globalThis.cancelAnimationFrame(this.raf); globalThis.window?.removeEventListener?.('resize', this._boundResize); this.canvas?.removeEventListener?.('pointerdown', this._boundPointer); this.canvas?.removeEventListener?.('pointermove', this._boundPointer); this.canvas?.removeEventListener?.('pointerup', this._boundPointer); this.canvas?.removeEventListener?.('pointercancel', this._boundPointer); this.canvas?.removeEventListener?.('wheel', this._boundPointer); this.canvas?.removeEventListener?.('webglcontextlost', this._boundContextLost); this.canvas?.removeEventListener?.('webglcontextrestored', this._boundContextRestored)
     for (const mesh of this.projectMeshes.values()) { try { mesh.geometry?.dispose?.(); mesh.material?.dispose?.() } catch { /* ignore */ } }
     this.projectMeshes.clear(); try { this.renderer?.dispose?.() } catch { /* ignore */ }; this.renderer = null; this.scene = null
   }
