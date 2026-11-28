@@ -14,6 +14,7 @@
  * - Keeps backwards-compatible exports (`InteractiveTui`, `mapKeyEventToPayload`, `computeTerminalMetrics`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { HttpAdapter } from '../sdk/adapters/http.js'
 import { parseAnsi, spanToReactStyle } from './ansi.js'
 import { computeAutoFitMetrics, measureDisplayCols } from './composer-helpers.js'
 import {
@@ -225,7 +226,7 @@ export function computeTerminalMetrics(widthPx, heightPx, charWidth = 7.2, lineH
 }
 
 async function postJson(url, body) {
-  const fetchFn = globalThis.fetch
+  const fetchFn = new HttpAdapter()._fetch
   if (typeof fetchFn !== 'function') return { ok: false, reason: 'no-fetch' }
   try {
     const res = await fetchFn(url, {
