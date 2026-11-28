@@ -37,13 +37,12 @@ import {
 import { MermaidBlock } from './mermaid-renderer.jsx'
 import {
   analyzeToolFrame,
-  extractFilePathsFromText,
-  extractSingleRelativeFilePath,
   humanizeToolVerb,
   parseInlineTokens,
   parseRichMarkdownAst,
   tokenizeCodeLine,
 } from './screen-digest.js'
+import { extractFileReferences, parseFileRefString } from './file-link-helpers.js'
 import { CompactionCard, SwarmMissionCard, parseCompactionSystemText } from './swarm-card.jsx'
 
 export { CompactionCard, SwarmMissionCard, parseCompactionSystemText }
@@ -129,15 +128,31 @@ function fileBasename(p) {
   return idx >= 0 ? s.slice(idx + 1) : s
 }
 
+function parseLinesSpec(lines) {
+  if (!lines) return { line: null, endLine: null }
+  const m = String(lines).match(/L?(\d+)(?:-L?(\d+))?/i)
+  if (!m) return { line: null, endLine: null }
+  return {
+    line: Number.parseInt(m[1], 10),
+    endLine: m[2] ? Number.parseInt(m[2], 10) : null,
+  }
+}
+
 function InlineFileChip({ label, path, relPath, lines, onOpenFile }) {
   const [copiedPath, setCopiedPath] = useState(false)
   const targetPath = relPath || path
   const displayName = label || fileBasename(targetPath)
+  const { line, endLine } = parseLinesSpec(lines)
 
   async function handleClick(e) {
     e.stopPropagation()
     if (typeof onOpenFile === 'function' && targetPath) {
-      onOpenFile(targetPath)
+      onOpenFile({
+        target: targetPath,
+        line,
+        endLine,
+        source: 'chat-link',
+      })
       return
     }
     if (targetPath) {
@@ -157,7 +172,7 @@ function InlineFileChip({ label, path, relPath, lines, onOpenFile }) {
       className="dsh-fleet-md-file-chip"
       onClick={(e) => void handleClick(e)}
       title={typeof onOpenFile === 'function'
-        ? `在变更 Diff 中查看 ${targetPath}${lines ? ` (${lines})` : ''}`
+        ? `点击预览 ${targetPath}${lines ? ` (${lines})` : ''}`
         : `点击复制路径 ${targetPath}${lines ? `:${lines}` : ''}`}
     >
       <FileTypeIcon path={targetPath || displayName} size={13} />
@@ -170,26 +185,118 @@ function InlineFileChip({ label, path, relPath, lines, onOpenFile }) {
   )
 }
 
-function renderInlineTokenList(tokens, onOpenFile, keyPrefix = 't') {
+function renderProseTextSegment(text, onOpenFile, resolveRawUrl, keyPrefix) {
+  const raw = String(text ?? '')
+  if (!raw || typeof onOpenFile !== 'function') return raw
+
+  // Handle inline Markdown images `![alt](src)` if present in text tokens
+  const imgRe = /!\[([^\]]*)\]\(([^)\s]+)\)/g
+  const parts = []
+  let lastImg = 0
+  let im
+  let segIdx = 0
+
+  const pushPlain = (chunk) => {
+    if (!chunk) return
+    const refs = extractFileReferences(chunk, { includeBare: false, includeDirs: false })
+    if (refs.length === 0) {
+      parts.push(chunk)
+      return
+    }
+    let last = 0
+    for (const ref of refs) {
+      if (ref.start > last) parts.push(chunk.slice(last, ref.start))
+      parts.push(
+        <button
+          key={`${keyPrefix}-p-${segIdx++}`}
+          type="button"
+          className="dsh-fleet-md-file-link"
+          onClick={(e) => {
+            e.stopPropagation()
+            onOpenFile({
+              target: ref.path,
+              line: ref.line,
+              endLine: ref.endLine,
+              col: ref.col,
+              source: 'chat-prose',
+            })
+          }}
+          title={`点击预览 ${ref.raw}`}
+        >
+          {ref.raw}
+        </button>,
+      )
+      last = ref.end
+    }
+    if (last < chunk.length) parts.push(chunk.slice(last))
+  }
+
+  while ((im = imgRe.exec(raw)) !== null) {
+    if (im.index > lastImg) pushPlain(raw.slice(lastImg, im.index))
+    const alt = im[1].trim()
+    const rawSrc = im[2].trim()
+    const safeHttp = sanitizeUrl(rawSrc)
+    const parsedImg = !safeHttp ? parseFileRefString(rawSrc) : null
+    const imgUrl = safeHttp || (parsedImg && typeof resolveRawUrl === 'function' ? resolveRawUrl(parsedImg.path) : '')
+    const label = alt || fileBasename(parsedImg?.path || rawSrc)
+    parts.push(
+      <button
+        key={`${keyPrefix}-img-${segIdx++}`}
+        type="button"
+        className="dsh-fleet-md-asset-card"
+        onClick={(e) => {
+          e.stopPropagation()
+          if (parsedImg) onOpenFile({ target: parsedImg.path, source: 'chat-image' })
+          else if (safeHttp) {
+            try { globalThis.window?.open?.(safeHttp, '_blank', 'noopener,noreferrer') } catch { /* ignore */ }
+          }
+        }}
+        title={`点击放大预览 ${label}`}
+      >
+        {imgUrl ? (
+          <img src={imgUrl} alt={label} className="dsh-fleet-md-asset-thumb" loading="lazy" />
+        ) : null}
+        <span className="dsh-fleet-md-asset-caption">
+          <FileTypeIcon path={parsedImg?.path || rawSrc} size={12} />
+          <span>{label}</span>
+        </span>
+      </button>,
+    )
+    lastImg = imgRe.lastIndex
+  }
+  if (lastImg < raw.length) pushPlain(raw.slice(lastImg))
+  return parts.length === 1 && typeof parts[0] === 'string' ? parts[0] : parts
+}
+
+function renderInlineTokenList(tokens, onOpenFile, keyPrefix = 't', resolveRawUrl = null) {
   if (!Array.isArray(tokens) || tokens.length === 0) return null
   return tokens.map((tok, idx) => {
     const key = `${keyPrefix}-${idx}`
     switch (tok.type) {
       case 'text':
-        return tok.text
+        return renderProseTextSegment(tok.text, onOpenFile, resolveRawUrl, key)
 
       case 'code': {
-        const relFile = typeof onOpenFile === 'function' ? extractSingleRelativeFilePath(tok.text) : null
-        if (relFile) {
+        const parsed = typeof onOpenFile === 'function' ? parseFileRefString(tok.text) : null
+        if (parsed) {
           return (
             <button
               key={key}
               type="button"
               className="dsh-fleet-md-file-link dsh-fleet-md-file-chip"
-              onClick={() => onOpenFile(relFile)}
-              title={`在变更 Diff 中查看 ${relFile}`}
+              onClick={(e) => {
+                e.stopPropagation()
+                onOpenFile({
+                  target: parsed.path,
+                  line: parsed.line,
+                  endLine: parsed.endLine,
+                  col: parsed.col,
+                  source: 'chat-code',
+                })
+              }}
+              title={`点击预览 ${tok.text}`}
             >
-              <FileTypeIcon path={relFile} size={12} />
+              <FileTypeIcon path={parsed.path} size={12} />
               <code>{tok.text}</code>
             </button>
           )
@@ -198,13 +305,13 @@ function renderInlineTokenList(tokens, onOpenFile, keyPrefix = 't') {
       }
 
       case 'strong':
-        return <strong key={key}>{renderInlineTokenList(tok.children, onOpenFile, `${key}-b`)}</strong>
+        return <strong key={key}>{renderInlineTokenList(tok.children, onOpenFile, `${key}-b`, resolveRawUrl)}</strong>
 
       case 'em':
-        return <em key={key}>{renderInlineTokenList(tok.children, onOpenFile, `${key}-i`)}</em>
+        return <em key={key}>{renderInlineTokenList(tok.children, onOpenFile, `${key}-i`, resolveRawUrl)}</em>
 
       case 'del':
-        return <del key={key}>{renderInlineTokenList(tok.children, onOpenFile, `${key}-d`)}</del>
+        return <del key={key}>{renderInlineTokenList(tok.children, onOpenFile, `${key}-d`, resolveRawUrl)}</del>
 
       case 'file-link':
         return (
@@ -221,6 +328,19 @@ function renderInlineTokenList(tokens, onOpenFile, keyPrefix = 't') {
       case 'link': {
         const safeHref = sanitizeUrl(tok.href)
         if (!safeHref) {
+          const parsedLink = typeof onOpenFile === 'function' ? parseFileRefString(tok.href) : null
+          if (parsedLink) {
+            return (
+              <InlineFileChip
+                key={key}
+                label={tok.label}
+                path={parsedLink.path}
+                relPath={parsedLink.path}
+                lines={parsedLink.line ? (parsedLink.endLine ? `L${parsedLink.line}-L${parsedLink.endLine}` : `L${parsedLink.line}`) : null}
+                onOpenFile={onOpenFile}
+              />
+            )
+          }
           return <span key={key}>{tok.label}</span>
         }
         return (
@@ -232,7 +352,7 @@ function renderInlineTokenList(tokens, onOpenFile, keyPrefix = 't') {
             className="dsh-fleet-md-ext-link"
           >
             {tok.children && tok.children.length > 0
-              ? renderInlineTokenList(tok.children, onOpenFile, `${key}-a`)
+              ? renderInlineTokenList(tok.children, onOpenFile, `${key}-a`, resolveRawUrl)
               : tok.label}
             <IconExternal size={10} className="dsh-fleet-md-ext-icon" />
           </a>
@@ -265,17 +385,18 @@ function renderInlineTokenList(tokens, onOpenFile, keyPrefix = 't') {
   })
 }
 
-function renderInline(text, onOpenFile = null) {
+function renderInline(text, onOpenFile = null, resolveRawUrl = null) {
   const tokens = parseInlineTokens(text)
-  return renderInlineTokenList(tokens, onOpenFile)
+  return renderInlineTokenList(tokens, onOpenFile, 't', resolveRawUrl)
 }
 
 /* ------------------------------------------------------------------- CodeBlock */
 
-function CodeBlock({ lang, content }) {
+function CodeBlock({ lang, content, onOpenFile = null }) {
   const [copied, setCopied] = useState(false)
   const lowerLang = (lang || '').toLowerCase()
   const isDiff = lowerLang === 'diff' || lowerLang === 'patch'
+  const isStackLike = !lowerLang || lowerLang === 'text' || lowerLang === 'txt' || lowerLang === 'log' || lowerLang === 'bash' || lowerLang === 'sh' || lowerLang === 'shell' || lowerLang === 'console'
 
   const highlightedLines = useMemo(() => {
     if (isDiff || !lowerLang) return null
@@ -372,7 +493,46 @@ function CodeBlock({ lang, content }) {
             ))}
           </code>
         ) : (
-          <code>{content}</code>
+          <code>
+            {content.split('\n').map((line, lineIdx, arr) => {
+              const refs = typeof onOpenFile === 'function' && isStackLike
+                ? extractFileReferences(line, { includeBare: false, includeDirs: false })
+                : []
+              if (refs.length === 0) {
+                return (
+                  <span key={lineIdx} className="dsh-fleet-codeblock-line">
+                    {line}
+                    {lineIdx < arr.length - 1 ? '\n' : ''}
+                  </span>
+                )
+              }
+              const parts = []
+              let last = 0
+              for (let i = 0; i < refs.length; i += 1) {
+                const r = refs[i]
+                if (r.start > last) parts.push(line.slice(last, r.start))
+                parts.push(
+                  <button
+                    key={`cb-${lineIdx}-${i}`}
+                    type="button"
+                    className="dsh-fleet-md-file-link"
+                    onClick={() => onOpenFile({ target: r.path, line: r.line, endLine: r.endLine, col: r.col, source: 'chat-codeblock' })}
+                    title={`点击预览 ${r.raw}`}
+                  >
+                    {r.raw}
+                  </button>,
+                )
+                last = r.end
+              }
+              if (last < line.length) parts.push(line.slice(last))
+              return (
+                <span key={lineIdx} className="dsh-fleet-codeblock-line">
+                  {parts}
+                  {lineIdx < arr.length - 1 ? '\n' : ''}
+                </span>
+              )
+            })}
+          </code>
         )}
       </pre>
     </div>
@@ -577,7 +737,7 @@ function RenderListBlock({ block, onOpenFile, depth = 0 }) {
 
 /* ------------------------------------------------------------------- Public RichMarkdown */
 
-export function RichMarkdown({ text, onOpenFile = null }) {
+export function RichMarkdown({ text, onOpenFile = null, resolveRawUrl = null }) {
   const blocks = useMemo(() => parseRichMarkdownAst(text), [text])
 
   return (
@@ -587,11 +747,11 @@ export function RichMarkdown({ text, onOpenFile = null }) {
           return <MermaidBlock key={idx} code={b.content} />
         }
         if (b.type === 'code') {
-          return <CodeBlock key={idx} lang={b.lang} content={b.content} />
+          return <CodeBlock key={idx} lang={b.lang} content={b.content} onOpenFile={onOpenFile} />
         }
         if (b.type === 'heading') {
           const Tag = b.level === 1 ? 'h1' : (b.level === 2 ? 'h2' : (b.level === 3 ? 'h3' : 'h4'))
-          return <Tag key={idx}>{renderInline(b.content, onOpenFile)}</Tag>
+          return <Tag key={idx}>{renderInline(b.content, onOpenFile, resolveRawUrl)}</Tag>
         }
         if (b.type === 'hr') {
           return <hr key={idx} className="dsh-fleet-md-hr" />
@@ -614,7 +774,7 @@ export function RichMarkdown({ text, onOpenFile = null }) {
               {alertLines.length > 0 && (
                 <div className="dsh-fleet-md-alert-body">
                   {alertLines.map((line, li) => (
-                    <p key={li}>{renderInline(line, onOpenFile)}</p>
+                    <p key={li}>{renderInline(line, onOpenFile, resolveRawUrl)}</p>
                   ))}
                 </div>
               )}
@@ -626,7 +786,7 @@ export function RichMarkdown({ text, onOpenFile = null }) {
           return (
             <blockquote key={idx}>
               {quoteLines.map((line, li) => (
-                <p key={li}>{renderInline(line, onOpenFile)}</p>
+                <p key={li}>{renderInline(line, onOpenFile, resolveRawUrl)}</p>
               ))}
             </blockquote>
           )
@@ -637,7 +797,7 @@ export function RichMarkdown({ text, onOpenFile = null }) {
         if (b.type === 'ul' || b.type === 'ol') {
           return <RenderListBlock key={idx} block={b} onOpenFile={onOpenFile} depth={0} />
         }
-        return <p key={idx}>{renderInline(b.content, onOpenFile)}</p>
+        return <p key={idx}>{renderInline(b.content, onOpenFile, resolveRawUrl)}</p>
       })}
     </div>
   )
@@ -689,7 +849,18 @@ function formatSwarmRowObject(verb, objectText) {
 
 function ToolRowObject({ row, verbInfo, isSwarmMode, onOpenFile }) {
   const rawObj = String(row?.object || '').trim()
-  const files = useMemo(() => extractFilePathsFromText(rawObj), [rawObj])
+  const refs = useMemo(() => {
+    const found = extractFileReferences(rawObj, { includeBare: verbInfo.kind !== 'bash', includeDirs: false })
+    const dedup = []
+    const seen = new Set()
+    for (const r of found) {
+      if (!seen.has(r.path)) {
+        seen.add(r.path)
+        dedup.push(r)
+      }
+    }
+    return dedup
+  }, [rawObj, verbInfo.kind])
   const diffStat = useMemo(() => parseDiffStatHint(rawObj), [rawObj])
 
   if (!rawObj) {
@@ -708,44 +879,64 @@ function ToolRowObject({ row, verbInfo, isSwarmMode, onOpenFile }) {
     )
   }
 
-  if (files.length > 0 && (verbInfo.kind === 'edit' || verbInfo.kind === 'write' || verbInfo.kind === 'read' || verbInfo.kind === 'search' || verbInfo.kind === 'other')) {
+  if (refs.length > 0) {
     const canClick = typeof onOpenFile === 'function'
-    const primaryFile = files[0]
-    const extraCount = files.length - 1
+    const primaryRef = refs[0]
+    const extraCount = refs.length - 1
     const remainder = rawObj
-      .replace(primaryFile, '')
+      .replace(primaryRef.raw, '')
       .replace(diffStat?.raw || '', '')
       .replace(/^[\s:()·,-]+|[\s:()·,-]+$/g, '')
       .trim()
 
     return (
       <span className="dsh-fleet-work-obj dsh-fleet-work-obj--files" title={rawObj}>
-        {files.slice(0, 2).map((fp) => (
+        {refs.slice(0, 2).map((ref) => (
           <button
-            key={fp}
+            key={ref.path}
             type="button"
             className="dsh-fleet-file-chip"
             disabled={!canClick}
             onClick={(e) => {
               e.stopPropagation()
-              onOpenFile?.(fp)
+              onOpenFile?.({
+                target: ref.path,
+                line: ref.line,
+                endLine: ref.endLine,
+                col: ref.col,
+                source: verbInfo.kind === 'edit' || verbInfo.kind === 'write' ? 'tool-edit' : 'tool-read',
+                hasDiffStat: Boolean(diffStat),
+              })
             }}
-            title={canClick ? `在变更 Diff 中查看 ${fp}` : fp}
+            title={canClick ? `点击预览 ${ref.raw}` : ref.raw}
           >
-            <FileTypeIcon path={fp} size={12} />
-            <span className="dsh-fleet-file-chip-path">{fp}</span>
+            <FileTypeIcon path={ref.path} size={12} />
+            <span className="dsh-fleet-file-chip-path">{ref.path}{ref.line ? `:${ref.line}` : ''}</span>
           </button>
         ))}
         {extraCount > 1 && (
           <span className="dsh-fleet-work-extra dsh-fleet-num">+{extraCount - 1}</span>
         )}
         {diffStat && (
-          <span className="dsh-fleet-work-diffstat dsh-fleet-num">
+          <button
+            type="button"
+            className="dsh-fleet-work-diffstat dsh-fleet-num dsh-fleet-work-diffstat--btn"
+            disabled={!canClick}
+            onClick={(e) => {
+              e.stopPropagation()
+              onOpenFile?.({
+                target: primaryRef.path,
+                source: 'diff-badge',
+                preferMode: 'diff',
+              })
+            }}
+            title={canClick ? `查看 ${primaryRef.path} 的变更 Diff` : undefined}
+          >
             <span className="dsh-fleet-work-diffstat-add">+{diffStat.added}</span>
             <span className="dsh-fleet-work-diffstat-del">-{diffStat.removed}</span>
-          </span>
+          </button>
         )}
-        {remainder && files.length === 1 && remainder.length <= 48 && (
+        {remainder && refs.length === 1 && remainder.length <= 48 && (
           <span className="dsh-fleet-work-obj-note">{remainder}</span>
         )}
       </span>

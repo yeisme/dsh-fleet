@@ -716,7 +716,7 @@ export function buildTokenSankeyOption(sankeyFlows = null, isDark = false) {
       {
         type: 'sankey',
         left: 16,
-        right: 112,
+        right: 140,
         top: 16,
         bottom: 16,
         nodeWidth: 12,
@@ -738,7 +738,7 @@ export function buildTokenSankeyOption(sankeyFlows = null, isDark = false) {
           fontWeight: 540,
           fontFamily: FONT_SANS,
           overflow: 'truncate',
-          width: 96,
+          width: 128,
           formatter: (params) => {
             const label = displayById[params.name] || params.name
             return `${truncateLabel(label, 12)} ${formatCompactTokens(params.value)}`

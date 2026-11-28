@@ -899,6 +899,7 @@ export function apply(ctx) {
       ptyBridge,
       gitInspector: inspectGit,
       guardrailStore,
+      resolveMachine: (label) => remoteManager?.getMachineInfo?.(label) ?? machineRegistry.get(label) ?? null,
       telemetry: fleetTelemetry,
       service: fleetService,
       metricsEngine,

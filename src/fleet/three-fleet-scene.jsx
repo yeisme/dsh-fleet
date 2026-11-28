@@ -1083,98 +1083,99 @@ export function ThreeFleetScene({
         />
       )}
 
-      {/* Top-Left Floating macOS Glass Status HUD */}
-      <div className="dsh-fleet-three-hud dsh-fleet-three-hud--tl">
-        <span className="dsh-fleet-three-badge">
-          <IconCube3D size={12} />
-          <span>{engineMode === 'webgl' ? 'WebGL 3D' : '2.5D 星图'}</span>
-        </span>
-        <span className="dsh-fleet-three-badge dsh-fleet-num">
-          <IconServer size={11} />
-          <span>
-            {graph.stats.nodeCount} 节点 · {graph.stats.hostCount} 主机
+      {/* Top Floating macOS Glass Status & Controls Bar (single flex-wrap row prevents HUD collision) */}
+      <div className="dsh-fleet-three-topbar">
+        <div className="dsh-fleet-three-hud-group dsh-fleet-three-hud-group--left">
+          <span className="dsh-fleet-three-badge">
+            <IconCube3D size={12} />
+            <span>{engineMode === 'webgl' ? 'WebGL 3D' : '2.5D 星图'}</span>
           </span>
-        </span>
-        {graph.stats.workingCount > 0 && (
-          <span className="dsh-fleet-three-badge dsh-fleet-num" style={{ color: palette.blue }}>
-            <span className="dsh-fleet-three-dot" style={{ background: palette.blue }} />
-            <span>{graph.stats.workingCount} 运行</span>
+          <span className="dsh-fleet-three-badge dsh-fleet-num">
+            <IconServer size={11} />
+            <span>
+              {graph.stats.nodeCount} 节点 · {graph.stats.hostCount} 主机
+            </span>
           </span>
-        )}
-        {graph.stats.blockedCount > 0 && (
-          <span className="dsh-fleet-three-badge dsh-fleet-num" style={{ color: palette.amber }}>
-            <span className="dsh-fleet-three-dot" style={{ background: palette.amber }} />
-            <span>{graph.stats.blockedCount} 待审</span>
-          </span>
-        )}
-      </div>
+          {graph.stats.workingCount > 0 && (
+            <span className="dsh-fleet-three-badge dsh-fleet-num" style={{ color: palette.blue }}>
+              <span className="dsh-fleet-three-dot" style={{ background: palette.blue }} />
+              <span>{graph.stats.workingCount} 运行</span>
+            </span>
+          )}
+          {graph.stats.blockedCount > 0 && (
+            <span className="dsh-fleet-three-badge dsh-fleet-num" style={{ color: palette.amber }}>
+              <span className="dsh-fleet-three-dot" style={{ background: palette.amber }} />
+              <span>{graph.stats.blockedCount} 待审</span>
+            </span>
+          )}
+        </div>
 
-      {/* Top-Right Floating macOS Glass Controls */}
-      <div
-        className="dsh-fleet-three-hud dsh-fleet-three-hud--tr"
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <button
-          type="button"
-          className="dsh-fleet-three-hud-btn"
-          onClick={handleResetView}
-          title="重置 3D 视角"
-          aria-label="重置视角"
+        <div
+          className="dsh-fleet-three-hud-group dsh-fleet-three-hud-group--right"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
         >
-          <IconCompass size={12} />
-          <span>重置视角</span>
-        </button>
-        <button
-          type="button"
-          className={`dsh-fleet-three-hud-btn ${orbitPaused ? 'dsh-fleet-three-hud-btn--active' : ''}`}
-          onClick={() => setOrbitPaused((p) => !p)}
-          title={orbitPaused ? '继续自动旋转' : '暂停自动旋转'}
-          aria-pressed={orbitPaused}
-        >
-          <IconOrbit size={12} />
-          <span>{orbitPaused ? '继续旋转' : '暂停旋转'}</span>
-        </button>
-        <button
-          type="button"
-          className="dsh-fleet-three-hud-btn dsh-fleet-three-hud-btn--icon"
-          onClick={() => handleZoom(1.18)}
-          title="缩小"
-          aria-label="缩小视角"
-        >
-          <IconZoomOut size={12} />
-        </button>
-        <button
-          type="button"
-          className="dsh-fleet-three-hud-btn dsh-fleet-three-hud-btn--icon"
-          onClick={() => handleZoom(0.84)}
-          title="放大"
-          aria-label="放大视角"
-        >
-          <IconZoomIn size={12} />
-        </button>
-        {hasSelectedInScene && (
+          <button
+            type="button"
+            className="dsh-fleet-three-hud-btn"
+            onClick={handleResetView}
+            title="重置 3D 视角"
+            aria-label="重置视角"
+          >
+            <IconCompass size={12} />
+            <span>{mode === 'monitor' ? '重置' : '重置视角'}</span>
+          </button>
+          <button
+            type="button"
+            className={`dsh-fleet-three-hud-btn ${orbitPaused ? 'dsh-fleet-three-hud-btn--active' : ''}`}
+            onClick={() => setOrbitPaused((p) => !p)}
+            title={orbitPaused ? '继续自动旋转' : '暂停自动旋转'}
+            aria-pressed={orbitPaused}
+          >
+            <IconOrbit size={12} />
+            <span>{mode === 'monitor' ? (orbitPaused ? '继续' : '暂停') : (orbitPaused ? '继续旋转' : '暂停旋转')}</span>
+          </button>
           <button
             type="button"
             className="dsh-fleet-three-hud-btn dsh-fleet-three-hud-btn--icon"
-            onClick={handleFocusSelected}
-            title="聚焦已选节点"
-            aria-label="聚焦已选节点"
+            onClick={() => handleZoom(1.18)}
+            title="缩小"
+            aria-label="缩小视角"
           >
-            <IconTarget size={12} />
+            <IconZoomOut size={12} />
           </button>
-        )}
-        {mode === 'monitor' && (
           <button
             type="button"
-            className={`dsh-fleet-three-hud-btn dsh-fleet-three-hud-btn--icon ${expanded ? 'dsh-fleet-three-hud-btn--active' : ''}`}
-            onClick={() => setExpanded((v) => !v)}
-            title={expanded ? '收起星图高度' : '展开星图高度'}
-            aria-label={expanded ? '收起星图高度' : '展开星图高度'}
+            className="dsh-fleet-three-hud-btn dsh-fleet-three-hud-btn--icon"
+            onClick={() => handleZoom(0.84)}
+            title="放大"
+            aria-label="放大视角"
           >
-            <IconMaximize size={12} />
+            <IconZoomIn size={12} />
           </button>
-        )}
+          {hasSelectedInScene && (
+            <button
+              type="button"
+              className="dsh-fleet-three-hud-btn dsh-fleet-three-hud-btn--icon"
+              onClick={handleFocusSelected}
+              title="聚焦已选节点"
+              aria-label="聚焦已选节点"
+            >
+              <IconTarget size={12} />
+            </button>
+          )}
+          {mode === 'monitor' && (
+            <button
+              type="button"
+              className={`dsh-fleet-three-hud-btn dsh-fleet-three-hud-btn--icon ${expanded ? 'dsh-fleet-three-hud-btn--active' : ''}`}
+              onClick={() => setExpanded((v) => !v)}
+              title={expanded ? '收起星图高度' : '展开星图高度'}
+              aria-label={expanded ? '收起星图高度' : '展开星图高度'}
+            >
+              <IconMaximize size={12} />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Empty State Overlay */}

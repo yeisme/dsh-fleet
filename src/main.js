@@ -214,6 +214,31 @@ function registerFleet(ctx) {
     sshLaunchBus.trigger({ label, machine: typeof machine === 'object' ? machine : { label } })
   }
 
+  const openDshFile = (scope, absPath, { inSidebar = false } = {}) => {
+    if (typeof absPath !== 'string' || !absPath.trim()) return
+    const sr = sidebarRightService ?? safeProp(scope, 'sidebarRight')
+    if (typeof sr?.openResource !== 'function') return
+    const normalized = absPath.startsWith('/') ? absPath : `/${absPath}`
+    const addr = `dsh-resource://file${encodeURI(normalized)}`
+    const layout = layoutService ?? safeProp(scope, 'layout')
+    const tryOpen = () => {
+      try { sr.openResource(addr, { revealIfOpened: true }) } catch { /* ignore */ }
+    }
+    try {
+      if (!inSidebar && typeof layout?.getSelectedPanel === 'function' && layout.getSelectedPanel() === FLEET_PANEL_KEY) {
+        layout.selectPanel?.(null)
+        setTimeout(tryOpen, 80)
+        return
+      }
+      sr.openResource(addr, { revealIfOpened: true })
+    } catch {
+      try {
+        layout?.selectPanel?.(null)
+        setTimeout(tryOpen, 80)
+      } catch { /* ignore */ }
+    }
+  }
+
   const handoffContinue = (scope) => async (pane, contextText) => {
     try {
       const sessions = sessionsService ?? safeProp(scope, 'sessions')
@@ -256,6 +281,7 @@ function registerFleet(ctx) {
           onPinToRightPane: (paneId) => openRightPane(scope, paneId),
           onOpenOfficialTerminal: (pane) => openOfficialTerminal(scope, pane),
           onOpenSshTerminal: (machine) => openSshTerminal(scope, machine),
+          onOpenDshFile: (absPath) => openDshFile(scope, absPath, { inSidebar: false }),
         }),
       )
     }
@@ -397,6 +423,7 @@ function registerFleet(ctx) {
           onHandoffContinue: handoffContinue(scope),
           onOpenOfficialTerminal: (pane) => openOfficialTerminal(scope, pane),
           onOpenSshTerminal: (machine) => openSshTerminal(scope, machine),
+          onOpenDshFile: (absPath) => openDshFile(scope, absPath, { inSidebar: true }),
         }),
       )
     }

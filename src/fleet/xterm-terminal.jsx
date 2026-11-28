@@ -42,6 +42,7 @@ import {
   normalizeCursorStyle,
   splitAnsiLines,
 } from './terminal-diff-helpers.js'
+import { extractTerminalBufferLinks, parseFileRefString } from './file-link-helpers.js'
 
 export { mapXtermDataToHerdrPayload, normalizeAnsiForXterm, parseOscColor }
 
@@ -674,11 +675,13 @@ export function XtermTerminal({
   onStatusChange = null,
   onPtyMeta = null,
   onScrollDelta = null,
+  onOpenFile = null,
   fontSize = 12.5,
   visible = true,
   cursorStyle = null,
 }) {
   const hostRef = useRef(null)
+  const rootRef = useRef(null)
   const terminalRef = useRef(null)
   const fitRef = useRef(null)
   const themeRef = useRef(null)
@@ -692,9 +695,13 @@ export function XtermTerminal({
   const resizeTimerRef = useRef(null)
   const wheelAccumRef = useRef(0)
   const wheelTimerRef = useRef(null)
+  const pointerDownRef = useRef({ x: 0, y: 0 })
+  const hoverTimerRef = useRef(null)
+  const hidePillTimerRef = useRef(null)
 
   const [ptyStatus, setPtyStatus] = useState({ phase: 'idle', message: '', exitCode: null })
   const [reconnectSeq, setReconnectSeq] = useState(0)
+  const [hoverPill, setHoverPill] = useState(null) // { text, target, line, endLine, col, url, x, y, mouseCaptured }
 
   const paneId = pane?.id ?? ptyConfig?.paneId ?? ''
   const isFixture = transport?.kind === 'fixture'
@@ -712,6 +719,7 @@ export function XtermTerminal({
     onStatusChange,
     onPtyMeta,
     onScrollDelta,
+    onOpenFile,
     screenData,
   })
   latestRef.current = {
@@ -725,6 +733,7 @@ export function XtermTerminal({
     onStatusChange,
     onPtyMeta,
     onScrollDelta,
+    onOpenFile,
     screenData,
   }
 
@@ -749,6 +758,63 @@ export function XtermTerminal({
     if (!node) return undefined
 
     const { Terminal, FitAddon } = loadXtermModules()
+
+    const isMouseCaptured = (term) => {
+      const mt = term?.modes?.mouseTrackingMode
+      return Boolean(mt && mt !== 'none')
+    }
+
+    const scheduleShowPill = (ev, info) => {
+      clearTimeout(hidePillTimerRef.current)
+      clearTimeout(hoverTimerRef.current)
+      const rootEl = rootRef.current
+      if (!rootEl || !ev) return
+      const rect = rootEl.getBoundingClientRect()
+      const relX = Math.max(8, Math.min(rect.width - 240, ev.clientX - rect.left + 8))
+      const rawY = ev.clientY - rect.top - 34
+      const relY = rawY < 8 ? Math.min(rect.height - 34, ev.clientY - rect.top + 18) : rawY
+      hoverTimerRef.current = setTimeout(() => {
+        setHoverPill({ ...info, x: Math.round(relX), y: Math.round(relY) })
+      }, 140)
+    }
+
+    const scheduleHidePill = () => {
+      clearTimeout(hoverTimerRef.current)
+      clearTimeout(hidePillTimerRef.current)
+      hidePillTimerRef.current = setTimeout(() => {
+        setHoverPill(null)
+      }, 180)
+    }
+
+    const openLinkItem = (info) => {
+      setHoverPill(null)
+      if (info.url) {
+        if (/^https?:\/\//i.test(info.url)) {
+          try { globalThis.window?.open?.(info.url, '_blank', 'noopener,noreferrer') } catch { /* ignore */ }
+        }
+        return
+      }
+      latestRef.current.onOpenFile?.({
+        target: info.target,
+        line: info.line ?? null,
+        endLine: info.endLine ?? null,
+        col: info.col ?? null,
+        source: info.source || 'tui-link',
+      })
+    }
+
+    const shouldActivateFromClick = (ev, term, isHttpUrl = false) => {
+      if (!ev) return false
+      if (term?.hasSelection?.()) return false
+      const dx = (ev.clientX ?? 0) - pointerDownRef.current.x
+      const dy = (ev.clientY ?? 0) - pointerDownRef.current.y
+      if (dx * dx + dy * dy >= 16) return false
+      const hasMod = Boolean(ev.metaKey || ev.ctrlKey)
+      if (isHttpUrl) return hasMod || !isMouseCaptured(term)
+      if (hasMod) return true
+      return !isMouseCaptured(term)
+    }
+
     const xterm = new Terminal({
       minimumContrastRatio: 4.5,
       cursorStyle: mode === 'pty' ? resolvedCursorStyle : 'block',
@@ -760,10 +826,108 @@ export function XtermTerminal({
       fontFamily: TERMINAL_FONT_STACK,
       scrollback: mode === 'pty' ? 5000 : 1000,
       convertEol: false,
+      linkHandler: {
+        allowNonHttpProtocols: true,
+        activate(ev, uri) {
+          const cleanUri = String(uri || '').trim()
+          if (/^file:\/\//i.test(cleanUri)) {
+            if (!shouldActivateFromClick(ev, xterm, false)) return
+            const parsed = parseFileRefString(cleanUri)
+            openLinkItem({
+              target: parsed?.path || cleanUri,
+              line: parsed?.line ?? null,
+              endLine: parsed?.endLine ?? null,
+              col: parsed?.col ?? null,
+              source: 'tui-osc8',
+            })
+          } else if (/^https?:\/\//i.test(cleanUri)) {
+            if (!shouldActivateFromClick(ev, xterm, true)) return
+            openLinkItem({ url: cleanUri })
+          }
+        },
+        hover(ev, uri) {
+          const cleanUri = String(uri || '').trim()
+          if (/^file:\/\//i.test(cleanUri)) {
+            const parsed = parseFileRefString(cleanUri)
+            scheduleShowPill(ev, {
+              text: parsed?.path || cleanUri,
+              target: parsed?.path || cleanUri,
+              line: parsed?.line ?? null,
+              endLine: parsed?.endLine ?? null,
+              col: parsed?.col ?? null,
+              source: 'tui-osc8',
+              url: null,
+              mouseCaptured: isMouseCaptured(xterm),
+            })
+          } else if (/^https?:\/\//i.test(cleanUri)) {
+            scheduleShowPill(ev, {
+              text: cleanUri,
+              target: null,
+              url: cleanUri,
+              mouseCaptured: isMouseCaptured(xterm),
+            })
+          }
+        },
+        leave() {
+          scheduleHidePill()
+        },
+      },
     })
     const fitAddon = new FitAddon()
     xterm.loadAddon(fitAddon)
     xterm.open(node)
+
+    const linkProviderSub = typeof xterm.registerLinkProvider === 'function'
+      ? xterm.registerLinkProvider({
+        provideLinks(bufferLineNumber, callback) {
+          try {
+            const found = extractTerminalBufferLinks(xterm.buffer?.active, bufferLineNumber)
+            if (!found || found.length === 0) {
+              callback(undefined)
+              return
+            }
+            const links = found.map((item) => ({
+              range: item.range,
+              text: item.text,
+              decorations: { pointerCursor: true, underline: true },
+              activate(ev) {
+                if (item.url) {
+                  if (!shouldActivateFromClick(ev, xterm, true)) return
+                  openLinkItem({ url: item.url })
+                  return
+                }
+                if (!shouldActivateFromClick(ev, xterm, false)) return
+                openLinkItem({
+                  target: item.ref?.path || item.text,
+                  line: item.ref?.line ?? null,
+                  endLine: item.ref?.endLine ?? null,
+                  col: item.ref?.col ?? null,
+                  source: 'tui-link',
+                })
+              },
+              hover(ev) {
+                scheduleShowPill(ev, {
+                  text: item.text,
+                  target: item.ref?.path || (item.url ? null : item.text),
+                  line: item.ref?.line ?? null,
+                  endLine: item.ref?.endLine ?? null,
+                  col: item.ref?.col ?? null,
+                  source: 'tui-link',
+                  url: item.url || null,
+                  mouseCaptured: isMouseCaptured(xterm),
+                })
+              },
+              leave() {
+                scheduleHidePill()
+              },
+            }))
+            callback(links)
+          } catch {
+            callback(undefined)
+          }
+        },
+      })
+      : null
 
     let cursorObserver = null
     const palette = new FleetTerminalTheme(xterm, node, {
@@ -904,7 +1068,10 @@ export function XtermTerminal({
     return () => {
       clearTimeout(resizeTimerRef.current)
       clearTimeout(wheelTimerRef.current)
+      clearTimeout(hoverTimerRef.current)
+      clearTimeout(hidePillTimerRef.current)
       ro?.disconnect()
+      try { linkProviderSub?.dispose?.() } catch { /* ignore */ }
       dataSub.dispose()
       inputQueue.dispose()
       cursorObserver.dispose()
@@ -1240,6 +1407,7 @@ export function XtermTerminal({
 
   return (
     <div
+      ref={rootRef}
       className={`dsh-fleet-xterm-root ${mode === 'pty' ? 'dsh-fleet-xterm-root--pty' : 'dsh-fleet-xterm-root--herdr'}`}
       data-xterm-mode={mode}
       data-xterm-cursor-style={mode === 'pty' ? resolvedCursorStyle : 'hidden'}
@@ -1281,10 +1449,51 @@ export function XtermTerminal({
         ref={hostRef}
         className="dsh-fleet-xterm-screen"
         onWheel={handleWheel}
+        onPointerDown={(e) => {
+          pointerDownRef.current = { x: e.clientX, y: e.clientY }
+        }}
         onClick={() => {
           if (writable) terminalRef.current?.focus()
         }}
       />
+
+      {hoverPill && (
+        <div
+          className="dsh-fleet-tui-link-pill"
+          style={{ left: hoverPill.x, top: hoverPill.y }}
+          onMouseEnter={() => clearTimeout(hidePillTimerRef.current)}
+          onMouseLeave={() => {
+            clearTimeout(hidePillTimerRef.current)
+            hidePillTimerRef.current = setTimeout(() => setHoverPill(null), 150)
+          }}
+        >
+          <span className="dsh-fleet-tui-link-pill-path" title={hoverPill.text}>
+            {hoverPill.text}
+          </span>
+          <button
+            type="button"
+            className="dsh-fleet-tui-link-pill-btn"
+            onClick={(e) => {
+              e.stopPropagation()
+              const info = hoverPill
+              setHoverPill(null)
+              if (info.url && /^https?:\/\//i.test(info.url)) {
+                try { globalThis.window?.open?.(info.url, '_blank', 'noopener,noreferrer') } catch { /* ignore */ }
+              } else if (info.target) {
+                latestRef.current.onOpenFile?.({
+                  target: info.target,
+                  line: info.line ?? null,
+                  endLine: info.endLine ?? null,
+                  col: info.col ?? null,
+                  source: info.source || 'tui-link',
+                })
+              }
+            }}
+          >
+            {hoverPill.url ? '打开链接 ↗' : (hoverPill.mouseCaptured ? '⌘+点击 / 打开 ↗' : '单击预览')}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

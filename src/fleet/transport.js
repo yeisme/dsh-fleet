@@ -724,6 +724,36 @@ export class LiveTransport {
     return await this._json(`${this.baseUrl}/cicd/tools${qs}`)
   }
 
+  async resolveFile(paneId, target, { hints = [] } = {}) {
+    const params = new URLSearchParams({ pane: paneId, target: String(target ?? '') })
+    if (Array.isArray(hints) && hints.length > 0) {
+      params.set('hints', hints.slice(0, 30).join(','))
+    }
+    return await this._json(`${this.baseUrl}/file/resolve?${params.toString()}`)
+  }
+
+  async getFilePreview(paneId, filePath, { start = null, end = null, rev = null, reveal = false } = {}) {
+    const params = new URLSearchParams({ pane: paneId, path: String(filePath ?? '') })
+    if (Number.isInteger(start) && start >= 1) params.set('start', String(start))
+    if (Number.isInteger(end) && end >= 1) params.set('end', String(end))
+    if (rev === 'HEAD') params.set('rev', 'HEAD')
+    if (reveal) params.set('reveal', '1')
+    return await this._json(`${this.baseUrl}/file/preview?${params.toString()}`)
+  }
+
+  getFileRawUrl(paneId, filePath, { download = false } = {}) {
+    const params = new URLSearchParams({ pane: paneId, path: String(filePath ?? '') })
+    if (download) params.set('download', '1')
+    return `${this.baseUrl}/file/raw?${params.toString()}`
+  }
+
+  async getFileTree(paneId, { dir = '', showHidden = false } = {}) {
+    const params = new URLSearchParams({ pane: paneId })
+    if (dir) params.set('dir', dir)
+    if (showHidden) params.set('showHidden', '1')
+    return await this._json(`${this.baseUrl}/file/tree?${params.toString()}`)
+  }
+
   subscribeTerminal(paneId, onFrame, opts = {}) {
     if (typeof this._EventSource !== 'function' || !paneId) {
       return () => {}
@@ -1906,6 +1936,201 @@ export class FixtureTransport {
 
   async spawnAgent(spec) {
     return await this.spawn(spec)
+  }
+
+  _fixtureFiles() {
+    if (this._demoFiles) return this._demoFiles
+    const sampleSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="140" viewBox="0 0 320 140"><rect width="320" height="140" rx="14" fill="#16171a"/><rect x="18" y="24" width="90" height="92" rx="10" fill="#3964fe" fill-opacity="0.18" stroke="#3964fe"/><text x="63" y="74" text-anchor="middle" fill="#e6edf3" font-family="sans-serif" font-size="13">Chat / TUI</text><path d="M114 70h42" stroke="#30d158" stroke-width="2"/><polygon points="154,65 164,70 154,75" fill="#30d158"/><rect x="170" y="24" width="132" height="92" rx="10" fill="#30d158" fill-opacity="0.14" stroke="#30d158"/><text x="236" y="68" text-anchor="middle" fill="#e6edf3" font-family="sans-serif" font-size="13">Smart Preview</text><text x="236" y="88" text-anchor="middle" fill="#8e8e93" font-family="monospace" font-size="10">Code · MD · Assets</text></svg>'
+    this._demoFiles = {
+      'src/fleet/stage.jsx': {
+        kind: 'code',
+        mime: 'text/plain; charset=utf-8',
+        gitStatus: 'M',
+        content: [
+          '/**',
+          ' * Center Stage of the Fleet Control Room (V8).',
+          ' */',
+          'import { useCallback, useState } from \'react\'',
+          '',
+          'export function Stage({ pane, onOpenFile }) {',
+          '  const [activeTab, setActiveTab] = useState(\'transcript\')',
+          '  const handleSmartOpen = useCallback((target) => {',
+          '    onOpenFile?.(target)',
+          '  }, [onOpenFile])',
+          '  return <main className="dsh-fleet-stage" data-pane={pane?.id} />',
+          '}',
+        ].join('\n'),
+      },
+      'docs/plan.md': {
+        kind: 'markdown',
+        mime: 'text/markdown; charset=utf-8',
+        gitStatus: null,
+        content: [
+          '# dsh-fleet V8 文件与资产预览',
+          '',
+          '- 点击 `src/fleet/stage.jsx:8` 可直接高亮定位源码行。',
+          '- 点击 `docs/architecture.svg` 可在画布中缩放预览架构图。',
+          '- 点击 `docs/mockup.html` 可在安全沙盒中实时预览原型页面。',
+          '',
+          '> [!TIP]',
+          '> 在 TUI 终端中单击或 `⌘+Click` 路径即可在右侧分屏打开对应文件。',
+        ].join('\n'),
+      },
+      'docs/mockup.html': {
+        kind: 'html',
+        mime: 'text/html; charset=utf-8',
+        gitStatus: 'A',
+        content: '<!doctype html><html><body style="margin:0;padding:20px;font-family:system-ui;background:#0f172a;color:#f8fafc"><h2 style="margin-top:0">DSH Fleet Sandboxed Prototype</h2><p style="color:#94a3b8">此原型安全运行在无 allow-same-origin 的 iframe 沙盒中。</p><button onclick="this.textContent=\'已交互 ✓\'" style="padding:8px 14px;border-radius:8px;border:none;background:#3964fe;color:#fff;cursor:pointer">测试交互</button></body></html>',
+      },
+      'docs/architecture.svg': {
+        kind: 'svg',
+        mime: 'image/svg+xml',
+        gitStatus: null,
+        content: sampleSvg,
+        rawUrl: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(sampleSvg)}`,
+      },
+      'fixtures/metrics.csv': {
+        kind: 'csv',
+        mime: 'text/csv; charset=utf-8',
+        gitStatus: null,
+        content: 'agent,turns,tokens,cache_hit,status\ndsh-reviewer,12,48200,84%,blocked\ndsh-tester,8,31400,79%,done\ndsh-frontend,19,92100,91%,working',
+      },
+      'package.json': {
+        kind: 'json',
+        mime: 'application/json; charset=utf-8',
+        gitStatus: null,
+        content: JSON.stringify({ name: 'dsh-fleet', version: '0.1.0', type: 'module', scripts: { test: 'node --test "test/**/*.test.mjs"' } }, null, 2),
+      },
+    }
+    return this._demoFiles
+  }
+
+  async resolveFile(paneId, target) {
+    const raw = String(target ?? '').trim().replace(/^file:\/\//i, '').replace(/^\.\//, '')
+    let line = null
+    let endLine = null
+    let clean = raw
+    const lm = clean.match(/(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?)$/i)
+    if (lm) {
+      line = Number.parseInt(lm[1] || lm[3], 10)
+      if (lm[2] || lm[4]) endLine = Number.parseInt(lm[2] || lm[4], 10)
+      clean = clean.slice(0, lm.index)
+    }
+    clean = clean.replace(/^(?:…|\.\.\.)\//, '')
+    const files = this._fixtureFiles()
+    const keys = Object.keys(files)
+    const matchedKey = files[clean]
+      ? clean
+      : keys.find((k) => k.endsWith(`/${clean}`) || k.split('/').pop() === clean)
+    if (!matchedKey) {
+      return { ok: false, status: 404, error: 'file-not-found', message: `Fixture 中未找到：${clean}` }
+    }
+    const entry = files[matchedKey]
+    return {
+      ok: true,
+      paneId,
+      resolved: {
+        path: `~/demo/work/dsh-fleet/${matchedKey}`,
+        relPath: matchedKey,
+        name: matchedKey.split('/').pop(),
+        scope: 'workspace',
+        kind: entry.kind,
+        mime: entry.mime,
+        size: entry.content.length,
+        mtimeMs: this._now() - 60_000,
+        isDir: false,
+        isRemote: false,
+        existsOnDisk: true,
+        gitStatus: entry.gitStatus,
+        gitFallback: null,
+        line,
+        endLine,
+        col: null,
+      },
+      alternatives: [],
+    }
+  }
+
+  async getFilePreview(paneId, filePath) {
+    const clean = String(filePath ?? '').replace(/^~\/demo\/work\/dsh-fleet\//, '').replace(/^\.\//, '')
+    const files = this._fixtureFiles()
+    const entry = files[clean]
+    if (!entry) {
+      return { ok: false, status: 404, error: 'file-not-found', message: `Fixture 中未找到：${clean}` }
+    }
+    const lines = entry.content.split('\n')
+    return {
+      ok: true,
+      paneId,
+      meta: {
+        path: `~/demo/work/dsh-fleet/${clean}`,
+        relPath: clean,
+        name: clean.split('/').pop(),
+        ext: clean.includes('.') ? clean.split('.').pop() : '',
+        kind: entry.kind,
+        mime: entry.mime,
+        size: entry.content.length,
+        mtimeMs: this._now() - 60_000,
+        totalLines: lines.length,
+        start: 1,
+        end: lines.length,
+        truncated: false,
+        scope: 'workspace',
+        gitStatus: entry.gitStatus,
+        sensitive: false,
+        redacted: false,
+        isRemote: false,
+      },
+      content: entry.content,
+    }
+  }
+
+  getFileRawUrl(_paneId, filePath) {
+    const clean = String(filePath ?? '').replace(/^~\/demo\/work\/dsh-fleet\//, '').replace(/^\.\//, '')
+    const files = this._fixtureFiles()
+    return files[clean]?.rawUrl || ''
+  }
+
+  async getFileTree(_paneId, { dir = '' } = {}) {
+    const cleanDir = String(dir || '').replace(/^\/+|\/+$/g, '')
+    const files = this._fixtureFiles()
+    const prefix = cleanDir ? `${cleanDir}/` : ''
+    const seenDirs = new Set()
+    const entries = []
+    for (const [rel, meta] of Object.entries(files)) {
+      if (prefix && !rel.startsWith(prefix)) continue
+      const rest = prefix ? rel.slice(prefix.length) : rel
+      const slash = rest.indexOf('/')
+      if (slash !== -1) {
+        const sub = rest.slice(0, slash)
+        if (!seenDirs.has(sub)) {
+          seenDirs.add(sub)
+          entries.push({
+            name: sub,
+            path: `~/demo/work/dsh-fleet/${prefix}${sub}`,
+            relPath: `${prefix}${sub}`,
+            isDir: true,
+            kind: 'directory',
+            size: 0,
+            mtimeMs: this._now() - 60_000,
+            gitStatus: null,
+          })
+        }
+      } else {
+        entries.push({
+          name: rest,
+          path: `~/demo/work/dsh-fleet/${rel}`,
+          relPath: rel,
+          isDir: false,
+          kind: meta.kind,
+          size: meta.content.length,
+          mtimeMs: this._now() - 60_000,
+          gitStatus: meta.gitStatus,
+        })
+      }
+    }
+    entries.sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name)))
+    return { ok: true, dir: cleanDir, absDir: `~/demo/work/dsh-fleet/${cleanDir}`, entries }
   }
 
   close() {

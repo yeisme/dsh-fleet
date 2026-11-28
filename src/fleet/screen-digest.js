@@ -1133,10 +1133,11 @@ const SWARM_VERB_RE = /^(?:swarm|post_message|read_board|swarm_wait|invoke_subag
 
 const KNOWN_EXTENSIONS = new Set([
   'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'mts', 'cts',
-  'json', 'jsonc', 'css', 'scss', 'less', 'html', 'htm', 'svg',
-  'md', 'mdx', 'txt', 'yml', 'yaml', 'toml', 'ini', 'env',
+  'json', 'jsonc', 'jsonl', 'csv', 'tsv', 'css', 'scss', 'less', 'html', 'htm', 'svg',
+  'md', 'mdx', 'markdown', 'txt', 'log', 'yml', 'yaml', 'toml', 'ini', 'env',
   'py', 'pyi', 'go', 'rs', 'rb', 'java', 'kt', 'swift', 'c', 'cc', 'cpp', 'h', 'hpp',
   'sh', 'bash', 'zsh', 'sql', 'graphql', 'gql', 'proto', 'dockerfile', 'lock', 'xml',
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'avif', 'pdf', 'mp3', 'wav', 'ogg', 'm4a', 'mp4', 'webm', 'mov',
 ])
 
 const KNOWN_BARE_FILES = new Set([

@@ -30,6 +30,8 @@ import {
 } from './icons.jsx'
 import { FleetCommandPalette } from './command-palette.jsx'
 import { ConnectionsHub } from './connections-panel.jsx'
+import { collectSessionAssets, decideOpenStrategy } from './file-link-helpers.js'
+import { FilePreviewWorkbench } from './file-preview-pane.jsx'
 import { paneDisplayTitle, paneWorkBrief } from './hover-card.jsx'
 import { Inspector } from './inspector.jsx'
 import { MonitorView } from './monitor-view.jsx'
@@ -50,12 +52,16 @@ const SPAWN_UI_KINDS = [
 
 const ROSTER_W_KEY = 'dsh-fleet:roster-w'
 const INSPECTOR_W_KEY = 'dsh-fleet:inspector-w'
+const PREVIEW_W_KEY = 'dsh-fleet:preview-w'
 const ROSTER_W_DEFAULT = 268
 const ROSTER_W_MIN = 220
 const ROSTER_W_MAX = 380
 const INSPECTOR_W_DEFAULT = 276
 const INSPECTOR_W_MIN = 240
-const INSPECTOR_W_MAX = 400
+const INSPECTOR_W_MAX = 420
+const PREVIEW_W_DEFAULT = 480
+const PREVIEW_W_MIN = 340
+const PREVIEW_W_MAX = 860
 
 function loadStoredWidth(key, fallback, min, max) {
   try {
@@ -831,6 +837,7 @@ export function FleetView({
   onPinToRightPane,
   onOpenOfficialTerminal = null,
   onOpenSshTerminal: externalOpenSshTerminal = null,
+  onOpenDshFile = null,
   sshLaunch = null,
   jumpSignal = 0,
 }) {
@@ -840,7 +847,12 @@ export function FleetView({
   const [state, setState] = useState(null)
   const [selectedId, setSelectedId] = useState(initialSelectedId)
   const [activeTab, setActiveTab] = useState('transcript')
-  const [inspectorOpen, setInspectorOpen] = useState(true)
+  const [rightPanelMode, setRightPanelMode] = useState('inspector') // null | 'inspector' | 'preview' | 'assets'
+  const [previewExpanded, setPreviewExpanded] = useState(false)
+  const [previewByPane, setPreviewByPane] = useState({}) // { [paneId]: { tabs: [], activeId: null } }
+  const [stageExternalInsert, setStageExternalInsert] = useState(null)
+  const [stageDiffFocusFile, setStageDiffFocusFile] = useState(null)
+  const previewInsertSeqRef = useRef(1)
   const [seen, setSeen] = useState(loadSeenMap)
   const [clockTick, setClockTick] = useState(() => Date.now())
   const [framesData, setFramesData] = useState(null)
@@ -855,6 +867,7 @@ export function FleetView({
   const [machinesLoading, setMachinesLoading] = useState(false)
   const [rosterWidth, setRosterWidth] = useState(() => loadStoredWidth(ROSTER_W_KEY, ROSTER_W_DEFAULT, ROSTER_W_MIN, ROSTER_W_MAX))
   const [inspectorWidth, setInspectorWidth] = useState(() => loadStoredWidth(INSPECTOR_W_KEY, INSPECTOR_W_DEFAULT, INSPECTOR_W_MIN, INSPECTOR_W_MAX))
+  const [previewWidth, setPreviewWidth] = useState(() => loadStoredWidth(PREVIEW_W_KEY, PREVIEW_W_DEFAULT, PREVIEW_W_MIN, PREVIEW_W_MAX))
   const [draggingSplit, setDraggingSplit] = useState(null) // 'roster' | 'inspector' | null
   const [toast, setToast] = useState(null) // { kind: 'success' | 'error' | 'info', text, targetPaneId?, targetLabel? }
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -901,9 +914,10 @@ export function FleetView({
     const target = event.currentTarget
     const pointerId = event.pointerId
     const startX = event.clientX
-    const initialW = side === 'roster' ? rosterWidth : inspectorWidth
-    const minW = side === 'roster' ? ROSTER_W_MIN : INSPECTOR_W_MIN
-    const maxW = side === 'roster' ? ROSTER_W_MAX : INSPECTOR_W_MAX
+    const isPreviewRight = side === 'inspector' && rightPanelMode !== 'inspector'
+    const initialW = side === 'roster' ? rosterWidth : (isPreviewRight ? previewWidth : inspectorWidth)
+    const minW = side === 'roster' ? ROSTER_W_MIN : (isPreviewRight ? PREVIEW_W_MIN : INSPECTOR_W_MIN)
+    const maxW = side === 'roster' ? ROSTER_W_MAX : (isPreviewRight ? PREVIEW_W_MAX : INSPECTOR_W_MAX)
     let latestW = initialW
 
     setDraggingSplit(side)
@@ -922,6 +936,7 @@ export function FleetView({
       const clamped = Math.max(minW, Math.min(maxW, Math.round(raw)))
       latestW = clamped
       if (side === 'roster') setRosterWidth(clamped)
+      else if (isPreviewRight) setPreviewWidth(clamped)
       else setInspectorWidth(clamped)
     }
 
@@ -939,7 +954,7 @@ export function FleetView({
     }
 
     const onEnd = () => {
-      saveStoredWidth(side === 'roster' ? ROSTER_W_KEY : INSPECTOR_W_KEY, latestW)
+      saveStoredWidth(side === 'roster' ? ROSTER_W_KEY : (isPreviewRight ? PREVIEW_W_KEY : INSPECTOR_W_KEY), latestW)
       cleanup()
     }
 
@@ -947,7 +962,7 @@ export function FleetView({
     globalThis.window?.addEventListener('pointerup', onEnd)
     globalThis.window?.addEventListener('pointercancel', onEnd)
     dragCleanupRef.current = cleanup
-  }, [rosterWidth, inspectorWidth])
+  }, [rosterWidth, inspectorWidth, previewWidth, rightPanelMode])
 
   useEffect(() => {
     ensureFleetStyles()
@@ -1685,6 +1700,162 @@ export function FleetView({
     [machines],
   )
 
+  const sessionAssets = useMemo(
+    () => collectSessionAssets({ frames: framesData?.frames ?? [], screenText: screenData?.text ?? '' }),
+    [framesData?.frames, screenData?.text],
+  )
+
+  const currentPanePreview = selectedPane?.id
+    ? (previewByPane[selectedPane.id] || { tabs: [], activeId: null })
+    : { tabs: [], activeId: null }
+
+  const updatePanePreview = useCallback((paneId, updater) => {
+    if (!paneId) return
+    setPreviewByPane((prev) => {
+      const cur = prev[paneId] || { tabs: [], activeId: null }
+      const next = updater(cur)
+      return { ...prev, [paneId]: next }
+    })
+  }, [])
+
+  const loadTabContent = useCallback(async (paneId, tabId, filePath, opts = {}) => {
+    if (!paneId || !filePath || typeof transport?.getFilePreview !== 'function') return null
+    const res = await transport.getFilePreview(paneId, filePath, opts)
+    updatePanePreview(paneId, (cur) => ({
+      ...cur,
+      tabs: cur.tabs.map((t) => {
+        if (t.id !== tabId) return t
+        if (!res?.ok) {
+          return { ...t, loading: false, loadingMore: false, error: res?.message || '无法读取文件内容' }
+        }
+        const mergedContent = opts.append && t.content
+          ? `${t.content}\n${res.content || ''}`
+          : (res.content ?? '')
+        return {
+          ...t,
+          loading: false,
+          loadingMore: false,
+          error: null,
+          meta: opts.append && t.meta
+            ? { ...res.meta, start: t.meta.start || 1 }
+            : res.meta,
+          content: mergedContent,
+          entries: res.entries ?? t.entries ?? [],
+          hexPreview: res.hexPreview ?? '',
+        }
+      }),
+    }))
+    return res
+  }, [transport, updatePanePreview])
+
+  const handleSmartOpenFile = useCallback(async (req, explicitPane = null) => {
+    const targetPane = explicitPane || selectedPane
+    if (!targetPane) return
+    const rawTarget = typeof req === 'string' ? req : (req?.target || req?.file || '')
+    if (!rawTarget) return
+    const trigger = typeof req === 'object' && req ? req : { target: rawTarget, source: 'chat-link' }
+
+    if (typeof transport?.resolveFile !== 'function' || typeof transport?.getFilePreview !== 'function') {
+      setStageDiffFocusFile(rawTarget)
+      setActiveTab('diff')
+      return
+    }
+
+    const paneId = targetPane.id
+    const tempId = `pending:${rawTarget}`
+    const title = rawTarget.split('/').pop() || rawTarget
+    setRightPanelMode('preview')
+    updatePanePreview(paneId, (cur) => {
+      const existing = cur.tabs.find((t) => t.rawTarget === rawTarget || t.meta?.relPath === rawTarget || t.meta?.path === rawTarget)
+      if (existing) {
+        const hl = Number.isInteger(trigger.line)
+          ? [trigger.line, Number.isInteger(trigger.endLine) ? trigger.endLine : trigger.line]
+          : existing.highlightLines
+        return {
+          tabs: cur.tabs.map((t) => (t.id === existing.id ? { ...t, highlightLines: hl, ...(trigger.preferMode ? { viewMode: trigger.preferMode } : {}) } : t)),
+          activeId: existing.id,
+        }
+      }
+      const nextTabs = [...cur.tabs.slice(-11), {
+        id: tempId,
+        rawTarget,
+        title,
+        loading: true,
+        error: null,
+        viewMode: 'source',
+        highlightLines: Number.isInteger(trigger.line) ? [trigger.line, trigger.endLine || trigger.line] : null,
+      }]
+      return { tabs: nextTabs, activeId: tempId }
+    })
+
+    const hints = sessionAssets.slice(0, 25).map((a) => a.path)
+    const resolvedRes = await transport.resolveFile(paneId, rawTarget, { hints })
+    if (!resolvedRes?.ok || !resolvedRes.resolved) {
+      // Graceful fallback when running against an older host before restart (raw 404 without contract error)
+      if (resolvedRes?.status === 404 && !resolvedRes?.error) {
+        updatePanePreview(paneId, (cur) => ({
+          tabs: cur.tabs.filter((t) => t.id !== tempId),
+          activeId: cur.tabs.filter((t) => t.id !== tempId).slice(-1)[0]?.id ?? null,
+        }))
+        setStageDiffFocusFile(rawTarget)
+        setActiveTab('diff')
+        showToast({ kind: 'info', text: '宿主文件预览接口尚未重启生效，已自动回退到变更 Diff 视图。' })
+        return
+      }
+      updatePanePreview(paneId, (cur) => ({
+        ...cur,
+        tabs: cur.tabs.map((t) => (t.id === tempId ? { ...t, loading: false, error: resolvedRes?.message || '未找到目标文件' } : t)),
+      }))
+      return
+    }
+
+    const resolved = resolvedRes.resolved
+    const strategy = decideOpenStrategy(resolved, trigger)
+    const tabId = resolved.path
+    const prevRes = await transport.getFilePreview(paneId, resolved.path, {
+      rev: resolved.gitFallback || null,
+    })
+
+    updatePanePreview(paneId, (cur) => {
+      const cleaned = cur.tabs.filter((t) => t.id !== tempId && t.id !== tabId)
+      const nextTab = {
+        id: tabId,
+        rawTarget,
+        title: resolved.name || title,
+        loading: false,
+        loadingMore: false,
+        error: prevRes?.ok ? null : (prevRes?.message || '无法读取文件'),
+        resolved,
+        alternatives: resolvedRes.alternatives || [],
+        meta: prevRes?.meta || resolved,
+        content: prevRes?.content ?? '',
+        entries: prevRes?.entries ?? [],
+        hexPreview: prevRes?.hexPreview ?? '',
+        viewMode: strategy.viewMode,
+        highlightLines: strategy.highlightLines,
+      }
+      return { tabs: [...cleaned.slice(-11), nextTab], activeId: tabId }
+    })
+  }, [selectedPane, transport, sessionAssets, updatePanePreview, showToast])
+
+  const handleQuoteToComposer = useCallback((payload) => {
+    if (!payload?.file) return
+    const rangeLabel = payload.startLine
+      ? (payload.endLine && payload.endLine > payload.startLine ? `L${payload.startLine}-L${payload.endLine}` : `L${payload.startLine}`)
+      : ''
+    const refText = rangeLabel ? `@${payload.file}:${rangeLabel}` : `@${payload.file}`
+    setStageExternalInsert({
+      id: `pv-quote-${previewInsertSeqRef.current++}`,
+      text: payload.code ? `${refText}\n\`\`\`\n${payload.code}\n\`\`\`\n` : `${refText} `,
+      focus: true,
+    })
+    setActiveTab('transcript')
+  }, [])
+
+  const inspectorOpen = rightPanelMode !== null
+  const isRightOverlay = Boolean(previewExpanded || (splitPane && rightPanelMode !== null))
+  const effectiveRightWidth = rightPanelMode === 'inspector' ? inspectorWidth : previewWidth
+
   const health = state?.health
   const counts = state?.counts
   const isOfflineNeverConnected = state && !health?.connected && !state.stale
@@ -2043,10 +2214,10 @@ export function FleetView({
         </div>
       ) : (
         <div
-          className={`dsh-fleet-body ${inspectorOpen && selectedPane && !splitPaneId ? '' : 'dsh-fleet-body--no-inspector'}`}
+          className={`dsh-fleet-body ${inspectorOpen && selectedPane && !isRightOverlay ? '' : 'dsh-fleet-body--no-inspector'}`}
           style={{
             '--fleet-roster-w': `${rosterWidth}px`,
-            '--fleet-inspector-w': `${inspectorWidth}px`,
+            '--fleet-inspector-w': `${effectiveRightWidth}px`,
           }}
         >
           <Roster
@@ -2120,6 +2291,9 @@ export function FleetView({
                   onOpenOfficialTerminal={onOpenOfficialTerminal}
                   onOpenSshTerminal={handleOpenSshTerminal}
                   onOpenMachines={() => setPageView('connections')}
+                  onOpenFile={(req) => void handleSmartOpenFile(req, selectedPane)}
+                  externalInsertProp={stageExternalInsert}
+                  diffFocusFileProp={stageDiffFocusFile}
                 />
               </div>
               <div className="dsh-fleet-split-compare-pane dsh-fleet-split-compare-pane--secondary">
@@ -2175,6 +2349,7 @@ export function FleetView({
                   onOpenOfficialTerminal={onOpenOfficialTerminal}
                   onOpenSshTerminal={handleOpenSshTerminal}
                   onOpenMachines={() => setPageView('connections')}
+                  onOpenFile={(req) => void handleSmartOpenFile(req, splitPane)}
                 />
               </div>
             </div>
@@ -2197,8 +2372,14 @@ export function FleetView({
               onHandoffContinue={handleHandoff}
               onRenamePane={handleRenamePane}
               onMetricsChange={handleSelectedMetricsChange}
-              inspectorOpen={inspectorOpen}
-              onToggleInspector={() => setInspectorOpen((v) => !v)}
+              inspectorOpen={rightPanelMode === 'inspector'}
+              onToggleInspector={() => setRightPanelMode((m) => (m === 'inspector' ? null : 'inspector'))}
+              onOpenAssets={() => setRightPanelMode((m) => (m === 'assets' ? null : 'assets'))}
+              assetsOpen={rightPanelMode === 'assets'}
+              assetsCount={sessionAssets.length}
+              onOpenFile={(req) => void handleSmartOpenFile(req, selectedPane)}
+              externalInsertProp={stageExternalInsert}
+              diffFocusFileProp={stageDiffFocusFile}
               transport={transport}
               baseUrl={originBase}
               machines={machines}
@@ -2209,27 +2390,99 @@ export function FleetView({
               onOpenMachines={() => setPageView('connections')}
             />
           )}
-          {inspectorOpen && selectedPane && !splitPane && (
+          {rightPanelMode !== null && selectedPane && (
             <>
-              <div
-                className="dsh-fleet-split-handle dsh-fleet-split-handle--inspector"
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="调整右侧详情栏宽度"
-                data-dragging={draggingSplit === 'inspector' ? 'true' : undefined}
-                onPointerDown={(e) => startSplitDrag('inspector', e)}
-                onDoubleClick={() => {
-                  setInspectorWidth(INSPECTOR_W_DEFAULT)
-                  saveStoredWidth(INSPECTOR_W_KEY, INSPECTOR_W_DEFAULT)
+              {!isRightOverlay && (
+                <div
+                  className="dsh-fleet-split-handle dsh-fleet-split-handle--inspector"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="调整右侧工作台宽度"
+                  data-dragging={draggingSplit === 'inspector' ? 'true' : undefined}
+                  onPointerDown={(e) => startSplitDrag('inspector', e)}
+                  onDoubleClick={() => {
+                    if (rightPanelMode === 'inspector') {
+                      setInspectorWidth(INSPECTOR_W_DEFAULT)
+                      saveStoredWidth(INSPECTOR_W_KEY, INSPECTOR_W_DEFAULT)
+                    } else {
+                      setPreviewWidth(PREVIEW_W_DEFAULT)
+                      saveStoredWidth(PREVIEW_W_KEY, PREVIEW_W_DEFAULT)
+                    }
+                  }}
+                />
+              )}
+              <FilePreviewWorkbench
+                mode={rightPanelMode}
+                onModeChange={(next) => {
+                  setRightPanelMode(next)
+                  if (next === 'inspector') setPreviewExpanded(false)
                 }}
-              />
-              <Inspector
                 pane={selectedPane}
                 now={now}
                 metrics={selectedMetrics}
+                tabs={currentPanePreview.tabs}
+                activeTabId={currentPanePreview.activeId}
+                onSelectTab={(id) => updatePanePreview(selectedPane.id, (cur) => ({ ...cur, activeId: id }))}
+                onCloseTab={(id) => {
+                  updatePanePreview(selectedPane.id, (cur) => {
+                    const nextTabs = cur.tabs.filter((t) => t.id !== id)
+                    const nextActive = cur.activeId === id ? (nextTabs[nextTabs.length - 1]?.id ?? null) : cur.activeId
+                    return { tabs: nextTabs, activeId: nextActive }
+                  })
+                }}
+                onRefreshTab={(id) => {
+                  const tab = currentPanePreview.tabs.find((t) => t.id === id)
+                  if (tab?.meta?.path) void loadTabContent(selectedPane.id, id, tab.meta.path, { rev: tab.meta?.gitFallback || null })
+                }}
+                onSwitchViewMode={(id, nextView) => {
+                  updatePanePreview(selectedPane.id, (cur) => ({
+                    ...cur,
+                    tabs: cur.tabs.map((t) => (t.id === id ? { ...t, viewMode: nextView } : t)),
+                  }))
+                }}
+                onPickAlternative={(id, alt) => {
+                  if (!alt?.path) return
+                  void handleSmartOpenFile({ target: alt.path, source: 'disambiguate' }, selectedPane)
+                  updatePanePreview(selectedPane.id, (cur) => ({
+                    ...cur,
+                    tabs: cur.tabs.filter((t) => t.id !== id),
+                  }))
+                }}
+                onLoadMoreLines={(id) => {
+                  const tab = currentPanePreview.tabs.find((t) => t.id === id)
+                  if (!tab?.meta?.path) return
+                  const nextStart = (tab.meta.end || 2000) + 1
+                  updatePanePreview(selectedPane.id, (cur) => ({
+                    ...cur,
+                    tabs: cur.tabs.map((t) => (t.id === id ? { ...t, loadingMore: true } : t)),
+                  }))
+                  void loadTabContent(selectedPane.id, id, tab.meta.path, { start: nextStart, end: nextStart + 1999, append: true })
+                }}
+                onToggleRevealEnv={(id, reveal) => {
+                  const tab = currentPanePreview.tabs.find((t) => t.id === id)
+                  if (!tab?.meta?.path) return
+                  void loadTabContent(selectedPane.id, id, tab.meta.path, { reveal })
+                }}
+                sessionAssets={sessionAssets}
+                transport={transport}
+                originBase={originBase}
+                onOpenFile={(req) => void handleSmartOpenFile(req, selectedPane)}
+                onOpenInDiff={(file) => {
+                  setStageDiffFocusFile(file)
+                  setActiveTab('diff')
+                  if (previewExpanded) setPreviewExpanded(false)
+                }}
+                onOpenDshFile={onOpenDshFile}
+                onQuoteToComposer={handleQuoteToComposer}
                 onAct={handleAct}
                 onRenamePane={handleRenamePane}
-                onClose={() => setInspectorOpen(false)}
+                expanded={previewExpanded}
+                onToggleExpand={() => setPreviewExpanded((v) => !v)}
+                overlay={Boolean(splitPane && rightPanelMode !== null)}
+                onClose={() => {
+                  setPreviewExpanded(false)
+                  setRightPanelMode(null)
+                }}
               />
             </>
           )}

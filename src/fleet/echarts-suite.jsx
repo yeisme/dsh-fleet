@@ -569,7 +569,7 @@ export function EChartsAgentRadar({
       {agents.length > 1 && (
         <div className="dsh-fleet-echart-subtoolbar">
           <label className="dsh-fleet-echart-select-label">
-            <span>对比对象</span>
+            <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>对比对象</span>
             <select
               className="dsh-fleet-select dsh-fleet-select--sm"
               value={activeId || ''}

@@ -33,6 +33,7 @@ import {
   normalizeCursorStyle,
   VALID_CURSOR_STYLES,
 } from './terminal-diff-helpers.js'
+import { extractFileReferences } from './file-link-helpers.js'
 import { XtermTerminal } from './xterm-terminal.jsx'
 
 const TUI_MODE_STORAGE_KEY = 'dsh-fleet:tui-v6-mode'
@@ -291,6 +292,7 @@ export function InteractiveTui({
   onStatusHint = null,
   onSourceChange = null,
   onRefresh = null,
+  onOpenFile = null,
   keysOpen = false,
   onToggleKeys = null,
   initialMode = null,
@@ -974,6 +976,7 @@ export function InteractiveTui({
             writable={writable}
             readOnlyReason={effectiveReadOnlyReason}
             onPtyMeta={setPtyMeta}
+            onOpenFile={onOpenFile}
             onScrollDelta={(deltaLines) => { void sendScroll({ deltaLines }) }}
           />
         )}
@@ -991,6 +994,7 @@ export function InteractiveTui({
             readOnlyReason={effectiveReadOnlyReason}
             onStatusChange={setPtyState}
             onPtyMeta={setPtyMeta}
+            onOpenFile={onOpenFile}
           />
         )}
 
@@ -1034,9 +1038,48 @@ export function InteractiveTui({
             {effectiveScreen?.text != null ? (
               parsedLines.map((spans, li) => (
                 <div key={li}>
-                  {spans.length === 0 ? '\u00a0' : spans.map((span, si) => (
-                    <span key={si} style={spanToReactStyle(span.style)}>{span.text}</span>
-                  ))}
+                  {spans.length === 0 ? '\u00a0' : spans.map((span, si) => {
+                    const style = spanToReactStyle(span.style)
+                    if (typeof onOpenFile !== 'function' || !span.text) {
+                      return <span key={si} style={style}>{span.text}</span>
+                    }
+                    const refs = extractFileReferences(span.text, { includeBare: true, includeDirs: true })
+                    if (refs.length === 0) {
+                      return <span key={si} style={style}>{span.text}</span>
+                    }
+                    const parts = []
+                    let last = 0
+                    for (let ri = 0; ri < refs.length; ri += 1) {
+                      const r = refs[ri]
+                      if (r.start > last) parts.push(span.text.slice(last, r.start))
+                      parts.push(
+                        <button
+                          key={`ref-${ri}`}
+                          type="button"
+                          className="dsh-fleet-md-file-link dsh-fleet-tui-reflow-link"
+                          style={{ color: style.color || 'inherit', fontWeight: style.fontWeight }}
+                          onClick={(ev) => {
+                            const sel = globalThis.window?.getSelection?.()?.toString() ?? ''
+                            if (sel.length > 0) return
+                            ev.stopPropagation()
+                            onOpenFile({
+                              target: r.path,
+                              line: r.line,
+                              endLine: r.endLine,
+                              col: r.col,
+                              source: 'tui-reflow',
+                            })
+                          }}
+                          title={`点击预览 ${r.raw}`}
+                        >
+                          {r.raw}
+                        </button>,
+                      )
+                      last = r.end
+                    }
+                    if (last < span.text.length) parts.push(span.text.slice(last))
+                    return <span key={si} style={style}>{parts}</span>
+                  })}
                 </div>
               ))
             ) : (

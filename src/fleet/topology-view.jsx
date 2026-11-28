@@ -900,7 +900,8 @@ export function TopologyView({
               onWheel={handleViewportWheel}
               style={{
                 position: 'relative',
-                minHeight: 560,
+                height: 'clamp(560px, calc(100vh - 220px), 780px)',
+                minHeight: 540,
                 borderRadius: 14,
                 border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
                 backgroundColor: 'var(--fleet-bg-elev)',
@@ -908,6 +909,7 @@ export function TopologyView({
                 backgroundSize: `${Math.round(22 * transform.scale)}px ${Math.round(22 * transform.scale)}px`,
                 backgroundPosition: `${Math.round(transform.x)}px ${Math.round(transform.y)}px`,
                 overflow: 'hidden',
+                contain: 'layout paint',
                 cursor: isPanning ? 'grabbing' : 'grab',
                 userSelect: isPanning ? 'none' : 'auto',
                 boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
@@ -1130,10 +1132,8 @@ export function TopologyView({
                           }`,
                           background: isSelectedWs
                             ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 10%, var(--fleet-bg))'
-                            : 'color-mix(in srgb, var(--fleet-bg) 84%, transparent)',
-                          backdropFilter: 'blur(16px) saturate(160%)',
-                          WebkitBackdropFilter: 'blur(16px) saturate(160%)',
-                          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 12px rgba(0, 0, 0, 0.05)',
+                            : 'color-mix(in srgb, var(--fleet-bg) 96%, var(--fleet-bg-elev))',
+                          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 10px rgba(0, 0, 0, 0.05)',
                           color: 'var(--fleet-text)',
                           textAlign: 'left',
                           cursor: 'pointer',
@@ -1355,10 +1355,8 @@ export function TopologyView({
                                 ? '1px solid var(--fleet-border-selected)'
                                 : `0.5px solid color-mix(in srgb, ${swColor} 42%, var(--fleet-border))`,
                               borderLeft: `3px solid ${swColor}`,
-                              background: 'color-mix(in srgb, var(--fleet-bg) 86%, transparent)',
-                              backdropFilter: 'blur(16px) saturate(160%)',
-                              WebkitBackdropFilter: 'blur(16px) saturate(160%)',
-                              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 10px rgba(0, 0, 0, 0.05)',
+                              background: 'color-mix(in srgb, var(--fleet-bg) 96%, var(--fleet-bg-elev))',
+                              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 10px rgba(0, 0, 0, 0.05)',
                               color: 'var(--fleet-text)',
                               textAlign: 'left',
                               cursor: 'pointer',
@@ -1520,12 +1518,10 @@ function AgentTopologyCard({
             ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 10%, var(--fleet-bg))'
             : selected
               ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 6%, var(--fleet-bg))'
-              : 'color-mix(in srgb, var(--fleet-bg) 86%, transparent)',
-          backdropFilter: 'blur(18px) saturate(165%)',
-          WebkitBackdropFilter: 'blur(18px) saturate(165%)',
+              : 'color-mix(in srgb, var(--fleet-bg) 96%, var(--fleet-bg-elev))',
           boxShadow: inspected
             ? 'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 24%, transparent), 0 6px 20px rgba(0, 0, 0, 0.10)'
-            : 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 12px rgba(0, 0, 0, 0.05)',
+            : 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 10px rgba(0, 0, 0, 0.05)',
           color: 'var(--fleet-text)',
           cursor: 'pointer',
           opacity: dimmed ? 0.28 : 1,

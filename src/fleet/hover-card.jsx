@@ -102,6 +102,43 @@ export function extractRuntimeBadge(pane, metricsProp = null) {
 }
 
 const RAW_CLI_TITLE_RE = /^(?:agy|antigravity(?:-cli)?|claude(?:-code)?|codex(?:-cli)?|pi|opencode)\s+-{1,2}[a-z0-9]/i
+const AGENT_DISPLAY_PREFIX_RE = /^(?:agy|antigravity(?:-cli)?|claude(?:-code)?|codex(?:-cli)?|pi|opencode)\s*[·•:\-–—]\s*/i
+const GENERIC_AGENT_TITLES = new Set([
+  'agy',
+  'antigravity',
+  'antigravity-cli',
+  'claude',
+  'claude-code',
+  'claude code',
+  'claudecode',
+  'codex',
+  'codex-cli',
+  'pi',
+  'π',
+  'opencode',
+  'agent',
+  'shell',
+  'terminal',
+  'default',
+  'untitled',
+])
+const GENERIC_TAB_RE = /^(?:\d+|main|default|tab[-_\s]?\d+|window[-_\s]?\d+|pane[-_\s]?\d+)$/i
+const MEANINGLESS_BASENAMES = new Set(['', '/', '.', '..', 'users', 'home', 'tmp', 'var', 'root', 'opt', 'etc', 'usr'])
+
+function isGenericOrRawCliTitle(value) {
+  if (typeof value !== 'string') return true
+  const trimmed = value.trim()
+  if (!trimmed) return true
+  const lowered = trimmed.toLowerCase()
+  if (GENERIC_AGENT_TITLES.has(lowered) || RAW_CLI_TITLE_RE.test(trimmed)) return true
+  if (AGENT_DISPLAY_PREFIX_RE.test(trimmed)) {
+    const rest = trimmed.replace(AGENT_DISPLAY_PREFIX_RE, '').trim()
+    if (!rest || GENERIC_AGENT_TITLES.has(rest.toLowerCase()) || RAW_CLI_TITLE_RE.test(rest)) {
+      return true
+    }
+  }
+  return false
+}
 
 /** Extract compact Swarm orchestration summary from metrics or pane. */
 export function extractSwarmSummary(pane, metricsProp = null) {
@@ -141,26 +178,47 @@ export function extractSwarmSummary(pane, metricsProp = null) {
   }
 }
 
-/** Compute human-readable task title with V6 sessionTitle priority. */
+/** Compute human-readable task title with V6/V8 sessionTitle priority and generic-title enrichment. */
 export function paneDisplayTitle(pane) {
   if (!pane) return '未命名会话'
   const candidates = [
     pane.sessionTitle,
+    pane.label,
     pane.title,
-    pane.agent?.display,
     pane.agent?.name,
-    pane.id,
+    pane.agent?.display,
   ]
   for (const c of candidates) {
-    if (typeof c === 'string' && c.trim() && !RAW_CLI_TITLE_RE.test(c.trim())) return c.trim()
+    if (typeof c === 'string' && c.trim() && !isGenericOrRawCliTitle(c)) return c.trim()
   }
+
+  const kind = typeof pane.agent?.kind === 'string' && pane.agent.kind.trim()
+    ? pane.agent.kind.trim()
+    : null
+
+  const tabLabel = typeof pane.tabLabel === 'string' ? pane.tabLabel.trim() : ''
+  if (tabLabel && !GENERIC_TAB_RE.test(tabLabel) && !isGenericOrRawCliTitle(tabLabel)) {
+    return kind ? `${tabLabel} · ${kind}` : tabLabel
+  }
+
   if (typeof pane.cwd === 'string' && pane.cwd.trim()) {
-    const base = pane.cwd.trim().replace(/[/\\]+$/, '').split(/[/\\]/).pop()
-    const kind = pane.agent?.kind
-    if (base && kind) return `${base} · ${kind}`
-    if (base) return base
+    const base = pane.cwd.trim().replace(/[/\\]+$/, '').split(/[/\\]/).pop() || ''
+    if (base && !MEANINGLESS_BASENAMES.has(base.toLowerCase())) {
+      return kind ? `${base} · ${kind}` : base
+    }
   }
-  return pane.title || pane.id || '未命名会话'
+
+  const wsLabel = typeof pane.workspaceLabel === 'string' ? pane.workspaceLabel.trim() : ''
+  if (wsLabel && wsLabel.toLowerCase() !== 'bots' && !isGenericOrRawCliTitle(wsLabel)) {
+    return kind ? `${wsLabel} · ${kind}` : wsLabel
+  }
+
+  const machine = paneMachineKey(pane)
+  if (kind && machine !== 'local') {
+    return `${machine} · ${kind}`
+  }
+
+  return pane.title || pane.agent?.display || pane.id || '未命名会话'
 }
 
 /** Compute real task work description with V6 taskBrief priority. */

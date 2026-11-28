@@ -10,6 +10,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isStalled, isUnread, sortByAttention } from '../../lib/fleet/attention.js'
 import { IconEye } from './icons.jsx'
 import { paneDisplayTitle } from './hover-card.jsx'
+import { collectSessionAssets, decideOpenStrategy } from './file-link-helpers.js'
+import { FilePreviewWorkbench } from './file-preview-pane.jsx'
 import { Stage, formatHandoffContext } from './stage.jsx'
 import { useFleetStore } from './store-client.js'
 import { ensureFleetStyles } from './styles.js'
@@ -83,6 +85,7 @@ export function FleetPaneView({
   onRenamePane = null,
   onOpenOfficialTerminal = null,
   onOpenSshTerminal = null,
+  onOpenDshFile = null,
 }) {
   useEffect(() => { ensureFleetStyles() }, [])
   const { state, seen, store } = useFleetStore()
@@ -94,7 +97,14 @@ export function FleetPaneView({
   const [screenData, setScreenData] = useState(null)
   const [screenLoading, setScreenLoading] = useState(false)
   const [toast, setToast] = useState(null)
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [previewMode, setPreviewMode] = useState('preview')
+  const [previewTabs, setPreviewTabs] = useState([])
+  const [activePreviewId, setActivePreviewId] = useState(null)
+  const [diffFocusFile, setDiffFocusFile] = useState(null)
+  const [externalInsert, setExternalInsert] = useState(null)
   const lastFetchedRef = useRef({ paneId: null, revision: null, cursorEnd: null })
+  const insertSeqRef = useRef(1)
 
   const panes = state?.panes ?? []
   const pane = useMemo(() => panes.find((p) => p.id === paneId) ?? null, [panes, paneId])
@@ -206,6 +216,82 @@ export function FleetPaneView({
     }
   }, [onHandoffContinue])
 
+  const sessionAssets = useMemo(
+    () => collectSessionAssets({ frames: framesData?.frames ?? [], screenText: screenData?.text ?? '' }),
+    [framesData?.frames, screenData?.text],
+  )
+
+  const handleSmartOpenFile = useCallback(async (req) => {
+    if (!pane) return
+    const rawTarget = typeof req === 'string' ? req : (req?.target || req?.file || '')
+    if (!rawTarget) return
+    const trigger = typeof req === 'object' && req ? req : { target: rawTarget, source: 'chat-link' }
+    if (typeof transport?.resolveFile !== 'function' || typeof transport?.getFilePreview !== 'function') {
+      setDiffFocusFile(rawTarget)
+      setActiveTab('diff')
+      return
+    }
+    const tempId = `compact:${rawTarget}`
+    const title = rawTarget.split('/').pop() || rawTarget
+    setPreviewOpen(true)
+    setPreviewMode('preview')
+    setActivePreviewId(tempId)
+    setPreviewTabs((prev) => {
+      const existing = prev.find((t) => t.id === tempId || t.rawTarget === rawTarget)
+      if (existing) return prev
+      return [...prev.slice(-7), { id: tempId, rawTarget, title, loading: true, error: null, viewMode: 'source', highlightLines: null }]
+    })
+    const res = await transport.resolveFile(pane.id, rawTarget, { hints: sessionAssets.slice(0, 20).map((a) => a.path) })
+    if (!res?.ok || !res.resolved) {
+      if (res?.status === 404 && !res?.error) {
+        setPreviewOpen(false)
+        setDiffFocusFile(rawTarget)
+        setActiveTab('diff')
+        return
+      }
+      setPreviewTabs((prev) => prev.map((t) => (t.id === tempId ? { ...t, loading: false, error: res?.message || '无法解析文件' } : t)))
+      return
+    }
+    const resolved = res.resolved
+    const strategy = decideOpenStrategy(resolved, trigger)
+    const prevRes = await transport.getFilePreview(pane.id, resolved.path, { rev: resolved.gitFallback || null })
+    const tabId = resolved.path
+    setActivePreviewId(tabId)
+    setPreviewTabs((prev) => {
+      const filtered = prev.filter((t) => t.id !== tempId && t.id !== tabId)
+      return [...filtered.slice(-7), {
+        id: tabId,
+        rawTarget,
+        title: resolved.name || title,
+        loading: false,
+        error: prevRes?.ok ? null : (prevRes?.message || '无法读取文件'),
+        resolved,
+        alternatives: res.alternatives || [],
+        meta: prevRes?.meta || resolved,
+        content: prevRes?.content ?? '',
+        entries: prevRes?.entries ?? [],
+        hexPreview: prevRes?.hexPreview ?? '',
+        viewMode: strategy.viewMode,
+        highlightLines: strategy.highlightLines,
+      }]
+    })
+  }, [pane, transport, sessionAssets])
+
+  const handleQuoteToComposer = useCallback((payload) => {
+    if (!payload?.file) return
+    const rangeLabel = payload.startLine
+      ? (payload.endLine && payload.endLine > payload.startLine ? `L${payload.startLine}-L${payload.endLine}` : `L${payload.startLine}`)
+      : ''
+    const refText = rangeLabel ? `@${payload.file}:${rangeLabel}` : `@${payload.file}`
+    setExternalInsert({
+      id: `pv-ins-${insertSeqRef.current++}`,
+      text: payload.code ? `${refText}\n\`\`\`\n${payload.code}\n\`\`\`\n` : `${refText} `,
+      focus: true,
+    })
+    setPreviewOpen(false)
+    setActiveTab('transcript')
+  }, [])
+
   if (!pane) {
     return (
       <div className="dsh-fleet-root dsh-fleet-pane-compact">
@@ -278,9 +364,53 @@ export function FleetPaneView({
         onOpenMain={onOpenMain}
         onOpenOfficialTerminal={onOpenOfficialTerminal}
         onOpenSshTerminal={onOpenSshTerminal}
+        onOpenFile={handleSmartOpenFile}
+        externalInsertProp={externalInsert}
+        diffFocusFileProp={diffFocusFile}
         transport={transport}
         baseUrl={(transport?.baseUrl || '').replace(/\/plugin\/fleet\/?$/, '')}
       />
+
+      {previewOpen && (
+        <FilePreviewWorkbench
+          mode={previewMode}
+          onModeChange={setPreviewMode}
+          pane={pane}
+          now={Date.now()}
+          tabs={previewTabs}
+          activeTabId={activePreviewId}
+          onSelectTab={setActivePreviewId}
+          onCloseTab={(id) => {
+            setPreviewTabs((prev) => {
+              const next = prev.filter((t) => t.id !== id)
+              if (next.length === 0) setPreviewOpen(false)
+              else if (activePreviewId === id) setActivePreviewId(next[next.length - 1].id)
+              return next
+            })
+          }}
+          onSwitchViewMode={(id, nextMode) => {
+            setPreviewTabs((prev) => prev.map((t) => (t.id === id ? { ...t, viewMode: nextMode } : t)))
+          }}
+          onRefreshTab={(id) => {
+            const tab = previewTabs.find((t) => t.id === id)
+            if (tab) void handleSmartOpenFile({ target: tab.meta?.path || tab.rawTarget, source: 'refresh' })
+          }}
+          sessionAssets={sessionAssets}
+          transport={transport}
+          originBase={(transport?.baseUrl || '').replace(/\/plugin\/fleet\/?$/, '')}
+          onOpenFile={handleSmartOpenFile}
+          onOpenInDiff={(file) => {
+            setPreviewOpen(false)
+            setDiffFocusFile(file)
+            setActiveTab('diff')
+          }}
+          onOpenDshFile={onOpenDshFile}
+          onQuoteToComposer={handleQuoteToComposer}
+          compact={true}
+          overlay={true}
+          onClose={() => setPreviewOpen(false)}
+        />
+      )}
     </div>
   )
 }

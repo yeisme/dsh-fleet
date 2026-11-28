@@ -30,6 +30,7 @@ import {
   IconExpand,
   IconExternal,
   IconEye,
+  IconFile,
   IconGitBranch,
   IconMore,
   IconRefresh,
@@ -47,6 +48,7 @@ import {
   parseCompactionSystemText,
   parseScreenDigest,
 } from './screen-digest.js'
+import { extractFileReferences } from './file-link-helpers.js'
 import { CompactionCard, SwarmMissionCard } from './swarm-card.jsx'
 
 const WRITABLE_REASON_TEXT = {
@@ -121,7 +123,7 @@ function AssistantMicroHeader({ pane, isBot, isRemote, modelLabel, at, now, text
   )
 }
 
-function FrameItem({ frame, now, pane = null, isBot = false, isRemote = false, modelLabel = null, onOpenFile = null }) {
+function FrameItem({ frame, now, pane = null, isBot = false, isRemote = false, modelLabel = null, onOpenFile = null, resolveRawUrl = null }) {
   if (frame.kind === 'session') {
     return (
       <div className="dsh-fleet-frame-session">
@@ -137,7 +139,7 @@ function FrameItem({ frame, now, pane = null, isBot = false, isRemote = false, m
       return (
         <div className="dsh-fleet-user-turn">
           <div className="dsh-fleet-user-bubble">
-            <RichMarkdown text={frame.text} onOpenFile={onOpenFile} />
+            <RichMarkdown text={frame.text} onOpenFile={onOpenFile} resolveRawUrl={resolveRawUrl} />
           </div>
           {typeof frame.at === 'number' && (
             <span className="dsh-fleet-turn-time dsh-fleet-num">
@@ -156,7 +158,7 @@ function FrameItem({ frame, now, pane = null, isBot = false, isRemote = false, m
             stats={compaction.stats}
             summary={compaction.summary}
             renderSummary={(summaryText) => (
-              <RichMarkdown text={summaryText} onOpenFile={onOpenFile} />
+              <RichMarkdown text={summaryText} onOpenFile={onOpenFile} resolveRawUrl={resolveRawUrl} />
             )}
           />
         )
@@ -177,7 +179,7 @@ function FrameItem({ frame, now, pane = null, isBot = false, isRemote = false, m
             text={frame.text}
           />
         )}
-        <RichMarkdown text={frame.text} onOpenFile={onOpenFile} />
+        <RichMarkdown text={frame.text} onOpenFile={onOpenFile} resolveRawUrl={resolveRawUrl} />
       </article>
     )
   }
@@ -189,7 +191,7 @@ function FrameItem({ frame, now, pane = null, isBot = false, isRemote = false, m
           <span>思考过程</span>
         </summary>
         <div className="dsh-fleet-reasoning-body">
-          <RichMarkdown text={frame.text} onOpenFile={onOpenFile} />
+          <RichMarkdown text={frame.text} onOpenFile={onOpenFile} resolveRawUrl={resolveRawUrl} />
         </div>
       </details>
     )
@@ -213,7 +215,7 @@ function FrameItem({ frame, now, pane = null, isBot = false, isRemote = false, m
           text={frame.text}
           badge={finalBadge}
         />
-        <RichMarkdown text={frame.text} onOpenFile={onOpenFile} />
+        <RichMarkdown text={frame.text} onOpenFile={onOpenFile} resolveRawUrl={resolveRawUrl} />
       </article>
     )
   }
@@ -267,7 +269,7 @@ export function formatAgentHandoffMessage(pane, frames) {
 
 /* ------------------------------------------------------------------- Live Screen Structured Digest (De-boxed) */
 
-function LiveScreenDigest({ blocks, onSwitchToScreen, onOpenFile = null }) {
+function LiveScreenDigest({ blocks, onSwitchToScreen, onOpenFile = null, resolveRawUrl = null }) {
   return (
     <div className="dsh-fleet-digest-stream">
       <div className="dsh-fleet-digest-bar">
@@ -293,18 +295,44 @@ function LiveScreenDigest({ blocks, onSwitchToScreen, onOpenFile = null }) {
               </summary>
               {hasDetail && (
                 <div className="dsh-fleet-reasoning-body">
-                  <RichMarkdown text={block.body} onOpenFile={onOpenFile} />
+                  <RichMarkdown text={block.body} onOpenFile={onOpenFile} resolveRawUrl={resolveRawUrl} />
                 </div>
               )}
             </details>
           )
         }
         if (block.kind === 'tool') {
+          const refs = typeof onOpenFile === 'function'
+            ? extractFileReferences(block.body || '', { includeBare: true, includeDirs: false })
+            : []
           return (
             <div key={idx} className="dsh-fleet-digest-tool dsh-fleet-frame-enter">
               <span className="dsh-fleet-dot dsh-fleet-dot--done" style={{ marginTop: 6 }} />
               <span className="dsh-fleet-digest-tool-verb">{block.title || 'Tool'}</span>
-              <span className="dsh-fleet-digest-tool-body">{block.body}</span>
+              {refs.length > 0 ? (
+                <span className="dsh-fleet-digest-tool-body dsh-fleet-work-obj--files">
+                  {refs.slice(0, 2).map((ref) => (
+                    <button
+                      key={ref.path}
+                      type="button"
+                      className="dsh-fleet-file-chip"
+                      onClick={() => onOpenFile({
+                        target: ref.path,
+                        line: ref.line,
+                        endLine: ref.endLine,
+                        col: ref.col,
+                        source: 'tool-read',
+                      })}
+                      title={`点击预览 ${ref.raw}`}
+                    >
+                      <IconFile size={11} />
+                      <span className="dsh-fleet-file-chip-path">{ref.path}{ref.line ? `:${ref.line}` : ''}</span>
+                    </button>
+                  ))}
+                </span>
+              ) : (
+                <span className="dsh-fleet-digest-tool-body">{block.body}</span>
+              )}
             </div>
           )
         }
@@ -319,14 +347,14 @@ function LiveScreenDigest({ blocks, onSwitchToScreen, onOpenFile = null }) {
           return (
             <div key={idx} className="dsh-fleet-user-turn dsh-fleet-frame-enter">
               <div className="dsh-fleet-user-bubble">
-                <RichMarkdown text={block.body} onOpenFile={onOpenFile} />
+                <RichMarkdown text={block.body} onOpenFile={onOpenFile} resolveRawUrl={resolveRawUrl} />
               </div>
             </div>
           )
         }
         return (
           <article key={idx} className="dsh-fleet-frame-prose dsh-fleet-frame-enter">
-            <RichMarkdown text={block.body} onOpenFile={onOpenFile} />
+            <RichMarkdown text={block.body} onOpenFile={onOpenFile} resolveRawUrl={resolveRawUrl} />
           </article>
         )
       })}
@@ -367,6 +395,12 @@ export function Stage({
   terminalInitialMode = null,
   sshMachine = null,
   onTerminalSourceChange = null,
+  onOpenFile = null,
+  onOpenAssets = null,
+  assetsOpen = false,
+  assetsCount = 0,
+  externalInsertProp = null,
+  diffFocusFileProp = null,
 }) {
   const [answerText, setAnswerText] = useState('')
   const [answerEnter, setAnswerEnter] = useState(true)
@@ -593,10 +627,39 @@ export function Stage({
   const liveActivity = screenFooter.liveActivity
 
   const handleOpenDiffFile = useCallback((target) => {
-    const file = typeof target === 'string' ? target : target?.file
+    const file = typeof target === 'string' ? target : (target?.file ?? target?.target)
     if (file) setDiffFocusFile(file)
     onTabChange('diff')
   }, [onTabChange])
+
+  const handleSmartOpenFile = useCallback((target) => {
+    if (typeof onOpenFile === 'function') {
+      onOpenFile(target)
+      return
+    }
+    handleOpenDiffFile(target)
+  }, [onOpenFile, handleOpenDiffFile])
+
+  const resolveRawUrl = useCallback((filePath) => {
+    if (!pane?.id || !filePath) return ''
+    if (typeof transport?.getFileRawUrl === 'function') {
+      return transport.getFileRawUrl(pane.id, filePath)
+    }
+    const params = new URLSearchParams({ pane: pane.id, path: String(filePath) })
+    return `${originBase}/plugin/fleet/file/raw?${params.toString()}`
+  }, [pane?.id, transport, originBase])
+
+  useEffect(() => {
+    if (externalInsertProp) {
+      setExternalInsert(externalInsertProp)
+    }
+  }, [externalInsertProp])
+
+  useEffect(() => {
+    if (diffFocusFileProp) {
+      setDiffFocusFile(diffFocusFileProp)
+    }
+  }, [diffFocusFileProp])
 
   const machineKey = pane ? machineKeyOf(pane) : 'local'
   const isRemotePane = Boolean(pane && (pane.isRemote || machineKey !== 'local'))
@@ -1052,6 +1115,23 @@ export function Stage({
             </button>
           )}
 
+          {!compact && typeof onOpenAssets === 'function' && (
+            <button
+              type="button"
+              className={`dsh-fleet-ghost-btn ${assetsOpen ? 'dsh-fleet-ghost-btn--active' : ''}`}
+              onClick={onOpenAssets}
+              title="打开本会话资产与工作区文件树"
+            >
+              <IconFile size={12} />
+              <span>资产</span>
+              {assetsCount > 0 && (
+                <span className="dsh-fleet-pill dsh-fleet-num" style={{ padding: '0 5px', fontSize: 10 }}>
+                  {assetsCount}
+                </span>
+              )}
+            </button>
+          )}
+
           {!compact && typeof onToggleInspector === 'function' && (
             <button
               type="button"
@@ -1247,7 +1327,8 @@ export function Stage({
                   <LiveScreenDigest
                     blocks={digestBlocks}
                     onSwitchToScreen={() => onTabChange('screen')}
-                    onOpenFile={handleOpenDiffFile}
+                    onOpenFile={handleSmartOpenFile}
+                    resolveRawUrl={resolveRawUrl}
                   />
                 ) : (
                   <div className="dsh-fleet-empty">
@@ -1273,7 +1354,8 @@ export function Stage({
                         isBot={isBot}
                         isRemote={isRemotePane}
                         modelLabel={runtimeInfo?.model || null}
-                        onOpenFile={handleOpenDiffFile}
+                        onOpenFile={handleSmartOpenFile}
+                        resolveRawUrl={resolveRawUrl}
                       />
                     </div>
                   ))}
@@ -1326,6 +1408,7 @@ export function Stage({
                 onToggleKeys={null}
                 onSourceChange={onTerminalSourceChange}
                 onRefresh={onRefreshScreen}
+                onOpenFile={handleSmartOpenFile}
                 onStatusHint={(hint) => {
                   if (hint?.text) {
                     setActionNotice({
