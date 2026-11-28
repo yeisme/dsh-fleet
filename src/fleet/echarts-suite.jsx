@@ -24,6 +24,7 @@ import {
   buildTokenSankeyOption,
   buildToolTreemapOption,
   getMacPalette,
+  sliceMonitorRows,
 } from './chart-options.js'
 import { paneDisplayTitle, paneMachineKey } from './hover-card.jsx'
 import { IconTile } from './icons.jsx'
@@ -949,4 +950,11 @@ export function EChartsMermaidChart({
       emptyText="未能解析 Mermaid 图表数据"
     />
   )
+}
+
+export function MonitorScopeChart({ rows = [], selection = null, optionBuilder, height = 220, className = '', ariaLabel = '监控范围图表' }) {
+  const isDark = useIsDarkTheme()
+  const scopedRows = useMemo(() => sliceMonitorRows(rows, selection), [rows, selection])
+  const option = useMemo(() => (typeof optionBuilder === 'function' ? optionBuilder(scopedRows, isDark) : null), [optionBuilder, scopedRows, isDark])
+  return <EChartBox option={option} height={height} className={className} ariaLabel={ariaLabel} emptyText="当前范围暂无遥测数据" />
 }
