@@ -11,6 +11,7 @@
  *   bun scripts/build.mjs --write-client   -> ./client.js         (the LIVE bundle: the host HMR-loads it)
  *   bun scripts/build.mjs --watch …        -> rebuild when src/ changes (rewrites only if bytes changed)
  *   bun scripts/build.mjs --check          -> exit 1 unless ./client.js equals a fresh build
+ *   --debug          also write an unminified dist/client.debug.js
  *   --entry <file>   alternative entry (tests)        --no-legacy   skip the legacy prelude
  *
  * HARD RULES (adopted by the user 2026-11-27; each has an automated guard in test/):
@@ -49,7 +50,7 @@ function createLegacyPlugin(){return createLegacy(require)}
 const rel = (p) => relative(ROOT, p) || '.'
 
 function parseArgs(argv) {
-  const args = { entry: DEFAULT_ENTRY, out: resolve(ROOT, 'dist/client.js'), legacy: true, watch: false, check: false, id: MODULE_ID }
+  const args = { entry: DEFAULT_ENTRY, out: resolve(ROOT, 'dist/client.js'), legacy: true, watch: false, check: false, debug: false, id: MODULE_ID }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     const next = () => {
@@ -62,13 +63,14 @@ function parseArgs(argv) {
     else if (a === '--no-legacy') args.legacy = false
     else if (a === '--watch') args.watch = true
     else if (a === '--check') args.check = true
+    else if (a === '--debug') args.debug = true
     else if (a === '--id') args.id = next()
     else throw new Error(`unknown argument: ${a}`)
   }
   return args
 }
 
-async function bundle(entry) {
+async function bundle(entry, { minify = true } = {}) {
   const result = await Bun.build({
     entrypoints: [entry],
     root: ROOT, // path comments in the output are relative to the repo, not to the cwd
@@ -77,7 +79,7 @@ async function bundle(entry) {
     external: [...SEEDS],
     // HARD RULE 1: development:false — see the header of this file.
     jsx: { runtime: 'automatic', importSource: 'react', development: false },
-    minify: false,
+    minify: minify ? { whitespace: true, syntax: true, identifiers: true } : false,
     sourcemap: 'none',
     splitting: false,
   })
@@ -102,6 +104,7 @@ export function assertBundleSane(code) {
   if (/jsx-dev-runtime/.test(code)) { // hard-rule-ignore
     throw new Error('bundle references jsx-dev-runtime: JSX must be built with development:false (HARD RULE 1)') // hard-rule-ignore
   }
+  if (/three\.cjs/.test(code)) throw new Error('bundle contains three.cjs: use the ESM three facade')
 }
 
 function readLegacy() {
@@ -120,8 +123,8 @@ return Object.assign({},module.exports)}});
 `
 }
 
-async function buildCode({ entry, legacy, id }) {
-  const body = await bundle(entry)
+async function buildCode({ entry, legacy, id, minify = true }) {
+  const body = await bundle(entry, { minify })
   assertBundleSane(body)
   const prelude = legacy ? `${readLegacy()}${LEGACY_GLUE}` : ''
   if (legacy && /function createLegacy\b/.test(body)) throw new Error('bundle also defines createLegacy: name clash with the legacy prelude')
@@ -131,7 +134,14 @@ async function buildCode({ entry, legacy, id }) {
 const sha8 = (text) => createHash('sha256').update(text).digest('hex').slice(0, 8)
 
 async function buildOnce(args) {
-  const code = await buildCode(args)
+  const code = await buildCode({ ...args, minify: true })
+  if (args.debug && !args.check) {
+    const debugCode = await buildCode({ ...args, minify: false })
+    const debugPath = resolve(ROOT, 'dist/client.debug.js')
+    mkdirSync(dirname(debugPath), { recursive: true })
+    writeFileSync(debugPath, debugCode)
+    console.error('built '+rel(debugPath)+'  '+Buffer.byteLength(debugCode)+' bytes (debug)')
+  }
   if (args.check) {
     const live = existsSync(LIVE_CLIENT) ? readFileSync(LIVE_CLIENT, 'utf8') : null
     if (live === code) {

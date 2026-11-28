@@ -64,7 +64,6 @@ export function loadECharts() {
         components.TooltipComponent,
         components.GridComponent,
         components.LegendComponent,
-        components.VisualMapComponent,
         components.MarkLineComponent,
         components.TitleComponent,
       ])
