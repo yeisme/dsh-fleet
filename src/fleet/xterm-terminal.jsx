@@ -21,6 +21,7 @@
  *        smoothScrollDuration, and clean reconnect UI on disconnect/exit.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { HttpAdapter } from '../sdk/adapters/http.js'
 import {
   mapXtermDataToHerdrPayload,
   normalizeAnsiForXterm,
@@ -627,7 +628,7 @@ function decodePtyChunk(payload) {
 }
 
 async function postJson(url, body, opts = {}) {
-  const fetchFn = globalThis.fetch
+  const fetchFn = new HttpAdapter()._fetch
   if (typeof fetchFn !== 'function') return { ok: false, error: 'no-fetch', message: 'fetch 不可用' }
   try {
     const res = await fetchFn(url, {

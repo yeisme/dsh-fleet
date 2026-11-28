@@ -4,6 +4,9 @@
  * ZERO React imports — safe to import directly from `node --test` and browser bundles.
  */
 import { stripAnsi } from './ansi.js'
+import { HttpAdapter } from '../sdk/adapters/http.js'
+
+const sdkAdapter = new HttpAdapter()
 
 const FLEET_SLASH_COMMANDS = Object.freeze([
   { id: 'fleet:diff', cmd: 'diff', name: 'diff', group: 'fleet', label: '/diff', description: '切换到变更 Diff 视图' },
@@ -998,7 +1001,7 @@ function formatRecentContext(pane, framesData) {
 
 async function fetchGitReport(paneId, baseUrl, fetchImpl, preloaded) {
   if (preloaded && typeof preloaded === 'object') return preloaded
-  const fetchFn = fetchImpl ?? globalThis.fetch
+  const fetchFn = fetchImpl ?? sdkAdapter._fetch
   if (typeof fetchFn !== 'function' || !paneId) return null
   try {
     const res = await fetchFn(`${baseUrl}/plugin/fleet/git?pane=${encodeURIComponent(paneId)}`)
@@ -1071,7 +1074,7 @@ async function formatGitChip(paneId, baseUrl, fetchImpl, preloaded) {
 async function formatWorktreeChip(paneId, baseUrl, fetchImpl, preloaded) {
   let worktrees = Array.isArray(preloaded) ? preloaded : null
   if (worktrees === null) {
-    const fetchFn = fetchImpl ?? globalThis.fetch
+    const fetchFn = fetchImpl ?? sdkAdapter._fetch
     if (typeof fetchFn === 'function' && paneId) {
       try {
         const res = await fetchFn(`${baseUrl}/plugin/fleet/worktrees?pane=${encodeURIComponent(paneId)}`)
@@ -1101,7 +1104,7 @@ async function formatWorktreeChip(paneId, baseUrl, fetchImpl, preloaded) {
 }
 
 async function formatAgentScreenExcerpt(paneId, baseUrl, fetchImpl) {
-  const fetchFn = fetchImpl ?? globalThis.fetch
+  const fetchFn = fetchImpl ?? sdkAdapter._fetch
   if (typeof fetchFn !== 'function' || !paneId) return ''
   try {
     const res = await fetchFn(`${baseUrl}/plugin/fleet/screen?pane=${encodeURIComponent(paneId)}`)
