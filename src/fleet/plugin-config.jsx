@@ -8,7 +8,9 @@
  *  - `FleetPluginBadge` (`plugins.detail.badge`):
  *      Crisp subtle live status badge shown exclusively on the `dsh-fleet` bundle detail header.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useResource } from '../state/hooks.js'
+import { connectionClient, unwrapItems } from '../features/connections/api.js'
 import { ConnectionsHub } from './connections-panel.jsx'
 import {
   AgentGlyph,
@@ -27,21 +29,6 @@ const POLICY_OPTIONS = [
   { value: 'all', label: '全部可写 (all)', desc: '允许向所有已发现 Agent 发送指令、审批与交互（普通 Shell 始终只读）。' },
 ]
 
-async function requestJson(url, init) {
-  const fetchFn = globalThis.fetch
-  if (typeof fetchFn !== 'function') {
-    return { ok: false, message: 'fetch 不可用' }
-  }
-  try {
-    const res = await fetchFn(url, { credentials: 'same-origin', ...init })
-    const json = await res.json().catch(() => null)
-    if (json && typeof json === 'object') return { status: res.status, ...json }
-    return { ok: res.ok, status: res.status, message: res.ok ? '' : `HTTP ${res.status}` }
-  } catch (err) {
-    return { ok: false, message: String(err?.message ?? err) }
-  }
-}
-
 /**
  * DSH official slot `plugins.bundle.config` component (key `'dsh-fleet'`).
  */
@@ -56,30 +43,12 @@ export function FleetPluginConfig({
   useEffect(() => { ensureFleetStyles() }, [])
 
   const { state, summary } = useFleetStore()
-  const [machines, setMachines] = useState([])
+  const client = useMemo(() => connectionClient({ transport, baseUrl }), [transport, baseUrl])
   const [policyBusy, setPolicyBusy] = useState(false)
   const [feedback, setFeedback] = useState(null)
 
-  const apiBase = useMemo(
-    () => (baseUrl || (transport?.baseUrl ?? '')).replace(/\/plugin\/fleet\/?$/, '').replace(/\/+$/, ''),
-    [baseUrl, transport?.baseUrl],
-  )
-
-  const loadMachines = useCallback(async ({ refresh = false } = {}) => {
-    const res = typeof transport?.getMachines === 'function'
-      ? await transport.getMachines({ refresh })
-      : typeof transport?.listMachines === 'function'
-        ? await transport.listMachines({ refresh })
-        : await requestJson(`${apiBase}/plugin/fleet/machines${refresh ? '?refresh=1' : ''}`)
-    if (res?.ok && Array.isArray(res.machines)) {
-      setMachines(res.machines)
-    }
-    return res
-  }, [transport, apiBase])
-
-  useEffect(() => {
-    void loadMachines()
-  }, [loadMachines])
+  const machineResource = useResource(() => client.machines.getMachines({ refresh: false }), { refreshMs: 5000, initialData: null })
+  const machines = unwrapItems(machineResource.data, ['machines'])
 
   const livePolicy = form?.values?.writePolicy
     ?? form?.value?.writePolicy
@@ -108,11 +77,7 @@ export function FleetPluginConfig({
       }
       const res = typeof transport?.setPolicy === 'function'
         ? await transport.setPolicy(nextPolicy)
-        : await requestJson(`${apiBase}/plugin/fleet/policy`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ write: nextPolicy }),
-        })
+        : await client.policy.setPolicy(nextPolicy)
       if (res?.ok) {
         setFeedback({ tone: 'success', text: `写策略已更新为 ${nextPolicy}` })
       } else {
@@ -215,7 +180,7 @@ export function FleetPluginConfig({
         bots={botPanes}
         transport={transport}
         baseUrl={apiBase}
-        onRefreshMachines={loadMachines}
+        onRefreshMachines={() => machineResource.refresh()}
         onOpenSshTerminal={onOpenSshTerminal}
         onOpenFleet={onOpenFleet}
         compact

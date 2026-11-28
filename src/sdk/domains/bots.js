@@ -2,5 +2,5 @@ import { domainMethods } from './_factory.js'
 
 /** bots domain facade. */
 export function createBotsDomain(adapter) {
-  return domainMethods(adapter, ['registerBot'])
+  return domainMethods(adapter, ['listBots', 'registerBot', 'updateBot', 'rotateBotToken', 'disableBot', 'enableBot'])
 }

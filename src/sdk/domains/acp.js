@@ -2,5 +2,5 @@ import { domainMethods } from './_factory.js'
 
 /** acp domain facade. */
 export function createAcpDomain(adapter) {
-  return domainMethods(adapter, ['getAcp', 'listAcp', 'connectAcp'])
+  return domainMethods(adapter, ['getAcp', 'listAcp', 'connectAcp', 'disconnectAcp', 'getAcpPresets'])
 }
