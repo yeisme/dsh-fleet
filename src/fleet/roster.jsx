@@ -1,12 +1,12 @@
 /**
- * Attention-first & Interactive Tree left column (Roster) for the Fleet Control Room (V7).
+ * Compact macOS Sequoia Attention-first & Interactive Tree Sidebar (Roster) for Fleet V8.
  * Features:
- *  - Clean 2-line row typography (Status Dot + AgentGlyph + crisp semibold sessionTitle + inline tags)
- *  - Inline double-click rename (`onRenamePane`), persisted Pin/Favorite (`localStorage['dsh-fleet:pinned-panes']`),
- *    and Hide Empty Shells toggle (`localStorage['dsh-fleet:hide-shells']`)
- *  - Subtle hover quick actions (Pin to Right / Open Terminal) with zero layout shift
- *  - Beautified Interactive Tree Mode: 1px vertical indent guides, collapsed live status rollups,
- *    and full ARIA keyboard tree navigation (ArrowUp/Down/Left/Right/Home/End/Enter/F2)
+ *  - Condensed 2-row Sequoia header (Row 1: Search + Spawn `+` icon + Bot icon;
+ *    Row 2: Attention|Tree segmented + Host <select> dropdown + Hide Shell icon toggle +
+ *    contextual `仅看需要我` toggle when blocked/unread/stalled exist) — reclaims ~150px vertical space.
+ *  - Calm gray status dot for raw non-agent shells (`dsh-fleet-dot--shell dsh-fleet-dot--idle`), NEVER red/error.
+ *  - Upgraded row iconography (`IconStar`, `IconEdit`, `IconPin`, `IconTerminal`, `IconServer`, `IconGitBranch`).
+ *  - Inline double-click / F2 / hover-button rename, persisted Pin/Favorite, and full ARIA keyboard tree nav.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -19,14 +19,20 @@ import {
 } from '../../lib/fleet/attention.js'
 import {
   AgentGlyph,
+  IconBot,
   IconChevronDown,
   IconChevronRight,
-  IconExternal,
+  IconEdit,
+  IconFilter,
   IconFolder,
   IconGitBranch,
   IconLayout,
   IconLock,
+  IconPin,
+  IconPlus,
+  IconSearch,
   IconServer,
+  IconStar,
   IconTerminal,
   IconUnlock,
   IconWorktree,
@@ -39,14 +45,9 @@ export const POLICY_OPTIONS = [
   { value: 'read-only', label: '只读锁定' },
 ]
 
-const SOURCE_FILTERS = [
-  { key: 'all', label: '全部' },
-  { key: 'herdr', label: 'Herdr' },
-  { key: 'bots', label: 'Bots' },
-]
-
 const PINNED_STORAGE_KEY = 'dsh-fleet:pinned-panes'
 const HIDE_SHELLS_STORAGE_KEY = 'dsh-fleet:hide-shells'
+const BOTS_HOST_VALUE = '__bots__'
 
 function loadPinnedSet() {
   try {
@@ -79,23 +80,11 @@ function saveHideShells(flag) {
   } catch { /* ignore storage errors */ }
 }
 
-function StarSvg({ filled = false, size = 11 }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 16 16"
-      fill={filled ? 'currentColor' : 'none'}
-      stroke="currentColor"
-      strokeWidth="1.45"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      style={{ display: 'inline-block', flexShrink: 0, verticalAlign: 'middle' }}
-    >
-      <path d="M8 1.9l1.82 3.7 4.08.6-2.95 2.88.7 4.06L8 11.22l-3.65 1.92.7-4.06L2.1 6.2l4.08-.6L8 1.9Z" />
-    </svg>
-  )
+function isShellPane(pane) {
+  if (!pane) return true
+  if (pane.agent === null || pane.agent === undefined || pane.agent === '') return true
+  if (typeof pane.agent === 'object' && !pane.agent.kind && !pane.agent.display && !pane.agent.name) return true
+  return false
 }
 
 export function isBotPane(pane) {
@@ -115,7 +104,8 @@ export function machineKeyOf(pane) {
 }
 
 export function dotClassFor(pane, now) {
-  if (!pane || pane.agent === null) return 'dsh-fleet-dot dsh-fleet-dot--idle'
+  // Raw non-agent shells ALWAYS render calm muted gray — never red/error.
+  if (isShellPane(pane)) return 'dsh-fleet-dot dsh-fleet-dot--shell dsh-fleet-dot--idle'
   if (pane.status === 'blocked') return 'dsh-fleet-dot dsh-fleet-dot--blocked'
   if (pane.status === 'working') {
     return isStalled(pane, now)
@@ -128,7 +118,7 @@ export function dotClassFor(pane, now) {
 }
 
 export function statusLabelFor(pane, now, seen) {
-  if (!pane || pane.agent === null) return '终端'
+  if (isShellPane(pane)) return '终端'
   if (pane.status === 'blocked') return '等你处理'
   if (pane.status === 'working') return isStalled(pane, now) ? '停滞 >3m' : '运行中'
   if (pane.status === 'done') return isUnread(pane, seen) ? '已完成 · 未读' : '已完成'
@@ -138,11 +128,12 @@ export function statusLabelFor(pane, now, seen) {
 
 /** Aggregate live status counts across a subtree's panes for collapsed parent rollups. */
 export function computeStatusRollup(panes = [], now = Date.now()) {
-  const out = { total: 0, working: 0, blocked: 0, stalled: 0, done: 0, idle: 0 }
+  const out = { total: 0, working: 0, blocked: 0, stalled: 0, done: 0, idle: 0, shells: 0 }
   for (const pane of panes) {
     if (!pane) continue
     out.total += 1
-    if (pane.agent === null) {
+    if (isShellPane(pane)) {
+      out.shells += 1
       out.idle += 1
       continue
     }
@@ -297,7 +288,7 @@ function PaneRow({
   const elapsed = formatElapsed(now - pane.stateSince)
   const label = statusLabelFor(pane, now, seen)
   const isBot = isBotPane(pane)
-  const isShell = pane.agent === null
+  const isShell = isShellPane(pane)
   const machineKey = machineKeyOf(pane)
   const isRemote = Boolean(pane.isRemote || machineKey !== 'local')
   const [draft, setDraft] = useState(baseTitle)
@@ -325,14 +316,15 @@ function PaneRow({
   const rowClass = [
     'dsh-fleet-row',
     selected ? 'dsh-fleet-row--selected' : '',
-    pane.status === 'blocked' ? 'dsh-fleet-row--blocked' : '',
+    !isShell && pane.status === 'blocked' ? 'dsh-fleet-row--blocked' : '',
+    isShell ? 'dsh-fleet-row--shell' : '',
     pinned ? 'dsh-fleet-row--pinned' : '',
     inTree ? 'dsh-fleet-tree-node' : '',
     treeFocused ? 'dsh-fleet-tree-node--focused' : '',
   ].filter(Boolean).join(' ')
 
   const subText = brief || pane.workspaceLabel || (pane.agent?.kind ?? '交互 Shell')
-  const hasQuickActions = Boolean(onPinRight || onOpenTerminal)
+  const hasQuickActions = Boolean(onStartRename || onPinRight || onOpenTerminal)
 
   return (
     <WithTaskHover
@@ -375,7 +367,7 @@ function PaneRow({
         data-fleet-pane-id={pane.id}
         data-tree-node-id={treeNodeId || undefined}
       >
-        {/* Line 1: [Status Dot] [AgentGlyph] [Crisp sessionTitle] [Pin Star] [Elapsed / Hover Quick Actions] */}
+        {/* Line 1: [Status Dot] [AgentGlyph / Shell Terminal] [Crisp sessionTitle] [Pin Star] [Elapsed / Hover Quick Actions] */}
         <div className="dsh-fleet-row-top">
           <span className={dotClassFor(pane, now)} title={label} aria-label={label} />
           {isShell ? (
@@ -441,7 +433,7 @@ function PaneRow({
                     onTogglePin(pane.id)
                   }}
                 >
-                  <StarSvg filled={pinned} size={11} />
+                  <IconStar filled={pinned} size={11} />
                 </button>
               )}
 
@@ -449,6 +441,20 @@ function PaneRow({
 
               {hasQuickActions && (
                 <div className="dsh-fleet-row-quick-actions" role="group" aria-label="快捷操作">
+                  {onStartRename && (
+                    <button
+                      type="button"
+                      className="dsh-fleet-row-quick-btn"
+                      title="重命名会话"
+                      aria-label={`重命名会话 ${baseTitle}`}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onStartRename(pane.id)
+                      }}
+                    >
+                      <IconEdit size={11} />
+                    </button>
+                  )}
                   {onPinRight && (
                     <button
                       type="button"
@@ -460,7 +466,7 @@ function PaneRow({
                         onPinRight(pane.id)
                       }}
                     >
-                      <IconExternal size={11} />
+                      <IconPin size={11} />
                     </button>
                   )}
                   {onOpenTerminal && (
@@ -552,9 +558,7 @@ export function Roster({
   }, [onViewModeChange])
 
   const [search, setSearch] = useState('')
-  const [workspaceId, setWorkspaceId] = useState('all')
-  const [sourceFilter, setSourceFilter] = useState('all')
-  const [machineFilter, setMachineFilter] = useState('all')
+  const [hostFilter, setHostFilter] = useState('all')
   const [onlyNeedsMe, setOnlyNeedsMe] = useState(false)
   const [hideShells, setHideShells] = useState(loadHideShells)
   const [pinnedIds, setPinnedIds] = useState(loadPinnedSet)
@@ -578,7 +582,6 @@ export function Roster({
   }, [renamePaneSignal, selectedId])
 
   const panes = state?.panes ?? []
-  const workspaces = state?.workspaces ?? []
   const policyWrite = state?.policy?.write ?? 'read-only'
 
   const toggleHideShells = () => {
@@ -645,10 +648,18 @@ export function Roster({
     })
   }, [])
 
-  const machinePills = useMemo(() => {
+  // Single compact Host <select> options: 全部主机 (N) / 本机 / air / s101 (+ Bots when present)
+  const hostOptions = useMemo(() => {
     const map = new Map()
+    let botCount = 0
+    let totalAgents = 0
     for (const pane of panes) {
-      if (pane.agent === null) continue
+      if (isShellPane(pane)) continue
+      totalAgents += 1
+      if (isBotPane(pane)) {
+        botCount += 1
+        continue
+      }
       const key = machineKeyOf(pane)
       map.set(key, (map.get(key) ?? 0) + 1)
     }
@@ -657,37 +668,41 @@ export function Roster({
         map.set(m.label, m.paneCount ?? 0)
       }
     }
+    const localLabel = state?.machine?.label || '本机'
     const remoteKeys = [...map.keys()].filter((k) => k !== 'local').sort()
-    if (remoteKeys.length === 0) return []
-    const total = panes.filter((p) => p.agent !== null).length
-    return [
-      { key: 'all', label: '全部主机', count: total, remote: false },
-      { key: 'local', label: state?.machine?.label || '本机', count: map.get('local') ?? 0, remote: false },
-      ...remoteKeys.map((k) => ({ key: k, label: k, count: map.get(k) ?? 0, remote: true })),
+    const list = [
+      { value: 'all', label: `全部主机 (${totalAgents})` },
+      { value: 'local', label: `${localLabel} (${map.get('local') ?? 0})` },
+      ...remoteKeys.map((k) => ({ value: k, label: `${k} (${map.get(k) ?? 0})` })),
     ]
+    if (botCount > 0) {
+      list.push({ value: BOTS_HOST_VALUE, label: `Bots (${botCount})` })
+    }
+    return list
   }, [panes, machines, state?.machine?.label])
 
-  const effectiveMachineFilter = machinePills.some((m) => m.key === machineFilter) ? machineFilter : 'all'
+  const effectiveHostFilter = hostOptions.some((opt) => opt.value === hostFilter) ? hostFilter : 'all'
 
-  const sourceCounts = useMemo(() => {
-    let herdr = 0
-    let bots = 0
+  // Count panes needing attention (blocked, unread, or stalled) for contextual `仅看需要我` toggle
+  const needsMeCount = useMemo(() => {
+    let count = 0
     for (const pane of panes) {
-      if (pane.agent === null) continue
-      if (isBotPane(pane)) bots += 1
-      else herdr += 1
+      if (isShellPane(pane)) continue
+      const g = attentionGroup(pane, { now, seen })
+      if (g <= ATTENTION_GROUPS.stalled) count += 1
     }
-    return { all: herdr + bots, herdr, bots }
-  }, [panes])
+    return count
+  }, [panes, now, seen])
 
   const { pinnedPanes, groups, shells, filteredSorted } = useMemo(() => {
     const query = search.trim().toLowerCase()
     const filtered = panes.filter((pane) => {
-      if (hideShells && pane.agent === null) return false
-      if (sourceFilter === 'bots' && !isBotPane(pane)) return false
-      if (sourceFilter === 'herdr' && isBotPane(pane)) return false
-      if (effectiveMachineFilter !== 'all' && machineKeyOf(pane) !== effectiveMachineFilter) return false
-      if (workspaceId !== 'all' && pane.workspaceId !== workspaceId) return false
+      if (hideShells && isShellPane(pane)) return false
+      if (effectiveHostFilter === BOTS_HOST_VALUE) {
+        if (!isBotPane(pane)) return false
+      } else if (effectiveHostFilter !== 'all') {
+        if (isBotPane(pane) || machineKeyOf(pane) !== effectiveHostFilter) return false
+      }
       if (query) {
         const hay = [
           pane.id,
@@ -723,6 +738,11 @@ export function Roster({
     }
 
     for (const pane of sorted) {
+      if (isShellPane(pane)) {
+        if (pinnedIds.has(pane.id)) pinnedList.push(pane)
+        else bucket.shells.push(pane)
+        continue
+      }
       const g = attentionGroup(pane, { now, seen })
       if (g === ATTENTION_GROUPS.shell) {
         if (pinnedIds.has(pane.id)) pinnedList.push(pane)
@@ -743,7 +763,7 @@ export function Roster({
     }
 
     const visibleForTree = onlyNeedsMe
-      ? sorted.filter((p) => p.agent !== null && attentionGroup(p, { now, seen }) <= ATTENTION_GROUPS.stalled)
+      ? sorted.filter((p) => !isShellPane(p) && attentionGroup(p, { now, seen }) <= ATTENTION_GROUPS.stalled)
       : sorted
 
     return {
@@ -759,7 +779,7 @@ export function Roster({
       shells: bucket.shells,
       filteredSorted: visibleForTree,
     }
-  }, [panes, hideShells, sourceFilter, effectiveMachineFilter, workspaceId, search, onlyNeedsMe, now, seen, pinnedIds, localTitleOverrides])
+  }, [panes, hideShells, effectiveHostFilter, search, onlyNeedsMe, now, seen, pinnedIds, localTitleOverrides])
 
   // Tree hierarchy: Host -> Workspace/Worktree -> Tab -> Pane (with live status rollups at every level)
   const treeHosts = useMemo(() => {
@@ -914,12 +934,57 @@ export function Roster({
 
   const selectedInIdle = groups.find((g) => g.key === 'idle')?.items.some((p) => p.id === selectedId) ?? false
   const showIdle = idleExpanded || selectedInIdle || search.trim().length > 0
-  const rawShellCount = panes.filter((p) => p.agent === null).length
+  const rawShellCount = panes.filter(isShellPane).length
+  const showNeedsMeToggle = needsMeCount > 0 || onlyNeedsMe
 
   return (
-    <aside className="dsh-fleet-roster" aria-label="Agent 名册">
-      <div className="dsh-fleet-roster-controls">
-        <div className="dsh-fleet-roster-mode-bar">
+    <aside className="dsh-fleet-roster dsh-fleet-roster--compact" aria-label="Agent 名册">
+      {/* Compact 2-Row macOS Sequoia Sidebar Header */}
+      <div className="dsh-fleet-roster-controls dsh-fleet-roster-controls--compact">
+        {/* Row 1: Search input + compact `+` Spawn icon button + Bot button */}
+        <div className="dsh-fleet-roster-head dsh-fleet-roster-row--primary">
+          <div className="dsh-fleet-search-wrap">
+            <IconSearch size={12} className="dsh-fleet-search-icon" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              className="dsh-fleet-search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索会话 / 目录 / 分支… (/)"
+              aria-label="搜索 agent"
+            />
+          </div>
+          {(typeof onOpenSpawnDrawer === 'function' || typeof onOpenBotDrawer === 'function') && (
+            <div className="dsh-fleet-roster-head-actions">
+              {typeof onOpenSpawnDrawer === 'function' && (
+                <button
+                  type="button"
+                  className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--icon dsh-fleet-roster-icon-btn"
+                  onClick={onOpenSpawnDrawer}
+                  aria-label="派发本地 Agent"
+                  title="一键派发本地 Agent（支持 Git Worktree 隔离）"
+                >
+                  <IconPlus size={13} />
+                </button>
+              )}
+              {typeof onOpenBotDrawer === 'function' && (
+                <button
+                  type="button"
+                  className="dsh-fleet-btn dsh-fleet-btn--icon dsh-fleet-roster-icon-btn"
+                  onClick={onOpenBotDrawer}
+                  aria-label="接入外部 Bot"
+                  title="接入外部个人 Agent Bot"
+                >
+                  <IconBot size={13} />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Row 2: 注意力|结构树 segmented + single Host <select> + Hide Shell icon toggle + contextual 仅看需要我 */}
+        <div className="dsh-fleet-roster-toolbar dsh-fleet-roster-row--secondary">
           <div className="dsh-fleet-segmented dsh-fleet-roster-segmented" role="tablist" aria-label="名册视图模式">
             <button
               type="button"
@@ -940,133 +1005,45 @@ export function Roster({
               结构树
             </button>
           </div>
-          <button
-            type="button"
-            className={`dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-hide-shells-btn${hideShells ? ' dsh-fleet-btn--active' : ''}`}
-            onClick={toggleHideShells}
-            aria-pressed={hideShells}
-            title={hideShells ? '已隐藏空 Shell 面板，点击恢复显示' : `隐藏非 Agent 的普通终端面板 (${rawShellCount})`}
-          >
-            <IconTerminal size={11} />
-            <span>隐藏 Shell</span>
-          </button>
-        </div>
 
-        <div className="dsh-fleet-roster-head">
-          <input
-            ref={searchInputRef}
-            type="search"
-            className="dsh-fleet-search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索 agent / 目录 / 标题… ( / )"
-            aria-label="搜索 agent"
-          />
-          {(typeof onOpenSpawnDrawer === 'function' || typeof onOpenBotDrawer === 'function') && (
-            <div className="dsh-fleet-roster-head-actions">
-              {typeof onOpenSpawnDrawer === 'function' && (
-                <button
-                  type="button"
-                  className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
-                  onClick={onOpenSpawnDrawer}
-                  title="一键派发本地 Agent（支持 Git Worktree 隔离）"
-                >
-                  + 派活
-                </button>
-              )}
-              {typeof onOpenBotDrawer === 'function' && (
-                <button
-                  type="button"
-                  className="dsh-fleet-btn dsh-fleet-btn--sm"
-                  onClick={onOpenBotDrawer}
-                  title="接入外部个人 Agent Bot"
-                >
-                  + 接入 Bot
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="dsh-fleet-filter-row">
-          <div className="dsh-fleet-source-pills" role="group" aria-label="按来源筛选">
-            {SOURCE_FILTERS.map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                className={`dsh-fleet-source-pill ${sourceFilter === opt.key ? 'dsh-fleet-source-pill--active' : ''}`}
-                onClick={() => setSourceFilter(opt.key)}
-                aria-pressed={sourceFilter === opt.key}
-              >
-                <span>{opt.label}</span>
-                <span className="dsh-fleet-num">{sourceCounts[opt.key]}</span>
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            className={`dsh-fleet-btn dsh-fleet-btn--sm ${onlyNeedsMe ? 'dsh-fleet-btn--active' : ''}`}
-            onClick={() => setOnlyNeedsMe((v) => !v)}
-            aria-pressed={onlyNeedsMe}
-          >
-            仅看需要我
-          </button>
-        </div>
-
-        {machinePills.length > 0 && (
-          <div className="dsh-fleet-machine-pills" role="group" aria-label="按主机筛选">
-            {machinePills.map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                className={`dsh-fleet-source-pill ${effectiveMachineFilter === opt.key ? 'dsh-fleet-source-pill--active' : ''}`}
-                onClick={() => setMachineFilter(opt.key)}
-                aria-pressed={effectiveMachineFilter === opt.key}
-              >
-                {opt.remote && <IconServer size={10} />}
-                <span>{opt.label}</span>
-                <span className="dsh-fleet-num">{opt.count}</span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="dsh-fleet-filter-row">
           <select
-            className="dsh-fleet-select"
-            value={workspaceId}
-            onChange={(e) => setWorkspaceId(e.target.value)}
-            aria-label="按工作区筛选"
+            className="dsh-fleet-select dsh-fleet-host-select"
+            value={effectiveHostFilter}
+            onChange={(e) => setHostFilter(e.target.value)}
+            aria-label="按主机筛选"
+            title="按主机筛选"
           >
-            <option value="all">全部工作区 ({workspaces.length})</option>
-            {workspaces.map((ws) => (
-              <option key={ws.id} value={ws.id}>
-                {ws.label} ({ws.paneCount})
+            {hostOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
               </option>
             ))}
           </select>
-          <span className="dsh-fleet-row-time dsh-fleet-num">
-            {state?.counts?.agents ?? 0} 个 Agent
-          </span>
-        </div>
 
-        <div className="dsh-fleet-policy-row">
-          <span className="dsh-fleet-policy-label" title={`policy.write = ${policyWrite}`}>
-            {policyWrite === 'read-only' ? <IconLock size={12} /> : <IconUnlock size={12} />}
-            <span>安全锁</span>
-          </span>
-          <select
-            className={`dsh-fleet-select dsh-fleet-policy-select dsh-fleet-policy-select--${policyWrite}`}
-            value={policyWrite}
-            disabled={policyUpdating || typeof onSetPolicy !== 'function'}
-            onChange={(e) => onSetPolicy?.(e.target.value)}
-            aria-label="写权限安全锁"
-            title={`当前策略：${policyWrite}`}
+          <button
+            type="button"
+            className={`dsh-fleet-btn dsh-fleet-btn--icon dsh-fleet-hide-shells-btn${hideShells ? ' dsh-fleet-btn--active' : ''}`}
+            onClick={toggleHideShells}
+            aria-label={hideShells ? '显示空 Shell 面板' : '隐藏 Shell 面板'}
+            aria-pressed={hideShells}
+            title={hideShells ? `已隐藏普通终端 (${rawShellCount})，点击恢复` : `隐藏非 Agent 的普通终端 (${rawShellCount})`}
           >
-            {POLICY_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
-            ))}
-          </select>
+            <IconTerminal size={12} />
+          </button>
+
+          {showNeedsMeToggle && (
+            <button
+              type="button"
+              className={`dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-needs-me-btn${onlyNeedsMe ? ' dsh-fleet-btn--active' : ''}`}
+              onClick={() => setOnlyNeedsMe((v) => !v)}
+              aria-label="仅看需要我"
+              aria-pressed={onlyNeedsMe}
+              title={`仅看需要我处理 (${needsMeCount})`}
+            >
+              <IconFilter size={11} />
+              <span className="dsh-fleet-num">{needsMeCount}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1269,7 +1246,7 @@ export function Roster({
               <div className="dsh-fleet-group dsh-fleet-group--pinned" key="pinned">
                 <div className="dsh-fleet-group-header">
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <StarSvg filled size={10} />
+                    <IconStar filled size={10} />
                     <span>已置顶</span>
                   </span>
                   <span className="dsh-fleet-num">{pinnedPanes.length}</span>
@@ -1386,6 +1363,7 @@ export function Roster({
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               {shellsExpanded ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
+              <IconTerminal size={11} style={{ color: 'var(--fleet-text-3)' }} />
               <span>普通终端（只读）</span>
             </span>
             <span className="dsh-fleet-num">{shells.length}</span>
@@ -1412,6 +1390,30 @@ export function Roster({
           ))}
         </div>
       )}
+
+      {/* Slim bottom Sequoia status & write-policy strip (keeps top header strictly 2 rows) */}
+      <div className="dsh-fleet-roster-footer">
+        <span className="dsh-fleet-roster-footer-count dsh-fleet-num">
+          {state?.counts?.agents ?? 0} Agent
+        </span>
+        <div className="dsh-fleet-policy-row dsh-fleet-policy-row--compact">
+          <span className="dsh-fleet-policy-label" title={`policy.write = ${policyWrite}`}>
+            {policyWrite === 'read-only' ? <IconLock size={11} /> : <IconUnlock size={11} />}
+          </span>
+          <select
+            className={`dsh-fleet-select dsh-fleet-policy-select dsh-fleet-policy-select--${policyWrite}`}
+            value={policyWrite}
+            disabled={policyUpdating || typeof onSetPolicy !== 'function'}
+            onChange={(e) => onSetPolicy?.(e.target.value)}
+            aria-label="写权限安全锁"
+            title={`当前策略：${policyWrite}`}
+          >
+            {POLICY_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+        </div>
+      </div>
     </aside>
   )
 }

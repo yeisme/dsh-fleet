@@ -61,6 +61,9 @@
   "author": "Yeisme",
   "devDependencies": {
     "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^6.0.0"
+    "@xterm/xterm": "^6.0.0",
+    "echarts": "^5.6.0",
+    "lucide-react": "^0.511.0",
+    "three": "^0.174.0"
   }
 }

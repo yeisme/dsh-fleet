@@ -1,16 +1,25 @@
 /**
- * Interactive Multi-Dimensional Structure & Semantic Topology View (V7).
- * Provides a clean DSH segmented 4-lens switcher persisted to `localStorage['dsh-fleet:structure-lens']`:
- *   - 'graph'     : Semantic Team & Swarm Topology (3-tier hairline Bézier graph:
- *                   Workspaces -> Coding Agents -> External Bots & Swarm Workers, with Portal TaskHoverCard)
- *   - 'worktrees' : WorktreeTreeView (Git Repo -> Main / Worktrees -> Resident Agents)
- *   - 'spatial'   : TabSpatialBlueprint (Proportional split-pane maps from Herdr layouts[])
- *   - 'hierarchy' : HostHierarchyTree (Collapsible Host -> Workspace -> Tab -> Pane tree)
+ * Interactive Multi-Dimensional Structure & Semantic Topology Center (V8 — macOS Sequoia).
+ *
+ * 5-lens macOS segmented switcher persisted to `localStorage['dsh-fleet:structure-lens']`:
+ *   1. 'graph'     : 2D 画布 — Infinite Pan & Zoom dot-grid canvas with frosted glass cards,
+ *                    animated directional flow dashes on working Bézier edges, and hover
+ *                    upstream/downstream chain highlighting.
+ *   2. '3d'        : 3D 星图 — Interactive Three.js WebGL galaxy (`ThreeFleetScene`) with
+ *                    host filter pills, camera fly-to, and in-place NodeDetailSheet.
+ *   3. 'worktrees' : Worktree 树 — Upgraded macOS glass `WorktreeTreeView`.
+ *   4. 'spatial'   : Tab 分屏蓝图 — Upgraded macOS glass `TabSpatialBlueprint`.
+ *   5. 'hierarchy' : 主机层级树 — Upgraded macOS glass `HostHierarchyTree`.
+ *
+ * UNIFIED TWO-STAGE INTERACTION ACROSS ALL 5 LENSES:
+ *   - 1st click on ANY node opens/switches the frosted glass `<NodeDetailSheet />` in-place
+ *     (NEVER navigates away abruptly!).
+ *   - Double-click on a node OR clicking `进入工作台对话` inside `NodeDetailSheet`
+ *     calls `onSelectPane?.(pane.id)` to enter Workbench.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
   formatElapsed,
-  isStalled,
   isUnread,
   sortByAttention,
 } from '../../lib/fleet/attention.js'
@@ -25,36 +34,65 @@ import {
 import {
   AgentGlyph,
   IconActivity,
+  IconBot,
+  IconCompass,
+  IconCube3D,
+  IconFit,
+  IconFolderOpen,
   IconGitBranch,
-  IconLayout,
+  IconListTree,
   IconLock,
+  IconNetwork,
+  IconPanelRight,
   IconServer,
   IconSplit,
+  IconTile,
+  IconWorkflow,
   IconWorktree,
+  IconZoomIn,
+  IconZoomOut,
 } from './icons.jsx'
+import { NodeDetailSheet } from './node-detail-sheet.jsx'
 import {
   HostHierarchyTree,
   TabSpatialBlueprint,
   WorktreeTreeView,
 } from './structure-views.jsx'
+import { ThreeFleetScene } from './three-fleet-scene.jsx'
+import {
+  LENS_STORAGE_KEY,
+  TOPOLOGY_LENSES,
+  ZOOM_MAX,
+  ZOOM_MIN,
+  ZOOM_STEP,
+  classifyNodeTone,
+  computeRelatedNodeIds,
+  createCanvasTransform,
+  createInspectState,
+  fitCanvasTransform,
+  panTransform,
+  reduceInspectState,
+  zoomAroundPoint,
+} from './topology-helpers.js'
 
-const LENS_STORAGE_KEY = 'dsh-fleet:structure-lens'
-const VALID_LENSES = new Set(['graph', 'worktrees', 'spatial', 'hierarchy'])
+const VALID_LENSES = new Set(TOPOLOGY_LENSES)
 
 const LENS_TABS = [
-  { key: 'graph', label: '语义拓扑', icon: 'graph' },
+  { key: 'graph', label: '2D 画布', icon: 'graph' },
+  { key: '3d', label: '3D 星图', icon: '3d' },
   { key: 'worktrees', label: 'Worktree 树', icon: 'worktrees' },
   { key: 'spatial', label: 'Tab 分屏蓝图', icon: 'spatial' },
   { key: 'hierarchy', label: '主机层级树', icon: 'hierarchy' },
 ]
 
 const STATUS_COLORS = {
-  working: 'var(--dsw-alias-state-business-primary, var(--fleet-c-working, #3964fe))',
-  blocked: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, var(--fleet-c-blocked, #ff9f0a)))',
-  done: 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #30d158))',
-  stalled: 'var(--dsw-alias-state-error-primary, var(--fleet-c-error, #ff453a))',
+  working: 'var(--dsw-alias-state-business-primary, var(--fleet-c-working, #0A84FF))',
+  blocked: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, var(--fleet-c-blocked, #FF9F0A)))',
+  done: 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #30D158))',
+  stalled: 'var(--dsw-alias-state-error-primary, var(--fleet-c-error, #FF453A))',
   idle: 'var(--fleet-c-idle, #8e8e93)',
-  unknown: 'var(--fleet-c-idle, #8e8e93)',
+  shell: 'var(--fleet-c-idle, #8e8e93)',
+  offline: 'var(--fleet-c-idle, #8e8e93)',
 }
 
 const SWARM_STATE_LABELS = {
@@ -99,24 +137,6 @@ function isRemotePane(pane) {
   return Boolean(pane?.isRemote || paneMachineKey(pane) !== 'local')
 }
 
-function effectiveStatus(pane, now) {
-  if (!pane) return 'idle'
-  if (pane.status === 'working' && (pane.stalled === true || isStalled(pane, now))) return 'stalled'
-  if (pane.status === 'blocked' || pane.status === 'working' || pane.status === 'done' || pane.status === 'idle') {
-    return pane.status
-  }
-  return 'unknown'
-}
-
-function dotClassFor(status) {
-  if (status === 'working') return 'dsh-fleet-dot dsh-fleet-dot--working'
-  if (status === 'blocked') return 'dsh-fleet-dot dsh-fleet-dot--blocked'
-  if (status === 'done') return 'dsh-fleet-dot dsh-fleet-dot--done'
-  if (status === 'stalled') return 'dsh-fleet-dot dsh-fleet-dot--stalled'
-  if (status === 'idle') return 'dsh-fleet-dot dsh-fleet-dot--idle'
-  return 'dsh-fleet-dot dsh-fleet-dot--unknown'
-}
-
 function workspaceNameFor(pane) {
   if (pane?.workspaceLabel && pane.workspaceLabel.trim()) return pane.workspaceLabel.trim()
   if (typeof pane?.cwd === 'string' && pane.cwd.trim()) {
@@ -134,7 +154,7 @@ function workspaceIdFor(pane) {
 function worktreeLabelFor(pane) {
   if (typeof pane?.worktree === 'string' && pane.worktree.trim()) return `wt:${pane.worktree.trim()}`
   if (typeof pane?.cwd === 'string') {
-    const m = pane.cwd.match(/\.worktrees\/([^/]+)/)
+    const m = pane.cwd.match(/\.?worktrees\/([^/]+)/)
     if (m?.[1]) return `wt:${m[1]}`
   }
   return null
@@ -143,26 +163,30 @@ function worktreeLabelFor(pane) {
 function edgeStroke(status, highlighted) {
   if (status === 'blocked') return STATUS_COLORS.blocked
   if (status === 'stalled') return STATUS_COLORS.stalled
-  if (highlighted) return 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))'
+  if (highlighted) return 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
   if (status === 'working') return STATUS_COLORS.working
   if (status === 'done') return STATUS_COLORS.done
-  return 'var(--dsw-alias-border-l2, var(--fleet-border-strong, rgba(0, 0, 0, 0.14)))'
+  return 'var(--dsw-alias-border-l2, var(--fleet-border-strong, rgba(128, 128, 128, 0.24)))'
 }
 
 function bezierPath(x1, y1, x2, y2) {
-  const dx = Math.max(28, Math.abs(x2 - x1) * 0.48)
+  const dx = Math.max(32, Math.abs(x2 - x1) * 0.46)
   return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`
 }
 
 function LensIcon({ kind }) {
-  if (kind === 'worktrees') return <IconWorktree size={12} />
-  if (kind === 'spatial') return <IconSplit size={12} />
-  if (kind === 'hierarchy') return <IconServer size={12} />
-  return <IconLayout size={12} />
+  if (kind === '3d') return <IconCube3D size={13} />
+  if (kind === 'worktrees') return <IconWorktree size={13} />
+  if (kind === 'spatial') return <IconSplit size={13} />
+  if (kind === 'hierarchy') return <IconListTree size={13} />
+  return <IconNetwork size={13} />
 }
 
 export function TopologyView({
   state,
+  telemetry = null,
+  transport = null,
+  baseUrl = '',
   seen = {},
   now = Date.now(),
   selectedId = null,
@@ -174,18 +198,33 @@ export function TopologyView({
   onSpawnInWorktree,
   onZoomPane,
   onRenamePane = null,
+  onSplitCompare = null,
+  onOpenSsh = null,
   worktrees = null,
   machines = null,
   initialLens = null,
 }) {
-  const containerRef = useRef(null)
+  const viewportRef = useRef(null)
+  const stageRef = useRef(null)
   const nodeRefs = useRef(new Map())
+  const panStateRef = useRef({ active: false, pointerId: null, startX: 0, startY: 0, origX: 0, origY: 0, moved: false })
+
   const [lens, setLens] = useState(() => (
     initialLens && VALID_LENSES.has(initialLens) ? initialLens : loadStoredLens('graph')
   ))
   const [activeWorkspace, setActiveWorkspace] = useState(null)
   const [activeMachine, setActiveMachine] = useState(null)
+  const [hoveredNodeId, setHoveredNodeId] = useState(null)
+  const [isPanning, setIsPanning] = useState(false)
+  const [transform, setTransform] = useState(() => createCanvasTransform({ x: 0, y: 0, scale: 1 }))
   const [measured, setMeasured] = useState({ width: 0, height: 0, edges: [] })
+
+  // Unified two-stage click state machine across ALL 5 lenses
+  const [inspectState, dispatchInspect] = useReducer(
+    reduceInspectState,
+    null,
+    () => createInspectState(null),
+  )
 
   const effectivePin = onPinRight || onPinPane
 
@@ -199,6 +238,39 @@ export function TopologyView({
     () => (Array.isArray(state?.panes) ? state.panes.filter(Boolean) : []),
     [state],
   )
+
+  const paneById = useMemo(
+    () => new Map(allPanes.map((p) => [p.id, p])),
+    [allPanes],
+  )
+
+  const inspectedPaneId = inspectState.inspectedPaneId
+  const inspectedPane = inspectedPaneId ? (paneById.get(inspectedPaneId) || null) : null
+
+  // Close sheet automatically if the inspected pane disappears from live state
+  useEffect(() => {
+    if (!inspectedPaneId) return
+    dispatchInspect({ type: 'SYNC_PANES', paneIds: allPanes.map((p) => p.id) })
+  }, [allPanes, inspectedPaneId])
+
+  // Stage 1: Inspect in-place (opens/switches NodeDetailSheet, NEVER navigates away)
+  const openDetail = useCallback((paneOrId, { toggleSame = true } = {}) => {
+    const id = typeof paneOrId === 'string' ? paneOrId : paneOrId?.id
+    if (!id) return
+    dispatchInspect({ type: 'INSPECT', paneId: id, toggleSame })
+  }, [])
+
+  // Stage 2: Explicit navigation to Workbench (double-click or `进入工作台对话`)
+  const enterWorkbench = useCallback((paneOrId) => {
+    const id = typeof paneOrId === 'string' ? paneOrId : paneOrId?.id
+    if (!id) return
+    dispatchInspect({ type: 'ENTER', paneId: id })
+    onSelectPane?.(id)
+  }, [onSelectPane])
+
+  const closeDetail = useCallback(() => {
+    dispatchInspect({ type: 'CLOSE' })
+  }, [])
 
   const graph = useMemo(() => {
     const agentPanes = sortByAttention(
@@ -249,7 +321,7 @@ export function TopologyView({
       }
       const ws = wsMap.get(wsKey)
       ws.panes.push(pane)
-      const st = effectiveStatus(pane, now)
+      const st = classifyNodeTone(pane, now).status
       if (st === 'working') ws.working += 1
       else if (st === 'blocked') ws.blocked += 1
       else if (st === 'done') ws.done += 1
@@ -334,7 +406,7 @@ export function TopologyView({
     const edges = []
     for (const ws of workspaces) {
       for (const pane of ws.panes) {
-        const st = effectiveStatus(pane, now)
+        const st = classifyNodeTone(pane, now).status
         const targetId = `node:${pane.id}`
         edges.push({
           id: `${ws.id}->${targetId}`,
@@ -344,7 +416,7 @@ export function TopologyView({
           wsId: ws.id,
           machine: ws.machine,
           status: st,
-          active: st === 'working' || st === 'blocked' || pane.id === selectedId,
+          active: st === 'working' || st === 'blocked' || pane.id === inspectedPaneId || pane.id === selectedId,
         })
       }
     }
@@ -357,7 +429,7 @@ export function TopologyView({
         wsId: workspaceIdFor(sw.pane),
         machine: sw.machine,
         status: sw.mappedStatus,
-        active: sw.mappedStatus === 'working' || sw.pane.id === selectedId,
+        active: sw.mappedStatus === 'working' || sw.pane.id === inspectedPaneId || sw.pane.id === selectedId,
       })
     }
 
@@ -371,18 +443,33 @@ export function TopologyView({
       tier3Items,
       edges,
     }
-  }, [allPanes, state?.machine?.label, now, seen, selectedId])
+  }, [allPanes, state?.machine?.label, now, seen, selectedId, inspectedPaneId])
 
-  const registerNode = (id) => (el) => {
+  const focusChainNodeId = hoveredNodeId || (inspectedPaneId ? `node:${inspectedPaneId}` : null)
+  const relatedChain = useMemo(
+    () => computeRelatedNodeIds(graph.edges, focusChainNodeId),
+    [graph.edges, focusChainNodeId],
+  )
+  const hasChainFocus = Boolean(focusChainNodeId && relatedChain.nodeIds.size > 0)
+
+  const registerNode = useCallback((id) => (el) => {
     if (el) nodeRefs.current.set(id, el)
     else nodeRefs.current.delete(id)
-  }
+  }, [])
 
-  const measureEdges = () => {
-    const root = containerRef.current
-    if (!root) return
-    const rootRect = root.getBoundingClientRect()
-    if (!rootRect || rootRect.width <= 0 || rootRect.height <= 0) return
+  const measureEdges = useCallback(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const stageRect = stage.getBoundingClientRect()
+    if (!stageRect || stageRect.width <= 0 || stageRect.height <= 0) return
+
+    // Compute unscaled local stage coordinates so SVG scales/pans cleanly with the DOM layer
+    const naturalW = stage.offsetWidth || stageRect.width
+    const naturalH = stage.offsetHeight || stageRect.height
+    const scaleX = naturalW > 0 ? stageRect.width / naturalW : 1
+    const scaleY = naturalH > 0 ? stageRect.height / naturalH : 1
+    const sx = scaleX > 0.01 ? scaleX : 1
+    const sy = scaleY > 0.01 ? scaleY : 1
 
     const nextEdges = []
     for (const edge of graph.edges) {
@@ -391,66 +478,171 @@ export function TopologyView({
       if (!fromEl || !toEl) continue
       const fr = fromEl.getBoundingClientRect()
       const tr = toEl.getBoundingClientRect()
-      const x1 = fr.right - rootRect.left
-      const y1 = fr.top - rootRect.top + fr.height / 2
-      const x2 = tr.left - rootRect.left
-      const y2 = tr.top - rootRect.top + tr.height / 2
+      const x1 = (fr.right - stageRect.left) / sx
+      const y1 = (fr.top - stageRect.top + fr.height / 2) / sy
+      const x2 = (tr.left - stageRect.left) / sx
+      const y2 = (tr.top - stageRect.top + tr.height / 2) / sy
       nextEdges.push({ ...edge, x1, y1, x2, y2 })
     }
     setMeasured({
-      width: rootRect.width,
-      height: rootRect.height,
+      width: naturalW,
+      height: naturalH,
       edges: nextEdges,
     })
-  }
+  }, [graph.edges])
 
   useLayoutEffect(() => {
     if (lens !== 'graph') return
     measureEdges()
-  }, [lens, graph, activeWorkspace, activeMachine, selectedId])
+  }, [lens, graph, activeWorkspace, activeMachine, selectedId, inspectedPaneId, measureEdges])
 
   useEffect(() => {
     if (lens !== 'graph') return undefined
-    const root = containerRef.current
-    if (!root || typeof ResizeObserver === 'undefined') return undefined
+    const stage = stageRef.current
+    if (!stage || typeof ResizeObserver === 'undefined') return undefined
     const ro = new ResizeObserver(() => measureEdges())
-    ro.observe(root)
+    ro.observe(stage)
     return () => ro.disconnect()
-  }, [lens, graph])
+  }, [lens, measureEdges])
+
+  // Infinite 2D Canvas pan & zoom controls
+  const zoomAtCenter = useCallback((nextScale) => {
+    const vp = viewportRef.current
+    const cx = vp ? vp.clientWidth / 2 : 420
+    const cy = vp ? vp.clientHeight / 2 : 260
+    setTransform((cur) => zoomAroundPoint(cur, nextScale, cx, cy))
+  }, [])
+
+  const handleZoomIn = useCallback(() => {
+    setTransform((cur) => {
+      const vp = viewportRef.current
+      const cx = vp ? vp.clientWidth / 2 : 420
+      const cy = vp ? vp.clientHeight / 2 : 260
+      return zoomAroundPoint(cur, cur.scale + ZOOM_STEP, cx, cy)
+    })
+  }, [])
+
+  const handleZoomOut = useCallback(() => {
+    setTransform((cur) => {
+      const vp = viewportRef.current
+      const cx = vp ? vp.clientWidth / 2 : 420
+      const cy = vp ? vp.clientHeight / 2 : 260
+      return zoomAroundPoint(cur, cur.scale - ZOOM_STEP, cx, cy)
+    })
+  }, [])
+
+  const handleResetView = useCallback(() => {
+    setTransform(createCanvasTransform({ x: 0, y: 0, scale: 1 }))
+  }, [])
+
+  const handleFitCanvas = useCallback(() => {
+    const vp = viewportRef.current
+    const st = stageRef.current
+    if (!vp || !st) {
+      handleResetView()
+      return
+    }
+    const fitted = fitCanvasTransform(
+      { width: st.offsetWidth, height: st.offsetHeight },
+      { width: vp.clientWidth, height: vp.clientHeight },
+      22,
+    )
+    setTransform(fitted)
+  }, [handleResetView])
+
+  const handleViewportPointerDown = useCallback((e) => {
+    if (e.button !== 0) return
+    if (e.target?.closest?.('[data-topology-interactive="true"], button, input, aside')) return
+    panStateRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: transform.x,
+      origY: transform.y,
+      moved: false,
+    }
+    setIsPanning(true)
+    try { e.currentTarget.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
+  }, [transform.x, transform.y])
+
+  const handleViewportPointerMove = useCallback((e) => {
+    const ps = panStateRef.current
+    if (!ps.active) return
+    const dx = e.clientX - ps.startX
+    const dy = e.clientY - ps.startY
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) ps.moved = true
+    setTransform((cur) => createCanvasTransform({
+      x: ps.origX + dx,
+      y: ps.origY + dy,
+      scale: cur.scale,
+    }))
+  }, [])
+
+  const handleViewportPointerUp = useCallback((e) => {
+    const ps = panStateRef.current
+    if (!ps.active) return
+    const didMove = ps.moved
+    panStateRef.current.active = false
+    setIsPanning(false)
+    try { e.currentTarget.releasePointerCapture?.(e.pointerId) } catch { /* ignore */ }
+    if (!didMove) {
+      // Clicking clean empty canvas dismisses the detail sheet
+      if (inspectedPaneId) closeDetail()
+    }
+  }, [inspectedPaneId, closeDetail])
+
+  const handleViewportWheel = useCallback((e) => {
+    const vp = viewportRef.current
+    if (!vp) return
+    if (e.ctrlKey || e.metaKey || e.altKey) {
+      e.preventDefault()
+      const rect = vp.getBoundingClientRect()
+      const cx = e.clientX - rect.left
+      const cy = e.clientY - rect.top
+      const factor = e.deltaY < 0 ? 1.09 : 0.91
+      setTransform((cur) => zoomAroundPoint(cur, cur.scale * factor, cx, cy))
+      return
+    }
+    if (e.shiftKey) {
+      e.preventDefault()
+      setTransform((cur) => panTransform(cur, -e.deltaY, -e.deltaX))
+    }
+  }, [])
 
   const fallbackSvg = useMemo(() => {
-    const width = 900
-    const rowH = 104
+    const width = 940
+    const rowH = 110
     const maxRows = Math.max(
       1,
       graph.workspaces.length,
       graph.codingAgents.length,
       graph.tier3Items.length,
     )
-    const height = Math.max(240, maxRows * rowH)
+    const height = Math.max(280, maxRows * rowH)
 
     const wsIdx = new Map(graph.workspaces.map((w, i) => [w.id, i]))
     const agentIdx = new Map(graph.codingAgents.map((p, i) => [`node:${p.id}`, i]))
     const t3Idx = new Map(graph.tier3Items.map((item, i) => [item.id, i]))
 
     const edges = graph.edges.map((edge) => {
-      let x1 = 230
-      let y1 = 52
-      let x2 = 340
-      let y2 = 52
+      let x1 = 235
+      let y1 = 56
+      let x2 = 345
+      let y2 = 56
       if (wsIdx.has(edge.from)) {
-        x1 = 230
-        y1 = wsIdx.get(edge.from) * rowH + 52
+        x1 = 235
+        y1 = wsIdx.get(edge.from) * rowH + 56
       } else if (agentIdx.has(edge.from)) {
-        x1 = 590
-        y1 = agentIdx.get(edge.from) * rowH + 52
+        x1 = 610
+        y1 = agentIdx.get(edge.from) * rowH + 56
       }
       if (agentIdx.has(edge.to)) {
-        x2 = 330
-        y2 = agentIdx.get(edge.to) * rowH + 52
+        x2 = 335
+        y2 = agentIdx.get(edge.to) * rowH + 56
       } else if (t3Idx.has(edge.to)) {
-        x2 = 670
-        y2 = t3Idx.get(edge.to) * rowH + 52
+        x2 = 695
+        y2 = t3Idx.get(edge.to) * rowH + 56
       }
       return { ...edge, x1, y1, x2, y2 }
     })
@@ -460,11 +652,15 @@ export function TopologyView({
 
   const svgModel = measured.width > 0 && measured.edges.length > 0 ? measured : fallbackSvg
 
-  const isDimmedByFilter = (wsId, machine) => {
+  const isDimmedByFilter = (wsId, machine, nodeId = null) => {
     if (activeWorkspace && wsId !== activeWorkspace) return true
     if (activeMachine && machine !== activeMachine) return true
+    if (hasChainFocus && nodeId && !relatedChain.nodeIds.has(nodeId)) return true
     return false
   }
+
+  const showHostFilters = (lens === 'graph' || lens === '3d') && graph.hasRemoteMachines
+  const zoomPercent = Math.round(transform.scale * 100)
 
   return (
     <div
@@ -473,7 +669,7 @@ export function TopologyView({
       data-structure-lens={lens}
       style={{ gap: 12, padding: '14px 16px 22px' }}
     >
-      {/* Top Bar: Title + DSH Segmented 4-Lens Switcher + Host Filters */}
+      {/* Top Bar: Title + macOS 5-Lens Segmented Switcher + Host Filters */}
       <div
         className="dsh-fleet-topology-head"
         style={{
@@ -485,7 +681,15 @@ export function TopologyView({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <strong style={{ fontSize: 14, fontWeight: 600 }}>结构与语义拓扑</strong>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <IconTile tone="indigo" size={26}>
+              <IconNetwork size={14} />
+            </IconTile>
+            <strong style={{ fontSize: 14.5, fontWeight: 630, letterSpacing: '-0.01em' }}>
+              结构与语义拓扑
+            </strong>
+          </div>
+
           <div
             className="dsh-fleet-segmented dsh-fleet-lens-switcher"
             role="tablist"
@@ -495,9 +699,11 @@ export function TopologyView({
               alignItems: 'center',
               gap: 2,
               padding: 3,
-              borderRadius: 9,
+              borderRadius: 10,
               border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-              background: 'var(--fleet-bg-elev)',
+              background: 'color-mix(in srgb, var(--fleet-bg-elev) 82%, transparent)',
+              backdropFilter: 'blur(14px)',
+              WebkitBackdropFilter: 'blur(14px)',
             }}
           >
             {LENS_TABS.map((tab) => {
@@ -515,17 +721,17 @@ export function TopologyView({
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 5,
-                    padding: '4px 10px',
-                    borderRadius: 6,
-                    border: 'none',
+                    padding: '4.5px 10.5px',
+                    borderRadius: 7,
+                    border: active ? '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))' : '0.5px solid transparent',
                     background: active ? 'var(--fleet-bg)' : 'transparent',
                     color: active ? 'var(--fleet-text)' : 'var(--fleet-text-2)',
                     fontSize: 12,
-                    fontWeight: active ? 580 : 480,
-                    boxShadow: active ? '0 1px 3px rgba(0, 0, 0, 0.08)' : 'none',
+                    fontWeight: active ? 600 : 480,
+                    boxShadow: active ? '0 1px 4px rgba(0, 0, 0, 0.10)' : 'none',
                     cursor: 'pointer',
                     whiteSpace: 'nowrap',
-                    transition: 'background 120ms ease, color 120ms ease',
+                    transition: 'background 140ms ease, color 140ms ease, box-shadow 140ms ease',
                   }}
                 >
                   <LensIcon kind={tab.icon} />
@@ -534,13 +740,14 @@ export function TopologyView({
               )
             })}
           </div>
-          <span className="dsh-fleet-pill dsh-fleet-num">
+
+          <span className="dsh-fleet-pill dsh-fleet-num" style={{ fontSize: 11 }}>
             {graph.machines.length || 1} 主机 · {graph.workspaces.length} 工作区 · {allPanes.length} 面板
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, color: 'var(--fleet-text-3)' }}>
-          {lens === 'graph' && graph.hasRemoteMachines && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--fleet-text-3)' }}>
+          {showHostFilters && (
             <div className="dsh-fleet-source-pills dsh-fleet-topology-machines" role="group" aria-label="按主机筛选拓扑">
               <button
                 type="button"
@@ -563,7 +770,8 @@ export function TopologyView({
               ))}
             </div>
           )}
-          {lens === 'graph' && (activeWorkspace || activeMachine) && (
+
+          {(activeWorkspace || activeMachine) && (lens === 'graph' || lens === '3d') && (
             <button
               type="button"
               className="dsh-fleet-btn dsh-fleet-btn--sm"
@@ -575,383 +783,652 @@ export function TopologyView({
               清除高亮
             </button>
           )}
-          <span>悬停任意节点预览任务详情 · 单击聚焦</span>
+
+          <span className="dsh-fleet-topology-hint">单击节点弹出详情 · 双击进入工作台</span>
         </div>
       </div>
 
-      {/* Lens 2: Worktree Tree */}
-      {lens === 'worktrees' && (
-        <WorktreeTreeView
-          panes={allPanes}
-          worktrees={worktrees || state?.worktrees || []}
-          now={now}
-          selectedId={selectedId}
-          onSelectPane={onSelectPane}
-          onOpenDiff={onOpenDiff}
-          onSpawnInWorktree={onSpawnInWorktree}
-          onPinRight={effectivePin}
-          onOpenTerminal={onOpenTerminal}
-          onRenamePane={onRenamePane}
-        />
-      )}
-
-      {/* Lens 3: Tab Spatial Layout Blueprint */}
-      {lens === 'spatial' && (
-        <TabSpatialBlueprint
-          panes={allPanes}
-          layouts={state?.layouts || []}
-          workspaces={state?.workspaces || []}
-          now={now}
-          selectedId={selectedId}
-          onSelectPane={onSelectPane}
-          onZoomPane={onZoomPane}
-          onPinRight={effectivePin}
-          onOpenTerminal={onOpenTerminal}
-          onRenamePane={onRenamePane}
-        />
-      )}
-
-      {/* Lens 4: 4-Tier Host Hierarchy Tree */}
-      {lens === 'hierarchy' && (
-        <HostHierarchyTree
-          panes={allPanes}
-          machines={machines || state?.machines || []}
-          now={now}
-          selectedId={selectedId}
-          onSelectPane={onSelectPane}
-          onPinRight={effectivePin}
-          onOpenTerminal={onOpenTerminal}
-          onRenamePane={onRenamePane}
-        />
-      )}
-
-      {/* Lens 1: Semantic Team & Worktree Topology Graph */}
-      {lens === 'graph' && (
-        graph.agentPanes.length === 0 ? (
-          <div className="dsh-fleet-empty">
-            <strong>暂无语义拓扑节点</strong>
-            <div style={{ fontSize: 12, color: 'var(--fleet-text-3)' }}>
-              启动编码 Agent、接入远程 Herdr 主机或外部 Bot 后，这里将展示任务语义与 Agent 舰队的实时拓扑连接。
-            </div>
-          </div>
-        ) : (
+      {/* Shared Body Stage hosting active lens + frosted glass NodeDetailSheet overlay */}
+      <div
+        className="dsh-fleet-topology-body"
+        style={{
+          position: 'relative',
+          minHeight: 540,
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
+        {/* Lens 2: 3D Galaxy Topology (Three.js WebGL + 2.5D Fallback) */}
+        {lens === '3d' && (
           <div
-            ref={containerRef}
-            className="dsh-fleet-topology-canvas"
+            className="dsh-fleet-topology-3d-shell"
+            data-structure-lens="3d"
             style={{
-              position: 'relative',
-              display: 'grid',
-              gridTemplateColumns: graph.tier3Items.length > 0
-                ? 'minmax(185px, 0.85fr) minmax(280px, 1.55fr) minmax(200px, 0.95fr)'
-                : 'minmax(200px, 0.85fr) minmax(320px, 1.65fr)',
-              gap: 48,
-              alignItems: 'start',
-              padding: '16px 14px',
-              borderRadius: 12,
+              borderRadius: 14,
+              overflow: 'hidden',
               border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
               background: 'var(--fleet-bg-elev)',
-              minHeight: 240,
-              overflowX: 'auto',
+              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
             }}
           >
-            {/* Minimal Hairline SVG Bézier Connector Overlay */}
-            <svg
-              viewBox={`0 0 ${svgModel.width} ${svgModel.height}`}
-              width={measured.width > 0 ? measured.width : '100%'}
-              height={measured.height > 0 ? measured.height : '100%'}
-              aria-hidden="true"
+            <ThreeFleetScene
+              state={state}
+              telemetry={telemetry}
+              now={now}
+              selectedId={inspectedPaneId}
+              mode="topology"
+              height={540}
+              activeMachine={activeMachine}
+              onInspectPane={(pane) => openDetail(pane, { toggleSame: false })}
+              onOpenPane={(id) => enterWorkbench(id)}
+            />
+          </div>
+        )}
+
+        {/* Lens 3: Worktree Tree */}
+        {lens === 'worktrees' && (
+          <WorktreeTreeView
+            panes={allPanes}
+            worktrees={worktrees || state?.worktrees || []}
+            now={now}
+            selectedId={selectedId}
+            inspectedId={inspectedPaneId}
+            onInspectPane={(pane) => openDetail(pane)}
+            onEnterPane={enterWorkbench}
+            onSelectPane={enterWorkbench}
+            onOpenDiff={onOpenDiff}
+            onSpawnInWorktree={onSpawnInWorktree}
+            onPinRight={effectivePin}
+            onOpenTerminal={onOpenTerminal}
+            onRenamePane={onRenamePane}
+          />
+        )}
+
+        {/* Lens 4: Tab Spatial Layout Blueprint */}
+        {lens === 'spatial' && (
+          <TabSpatialBlueprint
+            panes={allPanes}
+            layouts={state?.layouts || []}
+            workspaces={state?.workspaces || []}
+            now={now}
+            selectedId={selectedId}
+            inspectedId={inspectedPaneId}
+            onInspectPane={(pane) => openDetail(pane)}
+            onEnterPane={enterWorkbench}
+            onSelectPane={enterWorkbench}
+            onZoomPane={onZoomPane}
+            onPinRight={effectivePin}
+            onOpenTerminal={onOpenTerminal}
+            onRenamePane={onRenamePane}
+          />
+        )}
+
+        {/* Lens 5: 4-Tier Host Hierarchy Tree */}
+        {lens === 'hierarchy' && (
+          <HostHierarchyTree
+            panes={allPanes}
+            machines={machines || state?.machines || []}
+            now={now}
+            selectedId={selectedId}
+            inspectedId={inspectedPaneId}
+            onInspectPane={(pane) => openDetail(pane)}
+            onEnterPane={enterWorkbench}
+            onSelectPane={enterWorkbench}
+            onPinRight={effectivePin}
+            onOpenTerminal={onOpenTerminal}
+            onRenamePane={onRenamePane}
+          />
+        )}
+
+        {/* Lens 1: 2D Interactive macOS Infinite Pan & Zoom Canvas */}
+        {lens === 'graph' && (
+          graph.agentPanes.length === 0 ? (
+            <div className="dsh-fleet-empty">
+              <strong>暂无语义拓扑节点</strong>
+              <div style={{ fontSize: 12, color: 'var(--fleet-text-3)' }}>
+                启动编码 Agent、接入远程 Herdr 主机或外部 Bot 后，这里将展示任务语义与 Agent 舰队的实时拓扑连接。
+              </div>
+            </div>
+          ) : (
+            <div
+              ref={viewportRef}
+              className={`dsh-fleet-topology-viewport${isPanning ? ' dsh-fleet-topology-viewport--panning' : ''}`}
+              onPointerDown={handleViewportPointerDown}
+              onPointerMove={handleViewportPointerMove}
+              onPointerUp={handleViewportPointerUp}
+              onPointerCancel={handleViewportPointerUp}
+              onWheel={handleViewportWheel}
               style={{
-                position: 'absolute',
-                inset: 0,
-                pointerEvents: 'none',
-                overflow: 'visible',
-                zIndex: 0,
+                position: 'relative',
+                minHeight: 560,
+                borderRadius: 14,
+                border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+                backgroundColor: 'var(--fleet-bg-elev)',
+                backgroundImage: 'radial-gradient(color-mix(in srgb, var(--fleet-text-3) 26%, transparent) 1px, transparent 1px)',
+                backgroundSize: `${Math.round(22 * transform.scale)}px ${Math.round(22 * transform.scale)}px`,
+                backgroundPosition: `${Math.round(transform.x)}px ${Math.round(transform.y)}px`,
+                overflow: 'hidden',
+                cursor: isPanning ? 'grabbing' : 'grab',
+                userSelect: isPanning ? 'none' : 'auto',
+                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
               }}
             >
-              {svgModel.edges.map((edge) => {
-                const dimmed = isDimmedByFilter(edge.wsId, edge.machine)
-                const highlighted = !dimmed && (
-                  edge.paneId === selectedId ||
-                  (activeWorkspace && edge.wsId === activeWorkspace) ||
-                  (activeMachine && edge.machine === activeMachine)
-                )
-                const stroke = edgeStroke(edge.status, highlighted)
-                const opacity = dimmed ? 0.12 : (highlighted ? 0.88 : (edge.active ? 0.68 : 0.42))
-                const strokeWidth = highlighted ? 1.75 : (edge.active ? 1.35 : 1.0)
-                return (
-                  <g key={edge.id}>
-                    <path
-                      d={bezierPath(edge.x1, edge.y1, edge.x2, edge.y2)}
-                      fill="none"
-                      stroke={stroke}
-                      strokeWidth={strokeWidth}
-                      strokeOpacity={opacity}
-                      strokeDasharray={edge.status === 'blocked' ? '4 3' : undefined}
-                    />
-                    <circle cx={edge.x1} cy={edge.y1} r={2} fill={stroke} fillOpacity={opacity} />
-                    <circle cx={edge.x2} cy={edge.y2} r={2} fill={stroke} fillOpacity={opacity} />
-                  </g>
-                )
-              })}
-            </svg>
-
-            {/* Tier 1: Workspaces / Projects */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, position: 'relative', zIndex: 1 }}>
-              <div style={tierHeaderStyle}>工作区 / 项目</div>
-              {graph.workspaces.map((ws) => {
-                const isSelectedWs = activeWorkspace === ws.id
-                const dimmed = Boolean(activeMachine && ws.machine !== activeMachine)
-                const hasBlocked = ws.blocked > 0
-                return (
+              {/* Floating macOS Glass Pan & Zoom Toolbar */}
+              <div
+                className="dsh-fleet-topology-zoombar"
+                data-topology-interactive="true"
+                role="toolbar"
+                aria-label="画布缩放控制"
+                style={{
+                  position: 'absolute',
+                  left: 14,
+                  bottom: 14,
+                  zIndex: 20,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  padding: '4px 6px',
+                  borderRadius: 11,
+                  border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border-strong))',
+                  background: 'color-mix(in srgb, var(--fleet-bg) 82%, transparent)',
+                  backdropFilter: 'blur(18px) saturate(165%)',
+                  WebkitBackdropFilter: 'blur(18px) saturate(165%)',
+                  boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 20px rgba(0, 0, 0, 0.12)',
+                }}
+              >
+                <button
+                  type="button"
+                  className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-topology-zoom-btn"
+                  onClick={handleZoomOut}
+                  disabled={transform.scale <= ZOOM_MIN}
+                  title="缩小画布"
+                  aria-label="缩小画布"
+                  style={{ padding: '3px 6px' }}
+                >
+                  <IconZoomOut size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-num dsh-fleet-topology-zoom-readout"
+                  onClick={() => zoomAtCenter(1)}
+                  title="重置为 100%"
+                  style={{ minWidth: 48, justifyContent: 'center', fontSize: 11, fontWeight: 580, padding: '3px 6px' }}
+                >
+                  {zoomPercent}%
+                </button>
+                <button
+                  type="button"
+                  className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-topology-zoom-btn"
+                  onClick={handleZoomIn}
+                  disabled={transform.scale >= ZOOM_MAX}
+                  title="放大画布"
+                  aria-label="放大画布"
+                  style={{ padding: '3px 6px' }}
+                >
+                  <IconZoomIn size={13} />
+                </button>
+                <span
+                  aria-hidden="true"
+                  style={{ width: 1, height: 14, background: 'var(--fleet-border)', margin: '0 2px' }}
+                />
+                <button
+                  type="button"
+                  className="dsh-fleet-btn dsh-fleet-btn--sm"
+                  onClick={handleFitCanvas}
+                  title="适配全部节点到画布"
+                  style={{ padding: '3px 8px', fontSize: 11 }}
+                >
+                  <IconFit size={12} />
+                  <span>适配</span>
+                </button>
+                {(transform.x !== 0 || transform.y !== 0 || transform.scale !== 1) && (
                   <button
-                    key={ws.id}
-                    ref={registerNode(ws.id)}
                     type="button"
-                    className={`dsh-fleet-topology-ws${isSelectedWs ? ' dsh-fleet-topology-ws--active' : ''}`}
-                    onClick={() => setActiveWorkspace((cur) => (cur === ws.id ? null : ws.id))}
-                    data-topology-workspace={ws.label}
-                    data-topology-machine={ws.machine}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 6,
-                      width: '100%',
-                      padding: '10px 11px',
-                      borderRadius: 9,
-                      border: `0.5px solid ${
-                        isSelectedWs
-                          ? 'var(--fleet-border-selected)'
-                          : hasBlocked
-                            ? `color-mix(in srgb, ${STATUS_COLORS.blocked} 45%, transparent)`
-                            : 'var(--dsw-alias-border-l2, var(--fleet-border-strong))'
-                      }`,
-                      background: isSelectedWs
-                        ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 8%, var(--fleet-bg))'
-                        : 'var(--fleet-bg)',
-                      color: 'var(--fleet-text)',
-                      textAlign: 'left',
-                      cursor: 'pointer',
-                      opacity: dimmed ? 0.34 : 1,
-                      transition: 'opacity 140ms ease, border-color 140ms ease',
-                    }}
+                    className="dsh-fleet-btn dsh-fleet-btn--sm"
+                    onClick={handleResetView}
+                    title="复位画布位置与缩放"
+                    aria-label="复位画布"
+                    style={{ padding: '3px 6px' }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                      <strong
-                        title={ws.label}
-                        style={{
-                          fontSize: 13,
-                          fontWeight: 600,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {ws.label}
-                      </strong>
-                      <span className="dsh-fleet-pill dsh-fleet-num">{ws.panes.length}</span>
-                    </div>
-                    {ws.isRemote && (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <span className="dsh-fleet-pill dsh-fleet-topology-host-pill" style={{ fontSize: 10.5, padding: '0 6px' }}>
-                          <IconServer size={11} />
-                          <span>{ws.machine}</span>
-                        </span>
-                      </div>
-                    )}
-                    <div
-                      className="dsh-fleet-num"
-                      style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, color: 'var(--fleet-text-2)' }}
-                    >
-                      {ws.working > 0 && <span style={{ color: STATUS_COLORS.working }}>运行 {ws.working}</span>}
-                      {ws.blocked > 0 && <span style={{ color: STATUS_COLORS.blocked }}>待审 {ws.blocked}</span>}
-                      {ws.done > 0 && <span style={{ color: STATUS_COLORS.done }}>完成 {ws.done}</span>}
-                      {ws.stalled > 0 && <span style={{ color: STATUS_COLORS.stalled }}>停滞 {ws.stalled}</span>}
-                      {ws.working === 0 && ws.blocked === 0 && ws.done === 0 && ws.stalled === 0 && (
-                        <span style={{ color: 'var(--fleet-text-3)' }}>空闲</span>
-                      )}
-                    </div>
+                    <IconCompass size={12} />
                   </button>
-                )
-              })}
-            </div>
+                )}
+              </div>
 
-            {/* Tier 2: Coding Agents & Worktrees */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, position: 'relative', zIndex: 1 }}>
-              <div style={tierHeaderStyle}>编码 Agent 与任务语义</div>
-              {graph.codingAgents.length === 0 ? (
-                <div style={{ fontSize: 12, color: 'var(--fleet-text-3)', padding: '12px 8px' }}>
-                  暂无本地或远程编码 Agent
-                </div>
-              ) : graph.hasRemoteMachines ? (
-                graph.codingGroups.map((group) => {
-                  const groupDimmed = Boolean(activeMachine && group.key !== activeMachine)
-                  return (
-                    <div
-                      key={group.key}
-                      className={`dsh-fleet-topology-host-group${group.isRemote ? ' dsh-fleet-topology-host-group--remote' : ''}`}
-                      data-topology-host-group={group.key}
-                      style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 8,
-                        padding: '9px 10px',
-                        borderRadius: 10,
-                        border: '0.5px dashed var(--dsw-alias-border-l2, var(--fleet-border-strong))',
-                        background: 'color-mix(in srgb, var(--fleet-bg) 55%, transparent)',
-                        opacity: groupDimmed ? 0.35 : 1,
-                        transition: 'opacity 140ms ease',
-                      }}
-                    >
-                      <div
-                        className="dsh-fleet-topology-host-head"
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 6,
-                          fontSize: 11,
-                          fontWeight: 560,
-                          color: 'var(--fleet-text-2)',
-                        }}
-                      >
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                          <IconServer size={12} />
-                          <span>{group.label}</span>
-                        </span>
-                        <span className="dsh-fleet-num" style={{ color: 'var(--fleet-text-3)' }}>
-                          {group.panes.length} 节点
-                        </span>
-                      </div>
-                      {group.panes.map((pane) => (
-                        <AgentTopologyCard
-                          key={pane.id}
-                          refCb={registerNode(`node:${pane.id}`)}
-                          pane={pane}
-                          now={now}
-                          seen={seen}
-                          selected={pane.id === selectedId}
-                          dimmed={isDimmedByFilter(workspaceIdFor(pane), paneMachineKey(pane))}
-                          onSelectPane={onSelectPane}
-                          onPinRight={effectivePin}
-                          onOpenTerminal={onOpenTerminal}
-                        />
-                      ))}
-                    </div>
-                  )
-                })
-              ) : (
-                graph.codingAgents.map((pane) => (
-                  <AgentTopologyCard
-                    key={pane.id}
-                    refCb={registerNode(`node:${pane.id}`)}
-                    pane={pane}
-                    now={now}
-                    seen={seen}
-                    selected={pane.id === selectedId}
-                    dimmed={isDimmedByFilter(workspaceIdFor(pane), paneMachineKey(pane))}
-                    onSelectPane={onSelectPane}
-                    onPinRight={effectivePin}
-                    onOpenTerminal={onOpenTerminal}
-                  />
-                ))
-              )}
-            </div>
+              {/* Subtle Canvas Gesture Hint */}
+              <div
+                aria-hidden="true"
+                className="dsh-fleet-topology-canvas-hint"
+                style={{
+                  position: 'absolute',
+                  right: inspectedPane ? 410 : 14,
+                  bottom: 16,
+                  zIndex: 10,
+                  fontSize: 10.5,
+                  color: 'var(--fleet-text-3)',
+                  pointerEvents: 'none',
+                  transition: 'right 180ms ease',
+                }}
+              >
+                拖拽空白处平移 · ⌘/Ctrl+滚轮缩放
+              </div>
 
-            {/* Tier 3: External Bots & Swarm Workers */}
-            {graph.tier3Items.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, position: 'relative', zIndex: 1 }}>
-                <div style={tierHeaderStyle}>外部 Bot 与 Swarm Workers</div>
-                {graph.tier3Items.map((item) => {
-                  if (item.kind === 'bot') {
-                    return (
-                      <AgentTopologyCard
-                        key={item.id}
-                        refCb={registerNode(item.id)}
-                        pane={item.pane}
-                        now={now}
-                        seen={seen}
-                        selected={item.pane.id === selectedId}
-                        dimmed={isDimmedByFilter(workspaceIdFor(item.pane), item.machine)}
-                        onSelectPane={onSelectPane}
-                        onPinRight={effectivePin}
-                        onOpenTerminal={onOpenTerminal}
-                      />
+              {/* Pan & Zoom Transformed 3-Tier Graph Stage */}
+              <div
+                ref={stageRef}
+                className="dsh-fleet-topology-canvas dsh-fleet-topology-stage"
+                style={{
+                  position: 'relative',
+                  display: 'grid',
+                  gridTemplateColumns: graph.tier3Items.length > 0
+                    ? 'minmax(205px, 0.86fr) minmax(305px, 1.56fr) minmax(215px, 0.96fr)'
+                    : 'minmax(220px, 0.88fr) minmax(340px, 1.66fr)',
+                  gap: 54,
+                  alignItems: 'start',
+                  padding: '20px 22px 68px',
+                  minWidth: graph.tier3Items.length > 0 ? 860 : 660,
+                  minHeight: 540,
+                  transform: `translate3d(${transform.x}px, ${transform.y}px, 0) scale(${transform.scale})`,
+                  transformOrigin: '0 0',
+                  willChange: isPanning ? 'transform' : 'auto',
+                }}
+              >
+                {/* Hairline + Animated Flow Bézier Connector Overlay */}
+                <svg
+                  viewBox={`0 0 ${svgModel.width} ${svgModel.height}`}
+                  width={measured.width > 0 ? measured.width : '100%'}
+                  height={measured.height > 0 ? measured.height : '100%'}
+                  aria-hidden="true"
+                  className="dsh-fleet-topology-edges"
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    pointerEvents: 'none',
+                    overflow: 'visible',
+                    zIndex: 0,
+                  }}
+                >
+                  {svgModel.edges.map((edge) => {
+                    const filterDimmed = (activeWorkspace && edge.wsId !== activeWorkspace)
+                      || (activeMachine && edge.machine !== activeMachine)
+                    const chainHit = hasChainFocus && relatedChain.edgeIds.has(edge.id)
+                    const dimmed = Boolean(filterDimmed || (hasChainFocus && !chainHit))
+                    const highlighted = !dimmed && (
+                      chainHit ||
+                      edge.paneId === inspectedPaneId ||
+                      edge.paneId === selectedId ||
+                      (activeWorkspace && edge.wsId === activeWorkspace) ||
+                      (activeMachine && edge.machine === activeMachine)
                     )
-                  }
-                  const swColor = STATUS_COLORS[item.mappedStatus] || STATUS_COLORS.idle
-                  const dimmed = isDimmedByFilter(workspaceIdFor(item.pane), item.machine)
-                  return (
-                    <WithTaskHover
-                      key={item.id}
-                      pane={item.pane}
-                      now={now}
-                      onSelect={onSelectPane}
-                      onPinRight={effectivePin}
-                      onOpenTerminal={onOpenTerminal}
-                      placement="left"
-                    >
+                    const stroke = edgeStroke(edge.status, highlighted)
+                    const opacity = dimmed ? 0.11 : (highlighted ? 0.94 : (edge.active ? 0.72 : 0.44))
+                    const strokeWidth = highlighted ? 2.0 : (edge.active ? 1.45 : 1.05)
+                    const d = bezierPath(edge.x1, edge.y1, edge.x2, edge.y2)
+                    const isFlowing = !dimmed && edge.status === 'working'
+
+                    return (
+                      <g key={edge.id}>
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={stroke}
+                          strokeWidth={strokeWidth}
+                          strokeOpacity={isFlowing ? opacity * 0.45 : opacity}
+                          strokeDasharray={edge.status === 'blocked' ? '5 4' : undefined}
+                        />
+                        {isFlowing && (
+                          <path
+                            d={d}
+                            fill="none"
+                            stroke={stroke}
+                            strokeWidth={highlighted ? 2.15 : 1.65}
+                            strokeOpacity={0.92}
+                            strokeDasharray="6 9"
+                            strokeLinecap="round"
+                            className="dsh-fleet-edge-flow"
+                          />
+                        )}
+                        <circle cx={edge.x1} cy={edge.y1} r={highlighted ? 2.7 : 2.1} fill={stroke} fillOpacity={opacity} />
+                        <circle cx={edge.x2} cy={edge.y2} r={highlighted ? 2.7 : 2.1} fill={stroke} fillOpacity={opacity} />
+                      </g>
+                    )
+                  })}
+                </svg>
+
+                {/* Tier 1: Workspaces / Projects */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 11, position: 'relative', zIndex: 1 }}>
+                  <div style={tierHeaderStyle}>工作区 / 项目</div>
+                  {graph.workspaces.map((ws) => {
+                    const isSelectedWs = activeWorkspace === ws.id
+                    const dimmed = isDimmedByFilter(ws.id, ws.machine, ws.id)
+                    const hasBlocked = ws.blocked > 0
+                    return (
                       <button
-                        ref={registerNode(item.id)}
+                        key={ws.id}
+                        ref={registerNode(ws.id)}
                         type="button"
-                        className="dsh-fleet-topology-swarm-node"
-                        onClick={() => onSelectPane?.(item.pane.id)}
+                        data-topology-interactive="true"
+                        className={`dsh-fleet-topology-ws dsh-fleet-glass-card${isSelectedWs ? ' dsh-fleet-topology-ws--active' : ''}`}
+                        onClick={() => setActiveWorkspace((cur) => (cur === ws.id ? null : ws.id))}
+                        onMouseEnter={() => setHoveredNodeId(ws.id)}
+                        onMouseLeave={() => setHoveredNodeId((cur) => (cur === ws.id ? null : cur))}
+                        data-topology-workspace={ws.label}
+                        data-topology-machine={ws.machine}
                         style={{
                           display: 'flex',
                           flexDirection: 'column',
-                          gap: 4,
+                          gap: 7,
                           width: '100%',
-                          padding: '9px 10px',
-                          borderRadius: 9,
-                          border: `0.5px solid color-mix(in srgb, ${swColor} 40%, var(--fleet-border))`,
-                          borderLeft: `3px solid ${swColor}`,
-                          background: 'var(--fleet-bg)',
+                          padding: '11px 12px',
+                          borderRadius: 12,
+                          border: `0.5px solid ${
+                            isSelectedWs
+                              ? 'var(--fleet-border-selected)'
+                              : hasBlocked
+                                ? `color-mix(in srgb, ${STATUS_COLORS.blocked} 48%, transparent)`
+                                : 'var(--dsw-alias-border-l2, var(--fleet-border-strong))'
+                          }`,
+                          background: isSelectedWs
+                            ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 10%, var(--fleet-bg))'
+                            : 'color-mix(in srgb, var(--fleet-bg) 84%, transparent)',
+                          backdropFilter: 'blur(16px) saturate(160%)',
+                          WebkitBackdropFilter: 'blur(16px) saturate(160%)',
+                          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 12px rgba(0, 0, 0, 0.05)',
                           color: 'var(--fleet-text)',
                           textAlign: 'left',
                           cursor: 'pointer',
-                          opacity: dimmed ? 0.34 : 1,
-                          transition: 'opacity 140ms ease',
+                          opacity: dimmed ? 0.28 : 1,
+                          transition: 'opacity 150ms ease, border-color 150ms ease, transform 150ms ease',
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: swColor, fontWeight: 560 }}>
-                            <IconActivity size={11} />
-                            <span>{SWARM_STATE_LABELS[item.state] || item.state}</span>
-                          </span>
-                          <span className="dsh-fleet-pill" style={{ fontSize: 10 }}>
-                            Swarm
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <IconTile tone={ws.isRemote ? 'indigo' : 'blue'} size={24}>
+                            <IconFolderOpen size={13} />
+                          </IconTile>
+                          <strong
+                            title={ws.label}
+                            style={{
+                              flex: '1 1 auto',
+                              minWidth: 0,
+                              fontSize: 13,
+                              fontWeight: 620,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {ws.label}
+                          </strong>
+                          <span className="dsh-fleet-pill dsh-fleet-num" style={{ flexShrink: 0 }}>
+                            {ws.panes.length}
                           </span>
                         </div>
+                        {ws.isRemote && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <span className="dsh-fleet-pill dsh-fleet-topology-host-pill" style={{ fontSize: 10.5, padding: '0 6px' }}>
+                              <IconServer size={10} />
+                              <span>{ws.machine}</span>
+                            </span>
+                          </div>
+                        )}
                         <div
-                          style={{
-                            fontSize: 12.5,
-                            fontWeight: 580,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
+                          className="dsh-fleet-num"
+                          style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, color: 'var(--fleet-text-2)' }}
                         >
-                          {item.workerName}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 11,
-                            color: 'var(--fleet-text-2)',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {item.summary}
+                          {ws.working > 0 && <span style={{ color: STATUS_COLORS.working }}>运行 {ws.working}</span>}
+                          {ws.blocked > 0 && <span style={{ color: STATUS_COLORS.blocked }}>待审 {ws.blocked}</span>}
+                          {ws.done > 0 && <span style={{ color: STATUS_COLORS.done }}>完成 {ws.done}</span>}
+                          {ws.stalled > 0 && <span style={{ color: STATUS_COLORS.stalled }}>停滞 {ws.stalled}</span>}
+                          {ws.working === 0 && ws.blocked === 0 && ws.done === 0 && ws.stalled === 0 && (
+                            <span style={{ color: 'var(--fleet-text-3)' }}>空闲</span>
+                          )}
                         </div>
                       </button>
-                    </WithTaskHover>
-                  )
-                })}
+                    )
+                  })}
+                </div>
+
+                {/* Tier 2: Coding Agents & Worktrees */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 11, position: 'relative', zIndex: 1 }}>
+                  <div style={tierHeaderStyle}>编码 Agent 与任务语义</div>
+                  {graph.codingAgents.length === 0 ? (
+                    <div style={{ fontSize: 12, color: 'var(--fleet-text-3)', padding: '12px 8px' }}>
+                      暂无本地或远程编码 Agent
+                    </div>
+                  ) : graph.hasRemoteMachines ? (
+                    graph.codingGroups.map((group) => {
+                      const groupDimmed = Boolean(activeMachine && group.key !== activeMachine)
+                      return (
+                        <div
+                          key={group.key}
+                          className={`dsh-fleet-topology-host-group${group.isRemote ? ' dsh-fleet-topology-host-group--remote' : ''}`}
+                          data-topology-host-group={group.key}
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 9,
+                            padding: '10px 11px',
+                            borderRadius: 13,
+                            border: '0.5px dashed var(--dsw-alias-border-l2, var(--fleet-border-strong))',
+                            background: 'color-mix(in srgb, var(--fleet-bg) 48%, transparent)',
+                            opacity: groupDimmed ? 0.3 : 1,
+                            transition: 'opacity 150ms ease',
+                          }}
+                        >
+                          <div
+                            className="dsh-fleet-topology-host-head"
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 6,
+                              fontSize: 11.5,
+                              fontWeight: 580,
+                              color: 'var(--fleet-text-2)',
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              <IconTile tone={group.isRemote ? 'indigo' : 'teal'} size={20}>
+                                <IconServer size={11} />
+                              </IconTile>
+                              <span>{group.label}</span>
+                            </span>
+                            <span className="dsh-fleet-num" style={{ color: 'var(--fleet-text-3)', fontSize: 11 }}>
+                              {group.panes.length} 节点
+                            </span>
+                          </div>
+                          {group.panes.map((pane) => {
+                            const nodeId = `node:${pane.id}`
+                            return (
+                              <AgentTopologyCard
+                                key={pane.id}
+                                refCb={registerNode(nodeId)}
+                                pane={pane}
+                                now={now}
+                                seen={seen}
+                                inspected={pane.id === inspectedPaneId}
+                                selected={pane.id === selectedId}
+                                dimmed={isDimmedByFilter(workspaceIdFor(pane), paneMachineKey(pane), nodeId)}
+                                onInspect={() => openDetail(pane)}
+                                onEnter={() => enterWorkbench(pane.id)}
+                                onPinRight={effectivePin}
+                                onOpenTerminal={onOpenTerminal}
+                                onHoverStart={() => setHoveredNodeId(nodeId)}
+                                onHoverEnd={() => setHoveredNodeId((cur) => (cur === nodeId ? null : cur))}
+                              />
+                            )
+                          })}
+                        </div>
+                      )
+                    })
+                  ) : (
+                    graph.codingAgents.map((pane) => {
+                      const nodeId = `node:${pane.id}`
+                      return (
+                        <AgentTopologyCard
+                          key={pane.id}
+                          refCb={registerNode(nodeId)}
+                          pane={pane}
+                          now={now}
+                          seen={seen}
+                          inspected={pane.id === inspectedPaneId}
+                          selected={pane.id === selectedId}
+                          dimmed={isDimmedByFilter(workspaceIdFor(pane), paneMachineKey(pane), nodeId)}
+                          onInspect={() => openDetail(pane)}
+                          onEnter={() => enterWorkbench(pane.id)}
+                          onPinRight={effectivePin}
+                          onOpenTerminal={onOpenTerminal}
+                          onHoverStart={() => setHoveredNodeId(nodeId)}
+                          onHoverEnd={() => setHoveredNodeId((cur) => (cur === nodeId ? null : cur))}
+                        />
+                      )
+                    })
+                  )}
+                </div>
+
+                {/* Tier 3: External Bots & Swarm Workers */}
+                {graph.tier3Items.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 11, position: 'relative', zIndex: 1 }}>
+                    <div style={tierHeaderStyle}>外部 Bot 与 Swarm Workers</div>
+                    {graph.tier3Items.map((item) => {
+                      if (item.kind === 'bot') {
+                        return (
+                          <AgentTopologyCard
+                            key={item.id}
+                            refCb={registerNode(item.id)}
+                            pane={item.pane}
+                            now={now}
+                            seen={seen}
+                            inspected={item.pane.id === inspectedPaneId}
+                            selected={item.pane.id === selectedId}
+                            dimmed={isDimmedByFilter(workspaceIdFor(item.pane), item.machine, item.id)}
+                            onInspect={() => openDetail(item.pane)}
+                            onEnter={() => enterWorkbench(item.pane.id)}
+                            onPinRight={effectivePin}
+                            onOpenTerminal={onOpenTerminal}
+                            onHoverStart={() => setHoveredNodeId(item.id)}
+                            onHoverEnd={() => setHoveredNodeId((cur) => (cur === item.id ? null : cur))}
+                          />
+                        )
+                      }
+                      const swColor = STATUS_COLORS[item.mappedStatus] || STATUS_COLORS.idle
+                      const swTone = item.mappedStatus === 'working'
+                        ? 'blue'
+                        : item.mappedStatus === 'done'
+                          ? 'emerald'
+                          : item.mappedStatus === 'blocked'
+                            ? 'amber'
+                            : 'slate'
+                      const dimmed = isDimmedByFilter(workspaceIdFor(item.pane), item.machine, item.id)
+                      const isParentInspected = item.pane.id === inspectedPaneId
+                      return (
+                        <WithTaskHover
+                          key={item.id}
+                          pane={item.pane}
+                          now={now}
+                          disabled={isParentInspected}
+                          onSelect={enterWorkbench}
+                          onPinRight={effectivePin}
+                          onOpenTerminal={onOpenTerminal}
+                          placement="left"
+                        >
+                          <button
+                            ref={registerNode(item.id)}
+                            type="button"
+                            data-topology-interactive="true"
+                            className={`dsh-fleet-topology-swarm-node dsh-fleet-glass-card${isParentInspected ? ' dsh-fleet-topology-node--inspected' : ''}`}
+                            onClick={() => openDetail(item.pane)}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation()
+                              enterWorkbench(item.pane.id)
+                            }}
+                            onMouseEnter={() => setHoveredNodeId(item.id)}
+                            onMouseLeave={() => setHoveredNodeId((cur) => (cur === item.id ? null : cur))}
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 5,
+                              width: '100%',
+                              padding: '10px 11px',
+                              borderRadius: 12,
+                              border: isParentInspected
+                                ? '1px solid var(--fleet-border-selected)'
+                                : `0.5px solid color-mix(in srgb, ${swColor} 42%, var(--fleet-border))`,
+                              borderLeft: `3px solid ${swColor}`,
+                              background: 'color-mix(in srgb, var(--fleet-bg) 86%, transparent)',
+                              backdropFilter: 'blur(16px) saturate(160%)',
+                              WebkitBackdropFilter: 'blur(16px) saturate(160%)',
+                              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 10px rgba(0, 0, 0, 0.05)',
+                              color: 'var(--fleet-text)',
+                              textAlign: 'left',
+                              cursor: 'pointer',
+                              opacity: dimmed ? 0.28 : 1,
+                              transition: 'opacity 150ms ease, border-color 150ms ease',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: swColor, fontWeight: 580 }}>
+                                <IconTile tone={swTone} size={20}>
+                                  <IconWorkflow size={11} />
+                                </IconTile>
+                                <IconActivity size={11} />
+                                <span>{SWARM_STATE_LABELS[item.state] || item.state}</span>
+                              </span>
+                              <span className="dsh-fleet-pill" style={{ fontSize: 10 }}>
+                                Swarm
+                              </span>
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 12.5,
+                                fontWeight: 600,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {item.workerName}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: 'var(--fleet-text-2)',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {item.summary}
+                            </div>
+                          </button>
+                        </WithTaskHover>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        )
-      )}
+            </div>
+          )
+        )}
+
+        {/* Unified In-Place Frosted Glass NodeDetailSheet across ALL 5 Lenses */}
+        {inspectedPane && (
+          <NodeDetailSheet
+            pane={inspectedPane}
+            now={now}
+            transport={transport}
+            baseUrl={baseUrl}
+            onClose={closeDetail}
+            onEnterWorkbench={enterWorkbench}
+            onOpenTerminal={onOpenTerminal}
+            onOpenDiff={onOpenDiff}
+            onPinRight={effectivePin}
+            onOpenSsh={onOpenSsh}
+            onSplitCompare={onSplitCompare}
+            onRenamePane={onRenamePane}
+          />
+        )}
+      </div>
     </div>
   )
 }
@@ -961,14 +1438,18 @@ function AgentTopologyCard({
   pane,
   now,
   seen,
+  inspected,
   selected,
   dimmed,
-  onSelectPane,
+  onInspect,
+  onEnter,
   onPinRight,
   onOpenTerminal,
+  onHoverStart,
+  onHoverEnd,
 }) {
-  const status = effectiveStatus(pane, now)
-  const borderAccent = STATUS_COLORS[status] || STATUS_COLORS.idle
+  const toneInfo = classifyNodeTone(pane, now)
+  const borderAccent = toneInfo.color
   const title = paneDisplayTitle(pane)
   const brief = paneWorkBrief(pane)
   const elapsed = formatElapsed(now - (pane.stateSince ?? now))
@@ -983,12 +1464,15 @@ function AgentTopologyCard({
   const dirtyCount = typeof pane.dirtyCount === 'number' && pane.dirtyCount > 0 ? pane.dirtyCount : 0
   const unread = isUnread(pane, seen)
   const readOnly = pane.writable === false
+  const highlighted = inspected || selected
+  const tileTone = bot ? 'violet' : toneInfo.iconTone
 
   return (
     <WithTaskHover
       pane={pane}
       now={now}
-      onSelect={onSelectPane}
+      disabled={inspected}
+      onSelect={onEnter}
       onPinRight={onPinRight}
       onOpenTerminal={onOpenTerminal}
       placement="right"
@@ -997,40 +1481,66 @@ function AgentTopologyCard({
         ref={refCb}
         role="button"
         tabIndex={0}
-        className={`dsh-fleet-topology-node${selected ? ' dsh-fleet-topology-node--selected' : ''}${remote ? ' dsh-fleet-topology-node--remote' : ''}`}
-        onClick={() => onSelectPane?.(pane.id)}
-        onDoubleClick={() => onPinRight?.(pane.id)}
+        data-topology-interactive="true"
+        className={`dsh-fleet-topology-node dsh-fleet-glass-card${inspected ? ' dsh-fleet-topology-node--inspected' : ''}${selected ? ' dsh-fleet-topology-node--selected' : ''}${remote ? ' dsh-fleet-topology-node--remote' : ''}`}
+        onClick={(e) => {
+          e.stopPropagation()
+          onInspect?.()
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation()
+          onEnter?.()
+        }}
+        onMouseEnter={onHoverStart}
+        onMouseLeave={onHoverEnd}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
+          if (e.key === ' ') {
             e.preventDefault()
-            onSelectPane?.(pane.id)
+            onInspect?.()
+          } else if (e.key === 'Enter') {
+            e.preventDefault()
+            if (inspected) onEnter?.()
+            else onInspect?.()
           }
         }}
         data-topology-pane-id={pane.id}
         data-topology-machine={machine}
+        data-node-tone={toneInfo.tone}
         style={{
           display: 'flex',
           flexDirection: 'column',
-          gap: 6,
-          padding: '10px 12px',
-          borderRadius: 10,
-          border: selected
+          gap: 7,
+          padding: '11px 12px',
+          borderRadius: 12,
+          border: highlighted
             ? '1px solid var(--fleet-border-selected)'
-            : `0.5px solid color-mix(in srgb, ${borderAccent} 34%, var(--dsw-alias-border-l2, var(--fleet-border)))`,
+            : `0.5px solid color-mix(in srgb, ${borderAccent} 36%, var(--dsw-alias-border-l2, var(--fleet-border)))`,
           borderLeft: `3px solid ${borderAccent}`,
-          boxShadow: 'none',
-          background: selected
-            ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 7%, var(--fleet-bg))'
-            : 'var(--fleet-bg)',
+          background: inspected
+            ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 10%, var(--fleet-bg))'
+            : selected
+              ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 6%, var(--fleet-bg))'
+              : 'color-mix(in srgb, var(--fleet-bg) 86%, transparent)',
+          backdropFilter: 'blur(18px) saturate(165%)',
+          WebkitBackdropFilter: 'blur(18px) saturate(165%)',
+          boxShadow: inspected
+            ? 'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 24%, transparent), 0 6px 20px rgba(0, 0, 0, 0.10)'
+            : 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 3px 12px rgba(0, 0, 0, 0.05)',
           color: 'var(--fleet-text)',
           cursor: 'pointer',
-          opacity: dimmed ? 0.34 : 1,
-          transition: 'opacity 140ms ease, border-color 140ms ease',
+          opacity: dimmed ? 0.28 : 1,
+          transition: 'opacity 150ms ease, border-color 150ms ease, box-shadow 150ms ease',
         }}
       >
-        {/* Prominent Session Title Header */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-          <AgentGlyph kind={pane.agent?.kind} isBot={bot} isRemote={remote} size={16} />
+        {/* Prominent Session Title Header with macOS Tinted IconTile */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+          <IconTile tone={tileTone} size={26}>
+            {bot ? (
+              <IconBot size={14} />
+            ) : (
+              <AgentGlyph kind={pane.agent?.kind} isBot={bot} isRemote={remote} size={15} />
+            )}
+          </IconTile>
           <strong
             title={title}
             className="dsh-fleet-topology-node-title"
@@ -1038,7 +1548,7 @@ function AgentTopologyCard({
               flex: '1 1 auto',
               minWidth: 0,
               fontSize: 13,
-              fontWeight: 620,
+              fontWeight: 630,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -1046,7 +1556,7 @@ function AgentTopologyCard({
           >
             {title}
           </strong>
-          <span className={dotClassFor(status)} title={status} />
+          <span className={toneInfo.dotClass} title={toneInfo.label} />
           <span className="dsh-fleet-num" style={{ fontSize: 11, color: 'var(--fleet-text-3)', flexShrink: 0 }}>
             {elapsed}
           </span>
@@ -1059,7 +1569,7 @@ function AgentTopologyCard({
             className="dsh-fleet-topology-node-brief"
             style={{
               fontSize: 11.5,
-              lineHeight: 1.42,
+              lineHeight: 1.44,
               color: 'var(--fleet-text-2)',
               overflow: 'hidden',
               display: '-webkit-box',
@@ -1086,7 +1596,7 @@ function AgentTopologyCard({
           )}
           {remote && (
             <span className="dsh-fleet-pill dsh-fleet-topology-host-pill" title={`远程主机：${machine}`}>
-              <IconServer size={11} />
+              <IconServer size={10} />
               <span>{machine}</span>
             </span>
           )}
@@ -1098,7 +1608,7 @@ function AgentTopologyCard({
           )}
           {(wt || branch) && (
             <span className="dsh-fleet-pill" style={{ fontFamily: 'var(--fleet-mono)' }}>
-              {wt ? <IconWorktree size={11} /> : <IconGitBranch size={11} />}
+              {wt ? <IconWorktree size={10} /> : <IconGitBranch size={10} />}
               <span>{wt || branch}</span>
             </span>
           )}
@@ -1119,14 +1629,15 @@ function AgentTopologyCard({
             <button
               type="button"
               className="dsh-fleet-btn dsh-fleet-btn--sm"
-              style={{ marginLeft: 'auto' }}
+              style={{ marginLeft: 'auto', padding: '1px 7px', fontSize: 10.5 }}
               onClick={(e) => {
                 e.stopPropagation()
                 onPinRight(pane.id)
               }}
               title="固定到右侧分栏"
             >
-              钉右栏
+              <IconPanelRight size={10} />
+              <span>钉右栏</span>
             </button>
           )}
         </div>
@@ -1137,9 +1648,9 @@ function AgentTopologyCard({
 
 const tierHeaderStyle = {
   fontSize: 11,
-  fontWeight: 600,
+  fontWeight: 620,
   color: 'var(--fleet-text-3)',
   textTransform: 'uppercase',
-  letterSpacing: '0.03em',
-  paddingLeft: 2,
+  letterSpacing: '0.04em',
+  paddingLeft: 4,
 }

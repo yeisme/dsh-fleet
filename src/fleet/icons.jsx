@@ -1,7 +1,13 @@
 /**
- * Uniform 14px / 1.5px-stroke monochrome SVG icon primitives + crisp runtime AgentGlyph
- * aligned with DSH UI. Zero external icon dependencies; zero UI emojis.
+ * V8 macOS Sequoia Iconography System:
+ *  - Preserves 100% of all V1-V7 icon exports & signatures.
+ *  - Tree-shaken `lucide-react` icons wrapped with consistent SF-Symbols-grade 1.65px strokes.
+ *  - `IconTile` macOS Sequoia tinted squircle icon badges (8 jewel tones).
+ *  - `FileTypeIcon` extension-colored code/config/doc/shell icons.
+ *  - Upgraded dual-tone / subtle-gradient `AgentGlyph` vectors.
+ *  - Zero UI emojis; bundled statically by `Bun.build` (zero non-seed runtime requires).
  */
+import { useRef } from 'react'
 
 function Svg({ size = 14, className, style, children, ...rest }) {
   return (
@@ -23,6 +29,33 @@ function Svg({ size = 14, className, style, children, ...rest }) {
     </svg>
   )
 }
+
+/**
+ * Lazy-load a tree-shaken `lucide-react` icon module on first render so module evaluation
+ * inside Node / non-DOM bundle loaders never invokes `React.forwardRef` at load time, while
+ * `Bun.build` statically bundles ONLY the referenced subpath files with zero external requires.
+ */
+function lazyLucide(loader, defaultSize = 14, defaultStroke = 1.65) {
+  let Comp = null
+  return function WrappedLucideIcon({ size = defaultSize, strokeWidth = defaultStroke, style, ...props }) {
+    if (!Comp) {
+      const mod = loader()
+      Comp = mod?.default || mod || null
+    }
+    if (!Comp) return null
+    return (
+      <Comp
+        size={size}
+        strokeWidth={strokeWidth}
+        aria-hidden="true"
+        style={{ flexShrink: 0, display: 'inline-block', verticalAlign: 'middle', ...style }}
+        {...props}
+      />
+    )
+  }
+}
+
+/* ------------------------------------------------------------------------- Core V1-V4 Icon Primitives */
 
 export function IconArrowUp({ size = 15, ...props }) {
   return (
@@ -505,16 +538,245 @@ export function IconLink({ size = 14, ...props }) {
   )
 }
 
-/* ------------------------------------------------------------------------- Runtime Agent Glyph System */
+/* ------------------------------------------------------------------------- V8 Tree-Shaken Lucide Iconography */
 
-const AGENT_GLYPH_COLORS = {
-  agy: 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))',
-  claude: '#d97757',
-  codex: 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #10a37f))',
-  pi: 'var(--dsw-alias-chart-messages, #0ea5e9)',
-  opencode: 'var(--dsw-alias-chart-system, #6366f1)',
-  bot: 'var(--dsw-alias-chart-tools, #8b5cf6)',
-  default: 'var(--fleet-text-2, currentColor)',
+export const IconCube3D = lazyLucide(() => require('lucide-react/dist/esm/icons/box.js'), 14, 1.65)
+export const IconOrbit = lazyLucide(() => require('lucide-react/dist/esm/icons/orbit.js'), 14, 1.65)
+export const IconFlame = lazyLucide(() => require('lucide-react/dist/esm/icons/flame.js'), 14, 1.65)
+export const IconZap = lazyLucide(() => require('lucide-react/dist/esm/icons/zap.js'), 14, 1.65)
+export const IconCpu = lazyLucide(() => require('lucide-react/dist/esm/icons/cpu.js'), 14, 1.65)
+export const IconLayers = lazyLucide(() => require('lucide-react/dist/esm/icons/layers.js'), 14, 1.65)
+export const IconNetwork = lazyLucide(() => require('lucide-react/dist/esm/icons/network.js'), 14, 1.65)
+export const IconGlobe = lazyLucide(() => require('lucide-react/dist/esm/icons/globe.js'), 14, 1.65)
+export const IconCompass = lazyLucide(() => require('lucide-react/dist/esm/icons/compass.js'), 14, 1.65)
+export const IconMaximize = lazyLucide(() => require('lucide-react/dist/esm/icons/maximize-2.js'), 14, 1.65)
+export const IconMinimize = lazyLucide(() => require('lucide-react/dist/esm/icons/minimize-2.js'), 14, 1.65)
+export const IconZoomIn = lazyLucide(() => require('lucide-react/dist/esm/icons/zoom-in.js'), 14, 1.65)
+export const IconZoomOut = lazyLucide(() => require('lucide-react/dist/esm/icons/zoom-out.js'), 14, 1.65)
+export const IconTarget = lazyLucide(() => require('lucide-react/dist/esm/icons/target.js'), 14, 1.65)
+export const IconWarningTriangle = lazyLucide(() => require('lucide-react/dist/esm/icons/triangle-alert.js'), 14, 1.65)
+export const IconInfoCircle = lazyLucide(() => require('lucide-react/dist/esm/icons/info.js'), 14, 1.65)
+export const IconTable = lazyLucide(() => require('lucide-react/dist/esm/icons/table-2.js'), 14, 1.65)
+export const IconBarChart = lazyLucide(() => require('lucide-react/dist/esm/icons/chart-column.js'), 14, 1.65)
+export const IconGitPullRequest = lazyLucide(() => require('lucide-react/dist/esm/icons/git-pull-request.js'), 14, 1.65)
+export const IconGitMerge = lazyLucide(() => require('lucide-react/dist/esm/icons/git-merge.js'), 14, 1.65)
+export const IconFolderOpen = lazyLucide(() => require('lucide-react/dist/esm/icons/folder-open.js'), 14, 1.65)
+export const IconCodeFile = lazyLucide(() => require('lucide-react/dist/esm/icons/file-code-2.js'), 14, 1.65)
+export const IconBookmark = lazyLucide(() => require('lucide-react/dist/esm/icons/bookmark.js'), 14, 1.65)
+export const IconClock = lazyLucide(() => require('lucide-react/dist/esm/icons/clock.js'), 14, 1.65)
+export const IconFilter = lazyLucide(() => require('lucide-react/dist/esm/icons/funnel.js'), 14, 1.65)
+export const IconPanelRight = lazyLucide(() => require('lucide-react/dist/esm/icons/panel-right.js'), 14, 1.65)
+export const IconColumns = lazyLucide(() => require('lucide-react/dist/esm/icons/columns-2.js'), 14, 1.65)
+export const IconRadio = lazyLucide(() => require('lucide-react/dist/esm/icons/radio.js'), 14, 1.65)
+export const IconWorkflow = lazyLucide(() => require('lucide-react/dist/esm/icons/workflow.js'), 14, 1.65)
+export const IconListTree = lazyLucide(() => require('lucide-react/dist/esm/icons/list-tree.js'), 14, 1.65)
+export const IconBot = lazyLucide(() => require('lucide-react/dist/esm/icons/bot.js'), 14, 1.65)
+export const IconEdit = lazyLucide(() => require('lucide-react/dist/esm/icons/pencil.js'), 14, 1.65)
+export const IconPlus = lazyLucide(() => require('lucide-react/dist/esm/icons/plus.js'), 14, 1.8)
+export const IconSearch = lazyLucide(() => require('lucide-react/dist/esm/icons/search.js'), 14, 1.7)
+export const IconSparkleChart = lazyLucide(() => require('lucide-react/dist/esm/icons/sparkles.js'), 14, 1.65)
+export const IconSlidersHorizontal = lazyLucide(() => require('lucide-react/dist/esm/icons/sliders-horizontal.js'), 14, 1.65)
+export const IconTerminalSquare = lazyLucide(() => require('lucide-react/dist/esm/icons/square-terminal.js'), 14, 1.65)
+
+const LazyStarBase = lazyLucide(() => require('lucide-react/dist/esm/icons/star.js'), 14, 1.65)
+const LazyPinBase = lazyLucide(() => require('lucide-react/dist/esm/icons/pin.js'), 14, 1.65)
+const LazyFileCode2Base = lazyLucide(() => require('lucide-react/dist/esm/icons/file-code-2.js'), 14, 1.7)
+const LazyFileJson2Base = lazyLucide(() => require('lucide-react/dist/esm/icons/file-json-2.js'), 14, 1.7)
+const LazyFileTextBase = lazyLucide(() => require('lucide-react/dist/esm/icons/file-text.js'), 14, 1.7)
+const LazyFileTerminalBase = lazyLucide(() => require('lucide-react/dist/esm/icons/file-terminal.js'), 14, 1.7)
+const LazyFileBase = lazyLucide(() => require('lucide-react/dist/esm/icons/file.js'), 14, 1.7)
+
+export function IconStar({ size = 14, filled = false, strokeWidth = 1.65, style, ...props }) {
+  return (
+    <LazyStarBase
+      size={size}
+      strokeWidth={strokeWidth}
+      fill={filled ? 'currentColor' : 'none'}
+      style={style}
+      {...props}
+    />
+  )
+}
+
+export function IconPin({ size = 14, filled = false, strokeWidth = 1.65, style, ...props }) {
+  return (
+    <LazyPinBase
+      size={size}
+      strokeWidth={strokeWidth}
+      fill={filled ? 'currentColor' : 'none'}
+      style={style}
+      {...props}
+    />
+  )
+}
+
+/* ------------------------------------------------------------------------- V8 macOS Sequoia IconTile */
+
+const ICON_TILE_TONES = {
+  blue: {
+    color: 'var(--fleet-tile-blue-fg, #0A84FF)',
+    bg: 'var(--fleet-tile-blue-bg, linear-gradient(180deg, rgba(10, 132, 255, 0.18), rgba(10, 132, 255, 0.08)))',
+    border: 'var(--fleet-tile-blue-bd, rgba(10, 132, 255, 0.28))',
+  },
+  indigo: {
+    color: 'var(--fleet-tile-indigo-fg, #5E5CE6)',
+    bg: 'var(--fleet-tile-indigo-bg, linear-gradient(180deg, rgba(94, 92, 230, 0.20), rgba(94, 92, 230, 0.09)))',
+    border: 'var(--fleet-tile-indigo-bd, rgba(94, 92, 230, 0.30))',
+  },
+  teal: {
+    color: 'var(--fleet-tile-teal-fg, #2BBAC5)',
+    bg: 'var(--fleet-tile-teal-bg, linear-gradient(180deg, rgba(64, 200, 224, 0.20), rgba(64, 200, 224, 0.08)))',
+    border: 'var(--fleet-tile-teal-bd, rgba(64, 200, 224, 0.30))',
+  },
+  emerald: {
+    color: 'var(--fleet-tile-emerald-fg, #30D158)',
+    bg: 'var(--fleet-tile-emerald-bg, linear-gradient(180deg, rgba(48, 209, 88, 0.19), rgba(48, 209, 88, 0.08)))',
+    border: 'var(--fleet-tile-emerald-bd, rgba(48, 209, 88, 0.28))',
+  },
+  amber: {
+    color: 'var(--fleet-tile-amber-fg, #FF9F0A)',
+    bg: 'var(--fleet-tile-amber-bg, linear-gradient(180deg, rgba(255, 159, 10, 0.20), rgba(255, 159, 10, 0.09)))',
+    border: 'var(--fleet-tile-amber-bd, rgba(255, 159, 10, 0.30))',
+  },
+  coral: {
+    color: 'var(--fleet-tile-coral-fg, #FF453A)',
+    bg: 'var(--fleet-tile-coral-bg, linear-gradient(180deg, rgba(255, 69, 58, 0.19), rgba(255, 69, 58, 0.08)))',
+    border: 'var(--fleet-tile-coral-bd, rgba(255, 69, 58, 0.28))',
+  },
+  violet: {
+    color: 'var(--fleet-tile-violet-fg, #BF5AF2)',
+    bg: 'var(--fleet-tile-violet-bg, linear-gradient(180deg, rgba(191, 90, 242, 0.20), rgba(191, 90, 242, 0.09)))',
+    border: 'var(--fleet-tile-violet-bd, rgba(191, 90, 242, 0.30))',
+  },
+  slate: {
+    color: 'var(--fleet-tile-slate-fg, #8E8E93)',
+    bg: 'var(--fleet-tile-slate-bg, linear-gradient(180deg, rgba(142, 142, 147, 0.18), rgba(142, 142, 147, 0.08)))',
+    border: 'var(--fleet-tile-slate-bd, rgba(142, 142, 147, 0.26))',
+  },
+}
+
+/**
+ * macOS Sequoia tinted squircle icon badge (`tone`: blue | indigo | teal | emerald | amber | coral | violet | slate).
+ */
+export function IconTile({
+  children,
+  icon: IconComp,
+  tone = 'blue',
+  size = 22,
+  className = '',
+  style,
+  ...rest
+}) {
+  const safeTone = Object.hasOwn(ICON_TILE_TONES, tone) ? tone : 'blue'
+  const palette = ICON_TILE_TONES[safeTone]
+  const radius = Math.max(5, Math.round(size * 0.28))
+  const iconSize = Math.max(10, Math.round(size * 0.56))
+  const cls = ['dsh-fleet-icon-tile', `dsh-fleet-icon-tile--${safeTone}`, className]
+    .filter(Boolean)
+    .join(' ')
+
+  return (
+    <span
+      className={cls}
+      data-tone={safeTone}
+      aria-hidden="true"
+      style={{
+        width: size,
+        height: size,
+        borderRadius: radius,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+        color: palette.color,
+        background: palette.bg,
+        border: `0.5px solid ${palette.border}`,
+        boxShadow: 'inset 0 0.5px 0 rgba(255, 255, 255, 0.26)',
+        ...style,
+      }}
+      {...rest}
+    >
+      {IconComp ? <IconComp size={iconSize} /> : children}
+    </span>
+  )
+}
+
+/* ------------------------------------------------------------------------- V8 FileTypeIcon */
+
+const FILE_TYPE_SPECS = [
+  { exts: ['ts', 'tsx', 'mts', 'cts'], key: 'ts', color: '#3178C6', Comp: LazyFileCode2Base },
+  { exts: ['js', 'jsx', 'mjs', 'cjs'], key: 'js', color: '#E5A00D', Comp: LazyFileCode2Base },
+  { exts: ['py', 'pyi'], key: 'py', color: '#2BBAC5', Comp: LazyFileCode2Base },
+  { exts: ['go'], key: 'go', color: '#00ADD8', Comp: LazyFileCode2Base },
+  { exts: ['rs'], key: 'rs', color: '#E85D4A', Comp: LazyFileCode2Base },
+  { exts: ['json', 'jsonc', 'yml', 'yaml', 'toml'], key: 'config', color: '#AF52DE', Comp: LazyFileJson2Base },
+  { exts: ['md', 'mdx', 'txt'], key: 'doc', color: '#5E5CE6', Comp: LazyFileTextBase },
+  { exts: ['css', 'scss', 'sass', 'less'], key: 'style', color: '#EC4899', Comp: LazyFileCode2Base },
+  { exts: ['sh', 'zsh', 'bash', 'fish'], key: 'shell', color: '#30D158', Comp: LazyFileTerminalBase },
+]
+
+const FILE_EXT_LOOKUP = new Map()
+for (const spec of FILE_TYPE_SPECS) {
+  for (const ext of spec.exts) FILE_EXT_LOOKUP.set(ext, spec)
+}
+
+function extractFileExt(rawPath) {
+  if (typeof rawPath !== 'string' || rawPath.trim() === '') return ''
+  let clean = rawPath.trim()
+  clean = clean.replace(/^file:\/\//i, '')
+  const hashIdx = clean.indexOf('#')
+  if (hashIdx !== -1) clean = clean.slice(0, hashIdx)
+  const queryIdx = clean.indexOf('?')
+  if (queryIdx !== -1) clean = clean.slice(0, queryIdx)
+  clean = clean.replace(/:\d+(?::\d+)?$/, '')
+  const base = clean.split(/[/\\]/).pop() || ''
+  const dotIdx = base.lastIndexOf('.')
+  if (dotIdx <= 0 || dotIdx === base.length - 1) return ''
+  return base.slice(dotIdx + 1).toLowerCase()
+}
+
+/**
+ * Extension-colored file icon aligned with macOS Sequoia jewel palette.
+ */
+export function FileTypeIcon({ path, size = 14, className = '', style, ...rest }) {
+  const ext = extractFileExt(path)
+  const spec = FILE_EXT_LOOKUP.get(ext) ?? { key: 'other', color: '#8E8E93', Comp: LazyFileBase }
+  const IconComp = spec.Comp
+  const cls = ['dsh-fleet-file-icon', `dsh-fleet-file-icon--${spec.key}`, className]
+    .filter(Boolean)
+    .join(' ')
+
+  return (
+    <IconComp
+      size={size}
+      strokeWidth={1.7}
+      aria-hidden="true"
+      className={cls}
+      data-file-ext={ext || 'other'}
+      style={{
+        flexShrink: 0,
+        display: 'inline-block',
+        verticalAlign: 'middle',
+        color: spec.color,
+        ...style,
+      }}
+      {...rest}
+    />
+  )
+}
+
+/* ------------------------------------------------------------------------- Runtime Agent Glyph System (Apple Dual-Tone / Gradient) */
+
+let glyphUidSeq = 0
+
+const AGENT_GLYPH_PALETTE = {
+  agy: { primary: '#5E5CE6', from: '#6E6CF5', to: '#0A84FF', soft: 'rgba(94, 92, 230, 0.22)' },
+  claude: { primary: '#E0704A', from: '#F59367', to: '#D45732', soft: 'rgba(224, 112, 74, 0.22)' },
+  codex: { primary: '#10B981', from: '#34D399', to: '#059669', soft: 'rgba(16, 185, 129, 0.18)' },
+  pi: { primary: '#06B6D4', from: '#40C8E0', to: '#0284C7', soft: 'rgba(64, 200, 224, 0.20)' },
+  opencode: { primary: '#9333EA', from: '#C084FC', to: '#6D28D9', soft: 'rgba(191, 90, 242, 0.20)' },
+  bot: { primary: '#2563EB', from: '#38BDF8', to: '#2563EB', soft: 'rgba(37, 99, 235, 0.18)' },
+  default: { primary: '#8E8E93', from: '#AEAEB2', to: '#636366', soft: 'rgba(142, 142, 147, 0.18)' },
 }
 
 function resolveAgentGlyphKind(kind, isBot) {
@@ -530,35 +792,41 @@ function resolveAgentGlyphKind(kind, isBot) {
   return 'default'
 }
 
-function renderGlyphMark(resolved) {
+function renderGlyphMark(resolved, gradRef, pal) {
   switch (resolved) {
     case 'agy':
       return (
         <g>
-          {/* Twin-orbit prism star mark */}
+          {/* Indigo-to-sapphire twin-orbit prism star */}
           <ellipse
             cx="8"
             cy="8"
-            rx="6"
-            ry="2.2"
+            rx="6.1"
+            ry="2.25"
             transform="rotate(-32 8 8)"
-            stroke="currentColor"
+            stroke={gradRef}
             strokeWidth="1.15"
-            opacity="0.52"
+            opacity="0.58"
           />
           <ellipse
             cx="8"
             cy="8"
-            rx="6"
-            ry="2.2"
+            rx="6.1"
+            ry="2.25"
             transform="rotate(32 8 8)"
-            stroke="currentColor"
+            stroke={gradRef}
             strokeWidth="1.15"
-            opacity="0.52"
+            opacity="0.46"
           />
           <path
-            d="M8 2.6L9.45 6.55L13.4 8L9.45 9.45L8 13.4L6.55 9.45L2.6 8L6.55 6.55Z"
-            fill="currentColor"
+            d="M8 2.2L9.55 6.45L13.8 8L9.55 9.55L8 13.8L6.45 9.55L2.2 8L6.45 6.45Z"
+            fill={gradRef}
+            stroke="none"
+          />
+          <path
+            d="M8 4.4L8.75 7.25L11.6 8L8.75 8.75L8 11.6L7.25 8.75L4.4 8L7.25 7.25Z"
+            fill="#FFFFFF"
+            opacity="0.28"
             stroke="none"
           />
         </g>
@@ -566,76 +834,80 @@ function renderGlyphMark(resolved) {
 
     case 'claude':
       return (
-        <g stroke="currentColor" strokeLinecap="round">
-          {/* 8-ray radial geometric starburst */}
-          <path d="M8 2.1V5.2M8 10.8V13.9M2.1 8H5.2M10.8 8H13.9" strokeWidth="1.65" />
-          <path d="M3.9 3.9L6 6M10 10L12.1 12.1M12.1 3.9L10 6M6 10L3.9 12.1" strokeWidth="1.45" />
-          <circle cx="8" cy="8" r="1.45" fill="currentColor" stroke="none" />
+        <g strokeLinecap="round">
+          {/* Warm terracotta 8-ray radiant starburst */}
+          <circle cx="8" cy="8" r="4.6" fill={pal.soft} stroke="none" />
+          <path d="M8 1.9V5.1M8 10.9V14.1M1.9 8H5.1M10.9 8H14.1" stroke={gradRef} strokeWidth="1.75" />
+          <path d="M3.7 3.7L5.95 5.95M10.05 10.05L12.3 12.3M12.3 3.7L10.05 5.95M5.95 10.05L3.7 12.3" stroke={gradRef} strokeWidth="1.45" opacity="0.88" />
+          <circle cx="8" cy="8" r="1.65" fill={gradRef} stroke="none" />
         </g>
       )
 
     case 'codex':
       return (
-        <g stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-          {/* Sharp terminal bracket/cursor box */}
-          <rect x="2" y="2.6" width="12" height="10.8" rx="2.3" />
-          <path d="M4.8 6.2L7.3 8L4.8 9.8" />
-          <path d="M8.8 9.8H11.4" />
+        <g strokeLinecap="round" strokeLinejoin="round">
+          {/* Emerald dual-tone terminal card */}
+          <rect x="1.8" y="2.4" width="12.4" height="11.2" rx="2.6" fill={pal.soft} stroke={gradRef} strokeWidth="1.45" />
+          <path d="M4.7 6.1L7.35 8L4.7 9.9" stroke={gradRef} strokeWidth="1.65" />
+          <path d="M8.7 9.9H11.5" stroke={gradRef} strokeWidth="1.65" />
         </g>
       )
 
     case 'pi':
       return (
-        <g stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
-          {/* Crisp geometric pi glyph */}
-          <path d="M2.8 4.8H13.2" />
-          <path d="M5.6 4.8V12.5" />
-          <path d="M10.3 4.8V11.1C10.3 12 10.95 12.6 11.95 12.5" />
+        <g strokeLinecap="round" strokeLinejoin="round">
+          {/* Ice-cyan halo + geometric pi */}
+          <circle cx="8" cy="8" r="6.1" fill={pal.soft} stroke="none" />
+          <path d="M2.9 4.8H13.1" stroke={gradRef} strokeWidth="1.75" />
+          <path d="M5.65 4.8V12.4" stroke={gradRef} strokeWidth="1.7" />
+          <path d="M10.25 4.8V11.05C10.25 11.95 10.9 12.55 11.9 12.45" stroke={gradRef} strokeWidth="1.7" />
         </g>
       )
 
     case 'opencode':
       return (
         <g>
-          {/* Open angle code diamond */}
+          {/* Violet open brackets + luminous center prism */}
           <path
-            d="M6.2 3.7L2.2 8L6.2 12.3M9.8 3.7L13.8 8L9.8 12.3"
-            stroke="currentColor"
-            strokeWidth="1.6"
+            d="M6.2 3.5L2.1 8L6.2 12.5M9.8 3.5L13.9 8L9.8 12.5"
+            stroke={gradRef}
+            strokeWidth="1.65"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-          <path d="M8 6.1L9.9 8L8 9.9L6.1 8Z" fill="currentColor" stroke="none" />
+          <path d="M8 5.6L10.4 8L8 10.4L5.6 8Z" fill={gradRef} stroke="none" />
+          <path d="M8 6.8L9.2 8L8 9.2L6.8 8Z" fill="#FFFFFF" opacity="0.32" stroke="none" />
         </g>
       )
 
     case 'bot':
       return (
         <g>
-          {/* Hex/circuit external bot node */}
+          {/* Sapphire dual-tone circuit hex node */}
           <path
-            d="M8 1.9L13.1 4.9V11.1L8 14.1L2.9 11.1V4.9Z"
-            stroke="currentColor"
+            d="M8 1.8L13.2 4.85V11.15L8 14.2L2.8 11.15V4.85Z"
+            fill={pal.soft}
+            stroke={gradRef}
             strokeWidth="1.45"
             strokeLinejoin="round"
           />
           <path
-            d="M8 6.1V3.6M6.4 8.9L4.3 10.1M9.6 8.9L11.7 10.1"
-            stroke="currentColor"
-            strokeWidth="1.2"
+            d="M8 5.8V3.5M6.2 9.1L4.2 10.2M9.8 9.1L11.8 10.2"
+            stroke={gradRef}
+            strokeWidth="1.25"
             strokeLinecap="round"
-            opacity="0.72"
+            opacity="0.78"
           />
-          <circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none" />
+          <circle cx="8" cy="8" r="2.0" fill={gradRef} stroke="none" />
+          <circle cx="8" cy="8" r="0.75" fill="#FFFFFF" opacity="0.55" stroke="none" />
         </g>
       )
 
     default:
       return (
         <g>
-          {/* Clean agent node mark */}
-          <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.45" />
-          <path d="M8 5.2L10.8 8L8 10.8L5.2 8Z" fill="currentColor" stroke="none" />
+          <circle cx="8" cy="8" r="5.6" fill={pal.soft} stroke={gradRef} strokeWidth="1.45" />
+          <path d="M8 5.1L10.9 8L8 10.9L5.1 8Z" fill={gradRef} stroke="none" />
         </g>
       )
   }
@@ -650,8 +922,15 @@ export function AgentGlyph({
   style,
   ...rest
 }) {
+  const gradIdRef = useRef(null)
+  if (gradIdRef.current === null) {
+    glyphUidSeq += 1
+    gradIdRef.current = `dsh-ag-${glyphUidSeq}`
+  }
+  const gradId = gradIdRef.current
+
   const resolved = resolveAgentGlyphKind(kind, isBot)
-  const color = AGENT_GLYPH_COLORS[resolved] || AGENT_GLYPH_COLORS.default
+  const pal = AGENT_GLYPH_PALETTE[resolved] || AGENT_GLYPH_PALETTE.default
   const cls = [
     'dsh-fleet-agent-glyph',
     `dsh-fleet-agent-glyph--${resolved}`,
@@ -673,12 +952,18 @@ export function AgentGlyph({
         flexShrink: 0,
         display: 'inline-block',
         verticalAlign: 'middle',
-        color,
+        color: pal.primary,
         ...style,
       }}
       {...rest}
     >
-      {renderGlyphMark(resolved)}
+      <defs>
+        <linearGradient id={gradId} x1="2" y1="2" x2="14" y2="14" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={pal.from} />
+          <stop offset="100%" stopColor={pal.to} />
+        </linearGradient>
+      </defs>
+      {renderGlyphMark(resolved, `url(#${gradId})`, pal)}
       {isRemote && (
         <g>
           <circle
@@ -692,7 +977,7 @@ export function AgentGlyph({
             cx="13.25"
             cy="2.75"
             r="1.55"
-            fill="var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))"
+            fill="var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))"
             stroke="none"
           />
         </g>

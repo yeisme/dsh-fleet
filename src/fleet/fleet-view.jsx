@@ -1674,7 +1674,7 @@ export function FleetView({
   }, [mode, transport, originBase])
 
   useEffect(() => {
-    if (pageView !== 'monitor') return undefined
+    if (pageView !== 'monitor' && pageView !== 'topology') return undefined
     void refreshTelemetry()
     const timer = setInterval(() => { void refreshTelemetry() }, 5000)
     return () => clearInterval(timer)
@@ -1969,13 +1969,26 @@ export function FleetView({
             machines={machines}
             now={now}
             seen={seen}
+            transport={transport}
+            baseUrl={originBase}
             onSelectPane={(id) => {
-              setSelectedId(id)
+              const pid = typeof id === 'string' ? id : id?.id
+              if (pid) setSelectedId(pid)
               setPageView('workspace')
+              setActiveTab('transcript')
             }}
             onPinPane={onPinToRightPane}
             onPinRight={onPinToRightPane}
             onOpenTerminal={handleOpenPaneTerminal}
+            onOpenDiff={(id) => {
+              const pid = typeof id === 'string' ? id : id?.id
+              if (pid) setSelectedId(pid)
+              setPageView('workspace')
+              setActiveTab('diff')
+            }}
+            onOpenSsh={handleOpenSshTerminal}
+            onSplitCompare={(pane) => handleToggleSplitCompare(pane)}
+            onRenamePane={handleRenamePane}
             onRefreshTelemetry={refreshTelemetry}
           />
         </div>
@@ -1983,19 +1996,25 @@ export function FleetView({
         <div className="dsh-fleet-page-scroll">
           <TopologyView
             state={state}
+            telemetry={telemetry}
+            transport={transport}
+            baseUrl={originBase}
             machines={machines}
             seen={seen}
             now={now}
             selectedId={selectedId}
             onSelectPane={(id) => {
-              setSelectedId(id)
+              const pid = typeof id === 'string' ? id : id?.id
+              if (pid) setSelectedId(pid)
               setPageView('workspace')
+              setActiveTab('transcript')
             }}
             onPinPane={onPinToRightPane}
             onPinRight={onPinToRightPane}
             onOpenTerminal={handleOpenPaneTerminal}
             onOpenDiff={(id) => {
-              if (id) setSelectedId(id)
+              const pid = typeof id === 'string' ? id : id?.id
+              if (pid) setSelectedId(pid)
               setPageView('workspace')
               setActiveTab('diff')
             }}
@@ -2004,6 +2023,8 @@ export function FleetView({
               setMachinesDrawerOpen(false)
               setSpawnDrawerOpen(true)
             }}
+            onSplitCompare={(pane) => handleToggleSplitCompare(pane)}
+            onOpenSsh={handleOpenSshTerminal}
             onRenamePane={handleRenamePane}
             onZoomPane={handleZoomPane}
           />

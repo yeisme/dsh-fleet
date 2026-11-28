@@ -1,30 +1,47 @@
 /**
- * Product-grade rich renderers for Agent transcripts (V7):
- * - `RichMarkdown({ text, onOpenFile })`: zero-dependency safe Markdown renderer with headings (#-####),
- *   lists, task-list checkboxes (`- [x]`/`- [ ]`), GitHub Alerts (`[!NOTE]`/`[!TIP]`/`[!IMPORTANT]`/
- *   `[!WARNING]`/`[!CAUTION]`), blockquotes, inline code/bold/italic/strike, safe http/https-only links,
- *   clickable relative file links, tables, and syntax-highlighted fenced code blocks + Diff coloring.
- * - `RichToolCard({ frame, defaultOpen, onOpenFile })`: quiet DSH-style inline collapsible tool step
- *   group with smart read-only coalescing, Swarm orchestration framing, clickable file-to-Diff chips,
- *   smooth CSS Grid (`0fr -> 1fr`) accordion, and crisp tabular durations.
+ * Product-grade rich renderers for Agent transcripts (V8):
+ * - `RichMarkdown({ text, onOpenFile })`:
+ *   - Recursive inline Markdown AST (`**bold `code` bold**`, `*italic*`, `~~strike~~`, safe http/https links,
+ *     clickable macOS `file://` file chips with `<FileTypeIcon />` + `:L10-20`, Unicode progress pills).
+ *   - True multi-level recursive nested lists (`ul`/`ol`/tasklists + continuation lines + nested code blocks).
+ *   - Native interactive Mermaid diagrams (`flowchart`/`graph`/`sequenceDiagram`/`stateDiagram`/`erDiagram`
+ *     via crisp macOS SVG + `xychart-beta`/`pie` via ECharts).
+ *   - GFM table superpowers: macOS rounded glass container, numeric tabular alignment, subtle inline % bars,
+ *     and 1-click `表格 | 柱状图 | 折线图` switching to `<EChartsInlineTableChart />`.
+ * - `RichToolCard({ frame, defaultOpen, onOpenFile })`:
+ *   - Humanized tool call verbs (`humanizeToolVerb`) + macOS `<IconTile>` colored badges +
+ *     `<FileTypeIcon>` clickable file chips + smart read-only coalescing & Swarm framing.
  * - Re-exports `CompactionCard`, `SwarmMissionCard`, and `parseCompactionSystemText`.
  */
 import { useMemo, useState } from 'react'
+import { EChartsInlineTableChart } from './echarts-suite.jsx'
 import {
+  FileTypeIcon,
   IconActivity,
-  IconAlert,
+  IconBarChart,
   IconCheck,
   IconChevronRight,
+  IconCodeFile,
   IconContext,
   IconCopy,
+  IconExternal,
   IconFile,
+  IconInfoCircle,
+  IconTable,
+  IconTerminal,
+  IconTile,
+  IconWarningTriangle,
+  IconWorkflow,
   IconWorktree,
 } from './icons.jsx'
+import { MermaidBlock } from './mermaid-renderer.jsx'
 import {
   analyzeToolFrame,
   extractFilePathsFromText,
-  extractRelativeFromFileUrl,
   extractSingleRelativeFilePath,
+  humanizeToolVerb,
+  parseInlineTokens,
+  parseRichMarkdownAst,
   tokenizeCodeLine,
 } from './screen-digest.js'
 import { CompactionCard, SwarmMissionCard, parseCompactionSystemText } from './swarm-card.jsx'
@@ -34,11 +51,11 @@ export { CompactionCard, SwarmMissionCard, parseCompactionSystemText }
 const MAX_HIGHLIGHT_LINES = 300
 
 const ALERT_META = {
-  note: { title: 'Note', Icon: IconContext },
+  note: { title: 'Note', Icon: IconInfoCircle },
   tip: { title: 'Tip', Icon: IconCheck },
   important: { title: 'Important', Icon: IconActivity },
-  warning: { title: 'Warning', Icon: IconAlert },
-  caution: { title: 'Caution', Icon: IconAlert },
+  warning: { title: 'Warning', Icon: IconWarningTriangle },
+  caution: { title: 'Caution', Icon: IconWarningTriangle },
 }
 
 const SYNTAX_TOKEN_STYLE = {
@@ -49,6 +66,30 @@ const SYNTAX_TOKEN_STYLE = {
   type: { color: 'var(--fleet-syn-type)' },
   attr: { color: 'var(--fleet-syn-attr)' },
   heading: { color: 'var(--fleet-syn-heading)', fontWeight: 600 },
+}
+
+const TOOL_KIND_ICON = {
+  bash: IconTerminal,
+  read: IconCodeFile,
+  edit: IconFile,
+  write: IconFile,
+  delete: IconWarningTriangle,
+  search: IconContext,
+  web: IconExternal,
+  swarm: IconWorkflow,
+  mcp: IconWorktree,
+  other: IconActivity,
+}
+
+const TOOL_TONE_COLOR = {
+  blue: 'var(--fleet-accent, #0a84ff)',
+  indigo: 'var(--dsw-alias-chart-system, #5e5ce6)',
+  teal: 'var(--dsw-alias-chart-messages, #30b0c7)',
+  emerald: 'var(--fleet-c-success, #30d158)',
+  amber: 'var(--fleet-c-blocked, #ff9f0a)',
+  coral: 'var(--fleet-c-error, #ff453a)',
+  violet: 'var(--dsw-alias-chart-tools, #af52de)',
+  slate: 'var(--fleet-text-2)',
 }
 
 /**
@@ -73,195 +114,163 @@ export function sanitizeUrl(raw) {
   }
 }
 
-function renderInline(text, onOpenFile = null) {
-  const source = String(text ?? '')
-  const tokens = []
-  const re = /(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*\n]+\*|\[[^\]]+\]\(([^)\s]+)\))/g
-  let last = 0
-  let m
-  let k = 0
-  while ((m = re.exec(source)) !== null) {
-    if (m.index > last) tokens.push(source.slice(last, m.index))
-    const seg = m[0]
-    if (seg.startsWith('`')) {
-      const codeBody = seg.slice(1, -1)
-      const relFile = typeof onOpenFile === 'function' ? extractSingleRelativeFilePath(codeBody) : null
-      if (relFile) {
-        tokens.push(
-          <button
-            key={k++}
-            type="button"
-            className="dsh-fleet-md-file-link"
-            onClick={() => onOpenFile(relFile)}
-            title={`在变更 Diff 中查看 ${relFile}`}
-          >
-            <code>{codeBody}</code>
-          </button>,
-        )
-      } else {
-        tokens.push(<code key={k++}>{codeBody}</code>)
-      }
-    } else if (seg.startsWith('**')) {
-      tokens.push(<strong key={k++}>{seg.slice(2, -2)}</strong>)
-    } else if (seg.startsWith('~~')) {
-      tokens.push(<del key={k++}>{seg.slice(2, -2)}</del>)
-    } else if (seg.startsWith('*')) {
-      tokens.push(<em key={k++}>{seg.slice(1, -1)}</em>)
-    } else if (seg.startsWith('[')) {
-      const split = seg.indexOf('](')
-      const label = seg.slice(1, split)
-      const rawHref = seg.slice(split + 2, -1)
-      const safeHref = sanitizeUrl(rawHref)
-      if (safeHref) {
-        tokens.push(
-          <a key={k++} href={safeHref} target="_blank" rel="noreferrer noopener">
-            {label}
-          </a>,
-        )
-      } else {
-        const relFile = typeof onOpenFile === 'function' ? extractRelativeFromFileUrl(rawHref) : null
-        if (relFile) {
-          tokens.push(
-            <button
-              key={k++}
-              type="button"
-              className="dsh-fleet-md-file-link"
-              onClick={() => onOpenFile(relFile)}
-              title={`在变更 Diff 中查看 ${relFile}`}
-            >
-              {label}
-            </button>,
-          )
-        } else {
-          tokens.push(<span key={k++}>{label}</span>)
-        }
-      }
-    }
-    last = re.lastIndex
-  }
-  if (last < source.length) tokens.push(source.slice(last))
-  return tokens
-}
-
 /**
- * Parse Markdown text into structured block nodes, including GitHub Alerts and task lists.
+ * Parse Markdown text into structured V8 block AST nodes (compatible wrapper over `parseRichMarkdownAst`).
  *
  * @param {string} text
  */
 export function parseMarkdownBlocks(text) {
-  const lines = String(text ?? '').replace(/\r\n/g, '\n').split('\n')
-  const out = []
-  let i = 0
-  while (i < lines.length) {
-    const line = lines[i]
-
-    if (line.startsWith('```')) {
-      const lang = line.slice(3).trim().split(/\s+/)[0] || ''
-      const codeLines = []
-      i += 1
-      while (i < lines.length && !lines[i].startsWith('```')) {
-        codeLines.push(lines[i])
-        i += 1
-      }
-      if (i < lines.length) i += 1
-      out.push({ type: 'code', lang, content: codeLines.join('\n') })
-      continue
-    }
-
-    if (/^#{1,4}\s+/.test(line)) {
-      const level = line.match(/^#+/)[0].length
-      out.push({ type: 'heading', level, content: line.replace(/^#{1,4}\s+/, '') })
-      i += 1
-      continue
-    }
-
-    if (/^(?:---|\*\*\*|___)\s*$/.test(line)) {
-      out.push({ type: 'hr' })
-      i += 1
-      continue
-    }
-
-    if (/^>\s?/.test(line)) {
-      const quoteLines = []
-      while (i < lines.length && /^>\s?/.test(lines[i])) {
-        quoteLines.push(lines[i].replace(/^>\s?/, ''))
-        i += 1
-      }
-      const firstLine = (quoteLines[0] || '').trim()
-      const alertMatch = firstLine.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i)
-      if (alertMatch) {
-        const alertKind = alertMatch[1].toLowerCase()
-        const inlineFirst = (alertMatch[2] || '').trim()
-        const bodyLines = inlineFirst ? [inlineFirst, ...quoteLines.slice(1)] : quoteLines.slice(1)
-        out.push({
-          type: 'alert',
-          alertKind,
-          title: ALERT_META[alertKind]?.title || alertMatch[1],
-          content: bodyLines.join('\n').trim(),
-        })
-      } else {
-        out.push({ type: 'quote', content: quoteLines.join('\n') })
-      }
-      continue
-    }
-
-    if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-      const splitRow = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim())
-      const header = splitRow(line)
-      i += 2
-      const rows = []
-      while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
-        rows.push(splitRow(lines[i]))
-        i += 1
-      }
-      out.push({ type: 'table', header, rows })
-      continue
-    }
-
-    if (/^[-*+]\s+/.test(line)) {
-      const items = []
-      while (i < lines.length && /^[-*+]\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^[-*+]\s+/, ''))
-        i += 1
-      }
-      const hasTasks = items.some((item) => /^\[[ xX]\]\s+/.test(item))
-      out.push({ type: 'ul', items, ...(hasTasks ? { hasTasks: true } : {}) })
-      continue
-    }
-
-    if (/^\d+\.\s+/.test(line)) {
-      const items = []
-      while (i < lines.length && /^\d+\.\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\d+\.\s+/, ''))
-        i += 1
-      }
-      out.push({ type: 'ol', items })
-      continue
-    }
-
-    if (line.trim() === '') {
-      i += 1
-      continue
-    }
-
-    const para = []
-    while (
-      i < lines.length
-      && lines[i].trim() !== ''
-      && !lines[i].startsWith('```')
-      && !/^#{1,4}\s+/.test(lines[i])
-      && !/^(?:---|\*\*\*|___)\s*$/.test(lines[i])
-      && !/^>\s?/.test(lines[i])
-      && !/^[-*+]\s+/.test(lines[i])
-      && !/^\d+\.\s+/.test(lines[i])
-    ) {
-      para.push(lines[i])
-      i += 1
-    }
-    out.push({ type: 'p', content: para.join('\n') })
-  }
-  return out
+  return parseRichMarkdownAst(text)
 }
+
+function fileBasename(p) {
+  const s = String(p || '').replace(/\/+$/, '')
+  const idx = s.lastIndexOf('/')
+  return idx >= 0 ? s.slice(idx + 1) : s
+}
+
+function InlineFileChip({ label, path, relPath, lines, onOpenFile }) {
+  const [copiedPath, setCopiedPath] = useState(false)
+  const targetPath = relPath || path
+  const displayName = label || fileBasename(targetPath)
+
+  async function handleClick(e) {
+    e.stopPropagation()
+    if (typeof onOpenFile === 'function' && targetPath) {
+      onOpenFile(targetPath)
+      return
+    }
+    if (targetPath) {
+      try {
+        await globalThis.navigator?.clipboard?.writeText(lines ? `${targetPath}:${lines}` : targetPath)
+        setCopiedPath(true)
+        setTimeout(() => setCopiedPath(false), 1400)
+      } catch {
+        // Clipboard unavailable
+      }
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      className="dsh-fleet-md-file-chip"
+      onClick={(e) => void handleClick(e)}
+      title={typeof onOpenFile === 'function'
+        ? `在变更 Diff 中查看 ${targetPath}${lines ? ` (${lines})` : ''}`
+        : `点击复制路径 ${targetPath}${lines ? `:${lines}` : ''}`}
+    >
+      <FileTypeIcon path={targetPath || displayName} size={13} />
+      <span className="dsh-fleet-md-file-chip-name">{displayName}</span>
+      {lines && (
+        <span className="dsh-fleet-md-file-chip-lines dsh-fleet-num">:{lines}</span>
+      )}
+      {copiedPath && <IconCheck size={10} />}
+    </button>
+  )
+}
+
+function renderInlineTokenList(tokens, onOpenFile, keyPrefix = 't') {
+  if (!Array.isArray(tokens) || tokens.length === 0) return null
+  return tokens.map((tok, idx) => {
+    const key = `${keyPrefix}-${idx}`
+    switch (tok.type) {
+      case 'text':
+        return tok.text
+
+      case 'code': {
+        const relFile = typeof onOpenFile === 'function' ? extractSingleRelativeFilePath(tok.text) : null
+        if (relFile) {
+          return (
+            <button
+              key={key}
+              type="button"
+              className="dsh-fleet-md-file-link dsh-fleet-md-file-chip"
+              onClick={() => onOpenFile(relFile)}
+              title={`在变更 Diff 中查看 ${relFile}`}
+            >
+              <FileTypeIcon path={relFile} size={12} />
+              <code>{tok.text}</code>
+            </button>
+          )
+        }
+        return <code key={key}>{tok.text}</code>
+      }
+
+      case 'strong':
+        return <strong key={key}>{renderInlineTokenList(tok.children, onOpenFile, `${key}-b`)}</strong>
+
+      case 'em':
+        return <em key={key}>{renderInlineTokenList(tok.children, onOpenFile, `${key}-i`)}</em>
+
+      case 'del':
+        return <del key={key}>{renderInlineTokenList(tok.children, onOpenFile, `${key}-d`)}</del>
+
+      case 'file-link':
+        return (
+          <InlineFileChip
+            key={key}
+            label={tok.label}
+            path={tok.path}
+            relPath={tok.relPath}
+            lines={tok.lines}
+            onOpenFile={onOpenFile}
+          />
+        )
+
+      case 'link': {
+        const safeHref = sanitizeUrl(tok.href)
+        if (!safeHref) {
+          return <span key={key}>{tok.label}</span>
+        }
+        return (
+          <a
+            key={key}
+            href={safeHref}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="dsh-fleet-md-ext-link"
+          >
+            {tok.children && tok.children.length > 0
+              ? renderInlineTokenList(tok.children, onOpenFile, `${key}-a`)
+              : tok.label}
+            <IconExternal size={10} className="dsh-fleet-md-ext-icon" />
+          </a>
+        )
+      }
+
+      case 'bar': {
+        const pct = Math.max(0, Math.min(100, Number(tok.percent) || 0))
+        return (
+          <span
+            key={key}
+            className="dsh-fleet-md-progress-pill"
+            title={tok.raw || `${pct}%`}
+            role="meter"
+            aria-valuenow={pct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <span className="dsh-fleet-md-progress-track">
+              <span className="dsh-fleet-md-progress-fill" style={{ width: `${pct}%` }} />
+            </span>
+            <span className="dsh-fleet-md-progress-pct dsh-fleet-num">{Math.round(pct)}%</span>
+          </span>
+        )
+      }
+
+      default:
+        return tok.text || null
+    }
+  })
+}
+
+function renderInline(text, onOpenFile = null) {
+  const tokens = parseInlineTokens(text)
+  return renderInlineTokenList(tokens, onOpenFile)
+}
+
+/* ------------------------------------------------------------------- CodeBlock */
 
 function CodeBlock({ lang, content }) {
   const [copied, setCopied] = useState(false)
@@ -291,7 +300,10 @@ function CodeBlock({ lang, content }) {
   return (
     <div className="dsh-fleet-codeblock">
       <div className="dsh-fleet-codeblock-head">
-        <span className="dsh-fleet-codeblock-lang">{lang || 'text'}</span>
+        <span className="dsh-fleet-codeblock-lang">
+          <IconCodeFile size={12} />
+          <span>{lang || 'text'}</span>
+        </span>
         <button
           type="button"
           className="dsh-fleet-ghost-btn"
@@ -367,12 +379,213 @@ function CodeBlock({ lang, content }) {
   )
 }
 
+/* ------------------------------------------------------------------- GFM Table with 1-Click ECharts Toggle */
+
+function extractPercentCellValue(raw) {
+  const clean = String(raw ?? '').replace(/[*`~]/g, '').trim()
+  const m = clean.match(/^(\d+(?:\.\d+)?)%$/)
+  if (!m) return null
+  const num = Number(m[1])
+  if (!Number.isFinite(num)) return null
+  return Math.max(0, Math.min(100, num))
+}
+
+function RichTableBlock({ block, onOpenFile }) {
+  const [viewMode, setViewMode] = useState('table') // 'table' | 'bar' | 'line'
+  const isChartable = Boolean(block.chartable)
+
+  const numericColSet = useMemo(() => {
+    const set = new Set()
+    for (const vc of block.chartMeta?.valueCols || []) {
+      set.add(vc.index)
+    }
+    return set
+  }, [block.chartMeta])
+
+  const alignments = Array.isArray(block.alignments) ? block.alignments : []
+
+  return (
+    <div className="dsh-fleet-md-table-card">
+      {isChartable && (
+        <div className="dsh-fleet-md-table-bar">
+          <span className="dsh-fleet-md-table-meta">
+            <IconTable size={12} />
+            <span>数据表 · {block.rows.length} 行</span>
+          </span>
+          <div className="dsh-fleet-md-table-seg" role="tablist" aria-label="表格可视化模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'table'}
+              className={`dsh-fleet-md-table-seg-btn ${viewMode === 'table' ? 'dsh-fleet-md-table-seg-btn--active' : ''}`}
+              onClick={() => setViewMode('table')}
+            >
+              <IconTable size={11} />
+              <span>表格</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'bar'}
+              className={`dsh-fleet-md-table-seg-btn ${viewMode === 'bar' ? 'dsh-fleet-md-table-seg-btn--active' : ''}`}
+              onClick={() => setViewMode('bar')}
+            >
+              <IconBarChart size={11} />
+              <span>柱状图</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'line'}
+              className={`dsh-fleet-md-table-seg-btn ${viewMode === 'line' ? 'dsh-fleet-md-table-seg-btn--active' : ''}`}
+              onClick={() => setViewMode('line')}
+            >
+              <IconActivity size={11} />
+              <span>折线图</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {viewMode === 'table' || !isChartable ? (
+        <div className="dsh-fleet-md-table-scroll">
+          <table className="dsh-fleet-md-table">
+            <thead>
+              <tr>
+                {block.header.map((h, hi) => {
+                  const align = alignments[hi] || (numericColSet.has(hi) ? 'right' : 'left')
+                  return (
+                    <th key={hi} style={{ textAlign: align }}>
+                      {renderInline(h, onOpenFile)}
+                    </th>
+                  )
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((r, ri) => (
+                <tr key={ri}>
+                  {block.header.map((_, ci) => {
+                    const cell = r[ci] ?? ''
+                    const isNum = numericColSet.has(ci)
+                    const align = alignments[ci] || (isNum ? 'right' : 'left')
+                    const pctVal = extractPercentCellValue(cell)
+                    return (
+                      <td
+                        key={ci}
+                        className={isNum ? 'dsh-fleet-md-td-num dsh-fleet-num' : undefined}
+                        style={{ textAlign: align }}
+                      >
+                        {pctVal !== null ? (
+                          <span className="dsh-fleet-md-pct-cell">
+                            <span
+                              className="dsh-fleet-md-pct-bar"
+                              style={{ width: `${pctVal}%` }}
+                              aria-hidden="true"
+                            />
+                            <span className="dsh-fleet-md-pct-val dsh-fleet-num">
+                              {renderInline(cell, onOpenFile)}
+                            </span>
+                          </span>
+                        ) : (
+                          renderInline(cell, onOpenFile)
+                        )}
+                      </td>
+                    )
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="dsh-fleet-md-table-chart">
+          <EChartsInlineTableChart
+            headers={block.header}
+            rows={block.rows}
+            chartType={viewMode}
+            height={240}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------- Recursive Multi-Level Nested Lists */
+
+function RenderListBlock({ block, onOpenFile, depth = 0 }) {
+  const Tag = block.type === 'ol' ? 'ol' : 'ul'
+  const listClass = [
+    'dsh-fleet-md-list',
+    depth > 0 ? 'dsh-fleet-md-list--nested' : '',
+    `dsh-fleet-md-list--d${Math.min(depth, 3)}`,
+    block.hasTasks ? 'dsh-fleet-md-tasklist' : '',
+  ].filter(Boolean).join(' ')
+
+  return (
+    <Tag className={listClass} start={block.type === 'ol' && block.start && block.start !== 1 ? block.start : undefined}>
+      {(block.items || []).map((rawItem, ii) => {
+        // Support both V8 structured items `{ text, task, children }` and legacy string items
+        const item = typeof rawItem === 'string'
+          ? { text: rawItem, task: null, children: [] }
+          : rawItem
+        const task = item.task || null
+        const children = Array.isArray(item.children) ? item.children : []
+
+        return (
+          <li key={ii} className={task ? 'dsh-fleet-md-task-item' : 'dsh-fleet-md-list-item'}>
+            {task ? (
+              <div className="dsh-fleet-md-task-row">
+                <span
+                  className={`dsh-fleet-md-checkbox ${task.checked ? 'dsh-fleet-md-checkbox--checked' : ''}`}
+                  role="checkbox"
+                  aria-checked={Boolean(task.checked)}
+                >
+                  {task.checked ? <IconCheck size={10} /> : null}
+                </span>
+                <span className={task.checked ? 'dsh-fleet-md-task-done' : 'dsh-fleet-md-task-label'}>
+                  {renderInline(item.text, onOpenFile)}
+                </span>
+              </div>
+            ) : (
+              <span className="dsh-fleet-md-list-content">{renderInline(item.text, onOpenFile)}</span>
+            )}
+
+            {children.length > 0 && (
+              <div className="dsh-fleet-md-list-children">
+                {children.map((child, ci) => {
+                  if (child.type === 'ul' || child.type === 'ol') {
+                    return <RenderListBlock key={ci} block={child} onOpenFile={onOpenFile} depth={depth + 1} />
+                  }
+                  if (child.type === 'mermaid') {
+                    return <MermaidBlock key={ci} code={child.content} />
+                  }
+                  if (child.type === 'code') {
+                    return <CodeBlock key={ci} lang={child.lang} content={child.content} />
+                  }
+                  return <p key={ci}>{renderInline(child.content || '', onOpenFile)}</p>
+                })}
+              </div>
+            )}
+          </li>
+        )
+      })}
+    </Tag>
+  )
+}
+
+/* ------------------------------------------------------------------- Public RichMarkdown */
+
 export function RichMarkdown({ text, onOpenFile = null }) {
-  const blocks = useMemo(() => parseMarkdownBlocks(text), [text])
+  const blocks = useMemo(() => parseRichMarkdownAst(text), [text])
 
   return (
     <div className="dsh-fleet-md">
       {blocks.map((b, idx) => {
+        if (b.type === 'mermaid') {
+          return <MermaidBlock key={idx} code={b.content} />
+        }
         if (b.type === 'code') {
           return <CodeBlock key={idx} lang={b.lang} content={b.content} />
         }
@@ -409,61 +622,20 @@ export function RichMarkdown({ text, onOpenFile = null }) {
           )
         }
         if (b.type === 'quote') {
-          return <blockquote key={idx}>{renderInline(b.content, onOpenFile)}</blockquote>
+          const quoteLines = String(b.content || '').split('\n')
+          return (
+            <blockquote key={idx}>
+              {quoteLines.map((line, li) => (
+                <p key={li}>{renderInline(line, onOpenFile)}</p>
+              ))}
+            </blockquote>
+          )
         }
         if (b.type === 'table') {
-          return (
-            <div key={idx} style={{ overflowX: 'auto', margin: '8px 0' }}>
-              <table>
-                <thead>
-                  <tr>
-                    {b.header.map((h, hi) => <th key={hi}>{renderInline(h, onOpenFile)}</th>)}
-                  </tr>
-                </thead>
-                <tbody>
-                  {b.rows.map((r, ri) => (
-                    <tr key={ri}>
-                      {r.map((c, ci) => <td key={ci}>{renderInline(c, onOpenFile)}</td>)}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )
+          return <RichTableBlock key={idx} block={b} onOpenFile={onOpenFile} />
         }
-        if (b.type === 'ul') {
-          return (
-            <ul key={idx} className={b.hasTasks ? 'dsh-fleet-md-tasklist' : undefined}>
-              {b.items.map((item, ii) => {
-                const taskMatch = item.match(/^\[([ xX])\]\s+(.*)$/)
-                if (taskMatch) {
-                  const checked = taskMatch[1].toLowerCase() === 'x'
-                  return (
-                    <li key={ii} className="dsh-fleet-md-task-item">
-                      <span
-                        className={`dsh-fleet-md-checkbox ${checked ? 'dsh-fleet-md-checkbox--checked' : ''}`}
-                        role="checkbox"
-                        aria-checked={checked}
-                      >
-                        {checked ? <IconCheck size={10} /> : null}
-                      </span>
-                      <span className={checked ? 'dsh-fleet-md-task-done' : 'dsh-fleet-md-task-label'}>
-                        {renderInline(taskMatch[2], onOpenFile)}
-                      </span>
-                    </li>
-                  )
-                }
-                return <li key={ii}>{renderInline(item, onOpenFile)}</li>
-              })}
-            </ul>
-          )
-        }
-        if (b.type === 'ol') {
-          return (
-            <ol key={idx}>
-              {b.items.map((item, ii) => <li key={ii}>{renderInline(item, onOpenFile)}</li>)}
-            </ol>
-          )
+        if (b.type === 'ul' || b.type === 'ol') {
+          return <RenderListBlock key={idx} block={b} onOpenFile={onOpenFile} depth={0} />
         }
         return <p key={idx}>{renderInline(b.content, onOpenFile)}</p>
       })}
@@ -471,29 +643,16 @@ export function RichMarkdown({ text, onOpenFile = null }) {
   )
 }
 
-/* ------------------------------------------------------------------- RichToolCard (DSH Quiet Timeline V7) */
+/* ------------------------------------------------------------------- RichToolCard (V8 Humanized macOS Badges) */
 
 function classifyVerb(rawVerb) {
-  const v = String(rawVerb || '').trim().toLowerCase()
-  if (/^(read|view|cat|open|ls|list|stat|inspect|explored)/.test(v)) {
-    return { label: 'Read', kind: 'read', color: 'var(--fleet-accent)' }
-  }
-  if (/^(edit|write|patch|apply|create|update|delete|rm|mv|replace|multiedit)/.test(v)) {
-    return { label: 'Edit', kind: 'edit', color: 'var(--fleet-c-blocked)' }
-  }
-  if (/^(bash|exec|run|shell|cmd|sh|test|build|npm|bun|node|git|terminal)/.test(v)) {
-    return { label: 'Bash', kind: 'bash', color: 'var(--fleet-text-2)' }
-  }
-  if (/^(search|grep|rg|find|glob|web|fetch|codebase)/.test(v)) {
-    return { label: 'Search', kind: 'search', color: 'var(--fleet-c-working)' }
-  }
-  if (/^(swarm|post_message|read_board|swarm_wait|invoke_subagent|send_message|define_subagent|update_steps|agent|handoff|spawn|delegate|message|board|bot)/.test(v)) {
-    return { label: 'Swarm', kind: 'swarm', color: 'var(--fleet-c-success)' }
-  }
+  const info = humanizeToolVerb(rawVerb)
   return {
-    label: rawVerb ? String(rawVerb) : 'Tool',
-    kind: 'other',
-    color: 'var(--fleet-text-2)',
+    label: info.label,
+    tone: info.tone,
+    kind: info.kind,
+    color: TOOL_TONE_COLOR[info.tone] || TOOL_TONE_COLOR.slate,
+    Icon: TOOL_KIND_ICON[info.kind] || IconActivity,
   }
 }
 
@@ -549,11 +708,10 @@ function ToolRowObject({ row, verbInfo, isSwarmMode, onOpenFile }) {
     )
   }
 
-  if (files.length > 0 && (verbInfo.kind === 'edit' || verbInfo.kind === 'read' || verbInfo.kind === 'search' || verbInfo.kind === 'other')) {
+  if (files.length > 0 && (verbInfo.kind === 'edit' || verbInfo.kind === 'write' || verbInfo.kind === 'read' || verbInfo.kind === 'search' || verbInfo.kind === 'other')) {
     const canClick = typeof onOpenFile === 'function'
     const primaryFile = files[0]
     const extraCount = files.length - 1
-    // If object has meaningful trailing info besides the file path and diffstat, show it subtly
     const remainder = rawObj
       .replace(primaryFile, '')
       .replace(diffStat?.raw || '', '')
@@ -574,7 +732,7 @@ function ToolRowObject({ row, verbInfo, isSwarmMode, onOpenFile }) {
             }}
             title={canClick ? `在变更 Diff 中查看 ${fp}` : fp}
           >
-            <IconFile size={11} />
+            <FileTypeIcon path={fp} size={12} />
             <span className="dsh-fleet-file-chip-path">{fp}</span>
           </button>
         ))}
@@ -666,22 +824,24 @@ export function RichToolCard({ frame, defaultOpen = false, onOpenFile = null }) 
           </span>
           <span className={dotClass} />
           {isSwarm ? (
-            <span className="dsh-fleet-work-tag dsh-fleet-work-tag--swarm">
-              <IconWorktree size={11} />
-              <span>Swarm</span>
+            <span className="dsh-fleet-work-tag dsh-fleet-work-tag--swarm dsh-fleet-work-badge">
+              <IconTile icon={IconWorkflow} tone="violet" size={16} />
+              <span>Swarm 编排</span>
             </span>
           ) : isExplored ? (
-            <span className="dsh-fleet-work-tag dsh-fleet-work-tag--explored">
-              Explored
+            <span className="dsh-fleet-work-tag dsh-fleet-work-tag--explored dsh-fleet-work-badge">
+              <IconTile icon={IconCodeFile} tone="blue" size={16} />
+              <span>探索上下文</span>
             </span>
           ) : (
             badges.slice(0, 3).map((b) => (
               <span
                 key={b.label}
-                className="dsh-fleet-work-tag"
+                className={`dsh-fleet-work-tag dsh-fleet-work-badge dsh-fleet-work-badge--${b.tone}`}
                 style={{ color: b.color }}
               >
-                {b.label}
+                <IconTile icon={b.Icon} tone={b.tone} size={16} />
+                <span>{b.label}</span>
               </span>
             ))
           )}
@@ -725,9 +885,14 @@ export function RichToolCard({ frame, defaultOpen = false, onOpenFile = null }) 
                     key={idx}
                     className={`dsh-fleet-work-row ${isSwarm ? 'dsh-fleet-work-row--swarm' : ''}`}
                   >
-                    <span className="dsh-fleet-work-verb" style={{ color: info.color }} title={row?.verb}>
+                    <span
+                      className="dsh-fleet-work-verb dsh-fleet-work-verb--humanized"
+                      style={{ color: info.color }}
+                      title={row?.verb || info.label}
+                    >
                       <span className={rowDot} />
-                      <span>{row?.verb || info.label}</span>
+                      <IconTile icon={info.Icon} tone={info.tone} size={16} />
+                      <span>{info.label}</span>
                     </span>
                     <ToolRowObject
                       row={row}

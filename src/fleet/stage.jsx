@@ -75,7 +75,53 @@ const APPROVAL_KEYS = [
 
 /* ------------------------------------------------------------------- Frame rendering (DSH Editorial Style) */
 
-function FrameItem({ frame, now, onOpenFile = null }) {
+function CopyMarkdownButton({ text }) {
+  const [copiedMd, setCopiedMd] = useState(false)
+
+  async function handleCopy(e) {
+    e.stopPropagation()
+    try {
+      await globalThis.navigator?.clipboard?.writeText(String(text ?? ''))
+      setCopiedMd(true)
+      setTimeout(() => setCopiedMd(false), 1500)
+    } catch { /* ignore clipboard errors */ }
+  }
+
+  return (
+    <button
+      type="button"
+      className="dsh-fleet-prose-copy-btn"
+      onClick={(e) => void handleCopy(e)}
+      title="复制 Markdown"
+      aria-label="复制 Markdown"
+    >
+      {copiedMd ? <IconCheck size={11} /> : <IconCopy size={11} />}
+      <span>{copiedMd ? '已复制' : '复制'}</span>
+    </button>
+  )
+}
+
+function AssistantMicroHeader({ pane, isBot, isRemote, modelLabel, at, now, text, badge = null }) {
+  const agentKind = pane?.agent?.kind || 'agent'
+  const label = modelLabel || pane?.agent?.display || pane?.agent?.name || agentKind
+  return (
+    <div className="dsh-fleet-prose-header">
+      <div className="dsh-fleet-prose-identity">
+        <AgentGlyph kind={agentKind} isBot={isBot} isRemote={isRemote} size={15} />
+        <span className="dsh-fleet-prose-model" title={label}>{label}</span>
+        {badge && <span className="dsh-fleet-prose-badge">{badge}</span>}
+        {typeof at === 'number' && (
+          <span className="dsh-fleet-prose-time dsh-fleet-num">
+            {formatElapsed(Math.max(0, now - at))} 前
+          </span>
+        )}
+      </div>
+      <CopyMarkdownButton text={text} />
+    </div>
+  )
+}
+
+function FrameItem({ frame, now, pane = null, isBot = false, isRemote = false, modelLabel = null, onOpenFile = null }) {
   if (frame.kind === 'session') {
     return (
       <div className="dsh-fleet-frame-session">
@@ -118,8 +164,18 @@ function FrameItem({ frame, now, onOpenFile = null }) {
     }
     return (
       <article className="dsh-fleet-frame-prose">
-        {frame.role === 'system' && (
+        {frame.role === 'system' ? (
           <div className="dsh-fleet-prose-tag">系统消息</div>
+        ) : (
+          <AssistantMicroHeader
+            pane={pane}
+            isBot={isBot}
+            isRemote={isRemote}
+            modelLabel={modelLabel}
+            at={frame.at}
+            now={now}
+            text={frame.text}
+          />
         )}
         <RichMarkdown text={frame.text} onOpenFile={onOpenFile} />
       </article>
@@ -142,16 +198,23 @@ function FrameItem({ frame, now, onOpenFile = null }) {
     return <RichToolCard frame={frame} onOpenFile={onOpenFile} />
   }
   if (frame.kind === 'final') {
+    const finalBadge = typeof frame.ms === 'number'
+      ? `已完成 · ${formatElapsed(frame.ms)}`
+      : '已完成'
     return (
-      <div className="dsh-fleet-frame-final">
-        <div className="dsh-fleet-final-meta">
-          <span>已完成</span>
-          {typeof frame.ms === 'number' && (
-            <span className="dsh-fleet-num">，用时 {formatElapsed(frame.ms)}</span>
-          )}
-        </div>
+      <article className="dsh-fleet-frame-final dsh-fleet-frame-prose">
+        <AssistantMicroHeader
+          pane={pane}
+          isBot={isBot}
+          isRemote={isRemote}
+          modelLabel={modelLabel}
+          at={frame.at}
+          now={now}
+          text={frame.text}
+          badge={finalBadge}
+        />
         <RichMarkdown text={frame.text} onOpenFile={onOpenFile} />
-      </div>
+      </article>
     )
   }
   return null
@@ -1203,7 +1266,15 @@ export function Stage({
                 <>
                   {visibleFrames.map((frame) => (
                     <div key={frame.id} className="dsh-fleet-frame-enter">
-                      <FrameItem frame={frame} now={now} onOpenFile={handleOpenDiffFile} />
+                      <FrameItem
+                        frame={frame}
+                        now={now}
+                        pane={pane}
+                        isBot={isBot}
+                        isRemote={isRemotePane}
+                        modelLabel={runtimeInfo?.model || null}
+                        onOpenFile={handleOpenDiffFile}
+                      />
                     </div>
                   ))}
                   {!framesLoading && allFrames.length === 0 && (
@@ -1433,6 +1504,16 @@ export function Stage({
         machineInfo={machineInfo}
         onRunSlash={canWritePane ? (cmd) => { void handleSendPromptText(cmd) } : null}
         onOpenMachines={onOpenMachines}
+        onInspectWarning={(warn) => {
+          onTabChange('screen')
+          if (warn?.count) {
+            setActionNotice({
+              kind: 'warn',
+              tone: 'warn',
+              text: `终端报告 ${warn.count} 条告警${warn.hint ? `（${warn.hint}）` : ''}，已切换到交互终端查看详情。`,
+            })
+          }
+        }}
         compact={compact}
       />
     </main>

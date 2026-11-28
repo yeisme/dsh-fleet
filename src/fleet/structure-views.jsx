@@ -1,17 +1,18 @@
 /**
- * V7 Multi-Dimensional Structure Views (3 dedicated lenses complementing Semantic Topology):
+ * V8 Multi-Dimensional Structure Views (macOS Sequoia frosted glass + two-stage click):
  *  1. WorktreeTreeView: Git Repo -> Main / Worktree branches -> Resident Agents & Shells
- *     (1px hover-highlighted indent guides, collapsed live status rollups, branch status accent,
- *     1-click Worktree Diff, keyboard tree navigation, and inline double-click rename)
  *  2. TabSpatialBlueprint: Proportional interactive split-pane blueprint cards from Herdr `layouts[]`
- *     (gracefully synthesizes balanced grid layouts when `layouts` is absent or partial,
- *     with inline double-click rename and compact runtime display)
  *  3. HostHierarchyTree: Collapsible 4-tier Host -> Workspace -> Tab -> Pane tree
- *     (1px indent guides, collapsed live status rollups, full keyboard tree navigation,
- *     hide-shells toggle, and inline double-click rename)
  *
- * Every agent/pane row or blueprint cell is wrapped in `WithTaskHover` for instant `TaskHoverCard` inspection.
- * Zero emojis, zero deprecated status tokens, zero gate clutter.
+ * V8 Upgrades:
+ *  - Unified two-stage click: 1st click calls `onInspectPane(pane)` (pops NodeDetailSheet in-place);
+ *    double-click calls `(onEnterPane || onSelectPane)(pane.id)` to jump to Workbench.
+ *    (Gracefully falls back to `onSelectPane(pane.id)` on 1st click when `onInspectPane` is omitted.)
+ *  - IDLE SHELL RED DOT FIX: raw/idle shells (`pane.agent === null`) strictly use calm slate gray
+ *    dot (`dsh-fleet-dot--shell dsh-fleet-dot--idle`) + `<IconTile tone="slate"><IconTerminal /></IconTile>`,
+ *    NEVER error red!
+ *  - macOS Sequoia frosted glass cards & `<IconTile>` tier badges (Host indigo, Workspace blue,
+ *    Worktree emerald, Tab teal, Shell slate).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatElapsed } from '../../lib/fleet/attention.js'
@@ -19,7 +20,6 @@ import {
   WithTaskHover,
   extractRuntimeBadge,
   paneDisplayTitle,
-  paneEffectiveStatus,
   paneMachineKey,
   paneWorkBrief,
 } from './hover-card.jsx'
@@ -28,8 +28,9 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconDiff,
+  IconEdit,
   IconExpand,
-  IconFolder,
+  IconFolderOpen,
   IconGitBranch,
   IconLayout,
   IconLock,
@@ -37,33 +38,26 @@ import {
   IconServer,
   IconSplit,
   IconTerminal,
+  IconTile,
   IconWorktree,
   IconZoom,
 } from './icons.jsx'
+import { classifyNodeTone } from './topology-helpers.js'
 
 const STATUS_COLORS = {
-  working: 'var(--dsw-alias-state-business-primary, var(--fleet-c-working, #3964fe))',
-  blocked: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, var(--fleet-c-blocked, #ff9f0a)))',
-  done: 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #30d158))',
-  stalled: 'var(--dsw-alias-state-error-primary, var(--fleet-c-error, #ff453a))',
+  working: 'var(--dsw-alias-state-business-primary, var(--fleet-c-working, #0A84FF))',
+  blocked: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, var(--fleet-c-blocked, #FF9F0A)))',
+  done: 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #30D158))',
+  stalled: 'var(--dsw-alias-state-error-primary, var(--fleet-c-error, #FF453A))',
   idle: 'var(--fleet-c-idle, #8e8e93)',
+  shell: 'var(--fleet-c-idle, #8e8e93)',
   offline: 'var(--fleet-c-idle, #8e8e93)',
-  unknown: 'var(--fleet-c-idle, #8e8e93)',
 }
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v)
 
 function isBotPane(pane) {
   return Boolean(pane && (pane.id?.startsWith('bot:') || pane.workspaceId === 'bots'))
-}
-
-function dotClassFor(status) {
-  if (status === 'working') return 'dsh-fleet-dot dsh-fleet-dot--working'
-  if (status === 'blocked') return 'dsh-fleet-dot dsh-fleet-dot--blocked'
-  if (status === 'done') return 'dsh-fleet-dot dsh-fleet-dot--done'
-  if (status === 'stalled') return 'dsh-fleet-dot dsh-fleet-dot--stalled'
-  if (status === 'idle' || status === 'offline') return 'dsh-fleet-dot dsh-fleet-dot--idle'
-  return 'dsh-fleet-dot dsh-fleet-dot--unknown'
 }
 
 function pathBasename(p) {
@@ -73,19 +67,20 @@ function pathBasename(p) {
 }
 
 function summarizeRollup(panes, now) {
-  const res = { total: 0, working: 0, blocked: 0, stalled: 0, done: 0, idle: 0 }
+  const res = { total: 0, working: 0, blocked: 0, stalled: 0, done: 0, idle: 0, shells: 0 }
   for (const p of (Array.isArray(panes) ? panes : [])) {
     if (!p) continue
     res.total += 1
-    if (p.agent === null) {
+    const tone = classifyNodeTone(p, now)
+    if (tone.isShell) {
+      res.shells += 1
       res.idle += 1
       continue
     }
-    const st = paneEffectiveStatus(p, now)
-    if (st === 'working') res.working += 1
-    else if (st === 'blocked') res.blocked += 1
-    else if (st === 'stalled') res.stalled += 1
-    else if (st === 'done') res.done += 1
+    if (tone.status === 'working') res.working += 1
+    else if (tone.status === 'blocked') res.blocked += 1
+    else if (tone.status === 'stalled') res.stalled += 1
+    else if (tone.status === 'done') res.done += 1
     else res.idle += 1
   }
   return res
@@ -191,8 +186,8 @@ function InlineEditableTitle({
           fontSize: 12.5,
           fontWeight: 580,
           padding: '1px 6px',
-          borderRadius: 5,
-          border: '1px solid var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))',
+          borderRadius: 6,
+          border: '1px solid var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))',
           background: 'var(--fleet-bg)',
           color: 'var(--fleet-text)',
           outline: 'none',
@@ -202,18 +197,41 @@ function InlineEditableTitle({
   }
 
   return (
-    <span
-      title={onStartRename ? `${title}（双击重命名）` : title}
-      onDoubleClick={(e) => {
-        if (!onStartRename) return
-        e.preventDefault()
+    <span title={title} style={style}>
+      {title}
+    </span>
+  )
+}
+
+function RenameTrigger({ paneId, title, onStartRename }) {
+  if (!onStartRename) return null
+  return (
+    <button
+      type="button"
+      className="dsh-fleet-structure-rename-btn"
+      title={`重命名 ${title} (F2)`}
+      aria-label={`重命名 ${title}`}
+      onClick={(e) => {
         e.stopPropagation()
         onStartRename(paneId)
       }}
-      style={style}
+      onDoubleClick={(e) => e.stopPropagation()}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 20,
+        height: 20,
+        borderRadius: 5,
+        border: 'none',
+        background: 'transparent',
+        color: 'var(--fleet-text-3)',
+        cursor: 'pointer',
+        flexShrink: 0,
+      }}
     >
-      {title}
-    </span>
+      <IconEdit size={11} />
+    </button>
   )
 }
 
@@ -265,6 +283,9 @@ export function WorktreeTreeView({
   worktrees = [],
   now = Date.now(),
   selectedId = null,
+  inspectedId = null,
+  onInspectPane = null,
+  onEnterPane = null,
   onSelectPane,
   onOpenDiff,
   onSpawnInWorktree,
@@ -278,6 +299,18 @@ export function WorktreeTreeView({
   const [editingPaneId, setEditingPaneId] = useState(null)
   const [titleOverrides, setTitleOverrides] = useState(() => ({}))
   const nodeRefs = useRef(new Map())
+
+  const enterHandler = onEnterPane || onSelectPane
+  const inspectHandler = useCallback((pane) => {
+    if (!pane) return
+    if (typeof onInspectPane === 'function') onInspectPane(pane)
+    else onSelectPane?.(pane.id)
+  }, [onInspectPane, onSelectPane])
+
+  const paneById = useMemo(
+    () => new Map((Array.isArray(panes) ? panes.filter(Boolean) : []).map((p) => [p.id, p])),
+    [panes],
+  )
 
   const repos = useMemo(() => {
     const repoMap = new Map()
@@ -428,11 +461,12 @@ export function WorktreeTreeView({
     return list
   }, [repos, collapsedKeys])
 
+  const activePaneId = inspectedId || selectedId
   const effectiveFocusedId = useMemo(() => {
     if (focusedId && visibleItems.some((it) => it.id === focusedId)) return focusedId
-    if (selectedId && visibleItems.some((it) => it.paneId === selectedId)) return `pane:${selectedId}`
+    if (activePaneId && visibleItems.some((it) => it.paneId === activePaneId)) return `pane:${activePaneId}`
     return visibleItems[0]?.id ?? null
-  }, [focusedId, visibleItems, selectedId])
+  }, [focusedId, visibleItems, activePaneId])
 
   const toggleKey = useCallback((key) => {
     setCollapsedKeys((prev) => {
@@ -506,17 +540,42 @@ export function WorktreeTreeView({
       e.stopPropagation()
       if (cur.isExpandable && cur.expanded) setKeyCollapsed(cur.id, true)
       else if (cur.parentId) focusNode(cur.parentId)
-    } else if (e.key === 'Enter' || e.key === ' ') {
+    } else if (e.key === ' ') {
       e.preventDefault()
       e.stopPropagation()
-      if (cur.paneId) onSelectPane?.(cur.paneId)
+      if (cur.paneId) inspectHandler(paneById.get(cur.paneId) || { id: cur.paneId })
       else if (cur.isExpandable) toggleKey(cur.id)
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      e.stopPropagation()
+      if (cur.paneId) {
+        if (typeof onInspectPane === 'function' && inspectedId !== cur.paneId) {
+          inspectHandler(paneById.get(cur.paneId) || { id: cur.paneId })
+        } else {
+          enterHandler?.(cur.paneId)
+        }
+      } else if (cur.isExpandable) {
+        toggleKey(cur.id)
+      }
     } else if (e.key === 'F2' && cur.paneId && onRenamePane) {
       e.preventDefault()
       e.stopPropagation()
       setEditingPaneId(cur.paneId)
     }
-  }, [editingPaneId, visibleItems, effectiveFocusedId, focusNode, setKeyCollapsed, toggleKey, onSelectPane, onRenamePane])
+  }, [
+    editingPaneId,
+    visibleItems,
+    effectiveFocusedId,
+    focusNode,
+    setKeyCollapsed,
+    toggleKey,
+    inspectHandler,
+    enterHandler,
+    onInspectPane,
+    inspectedId,
+    paneById,
+    onRenamePane,
+  ])
 
   const handleCommitRename = useCallback(async (paneId, nextTitle) => {
     setEditingPaneId(null)
@@ -554,7 +613,7 @@ export function WorktreeTreeView({
       data-structure-lens="worktrees"
       onKeyDown={handleTreeKeyDown}
       onMouseLeave={() => setHoveredBranch(null)}
-      style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+      style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
     >
       {repos.map((repo) => {
         const repoId = `repo:${repo.key}`
@@ -565,12 +624,15 @@ export function WorktreeTreeView({
         return (
           <section
             key={repo.key}
-            className="dsh-fleet-wt-repo"
+            className="dsh-fleet-wt-repo dsh-fleet-glass-card"
             onMouseEnter={() => setHoveredBranch(repoId)}
             style={{
-              borderRadius: 11,
+              borderRadius: 14,
               border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-              background: 'var(--fleet-bg)',
+              background: 'color-mix(in srgb, var(--fleet-bg) 88%, transparent)',
+              backdropFilter: 'blur(18px) saturate(165%)',
+              WebkitBackdropFilter: 'blur(18px) saturate(165%)',
+              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 4px 16px rgba(0, 0, 0, 0.05)',
               overflow: 'hidden',
             }}
           >
@@ -581,9 +643,9 @@ export function WorktreeTreeView({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                gap: 8,
-                padding: '9px 12px',
-                background: 'var(--fleet-bg-elev)',
+                gap: 10,
+                padding: '11px 14px',
+                background: 'color-mix(in srgb, var(--fleet-bg-elev) 78%, transparent)',
                 borderBottom: isCollapsed ? 'none' : '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
               }}
             >
@@ -603,20 +665,22 @@ export function WorktreeTreeView({
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 7,
+                  gap: 8,
                   border: 'none',
                   background: 'transparent',
                   color: 'var(--fleet-text)',
                   cursor: 'pointer',
                   padding: '1px 3px',
-                  borderRadius: 5,
+                  borderRadius: 6,
                   minWidth: 0,
                   textAlign: 'left',
                 }}
               >
                 {isCollapsed ? <IconChevronRight size={13} /> : <IconChevronDown size={13} />}
-                <IconFolder size={14} style={{ color: 'var(--fleet-accent)' }} />
-                <strong style={{ fontSize: 13, fontWeight: 600 }}>{repo.label}</strong>
+                <IconTile tone="blue" size={24}>
+                  <IconFolderOpen size={13} />
+                </IconTile>
+                <strong style={{ fontSize: 13.5, fontWeight: 630 }}>{repo.label}</strong>
                 {repo.isRemote && (
                   <span className="dsh-fleet-pill" style={{ fontSize: 10.5 }}>
                     <IconServer size={10} />
@@ -640,8 +704,8 @@ export function WorktreeTreeView({
                   position: 'relative',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 10,
-                  padding: '10px 12px 12px 24px',
+                  gap: 11,
+                  padding: '12px 14px 14px 28px',
                 }}
               >
                 <span
@@ -649,12 +713,12 @@ export function WorktreeTreeView({
                   className="dsh-fleet-tree-trunk"
                   style={{
                     position: 'absolute',
-                    left: 14,
-                    top: 10,
-                    bottom: 18,
+                    left: 16,
+                    top: 12,
+                    bottom: 20,
                     width: 1,
                     background: repoGuideActive
-                      ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))'
+                      ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
                       : 'var(--dsw-alias-border-l2, var(--fleet-border-strong))',
                     transition: 'background 140ms ease',
                   }}
@@ -680,14 +744,14 @@ export function WorktreeTreeView({
                       }}
                       style={{
                         position: 'relative',
-                        borderRadius: 9,
+                        borderRadius: 11,
                         border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-                        borderLeft: `2.5px solid ${branchAccent}`,
-                        background: 'var(--fleet-bg-elev)',
-                        padding: '9px 11px',
+                        borderLeft: `3px solid ${branchAccent}`,
+                        background: 'color-mix(in srgb, var(--fleet-bg-elev) 76%, transparent)',
+                        padding: '10px 12px',
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: 7,
+                        gap: 8,
                       }}
                     >
                       {/* Horizontal connector tick */}
@@ -696,12 +760,12 @@ export function WorktreeTreeView({
                         className="dsh-fleet-tree-branch-tick"
                         style={{
                           position: 'absolute',
-                          left: -12,
-                          top: 17,
-                          width: 10,
+                          left: -13,
+                          top: 19,
+                          width: 11,
                           height: 1,
                           background: wtGuideActive || repoGuideActive
-                            ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))'
+                            ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
                             : 'var(--dsw-alias-border-l2, var(--fleet-border-strong))',
                           transition: 'background 140ms ease',
                         }}
@@ -734,25 +798,23 @@ export function WorktreeTreeView({
                           style={{
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: 6,
+                            gap: 7,
                             flexWrap: 'wrap',
                             minWidth: 0,
                             border: 'none',
                             background: 'transparent',
                             color: 'var(--fleet-text)',
                             padding: '1px 3px',
-                            borderRadius: 5,
+                            borderRadius: 6,
                             cursor: 'pointer',
                             textAlign: 'left',
                           }}
                         >
                           {wtCollapsed ? <IconChevronRight size={12} /> : <IconChevronDown size={12} />}
-                          {wt.isMain ? (
-                            <IconGitBranch size={13} style={{ color: 'var(--fleet-accent)' }} />
-                          ) : (
-                            <IconWorktree size={13} style={{ color: 'var(--dsw-alias-chart-tools, #8b5cf6)' }} />
-                          )}
-                          <strong style={{ fontSize: 12.5, fontWeight: 600 }}>
+                          <IconTile tone={wt.isMain ? 'blue' : 'emerald'} size={22}>
+                            {wt.isMain ? <IconGitBranch size={12} /> : <IconWorktree size={12} />}
+                          </IconTile>
+                          <strong style={{ fontSize: 12.5, fontWeight: 620 }}>
                             {wt.isMain ? 'Main 工作区' : wt.name}
                           </strong>
                           <span className="dsh-fleet-pill" style={{ fontFamily: 'var(--fleet-mono)', fontSize: 11 }}>
@@ -821,32 +883,33 @@ export function WorktreeTreeView({
                               position: 'relative',
                               display: 'flex',
                               flexDirection: 'column',
-                              gap: 5,
-                              paddingLeft: 14,
+                              gap: 6,
+                              paddingLeft: 16,
                             }}
                           >
                             <span
                               aria-hidden="true"
                               style={{
                                 position: 'absolute',
-                                left: 5,
-                                top: 4,
-                                bottom: 10,
+                                left: 6,
+                                top: 5,
+                                bottom: 12,
                                 width: 1,
                                 background: wtGuideActive
-                                  ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))'
+                                  ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
                                   : 'var(--dsw-alias-border-l2, var(--fleet-border))',
                                 transition: 'background 140ms ease',
                               }}
                             />
                             {wt.panes.map((pane) => {
                               const paneNodeId = `pane:${pane.id}`
-                              const status = paneEffectiveStatus(pane, now)
+                              const toneInfo = classifyNodeTone(pane, now)
+                              const isShell = toneInfo.isShell
                               const title = titleOverrides[pane.id] || paneDisplayTitle(pane)
                               const brief = paneWorkBrief(pane)
-                              const selected = pane.id === selectedId
+                              const isInspected = pane.id === inspectedId
+                              const selected = pane.id === selectedId || isInspected
                               const isFocused = effectiveFocusedId === paneNodeId
-                              const isShell = pane.agent === null
                               const runtime = extractRuntimeBadge(pane)
                               const elapsed = finite(pane.stateSince) ? formatElapsed(Math.max(0, now - pane.stateSince)) : '—'
 
@@ -855,8 +918,8 @@ export function WorktreeTreeView({
                                   key={pane.id}
                                   pane={pane}
                                   now={now}
-                                  disabled={editingPaneId === pane.id}
-                                  onSelect={onSelectPane}
+                                  disabled={editingPaneId === pane.id || isInspected}
+                                  onSelect={enterHandler}
                                   onPinRight={onPinRight}
                                   onOpenTerminal={onOpenTerminal}
                                 >
@@ -866,49 +929,63 @@ export function WorktreeTreeView({
                                     tabIndex={isFocused ? 0 : -1}
                                     aria-selected={selected}
                                     data-tree-node-id={paneNodeId}
-                                    className={`dsh-fleet-wt-pane-row dsh-fleet-tree-node${selected ? ' dsh-fleet-wt-pane-row--selected' : ''}${isFocused ? ' dsh-fleet-tree-node--focused' : ''}`}
+                                    data-node-tone={toneInfo.tone}
+                                    className={`dsh-fleet-wt-pane-row dsh-fleet-tree-node${selected ? ' dsh-fleet-wt-pane-row--selected' : ''}${isInspected ? ' dsh-fleet-structure-node--inspected' : ''}${isFocused ? ' dsh-fleet-tree-node--focused' : ''}`}
                                     onClick={() => {
                                       if (editingPaneId === pane.id) return
                                       setFocusedId(paneNodeId)
-                                      onSelectPane?.(pane.id)
+                                      inspectHandler(pane)
+                                    }}
+                                    onDoubleClick={(e) => {
+                                      if (editingPaneId === pane.id) return
+                                      e.stopPropagation()
+                                      enterHandler?.(pane.id)
                                     }}
                                     onFocus={() => setFocusedId(paneNodeId)}
                                     style={{
                                       position: 'relative',
                                       display: 'flex',
                                       flexDirection: 'column',
-                                      gap: 3,
-                                      padding: '7px 10px',
-                                      borderRadius: 8,
+                                      gap: 4,
+                                      padding: '8px 11px',
+                                      borderRadius: 10,
                                       border: selected
                                         ? '1px solid var(--fleet-border-selected)'
                                         : '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-                                      background: selected
-                                        ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 8%, var(--fleet-bg))'
-                                        : 'var(--fleet-bg)',
+                                      background: isInspected
+                                        ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 10%, var(--fleet-bg))'
+                                        : selected
+                                          ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 6%, var(--fleet-bg))'
+                                          : 'color-mix(in srgb, var(--fleet-bg) 88%, transparent)',
+                                      boxShadow: isInspected
+                                        ? '0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 20%, transparent)'
+                                        : 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
                                       cursor: 'pointer',
+                                      transition: 'border-color 140ms ease, background 140ms ease',
                                     }}
                                   >
                                     <span
                                       aria-hidden="true"
                                       style={{
                                         position: 'absolute',
-                                        left: -9,
-                                        top: 15,
-                                        width: 9,
+                                        left: -10,
+                                        top: 18,
+                                        width: 10,
                                         height: 1,
                                         background: wtGuideActive
-                                          ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))'
+                                          ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
                                           : 'var(--dsw-alias-border-l2, var(--fleet-border))',
                                         transition: 'background 140ms ease',
                                       }}
                                     />
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                                      {isShell ? (
-                                        <IconTerminal size={14} style={{ color: 'var(--fleet-text-3)' }} />
-                                      ) : (
-                                        <AgentGlyph kind={pane.agent?.kind} isRemote={wt.isRemote} size={15} />
-                                      )}
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                                      <IconTile tone={isShell ? 'slate' : toneInfo.iconTone} size={22}>
+                                        {isShell ? (
+                                          <IconTerminal size={12} />
+                                        ) : (
+                                          <AgentGlyph kind={pane.agent?.kind} isRemote={wt.isRemote} size={13} />
+                                        )}
+                                      </IconTile>
                                       <InlineEditableTitle
                                         paneId={pane.id}
                                         title={title}
@@ -918,7 +995,7 @@ export function WorktreeTreeView({
                                         onCancelRename={() => setEditingPaneId(null)}
                                         style={{
                                           fontSize: 12.5,
-                                          fontWeight: 580,
+                                          fontWeight: isShell ? 500 : 600,
                                           overflow: 'hidden',
                                           textOverflow: 'ellipsis',
                                           whiteSpace: 'nowrap',
@@ -926,12 +1003,17 @@ export function WorktreeTreeView({
                                           minWidth: 0,
                                         }}
                                       />
+                                      <RenameTrigger
+                                        paneId={pane.id}
+                                        title={title}
+                                        onStartRename={onRenamePane ? setEditingPaneId : null}
+                                      />
                                       {runtime?.model && (
                                         <span className="dsh-fleet-pill" style={{ fontSize: 10, fontFamily: 'var(--fleet-mono)' }}>
                                           {runtime.model}
                                         </span>
                                       )}
-                                      <span className={dotClassFor(status)} />
+                                      <span className={toneInfo.dotClass} title={toneInfo.label} />
                                       <span className="dsh-fleet-num" style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>
                                         {elapsed}
                                       </span>
@@ -944,7 +1026,7 @@ export function WorktreeTreeView({
                                           overflow: 'hidden',
                                           textOverflow: 'ellipsis',
                                           whiteSpace: 'nowrap',
-                                          paddingLeft: 22,
+                                          paddingLeft: 30,
                                         }}
                                       >
                                         {brief}
@@ -1210,6 +1292,9 @@ export function TabSpatialBlueprint({
   workspaces = [],
   now = Date.now(),
   selectedId = null,
+  inspectedId = null,
+  onInspectPane = null,
+  onEnterPane = null,
   onSelectPane,
   onZoomPane,
   onPinRight,
@@ -1218,6 +1303,12 @@ export function TabSpatialBlueprint({
 }) {
   const [editingPaneId, setEditingPaneId] = useState(null)
   const [titleOverrides, setTitleOverrides] = useState(() => ({}))
+
+  const enterHandler = onEnterPane || onSelectPane
+  const inspectHandler = useCallback((pane, fallbackId) => {
+    if (typeof onInspectPane === 'function') onInspectPane(pane || { id: fallbackId })
+    else onSelectPane?.(pane?.id || fallbackId)
+  }, [onInspectPane, onSelectPane])
 
   const wsGroups = useMemo(
     () => synthesizeTabLayouts(panes, layouts, workspaces),
@@ -1256,21 +1347,23 @@ export function TabSpatialBlueprint({
     <div
       className="dsh-fleet-spatial-blueprint"
       data-structure-lens="spatial"
-      style={{ display: 'flex', flexDirection: 'column', gap: 16 }}
+      style={{ display: 'flex', flexDirection: 'column', gap: 18 }}
     >
       {wsGroups.map((ws) => (
         <section
           key={ws.key}
           className="dsh-fleet-blueprint-ws"
-          style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 11 }}
         >
           <div
             className="dsh-fleet-blueprint-ws-head"
             style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-              <IconFolder size={14} style={{ color: 'var(--fleet-accent)' }} />
-              <strong style={{ fontSize: 13, fontWeight: 600 }}>{ws.label}</strong>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <IconTile tone="blue" size={24}>
+                <IconFolderOpen size={13} />
+              </IconTile>
+              <strong style={{ fontSize: 13.5, fontWeight: 630 }}>{ws.label}</strong>
               {ws.isRemote && (
                 <span className="dsh-fleet-pill" style={{ fontSize: 10.5 }}>
                   <IconServer size={10} />
@@ -1287,32 +1380,37 @@ export function TabSpatialBlueprint({
             className="dsh-fleet-blueprint-grid"
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))',
-              gap: 12,
+              gridTemplateColumns: 'repeat(auto-fill, minmax(325px, 1fr))',
+              gap: 14,
             }}
           >
             {ws.tabs.map((tab) => (
               <div
                 key={tab.key}
-                className="dsh-fleet-blueprint-tab-card"
+                className="dsh-fleet-blueprint-tab-card dsh-fleet-glass-card"
                 data-blueprint-tab={tab.tabId}
                 style={{
-                  borderRadius: 11,
+                  borderRadius: 14,
                   border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-                  background: 'var(--fleet-bg)',
-                  padding: '10px 11px 11px',
+                  background: 'color-mix(in srgb, var(--fleet-bg) 88%, transparent)',
+                  backdropFilter: 'blur(18px) saturate(165%)',
+                  WebkitBackdropFilter: 'blur(18px) saturate(165%)',
+                  boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 4px 16px rgba(0, 0, 0, 0.05)',
+                  padding: '11px 12px 12px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 8,
+                  gap: 9,
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                    <IconLayout size={13} style={{ color: 'var(--fleet-text-2)' }} />
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                    <IconTile tone="teal" size={22}>
+                      <IconLayout size={12} />
+                    </IconTile>
                     <strong
                       style={{
                         fontSize: 12.5,
-                        fontWeight: 600,
+                        fontWeight: 620,
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
@@ -1344,10 +1442,10 @@ export function TabSpatialBlueprint({
                   style={{
                     position: 'relative',
                     width: '100%',
-                    height: 176,
-                    borderRadius: 8,
+                    height: 186,
+                    borderRadius: 10,
                     border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-                    background: 'var(--fleet-bg-elev)',
+                    background: 'color-mix(in srgb, var(--fleet-bg-elev) 82%, transparent)',
                     overflow: 'hidden',
                   }}
                 >
@@ -1376,10 +1474,11 @@ export function TabSpatialBlueprint({
 
                   {tab.cells.map((cell) => {
                     const pane = cell.pane
-                    const isShell = !pane || pane.agent === null
-                    const status = pane ? paneEffectiveStatus(pane, now) : 'idle'
-                    const accent = STATUS_COLORS[status] || STATUS_COLORS.idle
-                    const selected = selectedId === cell.paneId
+                    const toneInfo = classifyNodeTone(pane || { agent: null }, now)
+                    const isShell = toneInfo.isShell
+                    const accent = toneInfo.color
+                    const isInspected = inspectedId === cell.paneId
+                    const selected = selectedId === cell.paneId || isInspected
                     const title = titleOverrides[cell.paneId] || (pane ? paneDisplayTitle(pane) : cell.paneId)
                     const brief = pane ? paneWorkBrief(pane) : ''
                     const runtime = pane ? extractRuntimeBadge(pane) : null
@@ -1391,18 +1490,18 @@ export function TabSpatialBlueprint({
                         key={cell.paneId}
                         style={{
                           position: 'absolute',
-                          left: `calc(${cell.pct.left.toFixed(2)}% + 3px)`,
-                          top: `calc(${cell.pct.top.toFixed(2)}% + 3px)`,
-                          width: `calc(${cell.pct.width.toFixed(2)}% - 6px)`,
-                          height: `calc(${cell.pct.height.toFixed(2)}% - 6px)`,
+                          left: `calc(${cell.pct.left.toFixed(2)}% + 4px)`,
+                          top: `calc(${cell.pct.top.toFixed(2)}% + 4px)`,
+                          width: `calc(${cell.pct.width.toFixed(2)}% - 8px)`,
+                          height: `calc(${cell.pct.height.toFixed(2)}% - 8px)`,
                           zIndex: selected ? 3 : 2,
                         }}
                       >
                         <WithTaskHover
                           pane={pane}
                           now={now}
-                          disabled={!pane || editingPaneId === cell.paneId}
-                          onSelect={onSelectPane}
+                          disabled={!pane || editingPaneId === cell.paneId || isInspected}
+                          onSelect={enterHandler}
                           onPinRight={onPinRight}
                           onOpenTerminal={onOpenTerminal}
                           placement="top"
@@ -1412,16 +1511,29 @@ export function TabSpatialBlueprint({
                             role="button"
                             tabIndex={0}
                             data-blueprint-pane-id={cell.paneId}
-                            className={`dsh-fleet-blueprint-cell${isShell ? ' dsh-fleet-blueprint-cell--shell' : ' dsh-fleet-blueprint-cell--agent'}${selected ? ' dsh-fleet-blueprint-cell--selected' : ''}${cell.focused ? ' dsh-fleet-blueprint-cell--focused' : ''}`}
+                            data-node-tone={toneInfo.tone}
+                            className={`dsh-fleet-blueprint-cell${isShell ? ' dsh-fleet-blueprint-cell--shell' : ' dsh-fleet-blueprint-cell--agent'}${selected ? ' dsh-fleet-blueprint-cell--selected' : ''}${isInspected ? ' dsh-fleet-structure-node--inspected' : ''}${cell.focused ? ' dsh-fleet-blueprint-cell--focused' : ''}`}
                             onClick={() => {
                               if (editingPaneId === cell.paneId) return
-                              onSelectPane?.(cell.paneId)
+                              inspectHandler(pane, cell.paneId)
+                            }}
+                            onDoubleClick={(e) => {
+                              if (editingPaneId === cell.paneId) return
+                              e.stopPropagation()
+                              enterHandler?.(cell.paneId)
                             }}
                             onKeyDown={(e) => {
                               if (editingPaneId === cell.paneId) return
-                              if (e.key === 'Enter' || e.key === ' ') {
+                              if (e.key === ' ') {
                                 e.preventDefault()
-                                onSelectPane?.(cell.paneId)
+                                inspectHandler(pane, cell.paneId)
+                              } else if (e.key === 'Enter') {
+                                e.preventDefault()
+                                if (typeof onInspectPane === 'function' && !isInspected) {
+                                  inspectHandler(pane, cell.paneId)
+                                } else {
+                                  enterHandler?.(cell.paneId)
+                                }
                               } else if (e.key === 'F2' && pane && onRenamePane) {
                                 e.preventDefault()
                                 setEditingPaneId(cell.paneId)
@@ -1430,8 +1542,8 @@ export function TabSpatialBlueprint({
                             style={{
                               width: '100%',
                               height: '100%',
-                              borderRadius: 6,
-                              padding: '6px 7px',
+                              borderRadius: 8,
+                              padding: '7px 8px',
                               border: selected
                                 ? '1.5px solid var(--fleet-border-selected)'
                                 : isShell
@@ -1440,28 +1552,32 @@ export function TabSpatialBlueprint({
                               borderLeft: isShell
                                 ? '0.5px dashed var(--dsw-alias-border-l2, var(--fleet-border-strong))'
                                 : `3px solid ${accent}`,
-                              background: selected
-                                ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 10%, var(--fleet-bg))'
-                                : isShell
-                                  ? 'color-mix(in srgb, var(--fleet-bg) 72%, transparent)'
-                                  : 'var(--fleet-bg)',
+                              background: isInspected
+                                ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 12%, var(--fleet-bg))'
+                                : selected
+                                  ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 7%, var(--fleet-bg))'
+                                  : isShell
+                                    ? 'color-mix(in srgb, var(--fleet-bg) 74%, transparent)'
+                                    : 'color-mix(in srgb, var(--fleet-bg) 92%, transparent)',
                               display: 'flex',
                               flexDirection: 'column',
                               justifyContent: 'space-between',
-                              gap: 3,
+                              gap: 4,
                               overflow: 'hidden',
                               cursor: 'pointer',
                               boxShadow: cell.focused && !selected
                                 ? '0 0 0 1px color-mix(in srgb, var(--fleet-accent) 45%, transparent)'
-                                : 'none',
+                                : 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
                             }}
                           >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                              {isShell ? (
-                                <IconTerminal size={12} style={{ color: 'var(--fleet-text-3)', flexShrink: 0 }} />
-                              ) : (
-                                <AgentGlyph kind={pane.agent?.kind} isRemote={tab.isRemote} size={13} />
-                              )}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                              <IconTile tone={isShell ? 'slate' : toneInfo.iconTone} size={19}>
+                                {isShell ? (
+                                  <IconTerminal size={10} />
+                                ) : (
+                                  <AgentGlyph kind={pane.agent?.kind} isRemote={tab.isRemote} size={11} />
+                                )}
+                              </IconTile>
                               <InlineEditableTitle
                                 paneId={cell.paneId}
                                 title={title}
@@ -1471,7 +1587,7 @@ export function TabSpatialBlueprint({
                                 onCancelRename={() => setEditingPaneId(null)}
                                 style={{
                                   fontSize: 11.5,
-                                  fontWeight: isShell ? 480 : 600,
+                                  fontWeight: isShell ? 500 : 610,
                                   color: isShell ? 'var(--fleet-text-2)' : 'var(--fleet-text)',
                                   overflow: 'hidden',
                                   textOverflow: 'ellipsis',
@@ -1480,7 +1596,7 @@ export function TabSpatialBlueprint({
                                   minWidth: 0,
                                 }}
                               />
-                              {!isShell && <span className={dotClassFor(status)} />}
+                              <span className={toneInfo.dotClass} title={toneInfo.label} />
                               {onZoomPane && (
                                 <button
                                   type="button"
@@ -1491,6 +1607,7 @@ export function TabSpatialBlueprint({
                                     e.stopPropagation()
                                     onZoomPane(cell.paneId)
                                   }}
+                                  onDoubleClick={(e) => e.stopPropagation()}
                                   style={{
                                     border: 'none',
                                     background: 'transparent',
@@ -1516,7 +1633,7 @@ export function TabSpatialBlueprint({
                                   display: '-webkit-box',
                                   WebkitLineClamp: 2,
                                   WebkitBoxOrient: 'vertical',
-                                  lineHeight: 1.35,
+                                  lineHeight: 1.38,
                                 }}
                               >
                                 {brief}
@@ -1565,6 +1682,9 @@ export function HostHierarchyTree({
   machines = [],
   now = Date.now(),
   selectedId = null,
+  inspectedId = null,
+  onInspectPane = null,
+  onEnterPane = null,
   onSelectPane,
   onPinRight,
   onOpenTerminal,
@@ -1577,6 +1697,18 @@ export function HostHierarchyTree({
   const [editingPaneId, setEditingPaneId] = useState(null)
   const [titleOverrides, setTitleOverrides] = useState(() => ({}))
   const nodeRefs = useRef(new Map())
+
+  const enterHandler = onEnterPane || onSelectPane
+  const inspectHandler = useCallback((pane) => {
+    if (!pane) return
+    if (typeof onInspectPane === 'function') onInspectPane(pane)
+    else onSelectPane?.(pane.id)
+  }, [onInspectPane, onSelectPane])
+
+  const paneById = useMemo(
+    () => new Map((Array.isArray(panes) ? panes.filter(Boolean) : []).map((p) => [p.id, p])),
+    [panes],
+  )
 
   const tree = useMemo(() => {
     const machineMeta = new Map()
@@ -1728,11 +1860,12 @@ export function HostHierarchyTree({
     return list
   }, [tree, collapsed])
 
+  const activePaneId = inspectedId || selectedId
   const effectiveFocusedId = useMemo(() => {
     if (focusedId && visibleItems.some((it) => it.id === focusedId)) return focusedId
-    if (selectedId && visibleItems.some((it) => it.paneId === selectedId)) return `pane:${selectedId}`
+    if (activePaneId && visibleItems.some((it) => it.paneId === activePaneId)) return `pane:${activePaneId}`
     return visibleItems[0]?.id ?? null
-  }, [focusedId, visibleItems, selectedId])
+  }, [focusedId, visibleItems, activePaneId])
 
   const allCollapsed = allCollapsibleKeys.length > 0 && collapsed.size >= allCollapsibleKeys.length
 
@@ -1813,17 +1946,42 @@ export function HostHierarchyTree({
       e.stopPropagation()
       if (cur.isExpandable && cur.expanded) setKeyCollapsed(cur.id, true)
       else if (cur.parentId) focusNode(cur.parentId)
-    } else if (e.key === 'Enter' || e.key === ' ') {
+    } else if (e.key === ' ') {
       e.preventDefault()
       e.stopPropagation()
-      if (cur.paneId) onSelectPane?.(cur.paneId)
+      if (cur.paneId) inspectHandler(paneById.get(cur.paneId) || { id: cur.paneId })
       else if (cur.isExpandable) toggleKey(cur.id)
+    } else if (e.key === 'Enter') {
+      e.preventDefault()
+      e.stopPropagation()
+      if (cur.paneId) {
+        if (typeof onInspectPane === 'function' && inspectedId !== cur.paneId) {
+          inspectHandler(paneById.get(cur.paneId) || { id: cur.paneId })
+        } else {
+          enterHandler?.(cur.paneId)
+        }
+      } else if (cur.isExpandable) {
+        toggleKey(cur.id)
+      }
     } else if (e.key === 'F2' && cur.paneId && onRenamePane) {
       e.preventDefault()
       e.stopPropagation()
       setEditingPaneId(cur.paneId)
     }
-  }, [editingPaneId, visibleItems, effectiveFocusedId, focusNode, setKeyCollapsed, toggleKey, onSelectPane, onRenamePane])
+  }, [
+    editingPaneId,
+    visibleItems,
+    effectiveFocusedId,
+    focusNode,
+    setKeyCollapsed,
+    toggleKey,
+    inspectHandler,
+    enterHandler,
+    onInspectPane,
+    inspectedId,
+    paneById,
+    onRenamePane,
+  ])
 
   const handleCommitRename = useCallback(async (paneId, nextTitle) => {
     setEditingPaneId(null)
@@ -1861,7 +2019,7 @@ export function HostHierarchyTree({
       data-structure-lens="hierarchy"
       onKeyDown={handleTreeKeyDown}
       onMouseLeave={() => setHoveredBranch(null)}
-      style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+      style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
     >
       {/* Toolbar */}
       <div
@@ -1874,21 +2032,25 @@ export function HostHierarchyTree({
           flexWrap: 'wrap',
         }}
       >
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: 'var(--fleet-text-2)' }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <IconServer size={12} /> 主机
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 11.5, color: 'var(--fleet-text-2)' }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <IconTile tone="indigo" size={18}><IconServer size={10} /></IconTile>
+            <span>主机</span>
           </span>
           <span style={{ color: 'var(--fleet-text-3)' }}>›</span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <IconFolder size={12} /> 工作区
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <IconTile tone="blue" size={18}><IconFolderOpen size={10} /></IconTile>
+            <span>工作区</span>
           </span>
           <span style={{ color: 'var(--fleet-text-3)' }}>›</span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <IconLayout size={12} /> Tab
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <IconTile tone="teal" size={18}><IconLayout size={10} /></IconTile>
+            <span>Tab</span>
           </span>
           <span style={{ color: 'var(--fleet-text-3)' }}>›</span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <IconTerminal size={12} /> Pane
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <IconTile tone="slate" size={18}><IconTerminal size={10} /></IconTile>
+            <span>Pane</span>
           </span>
         </div>
 
@@ -1920,12 +2082,15 @@ export function HostHierarchyTree({
         return (
           <div
             key={host.key}
-            className={`dsh-fleet-tier-host${host.isRemote ? ' dsh-fleet-tier-host--remote' : ''}`}
+            className={`dsh-fleet-tier-host dsh-fleet-glass-card${host.isRemote ? ' dsh-fleet-tier-host--remote' : ''}`}
             onMouseEnter={() => setHoveredBranch(host.key)}
             style={{
-              borderRadius: 11,
+              borderRadius: 14,
               border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-              background: 'var(--fleet-bg)',
+              background: 'color-mix(in srgb, var(--fleet-bg) 88%, transparent)',
+              backdropFilter: 'blur(18px) saturate(165%)',
+              WebkitBackdropFilter: 'blur(18px) saturate(165%)',
+              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 4px 16px rgba(0, 0, 0, 0.05)',
               overflow: 'hidden',
             }}
           >
@@ -1947,20 +2112,22 @@ export function HostHierarchyTree({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                gap: 8,
-                padding: '9px 12px',
+                gap: 10,
+                padding: '11px 14px',
                 border: 'none',
                 borderBottom: hostClosed ? 'none' : '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-                background: 'var(--fleet-bg-elev)',
+                background: 'color-mix(in srgb, var(--fleet-bg-elev) 78%, transparent)',
                 color: 'var(--fleet-text)',
                 cursor: 'pointer',
                 textAlign: 'left',
               }}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                 {hostClosed ? <IconChevronRight size={13} /> : <IconChevronDown size={13} />}
-                <IconServer size={14} style={{ color: host.isRemote ? 'var(--dsw-alias-chart-tools, #8b5cf6)' : 'var(--fleet-accent)' }} />
-                <strong style={{ fontSize: 13, fontWeight: 600 }}>{host.label}</strong>
+                <IconTile tone="indigo" size={24}>
+                  <IconServer size={13} />
+                </IconTile>
+                <strong style={{ fontSize: 13.5, fontWeight: 630 }}>{host.label}</strong>
                 {host.isRemote && <span className="dsh-fleet-pill">SSH</span>}
                 {host.readOnly && (
                   <span className="dsh-fleet-pill">
@@ -1987,7 +2154,7 @@ export function HostHierarchyTree({
               <div
                 role="group"
                 className={`dsh-fleet-tree-branch${hostActive ? ' dsh-fleet-tree-branch--active' : ''}`}
-                style={{ padding: '8px 12px 10px 18px', display: 'flex', flexDirection: 'column', gap: 8 }}
+                style={{ padding: '10px 14px 12px 20px', display: 'flex', flexDirection: 'column', gap: 10 }}
               >
                 {/* Tier 2: Workspaces */}
                 {host.wsList.map((ws) => {
@@ -2002,7 +2169,7 @@ export function HostHierarchyTree({
                         e.stopPropagation()
                         setHoveredBranch(ws.key)
                       }}
-                      style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
+                      style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
                     >
                       <button
                         ref={registerNode(ws.key)}
@@ -2021,9 +2188,9 @@ export function HostHierarchyTree({
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'space-between',
-                          gap: 6,
-                          padding: '5px 8px',
-                          borderRadius: 7,
+                          gap: 8,
+                          padding: '6px 9px',
+                          borderRadius: 8,
                           border: 'none',
                           background: 'transparent',
                           color: 'var(--fleet-text)',
@@ -2031,10 +2198,12 @@ export function HostHierarchyTree({
                           textAlign: 'left',
                         }}
                       >
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
                           {wsClosed ? <IconChevronRight size={12} /> : <IconChevronDown size={12} />}
-                          <IconFolder size={13} style={{ color: 'var(--fleet-accent)' }} />
-                          <span style={{ fontSize: 12.5, fontWeight: 580 }}>{ws.label}</span>
+                          <IconTile tone="blue" size={22}>
+                            <IconFolderOpen size={12} />
+                          </IconTile>
+                          <span style={{ fontSize: 12.5, fontWeight: 600 }}>{ws.label}</span>
                         </span>
                         <span className="dsh-fleet-num" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'var(--fleet-text-3)' }}>
                           {wsClosed && <CollapsedStatusRollup rollup={ws.rollup} />}
@@ -2048,13 +2217,13 @@ export function HostHierarchyTree({
                           className={`dsh-fleet-tree-branch${wsActive ? ' dsh-fleet-tree-branch--active' : ''}`}
                           style={{
                             paddingLeft: 18,
-                            marginLeft: 10,
+                            marginLeft: 12,
                             borderLeft: `1px solid ${wsActive
-                              ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))'
+                              ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
                               : 'var(--dsw-alias-border-l2, var(--fleet-border))'}`,
                             display: 'flex',
                             flexDirection: 'column',
-                            gap: 6,
+                            gap: 7,
                             transition: 'border-color 140ms ease',
                           }}
                         >
@@ -2071,7 +2240,7 @@ export function HostHierarchyTree({
                                   e.stopPropagation()
                                   setHoveredBranch(tab.key)
                                 }}
-                                style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
+                                style={{ display: 'flex', flexDirection: 'column', gap: 5 }}
                               >
                                 <button
                                   ref={registerNode(tab.key)}
@@ -2091,8 +2260,8 @@ export function HostHierarchyTree({
                                     alignItems: 'center',
                                     justifyContent: 'space-between',
                                     gap: 6,
-                                    padding: '4px 8px',
-                                    borderRadius: 6,
+                                    padding: '4.5px 8px',
+                                    borderRadius: 7,
                                     border: 'none',
                                     background: 'transparent',
                                     color: 'var(--fleet-text-2)',
@@ -2102,8 +2271,10 @@ export function HostHierarchyTree({
                                 >
                                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                                     {tabClosed ? <IconChevronRight size={11} /> : <IconChevronDown size={11} />}
-                                    <IconLayout size={12} style={{ color: 'var(--fleet-text-3)' }} />
-                                    <span style={{ fontSize: 12, fontWeight: 540 }}>{tab.label}</span>
+                                    <IconTile tone="teal" size={20}>
+                                      <IconLayout size={11} />
+                                    </IconTile>
+                                    <span style={{ fontSize: 12, fontWeight: 560 }}>{tab.label}</span>
                                   </span>
                                   <span className="dsh-fleet-num" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 10.5, color: 'var(--fleet-text-3)' }}>
                                     {tabClosed && <CollapsedStatusRollup rollup={tab.rollup} />}
@@ -2118,23 +2289,24 @@ export function HostHierarchyTree({
                                     className={`dsh-fleet-tree-branch${tabActive ? ' dsh-fleet-tree-branch--active' : ''}`}
                                     style={{
                                       paddingLeft: 16,
-                                      marginLeft: 9,
+                                      marginLeft: 10,
                                       borderLeft: `1px solid ${tabActive
-                                        ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #3964fe))'
+                                        ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
                                         : 'var(--dsw-alias-border-l2, var(--fleet-border))'}`,
                                       display: 'flex',
                                       flexDirection: 'column',
-                                      gap: 4,
+                                      gap: 5,
                                       transition: 'border-color 140ms ease',
                                     }}
                                   >
                                     {tab.panes.map((pane) => {
                                       const pNodeId = `pane:${pane.id}`
-                                      const isShell = pane.agent === null
-                                      const status = paneEffectiveStatus(pane, now)
+                                      const toneInfo = classifyNodeTone(pane, now)
+                                      const isShell = toneInfo.isShell
                                       const title = titleOverrides[pane.id] || paneDisplayTitle(pane)
                                       const brief = paneWorkBrief(pane)
-                                      const selected = pane.id === selectedId
+                                      const isInspected = pane.id === inspectedId
+                                      const selected = pane.id === selectedId || isInspected
                                       const pFocused = effectiveFocusedId === pNodeId
                                       const elapsed = finite(pane.stateSince) ? formatElapsed(Math.max(0, now - pane.stateSince)) : '—'
 
@@ -2143,8 +2315,8 @@ export function HostHierarchyTree({
                                           key={pane.id}
                                           pane={pane}
                                           now={now}
-                                          disabled={editingPaneId === pane.id}
-                                          onSelect={onSelectPane}
+                                          disabled={editingPaneId === pane.id || isInspected}
+                                          onSelect={enterHandler}
                                           onPinRight={onPinRight}
                                           onOpenTerminal={onOpenTerminal}
                                         >
@@ -2154,34 +2326,48 @@ export function HostHierarchyTree({
                                             tabIndex={pFocused ? 0 : -1}
                                             aria-selected={selected}
                                             data-tree-node-id={pNodeId}
-                                            className={`dsh-fleet-tier-pane dsh-fleet-tree-node${selected ? ' dsh-fleet-tier-pane--selected' : ''}${pFocused ? ' dsh-fleet-tree-node--focused' : ''}`}
+                                            data-node-tone={toneInfo.tone}
+                                            className={`dsh-fleet-tier-pane dsh-fleet-tree-node${selected ? ' dsh-fleet-tier-pane--selected' : ''}${isInspected ? ' dsh-fleet-structure-node--inspected' : ''}${pFocused ? ' dsh-fleet-tree-node--focused' : ''}`}
                                             onClick={() => {
                                               if (editingPaneId === pane.id) return
                                               setFocusedId(pNodeId)
-                                              onSelectPane?.(pane.id)
+                                              inspectHandler(pane)
+                                            }}
+                                            onDoubleClick={(e) => {
+                                              if (editingPaneId === pane.id) return
+                                              e.stopPropagation()
+                                              enterHandler?.(pane.id)
                                             }}
                                             onFocus={() => setFocusedId(pNodeId)}
                                             style={{
                                               display: 'flex',
                                               flexDirection: 'column',
-                                              gap: 2,
-                                              padding: '6px 9px',
-                                              borderRadius: 7,
+                                              gap: 3,
+                                              padding: '7.5px 10px',
+                                              borderRadius: 9,
                                               border: selected
                                                 ? '1px solid var(--fleet-border-selected)'
                                                 : '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-                                              background: selected
-                                                ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 8%, var(--fleet-bg))'
-                                                : 'var(--fleet-bg-elev)',
+                                              background: isInspected
+                                                ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 10%, var(--fleet-bg))'
+                                                : selected
+                                                  ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 6%, var(--fleet-bg))'
+                                                  : 'color-mix(in srgb, var(--fleet-bg-elev) 76%, transparent)',
+                                              boxShadow: isInspected
+                                                ? '0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 20%, transparent)'
+                                                : 'inset 0 1px 0 rgba(255, 255, 255, 0.06)',
                                               cursor: 'pointer',
+                                              transition: 'border-color 140ms ease, background 140ms ease',
                                             }}
                                           >
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                                              {isShell ? (
-                                                <IconTerminal size={13} style={{ color: 'var(--fleet-text-3)' }} />
-                                              ) : (
-                                                <AgentGlyph kind={pane.agent?.kind} isBot={isBotPane(pane)} isRemote={host.isRemote} size={14} />
-                                              )}
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                                              <IconTile tone={isShell ? 'slate' : toneInfo.iconTone} size={22}>
+                                                {isShell ? (
+                                                  <IconTerminal size={12} />
+                                                ) : (
+                                                  <AgentGlyph kind={pane.agent?.kind} isBot={isBotPane(pane)} isRemote={host.isRemote} size={13} />
+                                                )}
+                                              </IconTile>
                                               <InlineEditableTitle
                                                 paneId={pane.id}
                                                 title={title}
@@ -2190,8 +2376,8 @@ export function HostHierarchyTree({
                                                 onCommitRename={handleCommitRename}
                                                 onCancelRename={() => setEditingPaneId(null)}
                                                 style={{
-                                                  fontSize: 12,
-                                                  fontWeight: isShell ? 480 : 580,
+                                                  fontSize: 12.5,
+                                                  fontWeight: isShell ? 490 : 600,
                                                   overflow: 'hidden',
                                                   textOverflow: 'ellipsis',
                                                   whiteSpace: 'nowrap',
@@ -2199,13 +2385,18 @@ export function HostHierarchyTree({
                                                   minWidth: 0,
                                                 }}
                                               />
+                                              <RenameTrigger
+                                                paneId={pane.id}
+                                                title={title}
+                                                onStartRename={onRenamePane ? setEditingPaneId : null}
+                                              />
                                               {pane.branch && (
                                                 <span className="dsh-fleet-pill" style={{ fontFamily: 'var(--fleet-mono)', fontSize: 10 }}>
                                                   <IconGitBranch size={10} />
                                                   <span>{pane.branch}</span>
                                                 </span>
                                               )}
-                                              <span className={dotClassFor(status)} />
+                                              <span className={toneInfo.dotClass} title={toneInfo.label} />
                                               <span className="dsh-fleet-num" style={{ fontSize: 10.5, color: 'var(--fleet-text-3)' }}>
                                                 {elapsed}
                                               </span>
@@ -2218,7 +2409,7 @@ export function HostHierarchyTree({
                                                   overflow: 'hidden',
                                                   textOverflow: 'ellipsis',
                                                   whiteSpace: 'nowrap',
-                                                  paddingLeft: 21,
+                                                  paddingLeft: 30,
                                                 }}
                                               >
                                                 {brief}

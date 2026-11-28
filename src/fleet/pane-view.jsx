@@ -50,6 +50,7 @@ function mergeFrames(existing, incoming, { prepend = false, reset = false } = {}
 
 function statusDotClass(pane, seen, now) {
   if (!pane) return 'dsh-fleet-dot--idle'
+  if (pane.agent === null || pane.agent === undefined) return 'dsh-fleet-dot--shell dsh-fleet-dot--idle'
   if (pane.status === 'blocked') return 'dsh-fleet-dot--blocked'
   if (isUnread(pane, seen)) return 'dsh-fleet-dot--success'
   if (isStalled(pane, now)) return 'dsh-fleet-dot--error'

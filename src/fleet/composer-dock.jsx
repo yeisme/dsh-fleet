@@ -1,12 +1,14 @@
 /**
- * DSH-Native Fixed Bottom Runtime Status + Telemetry Dock & Floating Notice Strip (V7).
+ * macOS Sequoia Frosted Fixed Bottom Runtime Status + Telemetry Dock & Floating Notice Strip (V8).
  *  - `ComposerDock`: pinned bottom bar across Stage (`.dsh-fleet-dock--fixed`):
  *    - Left cluster: Activity pill, Token & Cache pill, 14px SVG ContextMeter ring
- *      (honestly hidden when `metrics?.context` is null), and Remote Machine pill.
+ *      (shows exact transcript `metrics?.context` OR honest live terminal footer `runtimeInfo?.contextPercent`
+ *      marked「来自终端状态栏」in popover), compact Git Branch chip, clickable Amber Warnings badge
+ *      (`1 warning`), and Remote Machine pill.
  *    - Right cluster: Pinned Runtime Status Bar (`.dsh-fleet-runtime-bar`) merging live
  *      screen footer (`runtimeInfo`) + transcript metadata (`metrics?.runtime`) with an
  *      anchored Portal popover showing full model ID, mode, profile, effort, git branch,
- *      working directory, and active Swarm status.
+ *      workspace slug, context%, warnings, working directory, and active Swarm status.
  *  - `DockNoticeStrip`: slim 28px floating notice bar rendered above the composer.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -14,16 +16,17 @@ import { createPortal } from 'react-dom'
 import { formatDurationCompact, formatTokensCompact } from './composer-helpers.js'
 import {
   AgentGlyph,
-  IconAlert,
   IconCheck,
   IconClose,
-  IconContext,
   IconDatabase,
   IconFolder,
   IconGauge,
   IconGitBranch,
+  IconInfoCircle,
   IconMessage,
   IconServer,
+  IconTerminal,
+  IconWarningTriangle,
   IconWorktree,
 } from './icons.jsx'
 import { mergeRuntimeInfo, normalizeSwarmData } from './screen-digest.js'
@@ -38,7 +41,7 @@ function ContextRingSvg({ percent, tone }) {
     ? 'var(--fleet-c-error, #ff453a)'
     : tone === 'warn'
       ? 'var(--fleet-c-blocked, #ff9f0a)'
-      : 'var(--fleet-accent, #3964fe)'
+      : 'var(--fleet-accent, #0a84ff)'
 
   return (
     <svg
@@ -114,9 +117,10 @@ export function ComposerDock({
   machineInfo = null,
   onRunSlash = null,
   onOpenMachines = null,
+  onInspectWarning = null,
   compact = false,
 }) {
-  const [openPopover, setOpenPopover] = useState(null) // 'activity' | 'usage' | 'context' | 'runtime' | null
+  const [openPopover, setOpenPopover] = useState(null) // 'activity' | 'usage' | 'context' | 'warnings' | 'runtime' | null
   const [runtimeCoords, setRuntimeCoords] = useState({ right: 16, bottom: 44 })
   const dockRef = useRef(null)
   const runtimeBtnRef = useRef(null)
@@ -131,7 +135,7 @@ export function ComposerDock({
     const win = globalThis.window
     if (!el || !win) return
     const rect = el.getBoundingClientRect()
-    const popoverWidth = 296
+    const popoverWidth = 304
     const rawRight = Math.max(12, win.innerWidth - rect.right)
     const maxRight = Math.max(12, win.innerWidth - popoverWidth - 12)
     const right = Math.min(rawRight, maxRight)
@@ -197,14 +201,19 @@ export function ComposerDock({
     && ((activity.turns ?? 0) > 0 || (activity.steps ?? 0) > 0 || (activity.toolCalls ?? 0) > 0 || (activity.decodeTokPerSec ?? 0) > 0),
   )
   const hasUsage = Boolean(usage && (usage.totalTokens ?? 0) > 0)
-  const hasContext = Boolean(context && Number.isFinite(context.percent) && Number.isFinite(context.windowTokens) && context.windowTokens > 0)
+  const hasMetricsContext = Boolean(context && Number.isFinite(context.percent) && Number.isFinite(context.windowTokens) && context.windowTokens > 0)
+  const hasFooterContext = !hasMetricsContext && Number.isFinite(mergedRuntime?.contextPercent)
+  const hasContext = hasMetricsContext || hasFooterContext
+
+  const activeBranch = mergedRuntime?.branch || pane?.branch || null
+  const warningInfo = mergedRuntime?.warnings && mergedRuntime.warnings.count > 0 ? mergedRuntime.warnings : null
 
   const machineLabel = machineInfo?.label
     || pane?.machine
     || (pane?.isRemote && typeof pane?.id === 'string' && pane.id.startsWith('m:') ? pane.id.split(':')[1] : null)
   const showMachine = Boolean((pane?.isRemote || machineInfo) && machineLabel)
 
-  const hasRuntime = Boolean(mergedRuntime)
+  const hasRuntime = Boolean(mergedRuntime && (mergedRuntime.mode || mergedRuntime.profile || mergedRuntime.model || mergedRuntime.effort))
   const hasSwarm = Boolean(mergedSwarm)
 
   const contextSegments = useMemo(
@@ -212,16 +221,28 @@ export function ComposerDock({
     [context, metrics],
   )
 
-  if (!hasActivity && !hasUsage && !hasContext && !showMachine && !hasRuntime && !hasSwarm) {
+  if (!hasActivity && !hasUsage && !hasContext && !showMachine && !hasRuntime && !hasSwarm && !activeBranch && !warningInfo) {
     return null
   }
 
-  const contextPercent = hasContext ? Math.max(0, Math.min(100, Math.round(context.percent))) : 0
+  const contextPercent = hasMetricsContext
+    ? Math.max(0, Math.min(100, Math.round(context.percent)))
+    : hasFooterContext
+      ? Math.max(0, Math.min(100, Math.round(mergedRuntime.contextPercent)))
+      : 0
   const contextTone = contextPercent >= 92 ? 'danger' : contextPercent >= 80 ? 'warn' : 'normal'
   const portalTarget = typeof globalThis.document !== 'undefined' ? globalThis.document.body : null
 
   function togglePopover(key) {
     setOpenPopover((prev) => (prev === key ? null : key))
+  }
+
+  function handleWarningBadgeClick() {
+    if (typeof onInspectWarning === 'function') {
+      onInspectWarning(warningInfo)
+      return
+    }
+    togglePopover('warnings')
   }
 
   return (
@@ -230,6 +251,7 @@ export function ComposerDock({
       className={[
         'dsh-fleet-dock',
         'dsh-fleet-dock--fixed',
+        'dsh-fleet-dock--frosted',
         compact ? 'dsh-fleet-dock--compact' : '',
       ].filter(Boolean).join(' ')}
       aria-label="会话遥测与运行时状态栏"
@@ -328,7 +350,7 @@ export function ComposerDock({
           </div>
         )}
 
-        {/* Context Ring (ContextMeter) — ONLY rendered when metrics.context is non-null */}
+        {/* Context Ring (ContextMeter) — exact transcript metrics OR honest live terminal footer percentage */}
         {hasContext && (
           <div className="dsh-fleet-dock-item">
             <button
@@ -342,6 +364,7 @@ export function ComposerDock({
               aria-expanded={openPopover === 'context'}
               aria-haspopup="dialog"
               onClick={() => togglePopover('context')}
+              title={hasFooterContext ? `上下文占用 ${contextPercent}%（来自终端状态栏）` : `上下文占用 ${contextPercent}%`}
             >
               <ContextRingSvg percent={contextPercent} tone={contextTone} />
               <span className="dsh-fleet-num">{contextPercent}%</span>
@@ -351,52 +374,81 @@ export function ComposerDock({
               <div className="dsh-fleet-dock-popover dsh-fleet-dock-popover--context" role="dialog" aria-label="上下文窗口占用">
                 <div className="dsh-fleet-dock-popover-head">
                   <strong>上下文窗口</strong>
-                  <span className="dsh-fleet-num dsh-fleet-dock-sub">
-                    {context.estimated ? '~' : ''}{formatTokensCompact(context.usedTokens)} / {formatTokensCompact(context.windowTokens)}
-                  </span>
+                  {hasMetricsContext ? (
+                    <span className="dsh-fleet-num dsh-fleet-dock-sub">
+                      {context.estimated ? '~' : ''}{formatTokensCompact(context.usedTokens)} / {formatTokensCompact(context.windowTokens)}
+                    </span>
+                  ) : (
+                    <span className="dsh-fleet-dock-badge dsh-fleet-dock-badge--source">
+                      来自终端状态栏
+                    </span>
+                  )}
                 </div>
 
-                <div className="dsh-fleet-context-bar" aria-label="上下文构成分段">
-                  <span
-                    className="dsh-fleet-context-seg"
-                    style={{
-                      width: `${contextSegments.systemPct}%`,
-                      background: 'var(--dsw-alias-chart-system, #5856d6)',
-                    }}
-                    title={`系统 ${contextSegments.systemPct}%`}
-                  />
-                  <span
-                    className="dsh-fleet-context-seg"
-                    style={{
-                      width: `${contextSegments.toolsPct}%`,
-                      background: 'var(--dsw-alias-chart-tools, #ff9f0a)',
-                    }}
-                    title={`工具 ${contextSegments.toolsPct}%`}
-                  />
-                  <span
-                    className="dsh-fleet-context-seg"
-                    style={{
-                      width: `${contextSegments.messagesPct}%`,
-                      background: 'var(--dsw-alias-chart-messages, #3964fe)',
-                    }}
-                    title={`消息 ${contextSegments.messagesPct}%`}
-                  />
-                </div>
+                {hasMetricsContext ? (
+                  <>
+                    <div className="dsh-fleet-context-bar" aria-label="上下文构成分段">
+                      <span
+                        className="dsh-fleet-context-seg"
+                        style={{
+                          width: `${contextSegments.systemPct}%`,
+                          background: 'var(--dsw-alias-chart-system, #5856d6)',
+                        }}
+                        title={`系统 ${contextSegments.systemPct}%`}
+                      />
+                      <span
+                        className="dsh-fleet-context-seg"
+                        style={{
+                          width: `${contextSegments.toolsPct}%`,
+                          background: 'var(--dsw-alias-chart-tools, #ff9f0a)',
+                        }}
+                        title={`工具 ${contextSegments.toolsPct}%`}
+                      />
+                      <span
+                        className="dsh-fleet-context-seg"
+                        style={{
+                          width: `${contextSegments.messagesPct}%`,
+                          background: 'var(--dsw-alias-chart-messages, #3964fe)',
+                        }}
+                        title={`消息 ${contextSegments.messagesPct}%`}
+                      />
+                    </div>
 
-                <div className="dsh-fleet-context-legend">
-                  <span className="dsh-fleet-context-legend-item">
-                    <span className="dsh-fleet-context-swatch" style={{ background: 'var(--dsw-alias-chart-system, #5856d6)' }} />
-                    <span>系统</span>
-                  </span>
-                  <span className="dsh-fleet-context-legend-item">
-                    <span className="dsh-fleet-context-swatch" style={{ background: 'var(--dsw-alias-chart-tools, #ff9f0a)' }} />
-                    <span>工具</span>
-                  </span>
-                  <span className="dsh-fleet-context-legend-item">
-                    <span className="dsh-fleet-context-swatch" style={{ background: 'var(--dsw-alias-chart-messages, #3964fe)' }} />
-                    <span>消息</span>
-                  </span>
-                </div>
+                    <div className="dsh-fleet-context-legend">
+                      <span className="dsh-fleet-context-legend-item">
+                        <span className="dsh-fleet-context-swatch" style={{ background: 'var(--dsw-alias-chart-system, #5856d6)' }} />
+                        <span>系统</span>
+                      </span>
+                      <span className="dsh-fleet-context-legend-item">
+                        <span className="dsh-fleet-context-swatch" style={{ background: 'var(--dsw-alias-chart-tools, #ff9f0a)' }} />
+                        <span>工具</span>
+                      </span>
+                      <span className="dsh-fleet-context-legend-item">
+                        <span className="dsh-fleet-context-swatch" style={{ background: 'var(--dsw-alias-chart-messages, #3964fe)' }} />
+                        <span>消息</span>
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="dsh-fleet-context-footer-summary">
+                    <div className="dsh-fleet-context-bar" aria-label="终端状态栏上下文占用">
+                      <span
+                        className="dsh-fleet-context-seg"
+                        style={{
+                          width: `${contextPercent}%`,
+                          background: contextTone === 'danger'
+                            ? 'var(--fleet-c-error, #ff453a)'
+                            : contextTone === 'warn'
+                              ? 'var(--fleet-c-blocked, #ff9f0a)'
+                              : 'var(--fleet-accent, #0a84ff)',
+                        }}
+                      />
+                    </div>
+                    <div className="dsh-fleet-dock-source-note">
+                      <span>已占用 <strong className="dsh-fleet-num">{contextPercent}%</strong> · 实时解析自 Agent 终端状态栏</span>
+                    </div>
+                  </div>
+                )}
 
                 {contextPercent >= 80 && (
                   <div className="dsh-fleet-context-warn">
@@ -414,6 +466,77 @@ export function ComposerDock({
                       </button>
                     )}
                   </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Compact Git Branch Chip */}
+        {activeBranch && !compact && (
+          <div className="dsh-fleet-dock-item">
+            <span
+              className="dsh-fleet-dock-pill dsh-fleet-dock-pill--branch"
+              title={`Git 分支: ${activeBranch}${mergedRuntime?.workspaceSlug ? ` · ${mergedRuntime.workspaceSlug}` : ''}`}
+            >
+              <IconGitBranch size={11} />
+              <span className="dsh-fleet-dock-branch-name">{activeBranch}</span>
+            </span>
+          </div>
+        )}
+
+        {/* Clickable Amber Warnings Badge */}
+        {warningInfo && (
+          <div className="dsh-fleet-dock-item">
+            <button
+              type="button"
+              className={[
+                'dsh-fleet-dock-pill',
+                'dsh-fleet-dock-pill--warning',
+                openPopover === 'warnings' ? 'dsh-fleet-dock-pill--active' : '',
+              ].filter(Boolean).join(' ')}
+              aria-expanded={openPopover === 'warnings'}
+              aria-haspopup={typeof onInspectWarning === 'function' ? undefined : 'dialog'}
+              onClick={handleWarningBadgeClick}
+              title={warningInfo.hint
+                ? `${warningInfo.count} 条终端警告 (${warningInfo.hint}) — 点击查看`
+                : `${warningInfo.count} 条终端警告 — 点击查看`}
+            >
+              <IconWarningTriangle size={12} />
+              <span className="dsh-fleet-num">
+                {warningInfo.count} {warningInfo.count === 1 ? 'warning' : 'warnings'}
+              </span>
+            </button>
+
+            {openPopover === 'warnings' && (
+              <div className="dsh-fleet-dock-popover dsh-fleet-dock-popover--warning" role="dialog" aria-label="终端警告详情">
+                <div className="dsh-fleet-dock-popover-head">
+                  <span className="dsh-fleet-runtime-kv-icon">
+                    <IconWarningTriangle size={13} />
+                    <strong>终端告警提示</strong>
+                  </span>
+                  <span className="dsh-fleet-dock-badge dsh-fleet-dock-badge--warn dsh-fleet-num">
+                    {warningInfo.count} {warningInfo.count === 1 ? 'warning' : 'warnings'}
+                  </span>
+                </div>
+                <div className="dsh-fleet-dock-source-note">
+                  <span>检测到 Agent 终端底部存在 {warningInfo.count} 条告警。</span>
+                  {warningInfo.hint && (
+                    <span className="dsh-fleet-dock-hint-kbd">快捷键: <code>{warningInfo.hint}</code></span>
+                  )}
+                </div>
+                {typeof onInspectWarning === 'function' && (
+                  <button
+                    type="button"
+                    className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary"
+                    onClick={() => {
+                      setOpenPopover(null)
+                      onInspectWarning(warningInfo)
+                    }}
+                  >
+                    <IconTerminal size={12} />
+                    <span>切到交互终端查看</span>
+                  </button>
                 )}
               </div>
             )}
@@ -443,7 +566,7 @@ export function ComposerDock({
         )}
       </div>
 
-      {/* Right Cluster: Pinned Runtime Status Bar (`auto · Orchestrator · Gemini 4 Neon · xhigh`) */}
+      {/* Right Cluster: Pinned Runtime Status Bar (`auto · Orchestrator · Gemini 4 Neon · xhigh` / `GPT-6.2-Sol · xhigh`) */}
       {(hasRuntime || hasSwarm) && (
         <div className="dsh-fleet-dock-right">
           <div className="dsh-fleet-runtime-bar">
@@ -457,7 +580,7 @@ export function ComposerDock({
               title={mergedRuntime?.raw || mergedRuntime?.modelId || '查看运行时状态详情'}
               onClick={() => togglePopover('runtime')}
             >
-              {mergedRuntime ? (
+              {hasRuntime ? (
                 <>
                   {mergedRuntime.mode && (
                     <span className={`dsh-fleet-runtime-seg dsh-fleet-runtime-mode dsh-fleet-runtime-mode--${mergedRuntime.modeTone}`}>
@@ -502,7 +625,7 @@ export function ComposerDock({
                 </span>
               ) : null}
 
-              {mergedRuntime && mergedSwarm && !compact && (
+              {hasRuntime && mergedSwarm && !compact && (
                 <span
                   className={`dsh-fleet-runtime-swarm-chip dsh-fleet-runtime-swarm-chip--${mergedSwarm.state}`}
                   title={`Swarm: ${mergedSwarm.title}`}
@@ -561,12 +684,40 @@ export function ComposerDock({
                       <span className="dsh-fleet-runtime-mono">{mergedRuntime.effort}</span>
                     </>
                   )}
-                  {pane?.branch && (
+                  {hasContext && (
+                    <>
+                      <span>上下文占用</span>
+                      <span className="dsh-fleet-num">
+                        {contextPercent}%{hasFooterContext ? ' (状态栏)' : ''}
+                      </span>
+                    </>
+                  )}
+                  {activeBranch && (
                     <>
                       <span>Git 分支</span>
-                      <span className="dsh-fleet-runtime-kv-icon">
+                      <span className="dsh-fleet-runtime-kv-icon" title={activeBranch}>
                         <IconGitBranch size={11} />
-                        <span>{pane.branch}</span>
+                        <span>{activeBranch}</span>
+                      </span>
+                    </>
+                  )}
+                  {mergedRuntime?.workspaceSlug && (
+                    <>
+                      <span>工作区标识</span>
+                      <span className="dsh-fleet-runtime-mono" title={mergedRuntime.workspaceSlug}>
+                        {mergedRuntime.workspaceSlug}
+                      </span>
+                    </>
+                  )}
+                  {warningInfo && (
+                    <>
+                      <span>终端告警</span>
+                      <span className="dsh-fleet-runtime-kv-icon dsh-fleet-runtime-warn-text">
+                        <IconWarningTriangle size={11} />
+                        <span className="dsh-fleet-num">
+                          {warningInfo.count} {warningInfo.count === 1 ? 'warning' : 'warnings'}
+                          {warningInfo.hint ? ` · ${warningInfo.hint}` : ''}
+                        </span>
                       </span>
                     </>
                   )}
@@ -632,8 +783,8 @@ export function DockNoticeStrip({ notice, onDismiss = null, onAction = null }) {
   const icon = tone === 'success'
     ? <IconCheck size={13} />
     : tone === 'warn' || tone === 'error'
-      ? <IconAlert size={13} />
-      : <IconContext size={13} />
+      ? <IconWarningTriangle size={13} />
+      : <IconInfoCircle size={13} />
 
   function handleActionClick() {
     if (typeof notice.onAction === 'function') {

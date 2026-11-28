@@ -1,6 +1,7 @@
 /**
- * Structured digest parser, runtime footer extractor, compaction parser, and pure
- * chat-rendering helpers for live terminal screens and Agent transcripts (V7).
+ * Structured digest parser, universal multi-agent runtime footer extractor,
+ * compaction parser, recursive inline/block Markdown AST parser, Mermaid spec parser,
+ * chartable GFM table detector, and humanized tool-verb classifier (V8).
  *
  * PURE JS — ZERO React imports (safe to import directly from `node --test`).
  */
@@ -9,7 +10,17 @@ import { stripAnsi } from './ansi.js'
 const DECORATIVE_LINE_RE = /^[\s─━═┄┈┌┐└┘├┤┬┴┼╭╮╰╯│┃║▀▄█▌▐░▒▓·•*_=~-]+$/
 
 // Terminal chrome & interactive footer hints that should not clutter the Conversation view.
-const TERMINAL_CHROME_RE = /^(?:esc\s+to\s+cancel(?:\s+.*)?|ctrl\+[a-z]\s+to\s+\S+(?:\s+.*)?|\?\s+for\s+shortcuts(?:\s+.*)?|shift\+tab\s+to\s+\S+(?:\s+.*)?|alt\+[a-z]\s+\S+(?:\s+.*)?|enter\s+to\s+\S+(?:\s+.*)?|tab\s+to\s+\S+(?:\s+.*)?|press\s+.*to\s+.*|[└╰├│─]+\s*Tip:\s+.*|Tip:\s+(?:use|press|try|run|type|hit|you\s+can)\b.*|>\s*|❯\s*|›\s*)$/i
+const TERMINAL_CHROME_RE = /^(?:esc\s+to\s+cancel(?:\s+.*)?|ctrl\+[a-z]\s+to\s+\S+(?:\s+.*)?|\?\s+for\s+shortcuts(?:\s+.*)?|[←→↑↓◀▶]\s+for\s+\S+(?:\s+.*)?|f\d{1,2}\s+to\s+\S+(?:\s+.*)?|shift\+tab\s+to\s+\S+(?:\s+.*)?|alt\+[a-z]\s+\S+(?:\s+.*)?|enter\s+to\s+\S+(?:\s+.*)?|tab\s+to\s+\S+(?:\s+.*)?|press\s+.*to\s+.*|[└╰├│─]+\s*Tip:\s+.*|Tip:\s+(?:use|press|try|run|type|hit|you\s+can)\b.*|>\s*|❯\s*|›\s*)$/i
+
+// Single segment inside a composite footer hint/warning row (e.g. `← for agents · ? for shortcuts   ⚠ 1 warning · f2 to view`).
+const FOOTER_HINT_SEG_RE = /^(?:[←→↑↓◀▶]\s+for\s+\S+(?:\s+\S+){0,3}|\?\s+for\s+shortcuts|esc\s+to\s+cancel|(?:ctrl|alt|shift)\+[a-z0-9]+(?:\s+\S+){0,4}|f\d{1,2}\s+to\s+\S+(?:\s+\S+){0,3}|enter\s+to\s+\S+(?:\s+\S+){0,3}|tab\s+to\s+\S+(?:\s+\S+){0,3}|(?:\u26a0\ufe0f?|!|▲)\s*\d+\s+warnings?|\d+\s+warnings?|(?:ctx|context)\s*:?\s*\d+(?:\.\d+)?%(?:\s*(?:…|\.{3}|left|used))?|\d+(?:\.\d+)?%\s*(?:ctx|context)(?:\s*(?:…|\.{3}|left|used))?|\d+\s+subagents?(?:\(s\))?)$/i
+
+const WARNING_BADGE_RE = /(?:\u26a0\ufe0f?|▲)\s*(\d+)\s+warnings?\b/i
+const WARNING_HINT_RE = /\b(f\d{1,2}\s+to\s+\S+(?:\s+\S+)?|(?:ctrl|alt|shift)\+[a-z0-9]+\s+to\s+\S+(?:\s+\S+)?)\b/i
+const CONTEXT_PERCENT_SEG_RE = /^(?:(?:ctx|context)\s*:?\s*(\d+(?:\.\d+)?)%|(\d+(?:\.\d+)?)%\s*(?:ctx|context)?)(?:\s*(?:…|\.{3}|used|left))?$/i
+const BARE_BRANCH_NAMES = new Set(['main', 'master', 'develop', 'dev', 'staging', 'production', 'prod', 'head', 'canary', 'next'])
+const SLASH_BRANCH_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._/-]+$/
+const WORKSPACE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{1,72}$/
 
 // Collapsed action summary lines such as `… 7 more actions (ctrl+o to expand)` or `… 7 more actions (...) …`.
 const COLLAPSED_ACTIONS_RE = /^(?:[▸▶•●○\s]*)((?:…|\.{3}|\+)\s*\d+\s+(?:more\s+)?(?:actions?|steps?|tool\s+calls?|tools?|events?|items?|messages?|lines?)(?:\s*\([^)]*\))*)(?:\s*(?:…|\.{3}))?$/i
@@ -163,14 +174,41 @@ function stripRuntimeChromeHints(trimmed) {
     .replace(/^[▸▶⏵•●○◌◉┃│\s]+/, '')
     .replace(/\((?:shift\+tab|ctrl\+[a-z]|alt\+[a-z])\s+to\s+[^)]+\)/gi, '  ')
   // Strip leading or trailing shortcut hints separated by whitespace or pipes
-  s = s.replace(/^(?:esc\s+to\s+cancel|\?\s+for\s+shortcuts|shift\+tab\s+to\s+\S+(?:\s+\S+)?|ctrl\+[a-z]\s+to\s+\S+(?:\s+\S+)?)(?:\s{2,}|\s*[·•|]\s*)/i, '')
-  s = s.replace(/(?:\s{2,}|\s*[·•|]\s*)(?:esc\s+to\s+cancel|\?\s+for\s+shortcuts|shift\+tab\s+to\s+\S+(?:\s+\S+)?|ctrl\+[a-z]\s+to\s+\S+(?:\s+\S+)?|alt\+[a-z]\s+\S+(?:\s+\S+)?)$/i, '')
+  s = s.replace(/^(?:esc\s+to\s+cancel|\?\s+for\s+shortcuts|[←→↑↓◀▶]\s+for\s+\S+|shift\+tab\s+to\s+\S+(?:\s+\S+)?|ctrl\+[a-z]\s+to\s+\S+(?:\s+\S+)?)(?:\s{2,}|\s*[·•|]\s*)/i, '')
+  s = s.replace(/(?:\s{2,}|\s*[·•|]\s*)(?:esc\s+to\s+cancel|\?\s+for\s+shortcuts|[←→↑↓◀▶]\s+for\s+\S+|f\d{1,2}\s+to\s+\S+(?:\s+\S+)?|shift\+tab\s+to\s+\S+(?:\s+\S+)?|ctrl\+[a-z]\s+to\s+\S+(?:\s+\S+)?|alt\+[a-z]\s+\S+(?:\s+\S+)?)$/i, '')
   return s.trim()
+}
+
+function parseFooterWarningsLine(trimmed) {
+  if (!trimmed || trimmed.length > 320) return null
+  const warnMatch = trimmed.match(WARNING_BADGE_RE)
+  if (!warnMatch) return null
+  const count = Number.parseInt(warnMatch[1], 10)
+  if (!Number.isFinite(count) || count <= 0) return null
+  const afterWarn = trimmed.slice((warnMatch.index ?? 0) + warnMatch[0].length)
+  const hintMatch = afterWarn.match(WARNING_HINT_RE) || trimmed.match(WARNING_HINT_RE)
+  return {
+    count,
+    hint: hintMatch ? hintMatch[1].trim() : null,
+  }
+}
+
+function isFooterChromeLine(trimmed) {
+  if (!trimmed || trimmed.length > 420) return false
+  if (TERMINAL_CHROME_RE.test(trimmed)) return true
+  const segments = trimmed
+    .split(/\s*[·•|]\s*|\s{2,}/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (segments.length === 0) return false
+  return segments.every((seg) => FOOTER_HINT_SEG_RE.test(seg))
 }
 
 /**
  * Parse a single plain (ANSI-stripped) line as a runtime footer bar.
- * Returns `{ mode, profile, model, effort, raw }` or `null`.
+ * Supports agy, claude, codex (including `GPT-6.2-Sol xhigh · workspace · branch · Context 39% …`),
+ * pi, and opencode footers.
+ * Returns `{ mode, profile, model, effort, workspaceSlug?, branch?, contextPercent?, warnings?, raw }` or `null`.
  */
 export function parseRuntimeFooterLine(trimmed) {
   if (!trimmed || trimmed.length > 420) return null
@@ -178,7 +216,7 @@ export function parseRuntimeFooterLine(trimmed) {
   if (/^\s*[●○◌◉•▸▶\u2800-\u28ff\s]*Swarm\(/i.test(trimmed)) return null
 
   const cleaned = stripRuntimeChromeHints(trimmed)
-  if (!cleaned || cleaned.length > 180) return null
+  if (!cleaned || cleaned.length > 260) return null
 
   // Single-item Claude Code permission bar (`⏵⏵ bypass permissions on` / `▸▸ accept edits on`)
   if (/^[▸▶⏵]{1,2}\s+/.test(trimmed) && RUNTIME_MODES.has(cleaned.toLowerCase())) {
@@ -194,21 +232,39 @@ export function parseRuntimeFooterLine(trimmed) {
   const hasDotSep = /[·•|]/.test(cleaned)
   if (!hasDotSep && !/\s{2,}/.test(cleaned)) return null
 
-  const rawParts = (hasDotSep ? cleaned.split(/\s*[·•|]\s*/) : cleaned.split(/\s{2,}/))
+  const rawParts = (hasDotSep ? cleaned.split(/\s*[·•|]\s*|\s{3,}/) : cleaned.split(/\s{2,}/))
     .map((p) => p.trim())
     .filter(Boolean)
 
-  if (rawParts.length < 2 || rawParts.length > 7) return null
+  if (rawParts.length < 2 || rawParts.length > 9) return null
 
   let mode = null
   let profile = null
   let model = null
   let effort = null
+  let workspaceSlug = null
+  let branch = null
+  let contextPercent = null
+  let warnings = parseFooterWarningsLine(trimmed)
   const unknown = []
 
   for (let idx = 0; idx < rawParts.length; idx += 1) {
-    const seg = rawParts[idx]
-    if (RUNTIME_IGNORED_SEGMENT_RE.test(seg)) continue
+    const seg = rawParts[idx].replace(/\s*(?:…|\.{3})$/, '').trim()
+    if (!seg) continue
+
+    const ctxMatch = seg.match(CONTEXT_PERCENT_SEG_RE)
+    if (ctxMatch) {
+      const pctNum = Number(ctxMatch[1] ?? ctxMatch[2])
+      if (Number.isFinite(pctNum)) {
+        contextPercent = Math.max(0, Math.min(100, Math.round(pctNum * 10) / 10))
+      }
+      continue
+    }
+
+    if (WARNING_BADGE_RE.test(seg) || FOOTER_HINT_SEG_RE.test(seg) || RUNTIME_IGNORED_SEGMENT_RE.test(seg)) {
+      continue
+    }
+
     const lower = seg.toLowerCase()
 
     if (idx === 0 && RUNTIME_MODES.has(lower)) {
@@ -223,6 +279,21 @@ export function parseRuntimeFooterLine(trimmed) {
       mode = RUNTIME_MODES.get(lower)
       continue
     }
+
+    // Space-separated `<Model> <Effort>` token such as `GPT-6.2-Sol xhigh` or `Claude Opus 4.5 high`
+    if (!model && !CJK_RE.test(seg)) {
+      const modelEffortMatch = seg.match(/^(.+?)\s+(xhigh|extra-high|high|medium|med|low|minimal|min|max|thinking|extended)$/i)
+      if (modelEffortMatch && MODEL_NAME_RE.test(modelEffortMatch[1])) {
+        const candidateModel = modelEffortMatch[1].trim()
+        const candidateEffort = RUNTIME_EFFORTS.get(modelEffortMatch[2].toLowerCase())
+        if (candidateEffort && !(candidateEffort === 'max' && !/\d/.test(candidateModel))) {
+          model = candidateModel
+          if (!effort) effort = candidateEffort
+          continue
+        }
+      }
+    }
+
     if (!model && MODEL_NAME_RE.test(seg) && !CJK_RE.test(seg)) {
       model = seg
       continue
@@ -234,29 +305,60 @@ export function parseRuntimeFooterLine(trimmed) {
     unknown.push(seg)
   }
 
-  // Assign remaining short non-CJK identifier to profile/model if slots are clear.
+  // Assign remaining short non-CJK tokens to branch / workspaceSlug / model / profile.
+  const hasSlashBranchAhead = unknown.some((s) => SLASH_BRANCH_RE.test(s) && !s.includes('://') && !MODEL_NAME_RE.test(s))
   for (const seg of unknown) {
-    if (CJK_RE.test(seg) || seg.length > 42 || /[。！？!?]$/.test(seg)) return null
-    if (!model && /[A-Za-z].*\d|[-/]/.test(seg)) {
-      model = seg
-    } else if (!profile && /^[A-Za-z][A-Za-z0-9 _-]{1,28}$/.test(seg)) {
-      profile = seg
-    } else {
-      return null
+    if (CJK_RE.test(seg) || seg.length > 76 || /[。！？!?]$/.test(seg)) return null
+
+    if (!branch && SLASH_BRANCH_RE.test(seg) && !seg.includes('://') && !MODEL_NAME_RE.test(seg)) {
+      branch = seg
+      continue
     }
+    if (!branch && BARE_BRANCH_NAMES.has(seg.toLowerCase()) && (model || workspaceSlug || contextPercent !== null)) {
+      branch = seg
+      continue
+    }
+    if (!model && seg.length <= 42 && !SLASH_BRANCH_RE.test(seg) && /[A-Za-z].*\d|[-/]/.test(seg)) {
+      model = seg
+      continue
+    }
+    if (
+      !workspaceSlug
+      && (model || mode || contextPercent !== null)
+      && WORKSPACE_SLUG_RE.test(seg)
+      && (seg.includes('-') || seg.includes('_') || seg.includes('.') || hasSlashBranchAhead || Boolean(branch) || contextPercent !== null)
+    ) {
+      workspaceSlug = seg
+      continue
+    }
+    if (!profile && /^[A-Za-z][A-Za-z0-9 _-]{1,28}$/.test(seg)) {
+      profile = seg
+      continue
+    }
+    return null
   }
 
-  const filledCount = Number(Boolean(mode)) + Number(Boolean(profile)) + Number(Boolean(model)) + Number(Boolean(effort))
-  if (filledCount < 2) return null
-  if (!model && !(mode && (effort || profile))) return null
+  const coreFilled = Number(Boolean(mode))
+    + Number(Boolean(profile))
+    + Number(Boolean(model))
+    + Number(Boolean(effort))
+    + Number(contextPercent !== null)
+    + Number(Boolean(branch))
+  if (coreFilled < 2) return null
+  if (!model && !(mode && (effort || profile || contextPercent !== null))) return null
 
-  return {
+  const result = {
     mode,
     profile,
     model,
     effort,
     raw: trimmed,
   }
+  if (workspaceSlug) result.workspaceSlug = workspaceSlug
+  if (branch) result.branch = branch
+  if (contextPercent !== null) result.contextPercent = contextPercent
+  if (warnings) result.warnings = warnings
+  return result
 }
 
 /**
@@ -393,11 +495,21 @@ export function extractRuntimeFooter(ansiText) {
   let swarm = null
   let liveActivity = null
   let fallbackActivity = null
+  let footerWarnings = null
+  let warningsRaw = null
 
   // Scan from bottom upward so the newest footer/activity wins.
   const tailStart = Math.max(0, nonEmpty.length - 16)
   for (let i = nonEmpty.length - 1; i >= 0; i -= 1) {
     const line = nonEmpty[i]
+
+    if (i >= tailStart && !footerWarnings) {
+      const warn = parseFooterWarningsLine(line)
+      if (warn) {
+        footerWarnings = warn
+        warningsRaw = line
+      }
+    }
 
     if (!swarm) {
       const sw = parseSwarmFooterLine(line)
@@ -429,6 +541,21 @@ export function extractRuntimeFooter(ansiText) {
     if (runtime && swarm && liveActivity) break
   }
 
+  if (footerWarnings) {
+    if (runtime) {
+      if (!runtime.warnings) runtime = { ...runtime, warnings: footerWarnings }
+    } else {
+      runtime = {
+        mode: null,
+        profile: null,
+        model: null,
+        effort: null,
+        warnings: footerWarnings,
+        raw: warningsRaw,
+      }
+    }
+  }
+
   return {
     runtime,
     swarm,
@@ -437,7 +564,7 @@ export function extractRuntimeFooter(ansiText) {
 }
 
 function isNoiseChromeLine(trimmed) {
-  if (TERMINAL_CHROME_RE.test(trimmed)) return true
+  if (isFooterChromeLine(trimmed)) return true
   if (EPHEMERAL_AGENT_BAR_RE.test(trimmed)) return true
   if (parseRuntimeFooterLine(trimmed) !== null) return true
   if (parseSwarmFooterLine(trimmed) !== null) return true
@@ -785,10 +912,24 @@ export function mergeRuntimeInfo(screenRuntime = null, metricsRuntime = null) {
   const modelId = m?.modelId || m?.rawModel || s?.modelId || null
   const effort = s?.effort || m?.effort || null
   const raw = s?.raw || m?.raw || null
+  const workspaceSlug = s?.workspaceSlug || m?.workspaceSlug || null
+  const branch = s?.branch || m?.branch || null
+  const contextPercent = Number.isFinite(s?.contextPercent)
+    ? s.contextPercent
+    : Number.isFinite(m?.contextPercent)
+      ? m.contextPercent
+      : null
+  const warnings = s?.warnings && s.warnings.count > 0
+    ? s.warnings
+    : m?.warnings && m.warnings.count > 0
+      ? m.warnings
+      : null
 
-  if (!mode && !profile && !model && !modelId && !effort) return null
+  if (!mode && !profile && !model && !modelId && !effort && !workspaceSlug && !branch && contextPercent === null && !warnings) {
+    return null
+  }
 
-  return {
+  const merged = {
     mode,
     modeTone: modeToneFor(mode),
     profile,
@@ -797,6 +938,11 @@ export function mergeRuntimeInfo(screenRuntime = null, metricsRuntime = null) {
     effort,
     raw,
   }
+  if (workspaceSlug) merged.workspaceSlug = workspaceSlug
+  if (branch) merged.branch = branch
+  if (contextPercent !== null) merged.contextPercent = contextPercent
+  if (warnings) merged.warnings = warnings
+  return merged
 }
 
 function normalizeWorkerStatus(rawStatus) {
@@ -1344,4 +1490,1346 @@ export function tokenizeCodeLine(text, lang = '') {
   }
   if (last < line.length) tokens.push({ text: line.slice(last), kind: 'plain' })
   return tokens
+}
+
+
+/* ------------------------------------------------------------------- V8 Recursive Inline Markdown Tokenizer */
+
+const MAX_INLINE_DEPTH = 8
+const UNICODE_BAR_RE = /^\[?([█▓▒■●▰]+[░▒□○▱]*|[░▒□○▱]+[█▓■●▰]+)\]?(?:\s*(\d+(?:\.\d+)?)%)?/
+const FILE_LINE_ANCHOR_RE = /(?:#L(\d+(?:-L?\d+)?)|:(\d+(?:-\d+)?))$/i
+
+function pushTextToken(out, text) {
+  if (!text) return
+  const prev = out[out.length - 1]
+  if (prev && prev.type === 'text') {
+    prev.text += text
+  } else {
+    out.push({ type: 'text', text })
+  }
+}
+
+function findInlineCodeEnd(src, start) {
+  let ticks = 0
+  while (start + ticks < src.length && src[start + ticks] === '`') ticks += 1
+  if (ticks === 0) return null
+  let i = start + ticks
+  while (i < src.length) {
+    if (src[i] === '`') {
+      let run = 0
+      while (i + run < src.length && src[i + run] === '`') run += 1
+      if (run === ticks) {
+        let body = src.slice(start + ticks, i)
+        if (ticks > 1 && body.startsWith(' ') && body.endsWith(' ') && body.trim().length > 0) {
+          body = body.slice(1, -1)
+        }
+        return { end: i + run, body }
+      }
+      i += run
+      continue
+    }
+    i += 1
+  }
+  return null
+}
+
+function findDelimEnd(src, start, delim) {
+  const len = delim.length
+  let i = start
+  while (i <= src.length - len) {
+    if (src[i] === '\\' && i + 1 < src.length) {
+      i += 2
+      continue
+    }
+    // Skip over inline code spans so delimiters inside backticks do not prematurely close outer formatting!
+    if (src[i] === '`') {
+      const code = findInlineCodeEnd(src, i)
+      if (code) {
+        i = code.end
+        continue
+      }
+    }
+    if (src.slice(i, i + len) === delim) {
+      // Single `*` should not match `**` when closing italic
+      if (len === 1 && delim === '*' && src[i + 1] === '*') {
+        i += 2
+        continue
+      }
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+function parseLinkAt(src, start) {
+  if (src[start] !== '[') return null
+  let i = start + 1
+  let bracketDepth = 1
+  while (i < src.length && bracketDepth > 0) {
+    if (src[i] === '\\' && i + 1 < src.length) {
+      i += 2
+      continue
+    }
+    if (src[i] === '`') {
+      const code = findInlineCodeEnd(src, i)
+      if (code) {
+        i = code.end
+        continue
+      }
+    }
+    if (src[i] === '[') bracketDepth += 1
+    else if (src[i] === ']') bracketDepth -= 1
+    i += 1
+  }
+  if (bracketDepth !== 0 || src[i] !== '(') return null
+
+  const label = src.slice(start + 1, i - 1)
+  let j = i + 1
+  let parenDepth = 1
+  while (j < src.length && parenDepth > 0) {
+    if (src[j] === '\\' && j + 1 < src.length) {
+      j += 2
+      continue
+    }
+    if (src[j] === '(') parenDepth += 1
+    else if (src[j] === ')') parenDepth -= 1
+    j += 1
+  }
+  if (parenDepth !== 0) return null
+
+  const rawHref = src.slice(i + 1, j - 1).trim()
+  return { label, rawHref, end: j }
+}
+
+function parseFileLinkMeta(rawHref) {
+  const trimmed = String(rawHref ?? '').trim()
+  if (!trimmed || /^(?:javascript|data|vbscript):/i.test(trimmed)) return null
+
+  let lines = null
+  let clean = trimmed
+  const anchorMatch = trimmed.match(FILE_LINE_ANCHOR_RE)
+  if (anchorMatch) {
+    lines = anchorMatch[1] ? `L${anchorMatch[1]}` : `L${anchorMatch[2]}`
+    clean = trimmed.slice(0, anchorMatch.index)
+  }
+
+  if (/^file:\/\//i.test(clean)) {
+    let decoded = clean.slice('file://'.length)
+    try {
+      decoded = decodeURIComponent(decoded)
+    } catch {
+      // keep raw path on malformed percent encoding
+    }
+    if (!decoded) return null
+    const relPath = extractRelativeFromFileUrl(trimmed)
+    return { path: decoded, relPath: relPath || null, lines }
+  }
+
+  const rel = extractSingleRelativeFilePath(clean)
+  if (rel) {
+    return { path: rel, relPath: rel, lines }
+  }
+  return null
+}
+
+function parseSafeHttpUrl(rawHref) {
+  const trimmed = String(rawHref ?? '').trim()
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Recursive inline Markdown tokenizer (V8).
+ * Handles nested formatting (`**bold `code` bold**`, `***bold italic***`, `*italic*`, `~~strike~~`),
+ * safe `http`/`https` links, clickable `file://` file links (`{ type: 'file-link', label, path, relPath, lines }`),
+ * atomic inline code spans, and Unicode progress bars (`████░░ 78%` -> `{ type: 'bar', percent, raw }`).
+ *
+ * @param {string} text
+ * @param {number} [depth]
+ */
+export function parseInlineTokens(text, depth = 0) {
+  const src = String(text ?? '')
+  if (!src) return []
+  if (depth >= MAX_INLINE_DEPTH) return [{ type: 'text', text: src }]
+
+  const out = []
+  let i = 0
+  while (i < src.length) {
+    const ch = src[i]
+
+    // 1. Inline code span (atomic — never recursively parsed)
+    if (ch === '`') {
+      const code = findInlineCodeEnd(src, i)
+      if (code && code.body.length > 0) {
+        out.push({ type: 'code', text: code.body })
+        i = code.end
+        continue
+      }
+    }
+
+    // 2. Links: `[label](url)` -> `file-link`, `link`, or sanitized fallback text
+    if (ch === '[') {
+      const link = parseLinkAt(src, i)
+      if (link && link.label.length > 0 && link.rawHref.length > 0) {
+        const fileMeta = parseFileLinkMeta(link.rawHref)
+        if (fileMeta) {
+          out.push({
+            type: 'file-link',
+            label: link.label,
+            path: fileMeta.path,
+            relPath: fileMeta.relPath,
+            lines: fileMeta.lines,
+          })
+          i = link.end
+          continue
+        }
+        const safeHref = parseSafeHttpUrl(link.rawHref)
+        if (safeHref) {
+          out.push({
+            type: 'link',
+            label: link.label,
+            href: safeHref,
+            children: parseInlineTokens(link.label, depth + 1),
+          })
+          i = link.end
+          continue
+        }
+        // Unsafe or unrecognized scheme: drop URL, safely render label text only
+        const safeChildren = parseInlineTokens(link.label, depth + 1)
+        for (const child of safeChildren) {
+          if (child.type === 'text') pushTextToken(out, child.text)
+          else out.push(child)
+        }
+        i = link.end
+        continue
+      }
+    }
+
+    // 3. Bold + Italic `***...***`
+    if (src.startsWith('***', i) && src[i + 3] && src[i + 3] !== ' ') {
+      const end = findDelimEnd(src, i + 3, '***')
+      if (end > i + 3) {
+        const inner = src.slice(i + 3, end)
+        out.push({
+          type: 'strong',
+          children: [{ type: 'em', children: parseInlineTokens(inner, depth + 1) }],
+        })
+        i = end + 3
+        continue
+      }
+    }
+
+    // 4. Bold `**...**`
+    if (src.startsWith('**', i) && src[i + 2] && src[i + 2] !== ' ') {
+      const end = findDelimEnd(src, i + 2, '**')
+      if (end > i + 2) {
+        const inner = src.slice(i + 2, end)
+        out.push({
+          type: 'strong',
+          children: parseInlineTokens(inner, depth + 1),
+        })
+        i = end + 2
+        continue
+      }
+    }
+
+    // 5. Strikethrough `~~...~~`
+    if (src.startsWith('~~', i) && src[i + 2] && src[i + 2] !== ' ') {
+      const end = findDelimEnd(src, i + 2, '~~')
+      if (end > i + 2) {
+        const inner = src.slice(i + 2, end)
+        out.push({
+          type: 'del',
+          children: parseInlineTokens(inner, depth + 1),
+        })
+        i = end + 2
+        continue
+      }
+    }
+
+    // 6. Italic `*...*`
+    if (ch === '*' && src[i + 1] !== '*' && src[i + 1] && src[i + 1] !== ' ' && src[i + 1] !== '\n') {
+      const end = findDelimEnd(src, i + 1, '*')
+      if (end > i + 1 && !src.slice(i + 1, end).includes('\n')) {
+        const inner = src.slice(i + 1, end)
+        out.push({
+          type: 'em',
+          children: parseInlineTokens(inner, depth + 1),
+        })
+        i = end + 1
+        continue
+      }
+    }
+
+    // 7. Unicode progress bars (`████░░ 78%`, `[▓▓▓░░░] 50%`, `▰▰▰▱▱`)
+    if (ch === '[' || /[█▓▒■●▰░□○▱]/.test(ch)) {
+      const slice = src.slice(i)
+      const barMatch = slice.match(UNICODE_BAR_RE)
+      if (barMatch && barMatch[1].length >= 3) {
+        const glyphs = barMatch[1]
+        const filledCount = (glyphs.match(/[█▓■●▰]/g) || []).length
+        const pct = barMatch[2] !== undefined
+          ? Math.max(0, Math.min(100, Number(barMatch[2])))
+          : Math.round((filledCount / glyphs.length) * 100)
+        out.push({
+          type: 'bar',
+          percent: Number.isFinite(pct) ? pct : 0,
+          raw: barMatch[0],
+        })
+        i += barMatch[0].length
+        continue
+      }
+    }
+
+    pushTextToken(out, ch)
+    i += 1
+  }
+
+  return out
+}
+
+/* ------------------------------------------------------------------- V8 Chartable GFM Table Detector */
+
+const NUMERIC_CELL_RE = /^([$¥€£])?\s*([+-]?\d[\d,]*(?:\.\d+)?)\s*(%|ms|s|tok\/s|tok|kb|mb|gb|k|m)?$/i
+
+function parseNumericTableCell(raw) {
+  const clean = String(raw ?? '').replace(/[*`~]/g, '').trim()
+  if (!clean) return null
+  const m = clean.match(NUMERIC_CELL_RE)
+  if (!m) return null
+  const num = Number(m[2].replace(/,/g, ''))
+  if (!Number.isFinite(num)) return null
+  const unit = (m[3] || '').toLowerCase()
+  const isPercent = unit === '%'
+  let value = num
+  if (unit === 'k') value = num * 1000
+  else if (unit === 'm') value = num * 1_000_000
+  return { value, isPercent, unit }
+}
+
+/**
+ * Detect whether a GFM Markdown table has a label column + >= 1 numeric/percent column (>= 2 rows)
+ * suitable for 1-click inline ECharts visualization.
+ *
+ * @param {string[]} header
+ * @param {string[][]} rows
+ */
+export function detectChartableTable(header, rows) {
+  if (!Array.isArray(header) || header.length < 2 || !Array.isArray(rows) || rows.length < 2) {
+    return { chartable: false, labelCol: 0, valueCols: [], data: [] }
+  }
+
+  const colStats = header.map((name, index) => {
+    let nonEmpty = 0
+    let numericCount = 0
+    let percentCount = 0
+    const parsedValues = []
+
+    for (const row of rows) {
+      const cell = Array.isArray(row) ? (row[index] ?? '') : ''
+      const trimmed = String(cell).trim()
+      if (trimmed !== '') nonEmpty += 1
+      const parsed = parseNumericTableCell(trimmed)
+      if (parsed) {
+        numericCount += 1
+        if (parsed.isPercent) percentCount += 1
+        parsedValues.push(parsed.value)
+      } else {
+        parsedValues.push(null)
+      }
+    }
+
+    const isNumeric = numericCount >= 2 && nonEmpty > 0 && numericCount / nonEmpty >= 0.7
+    return {
+      index,
+      name: String(name ?? '').replace(/[*`~]/g, '').trim() || `Col ${index + 1}`,
+      isNumeric,
+      isPercent: isNumeric && percentCount >= numericCount / 2,
+      parsedValues,
+    }
+  })
+
+  const nonNumericCol = colStats.find((c) => !c.isNumeric)
+  const labelCol = nonNumericCol ? nonNumericCol.index : 0
+  const valueCols = colStats
+    .filter((c) => c.index !== labelCol && c.isNumeric)
+    .map((c) => ({
+      index: c.index,
+      name: c.name,
+      isPercent: c.isPercent,
+    }))
+
+  if (valueCols.length === 0) {
+    return { chartable: false, labelCol, valueCols: [], data: [] }
+  }
+
+  const data = rows.map((row, ri) => {
+    const label = String(Array.isArray(row) ? (row[labelCol] ?? '') : '')
+      .replace(/[*`~]/g, '')
+      .trim() || `#${ri + 1}`
+    const values = valueCols.map((vc) => {
+      const val = colStats[vc.index].parsedValues[ri]
+      return Number.isFinite(val) ? val : 0
+    })
+    return { label, values }
+  })
+
+  return {
+    chartable: true,
+    labelCol,
+    valueCols,
+    data,
+  }
+}
+
+/* ------------------------------------------------------------------- V8 Full Block Markdown AST Parser */
+
+const MD_ALERT_TITLES = {
+  note: 'Note',
+  tip: 'Tip',
+  important: 'Important',
+  warning: 'Warning',
+  caution: 'Caution',
+}
+
+const FENCE_OPEN_RE = /^(\s*)(`{3,}|~{3,})([^\n]*)$/
+const UL_ITEM_RE = /^(\s*)([-*+])\s+(.*)$/
+const OL_ITEM_RE = /^(\s*)(\d+)[.)]\s+(.*)$/
+const TABLE_SEP_RE = /^\s*\|?[\s:-]+\|[\s|:-]*$/
+
+function measureIndent(rawSpaces) {
+  return String(rawSpaces || '').replace(/\t/g, '  ').length
+}
+
+function splitTableRow(rawRow) {
+  const trimmed = String(rawRow ?? '').trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '')
+  const cells = []
+  let cur = ''
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] === '\\' && trimmed[i + 1] === '|') {
+      cur += '|'
+      i += 1
+    } else if (trimmed[i] === '|') {
+      cells.push(cur.trim())
+      cur = ''
+    } else {
+      cur += trimmed[i]
+    }
+  }
+  cells.push(cur.trim())
+  return cells
+}
+
+function parseTableAlignments(sepLine) {
+  return splitTableRow(sepLine).map((cell) => {
+    const s = cell.trim()
+    if (s.startsWith(':') && s.endsWith(':')) return 'center'
+    if (s.endsWith(':')) return 'right'
+    return 'left'
+  })
+}
+
+function matchListLine(line) {
+  const ul = line.match(UL_ITEM_RE)
+  if (ul) return { type: 'ul', indent: measureIndent(ul[1]), text: ul[3], num: null }
+  const ol = line.match(OL_ITEM_RE)
+  if (ol) return { type: 'ol', indent: measureIndent(ol[1]), text: ol[3], num: Number.parseInt(ol[2], 10) }
+  return null
+}
+
+function parseFencedBlockAt(lines, startIdx) {
+  const open = lines[startIdx].match(FENCE_OPEN_RE)
+  if (!open) return null
+  const indentLen = measureIndent(open[1])
+  const fenceChar = open[2][0]
+  const fenceLen = open[2].length
+  const lang = open[3].trim().split(/\s+/)[0] || ''
+  const closeRe = new RegExp(`^\\s*${fenceChar === '`' ? '`' : '~'}{${fenceLen},}\\s*$`)
+  const codeLines = []
+  let i = startIdx + 1
+  while (i < lines.length && !closeRe.test(lines[i])) {
+    const raw = lines[i]
+    if (indentLen > 0) {
+      let stripped = 0
+      let pos = 0
+      while (pos < raw.length && stripped < indentLen && (raw[pos] === ' ' || raw[pos] === '\t')) {
+        stripped += raw[pos] === '\t' ? 2 : 1
+        pos += 1
+      }
+      codeLines.push(raw.slice(pos))
+    } else {
+      codeLines.push(raw)
+    }
+    i += 1
+  }
+  if (i < lines.length) i += 1
+  const content = codeLines.join('\n')
+  const node = lang.toLowerCase() === 'mermaid'
+    ? { type: 'mermaid', lang: 'mermaid', content }
+    : { type: 'code', lang, content }
+  return { node, nextIdx: i }
+}
+
+function parseListBlock(lines, startIdx, baseIndent, listType) {
+  const items = []
+  let i = startIdx
+  let startNum = null
+
+  while (i < lines.length) {
+    const line = lines[i]
+    if (line.trim() === '') {
+      // Look ahead past blank lines to decide whether list continues (loose list)
+      let look = i
+      while (look < lines.length && lines[look].trim() === '') look += 1
+      if (look >= lines.length) break
+      const nextList = matchListLine(lines[look])
+      if (nextList && nextList.indent >= baseIndent && (nextList.indent > baseIndent || nextList.type === listType)) {
+        i = look
+        continue
+      }
+      const nextIndent = measureIndent(lines[look].match(/^(\s*)/)[1])
+      if (nextIndent > baseIndent && items.length > 0) {
+        i = look
+        continue
+      }
+      break
+    }
+
+    const listMatch = matchListLine(line)
+    if (listMatch) {
+      if (listMatch.indent < baseIndent) break
+      if (listMatch.indent === baseIndent) {
+        if (listMatch.type !== listType) break
+        if (startNum === null && listType === 'ol' && Number.isFinite(listMatch.num)) {
+          startNum = listMatch.num
+        }
+        let text = listMatch.text
+        let task = null
+        const taskMatch = text.match(/^\[([ xX])\]\s+(.*)$/)
+        if (taskMatch) {
+          task = { checked: taskMatch[1].toLowerCase() === 'x' }
+          text = taskMatch[2]
+        }
+        items.push({ text, task, children: [] })
+        i += 1
+        continue
+      }
+      // Strictly deeper indentation -> recursive nested sub-list attached to current item!
+      if (items.length > 0) {
+        const sub = parseListBlock(lines, i, listMatch.indent, listMatch.type)
+        items[items.length - 1].children.push(sub.node)
+        i = sub.nextIdx
+        continue
+      }
+      break
+    }
+
+    // Indented fenced code block inside current list item
+    const fenceOpen = line.match(FENCE_OPEN_RE)
+    if (fenceOpen && items.length > 0 && measureIndent(fenceOpen[1]) > baseIndent) {
+      const fenced = parseFencedBlockAt(lines, i)
+      if (fenced) {
+        items[items.length - 1].children.push(fenced.node)
+        i = fenced.nextIdx
+        continue
+      }
+    }
+
+    // Indented continuation line for current list item
+    const lineIndent = measureIndent(line.match(/^(\s*)/)[1])
+    if (lineIndent > baseIndent && items.length > 0) {
+      const cur = items[items.length - 1]
+      cur.text = cur.text ? `${cur.text}\n${line.trim()}` : line.trim()
+      i += 1
+      continue
+    }
+
+    break
+  }
+
+  const hasTasks = items.some((it) => Boolean(it.task))
+  const node = {
+    type: listType,
+    items,
+    ...(hasTasks ? { hasTasks: true } : {}),
+    ...(listType === 'ol' && startNum !== null && startNum !== 1 ? { start: startNum } : {}),
+  }
+  return { node, nextIdx: i }
+}
+
+/**
+ * Full V8 block Markdown AST parser supporting fenced code blocks, Mermaid blocks,
+ * headings (#-####), GitHub Alerts, blockquotes, GFM tables (with column alignments &
+ * chartable detection), and true recursive multi-level nested lists & tasklists.
+ *
+ * @param {string} text
+ */
+export function parseRichMarkdownAst(text) {
+  const lines = String(text ?? '').replace(/\r\n/g, '\n').split('\n')
+  const out = []
+  let i = 0
+
+  while (i < lines.length) {
+    const line = lines[i]
+
+    if (line.trim() === '') {
+      i += 1
+      continue
+    }
+
+    // 1. Fenced code block (including ```mermaid)
+    const fenceMatch = line.match(FENCE_OPEN_RE)
+    if (fenceMatch && measureIndent(fenceMatch[1]) <= 3) {
+      const fenced = parseFencedBlockAt(lines, i)
+      if (fenced) {
+        out.push(fenced.node)
+        i = fenced.nextIdx
+        continue
+      }
+    }
+
+    // 2. Headings (#-####, plus #####/###### clamped to 4)
+    if (/^#{1,6}\s+/.test(line)) {
+      const level = Math.min(4, line.match(/^#+/)[0].length)
+      out.push({ type: 'heading', level, content: line.replace(/^#{1,6}\s+/, '') })
+      i += 1
+      continue
+    }
+
+    // 3. Horizontal rule
+    if (/^(?:---|\*\*\*|___)\s*$/.test(line)) {
+      out.push({ type: 'hr' })
+      i += 1
+      continue
+    }
+
+    // 4. Blockquote / GitHub Alerts (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`)
+    if (/^>\s?/.test(line)) {
+      const quoteLines = []
+      while (i < lines.length && /^>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^>\s?/, ''))
+        i += 1
+      }
+      const firstLine = (quoteLines[0] || '').trim()
+      const alertMatch = firstLine.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s+(.*))?$/i)
+      if (alertMatch) {
+        const alertKind = alertMatch[1].toLowerCase()
+        const inlineFirst = (alertMatch[2] || '').trim()
+        const bodyLines = inlineFirst ? [inlineFirst, ...quoteLines.slice(1)] : quoteLines.slice(1)
+        out.push({
+          type: 'alert',
+          alertKind,
+          title: MD_ALERT_TITLES[alertKind] || alertMatch[1],
+          content: bodyLines.join('\n').trim(),
+        })
+      } else {
+        out.push({ type: 'quote', content: quoteLines.join('\n') })
+      }
+      continue
+    }
+
+    // 5. GFM Table with column alignments & chartable detection
+    if (line.includes('|') && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1])) {
+      const header = splitTableRow(line)
+      const alignments = parseTableAlignments(lines[i + 1])
+      i += 2
+      const rows = []
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+        rows.push(splitTableRow(lines[i]))
+        i += 1
+      }
+      const chartMeta = detectChartableTable(header, rows)
+      out.push({
+        type: 'table',
+        header,
+        alignments,
+        rows,
+        chartable: chartMeta.chartable,
+        chartMeta,
+      })
+      continue
+    }
+
+    // 6. True recursive multi-level nested lists (`ul`, `ol`, tasklists)
+    const listMatch = matchListLine(line)
+    if (listMatch) {
+      const parsedList = parseListBlock(lines, i, listMatch.indent, listMatch.type)
+      out.push(parsedList.node)
+      i = parsedList.nextIdx
+      continue
+    }
+
+    // 7. Prose paragraph
+    const para = []
+    while (
+      i < lines.length
+      && lines[i].trim() !== ''
+      && !FENCE_OPEN_RE.test(lines[i])
+      && !/^#{1,6}\s+/.test(lines[i])
+      && !/^(?:---|\*\*\*|___)\s*$/.test(lines[i])
+      && !/^>\s?/.test(lines[i])
+      && !matchListLine(lines[i])
+      && !(lines[i].includes('|') && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1]))
+    ) {
+      para.push(lines[i])
+      i += 1
+    }
+    out.push({ type: 'p', content: para.join('\n') })
+  }
+
+  return out
+}
+
+/* ------------------------------------------------------------------- V8 Mermaid Diagram Spec Parser */
+
+function unquoteMermaid(raw) {
+  let s = String(raw ?? '').trim()
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith('\'') && s.endsWith('\''))) {
+    s = s.slice(1, -1)
+  }
+  return s.replace(/\\n/g, '\n').replace(/<br\s*\/?>/gi, '\n').trim()
+}
+
+function parseFlowchartNodeExpr(rawExpr) {
+  const s = String(rawExpr ?? '').trim().replace(/;$/, '').trim()
+  if (!s) return null
+  // Strip optional :::className suffix
+  const cleaned = s.replace(/:::[A-Za-z0-9_-]+$/, '').trim()
+  const idMatch = cleaned.match(/^([A-Za-z0-9_.-]+)\s*(.*)$/)
+  if (!idMatch) return null
+  const id = idMatch[1]
+  const rest = idMatch[2].trim()
+  if (!rest) return { id, label: id, shape: 'rect', explicit: false }
+
+  const shapes = [
+    { re: /^\(\["?([\s\S]*?)"?\]\)$/, shape: 'stadium' },
+    { re: /^\(\("?([\s\S]*?)"?\)\)$/, shape: 'circle' },
+    { re: /^\{\{"?([\s\S]*?)"?\}\}$/, shape: 'hex' },
+    { re: /^\[\("?([\s\S]*?)"?\)\]$/, shape: 'cylinder' },
+    { re: /^\["?([\s\S]*?)"?\]$/, shape: 'rect' },
+    { re: /^\("?([\s\S]*?)"?\)$/, shape: 'round' },
+    { re: /^\{"?([\s\S]*?)"?\}$/, shape: 'diamond' },
+  ]
+  for (const { re, shape } of shapes) {
+    const m = rest.match(re)
+    if (m) {
+      return { id, label: unquoteMermaid(m[1]) || id, shape, explicit: true }
+    }
+  }
+  return { id, label: id, shape: 'rect', explicit: false }
+}
+
+function splitOutsideDelims(line, splitChar) {
+  const parts = []
+  let cur = ''
+  let quote = null
+  let bracket = 0
+  let paren = 0
+  let brace = 0
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    if (quote) {
+      cur += ch
+      if (ch === quote && line[i - 1] !== '\\') quote = null
+      continue
+    }
+    if (ch === '"' || ch === '\'') {
+      quote = ch
+      cur += ch
+      continue
+    }
+    if (ch === '[') bracket += 1
+    else if (ch === ']') bracket = Math.max(0, bracket - 1)
+    else if (ch === '(') paren += 1
+    else if (ch === ')') paren = Math.max(0, paren - 1)
+    else if (ch === '{') brace += 1
+    else if (ch === '}') brace = Math.max(0, brace - 1)
+    else if (ch === splitChar && bracket === 0 && paren === 0 && brace === 0) {
+      parts.push(cur.trim())
+      cur = ''
+      continue
+    }
+    cur += ch
+  }
+  if (cur.trim()) parts.push(cur.trim())
+  return parts
+}
+
+function tokenizeFlowchartEdgeLine(line) {
+  // Scan outside quotes/brackets for Mermaid edge operators
+  const parts = []
+  let cur = ''
+  let quote = null
+  let bracket = 0
+  let paren = 0
+  let brace = 0
+  let i = 0
+
+  while (i < line.length) {
+    const ch = line[i]
+    if (quote) {
+      cur += ch
+      if (ch === quote && line[i - 1] !== '\\') quote = null
+      i += 1
+      continue
+    }
+    if (ch === '"' || ch === '\'') {
+      quote = ch
+      cur += ch
+      i += 1
+      continue
+    }
+    if (ch === '[') { bracket += 1; cur += ch; i += 1; continue }
+    if (ch === ']') { bracket = Math.max(0, bracket - 1); cur += ch; i += 1; continue }
+    if (ch === '(') { paren += 1; cur += ch; i += 1; continue }
+    if (ch === ')') { paren = Math.max(0, paren - 1); cur += ch; i += 1; continue }
+    if (ch === '{') { brace += 1; cur += ch; i += 1; continue }
+    if (ch === '}') { brace = Math.max(0, brace - 1); cur += ch; i += 1; continue }
+
+    if (bracket === 0 && paren === 0 && brace === 0) {
+      const rest = line.slice(i)
+      // Match edge operators: `-->|lbl|`, `-.->|lbl|`, `==>|lbl|`, `---|lbl|`, `-- lbl -->`, `-. lbl .->`, `== lbl ==>`, `-->`, `-.->`, `==>`, `---`
+      const opMatch = rest.match(
+        /^(?:(-\.->|-\.-|==>+|-->+|---+)\s*(?:\|([^|]*)\|)?|--\s+([^->\n]+?)\s+-->|-\.\s+([^.\n]+?)\s+\.->|==\s+([^=\n]+?)\s+==>)/,
+      )
+      if (opMatch && cur.trim().length > 0) {
+        parts.push({ kind: 'nodes', raw: cur.trim() })
+        cur = ''
+        const full = opMatch[0]
+        let style = 'solid'
+        let arrow = true
+        let label = ''
+        if (opMatch[1]) {
+          const sym = opMatch[1]
+          if (sym.startsWith('-.')) { style = 'dotted'; arrow = sym.endsWith('>') }
+          else if (sym.startsWith('==')) { style = 'thick'; arrow = true }
+          else if (sym.endsWith('>')) { style = 'solid'; arrow = true }
+          else { style = 'solid'; arrow = false }
+          label = unquoteMermaid(opMatch[2] || '')
+        } else if (opMatch[3]) {
+          style = 'solid'; arrow = true; label = unquoteMermaid(opMatch[3])
+        } else if (opMatch[4]) {
+          style = 'dotted'; arrow = true; label = unquoteMermaid(opMatch[4])
+        } else if (opMatch[5]) {
+          style = 'thick'; arrow = true; label = unquoteMermaid(opMatch[5])
+        }
+        parts.push({ kind: 'edge', style, arrow, label })
+        i += full.length
+        continue
+      }
+    }
+
+    cur += ch
+    i += 1
+  }
+  if (cur.trim()) parts.push({ kind: 'nodes', raw: cur.trim() })
+  return parts
+}
+
+function parseMermaidFlowchart(lines, headerMatch) {
+  const direction = (headerMatch[1] || 'TD').toUpperCase()
+  const nodeMap = new Map()
+  const edges = []
+  const subgraphs = []
+  const subgraphStack = []
+
+  function upsertNode(expr) {
+    const parsed = parseFlowchartNodeExpr(expr)
+    if (!parsed) return null
+    const existing = nodeMap.get(parsed.id)
+    const activeSg = subgraphStack.length > 0 ? subgraphStack[subgraphStack.length - 1] : null
+    if (!existing) {
+      const node = {
+        id: parsed.id,
+        label: parsed.label,
+        shape: parsed.shape,
+        subgraph: activeSg ? activeSg.id : null,
+      }
+      nodeMap.set(parsed.id, node)
+      if (activeSg && !activeSg.nodeIds.includes(parsed.id)) {
+        activeSg.nodeIds.push(parsed.id)
+      }
+      return node
+    }
+    if (parsed.explicit) {
+      existing.label = parsed.label
+      existing.shape = parsed.shape
+    }
+    if (activeSg && !existing.subgraph) {
+      existing.subgraph = activeSg.id
+      if (!activeSg.nodeIds.includes(existing.id)) activeSg.nodeIds.push(existing.id)
+    }
+    return existing
+  }
+
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (/^(?:classDef|class|style|linkStyle|click|direction)\b/i.test(line)) continue
+
+    if (/^end$/i.test(line)) {
+      if (subgraphStack.length > 0) subgraphStack.pop()
+      continue
+    }
+
+    const sgMatch = line.match(/^subgraph\s+([A-Za-z0-9_.-]+)?(?:\s*\["([^"]+)"\]|\s*\[([^\]]+)\]|\s+"([^"]+)"|\s+(.+))?$/i)
+    if (sgMatch) {
+      const sgId = sgMatch[1] || `sg_${subgraphs.length + 1}`
+      const sgTitle = unquoteMermaid(sgMatch[2] || sgMatch[3] || sgMatch[4] || sgMatch[5] || sgId)
+      const sg = { id: sgId, title: sgTitle, nodeIds: [] }
+      subgraphs.push(sg)
+      subgraphStack.push(sg)
+      continue
+    }
+
+    const tokens = tokenizeFlowchartEdgeLine(line)
+    if (tokens.length === 1 && tokens[0].kind === 'nodes') {
+      for (const expr of splitOutsideDelims(tokens[0].raw, '&')) {
+        upsertNode(expr)
+      }
+      continue
+    }
+
+    if (tokens.length >= 3) {
+      for (let t = 0; t + 2 < tokens.length; t += 2) {
+        const leftPart = tokens[t]
+        const edgeOp = tokens[t + 1]
+        const rightPart = tokens[t + 2]
+        if (leftPart.kind !== 'nodes' || edgeOp.kind !== 'edge' || rightPart.kind !== 'nodes') continue
+        const leftNodes = splitOutsideDelims(leftPart.raw, '&').map(upsertNode).filter(Boolean)
+        const rightNodes = splitOutsideDelims(rightPart.raw, '&').map(upsertNode).filter(Boolean)
+        for (const ln of leftNodes) {
+          for (const rn of rightNodes) {
+            edges.push({
+              from: ln.id,
+              to: rn.id,
+              label: edgeOp.label,
+              style: edgeOp.style,
+              arrow: edgeOp.arrow,
+            })
+          }
+        }
+      }
+    }
+  }
+
+  const nodes = [...nodeMap.values()]
+  if (nodes.length === 0) return null
+  return {
+    type: 'flowchart',
+    direction,
+    nodes,
+    edges,
+    subgraphs,
+  }
+}
+
+function parseMermaidSequence(lines) {
+  const partMap = new Map()
+  const messages = []
+  const notes = []
+
+  function ensurePart(id, label = null, kind = 'participant') {
+    const cleanId = String(id || '').trim()
+    if (!cleanId) return null
+    if (!partMap.has(cleanId)) {
+      partMap.set(cleanId, { id: cleanId, label: label || cleanId, kind })
+    } else if (label) {
+      partMap.get(cleanId).label = label
+    }
+    return partMap.get(cleanId)
+  }
+
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (/^(?:autonumber|activate|deactivate|loop|alt|else|opt|par|and|critical|break|rect|end)\b/i.test(line)) {
+      continue
+    }
+
+    const partMatch = line.match(/^(participant|actor)\s+([A-Za-z0-9_.-]+)(?:\s+as\s+(.+))?$/i)
+    if (partMatch) {
+      ensurePart(partMatch[2], partMatch[3] ? unquoteMermaid(partMatch[3]) : partMatch[2], partMatch[1].toLowerCase())
+      continue
+    }
+
+    const noteMatch = line.match(/^Note\s+(left\s+of|right\s+of|over)\s+([^:]+):\s*(.*)$/i)
+    if (noteMatch) {
+      const placeRaw = noteMatch[1].toLowerCase()
+      const placement = placeRaw.startsWith('left') ? 'left' : placeRaw.startsWith('right') ? 'right' : 'over'
+      const pIds = noteMatch[2].split(',').map((s) => s.trim()).filter(Boolean)
+      pIds.forEach((pid) => ensurePart(pid))
+      notes.push({
+        placement,
+        participants: pIds,
+        text: unquoteMermaid(noteMatch[3]),
+        afterIndex: messages.length - 1,
+      })
+      continue
+    }
+
+    const msgMatch = line.match(/^([A-Za-z0-9_.-]+?)\s*(-->>|->>|-->|->|--x|-x|--\)|-\))([+-])?\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$/)
+    if (msgMatch) {
+      const from = msgMatch[1]
+      const op = msgMatch[2]
+      const to = msgMatch[4]
+      const text = unquoteMermaid(msgMatch[5])
+      ensurePart(from)
+      ensurePart(to)
+      const isDashed = op.startsWith('--')
+      const isAsync = op.endsWith(')')
+      const arrow = isDashed ? (isAsync ? 'dashed-async' : 'dashed') : (isAsync ? 'async' : 'solid')
+      messages.push({ from, to, text, arrow })
+    }
+  }
+
+  const participants = [...partMap.values()]
+  if (participants.length === 0 && messages.length === 0) return null
+  return {
+    type: 'sequence',
+    participants,
+    messages,
+    notes,
+  }
+}
+
+function parseMermaidState(lines) {
+  const stateMap = new Map()
+  const transitions = []
+
+  function ensureState(rawId, isTarget = false) {
+    if (rawId === '[*]') {
+      const id = isTarget ? '__end__' : '__start__'
+      if (!stateMap.has(id)) {
+        stateMap.set(id, { id, label: '', isStart: !isTarget, isEnd: isTarget })
+      }
+      return id
+    }
+    const id = String(rawId || '').trim()
+    if (!id) return null
+    if (!stateMap.has(id)) {
+      stateMap.set(id, { id, label: id, isStart: false, isEnd: false })
+    }
+    return id
+  }
+
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (/^(?:direction|note|end\s+note|\{|\})/i.test(line)) continue
+
+    const aliasMatch = line.match(/^state\s+"([^"]+)"\s+as\s+([A-Za-z0-9_.-]+)$/i)
+    if (aliasMatch) {
+      const id = ensureState(aliasMatch[2], false)
+      if (id) stateMap.get(id).label = unquoteMermaid(aliasMatch[1])
+      continue
+    }
+
+    const transMatch = line.match(/^(\[\*\]|[A-Za-z0-9_.-]+?)\s*-->\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.*))?$/)
+    if (transMatch) {
+      const from = ensureState(transMatch[1], false)
+      const to = ensureState(transMatch[2], true)
+      if (from && to) {
+        transitions.push({ from, to, label: unquoteMermaid(transMatch[3] || '') })
+      }
+      continue
+    }
+
+    const descMatch = line.match(/^([A-Za-z0-9_.-]+)\s*:\s*(.+)$/)
+    if (descMatch) {
+      const id = ensureState(descMatch[1], false)
+      if (id) stateMap.get(id).label = unquoteMermaid(descMatch[2])
+    }
+  }
+
+  const states = [...stateMap.values()]
+  if (states.length === 0) return null
+  return {
+    type: 'state',
+    states,
+    transitions,
+  }
+}
+
+function formatErCard(raw) {
+  if (raw === '||') return '1'
+  if (raw === '|o' || raw === 'o|') return '0..1'
+  if (raw === '}|' || raw === '|{') return '1..*'
+  if (raw === '}o' || raw === 'o{') return '0..*'
+  return raw
+}
+
+function parseMermaidEr(lines) {
+  const entityMap = new Map()
+  const relations = []
+  let activeEntity = null
+
+  function ensureEntity(id) {
+    const clean = String(id || '').trim()
+    if (!clean) return null
+    if (!entityMap.has(clean)) {
+      entityMap.set(clean, { id: clean, attributes: [] })
+    }
+    return entityMap.get(clean)
+  }
+
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (activeEntity) {
+      if (line === '}') {
+        activeEntity = null
+        continue
+      }
+      const attrMatch = line.match(/^([A-Za-z0-9_<>()[\]-]+)\s+([A-Za-z0-9_-]+)(?:\s+(PK|FK|UK))?/i)
+      if (attrMatch) {
+        activeEntity.attributes.push({
+          type: attrMatch[1],
+          name: attrMatch[2],
+          key: attrMatch[3] ? attrMatch[3].toUpperCase() : null,
+        })
+      }
+      continue
+    }
+
+    const entOpen = line.match(/^([A-Za-z0-9_-]+)\s*\{$/)
+    if (entOpen) {
+      activeEntity = ensureEntity(entOpen[1])
+      continue
+    }
+
+    const relMatch = line.match(/^([A-Za-z0-9_-]+)\s+(\|\||\|o|o\||\}\||\|\{|\}o|o\{)(--|\.\.)(\|\||\|o|o\||\}\||\|\{|\}o|o\{)\s+([A-Za-z0-9_-]+)\s*:\s*(.*)$/)
+    if (relMatch) {
+      const from = relMatch[1]
+      const to = relMatch[5]
+      ensureEntity(from)
+      ensureEntity(to)
+      relations.push({
+        from,
+        to,
+        leftCard: formatErCard(relMatch[2]),
+        rightCard: formatErCard(relMatch[4]),
+        identifying: relMatch[3] === '--',
+        label: unquoteMermaid(relMatch[6]),
+      })
+    }
+  }
+
+  const entities = [...entityMap.values()]
+  if (entities.length === 0) return null
+  return {
+    type: 'er',
+    entities,
+    relations,
+  }
+}
+
+function parseMermaidListArray(rawBracket) {
+  const inner = String(rawBracket ?? '').trim().replace(/^\[/, '').replace(/\]$/, '')
+  if (!inner) return []
+  return splitOutsideDelims(inner, ',').map((item) => unquoteMermaid(item))
+}
+
+function parseMermaidXyChart(lines) {
+  let title = ''
+  let xAxis = []
+  let yAxis = ''
+  let yRange = null
+  const series = []
+
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    const titleMatch = line.match(/^title\s+(.+)$/i)
+    if (titleMatch) {
+      title = unquoteMermaid(titleMatch[1])
+      continue
+    }
+
+    const xMatch = line.match(/^x-axis\s+(?:"[^"]+"\s+)?(\[[^\]]+\])$/i)
+    if (xMatch) {
+      xAxis = parseMermaidListArray(xMatch[1])
+      continue
+    }
+
+    const yMatch = line.match(/^y-axis\s+(?:"([^"]+)"\s*)?(?:(-?\d+(?:\.\d+)?)\s*-->\s*(-?\d+(?:\.\d+)?))?$/i)
+    if (yMatch && (yMatch[1] || yMatch[2] !== undefined)) {
+      if (yMatch[1]) yAxis = yMatch[1].trim()
+      if (yMatch[2] !== undefined && yMatch[3] !== undefined) {
+        yRange = { min: Number(yMatch[2]), max: Number(yMatch[3]) }
+      }
+      continue
+    }
+
+    const serMatch = line.match(/^(bar|line)\s+(?:"([^"]+)"\s+)?(\[[^\]]+\])$/i)
+    if (serMatch) {
+      const sType = serMatch[1].toLowerCase()
+      const sName = serMatch[2] ? serMatch[2].trim() : (sType === 'bar' ? 'Bar' : 'Line')
+      const data = parseMermaidListArray(serMatch[3])
+        .map((v) => Number(v))
+        .filter((n) => Number.isFinite(n))
+      if (data.length > 0) {
+        series.push({ type: sType, name: sName, data })
+      }
+    }
+  }
+
+  if (series.length === 0) return null
+  if (xAxis.length === 0) {
+    const maxLen = Math.max(...series.map((s) => s.data.length))
+    xAxis = Array.from({ length: maxLen }, (_, idx) => `#${idx + 1}`)
+  }
+
+  return {
+    type: 'xychart',
+    title,
+    xAxis,
+    yAxis,
+    ...(yRange ? { yRange } : {}),
+    series,
+  }
+}
+
+function parseMermaidPie(lines) {
+  let title = ''
+  const slices = []
+
+  // Handle inline title on header line (`pie title Tool Mix`)
+  const headerTitle = lines[0].match(/\btitle\s+(.+)$/i)
+  if (headerTitle) title = unquoteMermaid(headerTitle[1])
+
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    const titleMatch = line.match(/^title\s+(.+)$/i)
+    if (titleMatch) {
+      title = unquoteMermaid(titleMatch[1])
+      continue
+    }
+    const sliceMatch = line.match(/^(?:"([^"]+)"|([^:]+?))\s*:\s*(-?\d+(?:\.\d+)?)$/)
+    if (sliceMatch) {
+      const name = (sliceMatch[1] ?? sliceMatch[2] ?? '').trim()
+      const value = Number(sliceMatch[3])
+      if (name && Number.isFinite(value) && value >= 0) {
+        slices.push({ name, value })
+      }
+    }
+  }
+
+  if (slices.length === 0) return null
+  return {
+    type: 'pie',
+    title,
+    slices,
+  }
+}
+
+/**
+ * Parse a Mermaid code block into a structured diagram spec supporting:
+ * `flowchart`/`graph`, `sequenceDiagram`, `stateDiagram`/`stateDiagram-v2`,
+ * `erDiagram`, `xychart-beta`, and `pie`. Returns `null` on unsupported/malformed input.
+ *
+ * @param {string} code
+ */
+export function parseMermaidSpec(code) {
+  if (typeof code !== 'string' || !code.trim()) return null
+  const lines = code
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.replace(/%%.*$/, '').trim())
+    .filter((l) => l.length > 0)
+
+  if (lines.length === 0) return null
+  const header = lines[0]
+
+  const flowMatch = header.match(/^(?:flowchart|graph)(?:\s+(TD|TB|LR|RL|BT))?\b/i)
+  if (flowMatch) return parseMermaidFlowchart(lines, flowMatch)
+
+  if (/^sequenceDiagram\b/i.test(header)) return parseMermaidSequence(lines)
+  if (/^stateDiagram(?:-v2)?\b/i.test(header)) return parseMermaidState(lines)
+  if (/^erDiagram\b/i.test(header)) return parseMermaidEr(lines)
+  if (/^xychart(?:-beta)?\b/i.test(header)) return parseMermaidXyChart(lines)
+  if (/^pie\b/i.test(header)) return parseMermaidPie(lines)
+
+  return null
+}
+
+/* ------------------------------------------------------------------- V8 Humanized Tool Verb Classifier */
+
+const TOOL_VERB_RULES = [
+  {
+    re: /^(?:run_command|bash|exec|execute|shell|cmd|sh|ran|running|terminal|command_status|send_command_input|run_workflow)$/i,
+    label: '运行命令',
+    tone: 'slate',
+    kind: 'bash',
+  },
+  {
+    re: /^(?:read_file|view_file|view_file_outline|view_code_item|read|reading|view|viewed|cat|open|open_file|read_resource|get_file)$/i,
+    label: '读取文件',
+    tone: 'blue',
+    kind: 'read',
+  },
+  {
+    re: /^(?:edit_file|replace_file_content|multi_replace_file_content|edit|edited|editing|patch|patched|apply|applied|update|updated|multiedit)$/i,
+    label: '编辑代码',
+    tone: 'amber',
+    kind: 'edit',
+  },
+  {
+    re: /^(?:write_file|write_to_file|write|wrote|create|created)$/i,
+    label: '写入文件',
+    tone: 'emerald',
+    kind: 'write',
+  },
+  {
+    re: /^(?:delete|deleted|delete_file|rm|remove)$/i,
+    label: '删除文件',
+    tone: 'coral',
+    kind: 'delete',
+  },
+  {
+    re: /^(?:search_web|web_search|fetch|fetched|read_url_content|firecrawl|browser|agent_browser|web_fetch)$/i,
+    label: '联网检索',
+    tone: 'teal',
+    kind: 'web',
+  },
+  {
+    re: /^(?:grep_search|grep|rg|find_by_name|find|find_files|glob|codebase_search|search|searched|searching|search_files|list_dir|listed|ls|explored|inspect|checked)$/i,
+    label: '检索代码',
+    tone: 'indigo',
+    kind: 'search',
+  },
+  {
+    re: /^(?:swarm|post_message|read_board|swarm_wait|invoke_subagent|send_message|define_subagent|update_steps|agent|handoff|delegate|spawn)$/i,
+    label: 'Swarm 编排',
+    tone: 'violet',
+    kind: 'swarm',
+  },
+  {
+    re: /^mcp(?:$|[_:-])/i,
+    label: 'MCP 工具',
+    tone: 'indigo',
+    kind: 'mcp',
+  },
+]
+
+/**
+ * Map technical tool call verbs (`run_command`, `read_file`, `edit_file`, `write_file`,
+ * `search_web`, `swarm`, `post_message`, ...) to humanized Chinese labels and macOS tones.
+ *
+ * @param {string} rawVerb
+ * @returns {{ label: string, tone: string, kind: string }}
+ */
+export function humanizeToolVerb(rawVerb) {
+  const v = String(rawVerb ?? '').trim()
+  if (!v) return { label: '工具调用', tone: 'slate', kind: 'other' }
+  for (const rule of TOOL_VERB_RULES) {
+    if (rule.re.test(v)) {
+      return { label: rule.label, tone: rule.tone, kind: rule.kind }
+    }
+  }
+  return { label: v, tone: 'slate', kind: 'other' }
 }
