@@ -370,6 +370,7 @@ export function Stage({
   now,
   seen,
   activeTab,
+  hideInnerTabs = false,
   onTabChange,
   framesData,
   framesLoading,
@@ -1167,7 +1168,7 @@ export function Stage({
       )}
 
       {/* DSH-Native Borderless Underline Tabs (3 crisp tabs: 对话 | 交互终端 | 变更 Diff) */}
-      <nav className="dsh-fleet-tabs" role="tablist">
+      {!hideInnerTabs && <nav className="dsh-fleet-tabs" role="tablist">
         <button
           type="button"
           role="tab"
@@ -1195,7 +1196,7 @@ export function Stage({
         >
           变更 Diff
         </button>
-      </nav>
+      </nav>}
 
       {/* Blocked Approval Fast-Path Banner */}
       {pane.status === 'blocked' && (

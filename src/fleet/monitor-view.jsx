@@ -62,6 +62,7 @@ import { ThreeFleetScene } from './three-fleet-scene.jsx'
 import { PlanetDetailSheet } from '../ui/sheets/planet-detail-sheet.jsx'
 import { pop, push } from '../ui/context-dock/index.js'
 import { MonitorScope } from '../features/monitor/scope.js'
+import { derivePlanets } from '../../shared/contracts/planet-kernel.js'
 
 const WINDOW_MS_DEFAULT = 3_600_000
 const SERIES_BUCKETS = 30
@@ -585,8 +586,9 @@ export function MonitorView({
   const [radarPaneId, setRadarPaneId] = useState(null)
   const [inspectedPaneId, setInspectedPaneId] = useState(null)
   const monitorScopeRef = useRef(null)
-  const planetaryProjects = Array.isArray(state?.planetaryState?.projects)
-    ? state.planetaryState.projects
+  const planetary = state?.planetaryState || derivePlanets({ ...state, panes: Array.isArray(state?.panes) ? state.panes : [] })
+  const planetaryProjects = Array.isArray(planetary?.projects)
+    ? planetary.projects
     : Array.isArray(state?.projects) ? state.projects : []
   if (!monitorScopeRef.current) monitorScopeRef.current = new MonitorScope({ projects: planetaryProjects, telemetry })
   useEffect(() => { monitorScopeRef.current?.update({ projects: planetaryProjects, telemetry }) }, [planetaryProjects, telemetry])
@@ -1031,11 +1033,11 @@ export function MonitorView({
               Scene ? (
                 <Scene
                   projects={planetaryProjects}
-                  links={state?.planetaryState?.links || state?.links || []}
+                  links={planetary?.links || state?.links || []}
                   selection={null}
                   filters={machineFilter ? { hostKey: machineFilter } : {}}
                   mode="monitor"
-                  height={330}
+                  height={420}
                   onSelect={handleSelectProject}
                 />
               ) : (

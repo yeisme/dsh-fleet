@@ -3,13 +3,14 @@ import { useFleetSelector, usePane, usePaneIds, useCapabilities } from '../../..
 import { attentionGroup, ATTENTION_GROUPS, sortByAttention } from '../../../../shared/fleet/attention.js'
 import { createFleetApiClient } from '../../../sdk/fleet-api-client.js'
 import { archiveActionPlan, highlightParts, locateLivePane, matchesRosterQuery, parseRosterQuery, ROSTER_PAGE_SIZE, ROSTER_TAB_LABELS, ROSTER_TABS, shouldVirtualizeRows, virtualRows } from './model.js'
+import { paneDisplayTitle } from '../../../ui/primitives/hover-card.jsx'
 
 const api = createFleetApiClient()
 function Highlight({ value, query }) { return <>{highlightParts(value, query).map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : <span key={index}>{part.text}</span>)}</> }
 const LiveRow = memo(function LiveRow({ id, query, selectedId, onSelect }) {
   const pane = usePane(id)
   if (!pane) return null
-  const label = pane.title || pane.summary || pane.id
+  const label = paneDisplayTitle(pane)
   const statusClass = pane.status ? ' wb-roster-status--' + pane.status : ''
   return <button type="button" className={selectedId === id ? 'wb-roster-row is-selected' : 'wb-roster-row'} onClick={() => onSelect?.(id)} data-pane-id={id}><span className={'wb-roster-status' + statusClass} aria-hidden="true" /><span className="wb-roster-row-copy"><strong><Highlight value={label} query={query} /></strong><small>{pane.agent?.display || pane.agent?.kind || '终端'} · {pane.workspaceLabel || pane.cwd || '本机'}</small></span></button>
 })
