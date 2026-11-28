@@ -1,0 +1,14 @@
+{
+  "lanes": {
+    "M": { "write": ["src/features/monitor/**", "src/ui/planetary-scene/**", "src/ui/sheets/planet-detail-sheet.jsx", "src/fleet/three-fleet-scene.jsx", "src/fleet/echarts-suite.jsx", "src/fleet/chart-options.js", "src/ui/styles/10-monitor.css", "src/ui/styles/10a-planetary.css"] },
+    "T": { "write": ["src/features/topology/**", "src/ui/sheets/node-detail-sheet.jsx", "src/fleet/topology-view.jsx", "src/fleet/structure-views.jsx", "src/ui/styles/11-topology.css"] },
+    "W.a": { "write": ["src/features/workbench/roster/**", "src/features/workbench/handoff/**", "src/fleet/roster.jsx", "src/ui/styles/12-workbench.css", "src/ui/styles/12a-roster.css"] },
+    "W.b": { "write": ["src/features/workbench/composer/**", "src/features/workbench/attach/**", "src/fleet/composer.jsx", "src/fleet/composer-chip.jsx", "src/fleet/composer-dock.jsx", "src/fleet/composer-helpers.js", "src/fleet/xterm-terminal.jsx", "src/fleet/interactive-tui.jsx", "src/ui/styles/12d-composer.css", "src/ui/styles/00-tokens.css", "src/ui/styles/01-surfaces.css", "src/ui/styles/02-motion.css", "src/ui/styles/03-primitives.css", "src/ui/styles/index.js", "src/vendor/**", "src/fleet/styles.js", "scripts/**", "test/bundle-budget.test.mjs", "test/css-budget.test.mjs", "test/portal-dark.test.mjs", "test/tokens-*.test.mjs", "test/no-emoji.test.mjs", "test/ownership-checker.test.mjs", "package.json", "bun.lock", "client.js"] },
+    "W.c": { "write": ["src/features/workbench/stage/**", "src/features/workbench/trace/**", "src/features/workbench/preview/**", "src/features/workbench/delivery/**", "src/fleet/stage.jsx", "src/fleet/pane-view.jsx", "src/fleet/rich-render.jsx", "src/fleet/inspector.jsx", "src/fleet/diff-view.jsx", "src/fleet/file-preview-pane.jsx", "src/fleet/asset-renderers.jsx", "src/ui/styles/12b-stage-trace.css", "src/ui/styles/12c-preview.css", "src/ui/styles/12e-delivery.css"] },
+    "N": { "write": ["src/features/connections/**", "src/fleet/connections-panel.jsx", "src/fleet/plugin-config.jsx", "src/ui/styles/13-connections.css"] },
+    "B-R": { "write": ["lib/**"] },
+    "B-C": { "write": ["shared/**"] }
+  },
+  "frozen": ["src/app/**", "src/main.js", "src/fleet/fleet-view.jsx", "src/fleet/transport.js", "src/fleet/store-client.js", "src/sdk/**", "src/state/**", "src/ui/primitives/**", "src/legacy/**"],
+  "generated": ["client.js", "fixtures/fleet.json", "shared/contracts/constants.js"]
+}

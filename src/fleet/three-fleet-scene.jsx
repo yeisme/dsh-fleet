@@ -14,6 +14,7 @@
  *   zoom, hover tooltip, and 1st-click / double-click picking!
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import * as THREE from '../vendor/three-slim.js'
 import {
   build3DFleetGraphData,
   getMacPalette,
@@ -42,37 +43,7 @@ export function loadThree() {
   if (cachedThree) return cachedThree
   if (typeof globalThis.document === 'undefined') return null
   try {
-    // eslint-disable-next-line no-undef
-    const T = require('three')
-    cachedThree = {
-      Scene: T.Scene,
-      PerspectiveCamera: T.PerspectiveCamera,
-      WebGLRenderer: T.WebGLRenderer,
-      Color: T.Color,
-      AmbientLight: T.AmbientLight,
-      DirectionalLight: T.DirectionalLight,
-      PointLight: T.PointLight,
-      Group: T.Group,
-      Mesh: T.Mesh,
-      SphereGeometry: T.SphereGeometry,
-      OctahedronGeometry: T.OctahedronGeometry,
-      TorusGeometry: T.TorusGeometry,
-      RingGeometry: T.RingGeometry,
-      MeshPhysicalMaterial: T.MeshPhysicalMaterial,
-      MeshStandardMaterial: T.MeshStandardMaterial,
-      MeshBasicMaterial: T.MeshBasicMaterial,
-      BufferGeometry: T.BufferGeometry,
-      Float32BufferAttribute: T.Float32BufferAttribute,
-      Line: T.Line,
-      LineBasicMaterial: T.LineBasicMaterial,
-      Points: T.Points,
-      PointsMaterial: T.PointsMaterial,
-      QuadraticBezierCurve3: T.QuadraticBezierCurve3,
-      Vector3: T.Vector3,
-      Vector2: T.Vector2,
-      Raycaster: T.Raycaster,
-      SRGBColorSpace: T.SRGBColorSpace,
-    }
+    cachedThree = THREE
     return cachedThree
   } catch {
     return null
