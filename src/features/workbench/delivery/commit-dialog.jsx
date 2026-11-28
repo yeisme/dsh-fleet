@@ -1,0 +1,2 @@
+import { useState } from 'react'
+export function CommitDialog({ onConfirm, hookOutput = '', disabled = false }) { const [message, setMessage] = useState(''); return <form className="wb-delivery-dialog" onSubmit={(e) => { e.preventDefault(); onConfirm?.({ action: 'commit', message, confirm: true }) }}><label>提交说明<input value={message} onChange={(e) => setMessage(e.target.value)} required /></label>{hookOutput && <pre aria-label="钩子输出">{hookOutput}</pre>}<button type="submit" disabled={disabled || !message.trim()}>确认提交</button></form> }

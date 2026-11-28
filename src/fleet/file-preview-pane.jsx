@@ -346,6 +346,12 @@ export function FilePreviewWorkbench({
       const target = event.target
       const panel = target?.closest?.('[data-dsh-fleet-preview-workbench]')
       if (!panel || target.closest('[data-fleet-terminal]')) return
+      if (target?.value) {
+        target.value = ''
+        target.dispatchEvent?.(new Event('input', { bubbles: true }))
+        event.preventDefault()
+        return
+      }
       onClose?.()
     }
     globalThis.document?.addEventListener('keydown', onKeyDown)
@@ -423,7 +429,7 @@ export function FilePreviewWorkbench({
         <div className="dsh-fleet-preview-empty">
           <IconAlert size={18} style={{ color: 'var(--fleet-c-blocked)' }} />
           <strong>无法预览文件</strong>
-          <span>{activeTab.error}</span>
+          <span>{typeof activeTab.error === 'object' ? (activeTab.error.message || activeTab.error.detail || '远端主机不支持文件预览') : activeTab.error}</span>
           {activeTab.rawTarget && typeof onOpenInDiff === 'function' && (
             <button
               type="button"
@@ -559,6 +565,7 @@ export function FilePreviewWorkbench({
             </button>
           )}
         </div>
+        <span className="dsh-fleet-source-badge" aria-label="文件来源">{pane?.machine?.label && pane.machine.label !== 'local' ? `ssh:${pane.machine.label}` : (pane?.isRemote ? `ssh:${pane?.hostKey || 'remote'}` : 'local')}</span>
 
         <div className="dsh-fleet-wb-head-actions">
           {!compact && typeof onToggleExpand === 'function' && (

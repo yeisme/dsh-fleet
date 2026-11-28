@@ -1,0 +1,2 @@
+import { canCleanup, cleanupChecks } from './delivery-loop.js'
+export function CleanupDialog({ checks, onConfirm }) { const normalized = cleanupChecks(checks); return <div className="wb-delivery-cleanup">{Object.entries(normalized).map(([key, ok]) => <div key={key} data-check={key}>{key} {ok ? '通过' : '待确认'}</div>)}<button type="button" disabled={!canCleanup(checks)} onClick={() => onConfirm?.({ action: 'worktree-cleanup', confirm: true })}>清理 worktree</button></div> }
