@@ -1,0 +1,3 @@
+import React, { useImperativeHandle, useRef } from 'react'
+import { PLANETARY_SCENE_REF_METHODS } from '../../../../shared/contracts/scene-api.js'
+export const PlanetsLens = React.forwardRef(function PlanetsLens({ scene: Scene, projects = [], links = [], scope, onInspect }, ref) { const localRef = useRef(null); useImperativeHandle(ref, () => Object.fromEntries(PLANETARY_SCENE_REF_METHODS.map((method) => [method, (...args) => localRef.current?.[method]?.(...args)]))); if (!Scene) return <div className="topology-scene-fallback" role="status">3D 星图暂不可用</div>; return <Scene ref={localRef} mode="topology" projects={projects} links={links} selection={scope?.selection} onSelect={onInspect} /> })
