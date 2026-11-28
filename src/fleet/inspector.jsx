@@ -1,10 +1,10 @@
 /**
  * Collapsible right inspector (V7) showing Session Identity (with inline rename),
  * Runtime Model/Mode & Swarm orchestration summary, Workspace/Branch coordinates,
- * and live session telemetry metrics. Zero gate clutter.
+ * and live session telemetry metrics.
  */
 import { useEffect, useState } from 'react'
-import { formatElapsed } from '../../lib/fleet/attention.js'
+import { formatElapsed } from '../../shared/fleet/attention.js'
 import { formatTokensCompact } from './composer-helpers.js'
 import {
   extractRuntimeBadge,

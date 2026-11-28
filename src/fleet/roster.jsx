@@ -16,7 +16,7 @@ import {
   isStalled,
   isUnread,
   sortByAttention,
-} from '../../lib/fleet/attention.js'
+} from '../../shared/fleet/attention.js'
 import {
   AgentGlyph,
   IconBot,

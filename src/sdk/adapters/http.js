@@ -43,6 +43,36 @@ export class HttpAdapter {
         if (parsed && parsed.ok === true) this._notify(parsed)
       } catch { /* ignore malformed SSE payload */ }
     })
+    es.addEventListener?.('delta', (event) => {
+      try {
+        const delta = JSON.parse(event.data)
+        if (!this._state || delta?.baseRevision !== this._state.revision) {
+          void this.getState().then((state) => { if (state?.ok === true) this._notify(state) }).catch(() => {})
+          return
+        }
+        const panes = new Map((this._state.panes || []).map((pane) => [String(pane.id), pane]))
+        for (const pane of delta.upsertPanes || []) panes.set(String(pane.id), pane)
+        for (const id of delta.removePaneIds || []) panes.delete(String(id))
+        this._notify({ ...this._state, ...delta, panes: [...panes.values()], ok: true })
+      } catch { /* ignore malformed SSE payload */ }
+    })
+    es.addEventListener?.('planets', (event) => {
+      try {
+        const planets = JSON.parse(event.data)
+        this._notify({ ...this._state, planetaryState: planets, planets, ok: true })
+      } catch { /* ignore malformed SSE payload */ }
+    })
+    es.addEventListener?.('planets-delta', (event) => {
+      try {
+        const delta = JSON.parse(event.data)
+        const previous = this._state?.planetaryState || { projects: [], links: [], hosts: [] }
+        const projects = new Map((previous.projects || []).map((project) => [String(project.id), project]))
+        for (const project of delta.upsertProjects || []) projects.set(String(project.id), project)
+        for (const id of delta.removeProjectIds || []) projects.delete(String(id))
+        const planets = { ...previous, ...delta, projects: [...projects.values()] }
+        this._notify({ ...this._state, planetaryState: planets, planets, ok: true })
+      } catch { /* ignore malformed SSE payload */ }
+    })
     this._stream = es
   }
 
@@ -117,6 +147,11 @@ export class HttpAdapter {
     return await this._json(`${this.baseUrl}/machines${qs}`)
   }
 
+  async getWorktrees(paneId) {
+    const params = new URLSearchParams({ pane: paneId })
+    return await this._json(`${this.baseUrl}/worktrees?${params.toString()}`)
+  }
+
   async listMachines(opts) {
     return await this.getMachines(opts)
   }
@@ -185,6 +220,10 @@ export class HttpAdapter {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
     })
+  }
+
+  async ptyCloseKeepalive(sessionId) {
+    return await this.ptyClose(sessionId)
   }
 
   subscribePty(sessionId, onEvent, opts = {}) {
@@ -294,34 +333,6 @@ export class HttpAdapter {
     })
   }
 
-  async getGuardrails(paneId) {
-    const params = paneId ? `?${new URLSearchParams({ pane: paneId }).toString()}` : ''
-    return await this._json(`${this.baseUrl}/guardrails${params}`)
-  }
-
-  async saveGuardrails(payload = {}) {
-    return await this._json(`${this.baseUrl}/guardrails/save`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-  }
-
-  async auditGuardrails(payload = {}) {
-    return await this._json(`${this.baseUrl}/guardrails/audit`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-  }
-
-  async runGate(paneId) {
-    return await this._json(`${this.baseUrl}/gate/run`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ pane: paneId }),
-    })
-  }
 
   async getCiCd(paneId) {
     const params = new URLSearchParams({ pane: paneId })

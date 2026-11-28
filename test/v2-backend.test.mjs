@@ -424,9 +424,7 @@ describe('FleetTelemetry', () => {
 
     const end = telemetry.snapshot()
     assert.equal(end.kpis.done, 1)
-    assert.equal(end.kpis.gatePassed, 1)
-    assert.equal(end.kpis.gateFailed, 0)
-    assert.deepEqual(end.events.map((e) => e.type), ['blocked', 'status-change', 'stalled', 'done', 'gate-passed'])
+    assert.deepEqual(end.events.map((e) => e.type), ['blocked', 'status-change', 'stalled', 'done'])
 
     // Verify stop() unsubscribes cleanly.
     const countBeforeStop = end.events.length

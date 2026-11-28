@@ -1,5 +1,5 @@
 /**
- * Lightweight SGR ANSI parser for `/plugin/fleet/screen` output.
+ * Lightweight SGR ANSI parser for Fleet screen output.
  * Parses SGR (`ESC[...m`) into styled spans and safely strips non-SGR CSI / OSC sequences.
  * Zero external dependencies; output is plain objects safe for React rendering.
  */

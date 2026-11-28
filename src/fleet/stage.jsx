@@ -12,7 +12,7 @@
  *  - Secondary actions (`转交`, `新会话继续`, `复制上下文`, `重启`, `关闭`) unified in header `更多` menu
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { formatElapsed } from '../../lib/fleet/attention.js'
+import { formatElapsed } from '../../shared/fleet/attention.js'
 import { stripAnsi } from './ansi.js'
 import { ComposerDock, DockNoticeStrip } from './composer-dock.jsx'
 import { SmartComposer } from './composer.jsx'
@@ -640,8 +640,7 @@ export function Stage({
     if (typeof transport?.getFileRawUrl === 'function') {
       return transport.getFileRawUrl(pane.id, filePath)
     }
-    const params = new URLSearchParams({ pane: pane.id, path: String(filePath) })
-    return `${originBase}/plugin/fleet/file/raw?${params.toString()}`
+    return ''
   }, [pane?.id, transport, originBase])
 
   useEffect(() => {

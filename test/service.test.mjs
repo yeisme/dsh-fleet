@@ -370,11 +370,11 @@ describe('FleetService background summary derivation', () => {
   })
 })
 
-describe('FleetService gate runner integration', () => {
+describe('FleetService protocol-v1 checks compatibility', () => {
   let h
   afterEach(async () => { await h?.close(); h = null })
 
-  it('runs gate in background on working -> done, emits running then passed, and validates against contract', async () => {
+  it('keeps checks as the deprecated no-op placeholder after status changes', async () => {
     const rev = 'a'.repeat(40)
     let releaseStep
     const stepStarted = new Promise((resolve) => { releaseStep = resolve })
@@ -382,86 +382,37 @@ describe('FleetService gate runner integration', () => {
     const gateDone = new Promise((resolve) => { finishStep = resolve })
 
     const observedGates = []
-    h = await createHarness({
-      config: {
-        gate: {
-          readConfig: async () => ({ steps: [{ name: 'test', cmd: 'node', args: ['--test'], timeoutMs: 5000 }], continueOnError: false }),
-          readHead: async () => rev,
-          spawn: async () => {
-            releaseStep()
-            await gateDone
-            return { code: 0, stdout: 'all green\n', stderr: '' }
-          },
-        },
-      },
-    })
+    h = await createHarness()
 
-    h.service.onChange(() => {
-      const p1 = h.service.state().panes.find((p) => p.id === 'w1:p1')
-      if (p1) observedGates.push(p1.checks.gate)
-    })
+    h.service.onChange(() => observedGates.push(h.service.state().panes.find((p) => p.id === 'w1:p1')?.checks?.gate))
 
     // Transition w1:p1 from working -> done.
     h.world.update('w1:p1', { status: 'done' })
     await h.herdrState.refresh({ force: true })
 
-    // Wait for spawn to start: state() must already report gate: 'running' without blocking.
-    await stepStarted
-    const runningState = h.service.state()
-    assertValid('State', runningState, 'running gate State')
-    assert.equal(runningState.panes.find((p) => p.id === 'w1:p1').checks.gate, 'running')
-
-    // Let the gate finish.
-    finishStep()
-    await waitFor(() => h.service.state().panes.find((p) => p.id === 'w1:p1').checks.gate === 'passed')
-    const passedState = h.service.state()
-    assertValid('State', passedState, 'passed gate State')
-    const checks = passedState.panes.find((p) => p.id === 'w1:p1').checks
-    assert.equal(checks.gate, 'passed')
-    assert.equal(checks.baseRevision, rev)
-    assert.equal(checks.headRevision, rev)
-    assert.equal(checks.steps[0].summary, 'all green')
-    assert.ok(observedGates.includes('running'))
-    assert.ok(observedGates.includes('passed'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const checks = h.service.state().panes.find((p) => p.id === 'w1:p1').checks
+    assert.equal(checks.gate, 'none')
+    assert.deepEqual(checks.steps, [])
   })
 
-  it('marks gate checks stale when git HEAD changes during execution', async () => {
+  it('does not expose executable gate state', async () => {
     const base = '1'.repeat(40)
     const head = '2'.repeat(40)
     let headReads = 0
 
-    h = await createHarness({
-      config: {
-        gate: {
-          readConfig: async () => ({ steps: [{ name: 'lint', cmd: 'npm', args: ['run', 'lint'], timeoutMs: 5000 }], continueOnError: false }),
-          readHead: async () => { headReads += 1; return headReads === 1 ? base : head },
-          spawn: async () => ({ code: 0, stdout: 'ok\n', stderr: '' }),
-        },
-      },
-    })
+    h = await createHarness()
 
     h.world.update('w1:p1', { status: 'done' })
     await h.herdrState.refresh({ force: true })
 
-    await waitFor(() => h.service.state().panes.find((p) => p.id === 'w1:p1').checks.gate === 'stale')
-    const s = h.service.state()
-    assertValid('State', s, 'stale gate State')
-    const checks = s.panes.find((p) => p.id === 'w1:p1').checks
-    assert.equal(checks.gate, 'stale')
-    assert.equal(checks.baseRevision, base)
-    assert.equal(checks.headRevision, head)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    assert.equal(h.service.state().panes.find((p) => p.id === 'w1:p1').checks.gate, 'none')
   })
 
-  it('does not run gate when config is empty or invalid, or when transition is not working -> done', async () => {
+  it('keeps the no-op checks shape for empty or invalid inputs', async () => {
     let runCalls = 0
-    h = await createHarness({
-      config: {
-        gate: {
-          readConfig: async () => ({ steps: [] }),
-          run: async () => { runCalls += 1; return { gate: 'passed', startedAt: BASE_TIME, durationMs: 1, baseRevision: null, headRevision: null, steps: [], failure: null } },
-        },
-      },
-    })
+    h = await createHarness()
 
     h.world.update('w1:p1', { status: 'done' })
     await h.herdrState.refresh({ force: true })

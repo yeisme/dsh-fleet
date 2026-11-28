@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useFleetSelector, usePane, usePaneIds, useCapabilities } from '../../../state/hooks.js'
-import { attentionGroup, ATTENTION_GROUPS, sortByAttention } from '../../../../lib/fleet/attention.js'
+import { attentionGroup, ATTENTION_GROUPS, sortByAttention } from '../../../../shared/fleet/attention.js'
 import { createFleetApiClient } from '../../../sdk/fleet-api-client.js'
 import { archiveActionPlan, highlightParts, locateLivePane, matchesRosterQuery, parseRosterQuery, ROSTER_PAGE_SIZE, ROSTER_TAB_LABELS, ROSTER_TABS, shouldVirtualizeRows, virtualRows } from './model.js'
 

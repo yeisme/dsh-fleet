@@ -1001,13 +1001,10 @@ function formatRecentContext(pane, framesData) {
 
 async function fetchGitReport(paneId, baseUrl, fetchImpl, preloaded) {
   if (preloaded && typeof preloaded === 'object') return preloaded
-  const fetchFn = fetchImpl ?? sdkAdapter._fetch
-  if (typeof fetchFn !== 'function' || !paneId) return null
+  if (!paneId) return null
   try {
-    const res = await fetchFn(`${baseUrl}/plugin/fleet/git?pane=${encodeURIComponent(paneId)}`)
-    const json = await res.json().catch(() => null)
-    if (!res.ok || !json?.ok) return null
-    return json
+    const adapter = fetchImpl ? new HttpAdapter({ baseUrl, fetchImpl }) : sdkAdapter
+    return await adapter.getGitDiff(paneId)
   } catch {
     return null
   }
@@ -1074,14 +1071,11 @@ async function formatGitChip(paneId, baseUrl, fetchImpl, preloaded) {
 async function formatWorktreeChip(paneId, baseUrl, fetchImpl, preloaded) {
   let worktrees = Array.isArray(preloaded) ? preloaded : null
   if (worktrees === null) {
-    const fetchFn = fetchImpl ?? sdkAdapter._fetch
-    if (typeof fetchFn === 'function' && paneId) {
+    if (paneId) {
       try {
-        const res = await fetchFn(`${baseUrl}/plugin/fleet/worktrees?pane=${encodeURIComponent(paneId)}`)
-        const json = await res.json().catch(() => null)
-        if (res.ok && json?.ok && Array.isArray(json.worktrees)) {
-          worktrees = json.worktrees
-        }
+        const adapter = fetchImpl ? new HttpAdapter({ baseUrl, fetchImpl }) : sdkAdapter
+        const json = await adapter.getWorktrees(paneId)
+        if (json?.ok && Array.isArray(json.worktrees)) worktrees = json.worktrees
       } catch {
         worktrees = null
       }
@@ -1104,12 +1098,11 @@ async function formatWorktreeChip(paneId, baseUrl, fetchImpl, preloaded) {
 }
 
 async function formatAgentScreenExcerpt(paneId, baseUrl, fetchImpl) {
-  const fetchFn = fetchImpl ?? sdkAdapter._fetch
-  if (typeof fetchFn !== 'function' || !paneId) return ''
+  if (!paneId) return ''
   try {
-    const res = await fetchFn(`${baseUrl}/plugin/fleet/screen?pane=${encodeURIComponent(paneId)}`)
-    const json = await res.json().catch(() => null)
-    if (!res.ok || !json?.ok || typeof json.text !== 'string') return ''
+    const adapter = fetchImpl ? new HttpAdapter({ baseUrl, fetchImpl }) : sdkAdapter
+    const json = await adapter.getScreen(paneId)
+    if (!json?.ok || typeof json.text !== 'string') return ''
     const plain = stripAnsi(json.text).trim()
     const lines = plain.split('\n').slice(-24)
     return lines.join('\n').slice(0, 2000)

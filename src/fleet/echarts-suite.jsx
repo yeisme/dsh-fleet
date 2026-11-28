@@ -9,7 +9,7 @@
  * - Exports `EChartBox` + all 12 curated macOS Sequoia chart wrappers.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { isStalled } from '../../lib/fleet/attention.js'
+import { isStalled } from '../../shared/fleet/attention.js'
 import {
   buildActivityAreaOption,
   buildAgentRadarOption,

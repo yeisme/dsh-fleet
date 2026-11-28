@@ -84,15 +84,7 @@ function makeBuiltinFixtures() {
     summarySource: 'transcript',
     writable: true,
     writableReason: null,
-    checks: {
-      gate: 'passed',
-      startedAt: null,
-      durationMs: 2150,
-      baseRevision: 'abc1234',
-      headRevision: 'def5678',
-      steps: [{ name: 'test', status: 'passed', durationMs: 2150, summary: 'all tests passed' }],
-      failure: null,
-    },
+    checks: { ...NO_CHECKS },
   }
   const workingPane = {
     id: 'w1:p3',
@@ -773,65 +765,6 @@ export class FixtureTransport {
     this._state.revision += 1
     this._notify()
     return { ok: true, pane: paneId, title: clean, applied: true }
-  }
-
-  async getGuardrails(paneId) {
-    const cfg = this._guardrails ?? {
-      enabledPresets: ['test-first', 'minimal-diff', 'security-hygiene', 'no-destructive-git'],
-      customRules: [],
-      protectedPaths: ['.github/workflows/', 'bun.lock'],
-      autoGateOnDone: false,
-    }
-    return {
-      ok: true,
-      paneId,
-      config: structuredClone(cfg),
-      selectedPresetIds: [...cfg.enabledPresets],
-      enabledPresets: [...cfg.enabledPresets],
-      customRules: structuredClone(cfg.customRules),
-      protectedPaths: [...cfg.protectedPaths],
-      autoGateOnDone: cfg.autoGateOnDone,
-      projectRules: { files: [] },
-      projectFiles: [],
-    }
-  }
-
-  async saveGuardrails(payload = {}) {
-    const prev = this._guardrails ?? {
-      enabledPresets: ['test-first', 'minimal-diff', 'security-hygiene', 'no-destructive-git'],
-      customRules: [],
-      protectedPaths: ['.github/workflows/', 'bun.lock'],
-      autoGateOnDone: false,
-    }
-    this._guardrails = {
-      ...prev,
-      ...(Array.isArray(payload.enabledPresets ?? payload.selectedPresetIds)
-        ? { enabledPresets: [...(payload.enabledPresets ?? payload.selectedPresetIds)] }
-        : {}),
-      ...(Array.isArray(payload.customRules) ? { customRules: [...payload.customRules] } : {}),
-      ...(Array.isArray(payload.protectedPaths) ? { protectedPaths: [...payload.protectedPaths] } : {}),
-      ...(typeof payload.autoGateOnDone === 'boolean' ? { autoGateOnDone: payload.autoGateOnDone } : {}),
-    }
-    return { ok: true, config: structuredClone(this._guardrails), ...structuredClone(this._guardrails) }
-  }
-
-  async auditGuardrails(payload = {}) {
-    return {
-      ok: true,
-      paneId: payload.pane ?? null,
-      passed: true,
-      score: 100,
-      verdict: 'pass',
-      stats: { files: 0, changedLines: 0, errors: 0, warnings: 0, infos: 0 },
-      findings: [],
-    }
-  }
-
-  async runGate(paneId) {
-    if (this._state.policy.write === 'read-only') {
-      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止执行检查流水线' }
-    }
-    return { ok: true, paneId, started: true }
   }
 
   async getCiCd(paneId) {

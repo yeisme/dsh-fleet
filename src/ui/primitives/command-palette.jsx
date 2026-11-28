@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getPortalRoot } from './portal-root.jsx'
-import { formatElapsed } from '../../../lib/fleet/attention.js'
+import { formatElapsed } from '../../../shared/fleet/attention.js'
 import {
   paneDisplayTitle,
   paneEffectiveStatus,

@@ -12,7 +12,7 @@
  *    CLOSE dismisses; double-click or ENTER navigates to Workbench)
  *  - Preview & graph highlight helpers: `extractScreenPreviewLines`, `computeRelatedNodeIds`
  */
-import { isStalled } from '../../lib/fleet/attention.js'
+import { isStalled } from '../../shared/fleet/attention.js'
 import { stripAnsi } from './ansi.js'
 
 export const ZOOM_MIN = 0.45

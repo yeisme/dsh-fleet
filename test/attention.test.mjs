@@ -102,40 +102,33 @@ describe('isSeen / isUnread (the read cursor lives in the browser: { [paneId]: l
 })
 
 describe('attentionGroup', () => {
-  it('ranks: blocked 0, verifyFailed 1, unread 2, stalled 3, working 4, verifyRunning 5, unknown 6, read 7, idle 8, shell 9', () => {
+  it('ranks status and completion visibility while retaining protocol slots', () => {
     assert.deepEqual({ ...ATTENTION_GROUPS }, { blocked: 0, verifyFailed: 1, unread: 2, stalled: 3, working: 4, verifyRunning: 5, unknown: 6, read: 7, idle: 8, shell: 9 })
     assert.equal(attentionGroup(pane({ status: 'blocked' }), ctx), 0)
-    assert.equal(attentionGroup(pane({ status: 'done', completionSeq: 5, checks: { gate: 'failed' } }), ctx), 1)
+    assert.equal(attentionGroup(pane({ status: 'done', completionSeq: 5, checks: { gate: 'none' } }), ctx), 2)
     assert.equal(attentionGroup(pane({ status: 'done', completionSeq: 5 }), ctx), 2)
     assert.equal(attentionGroup(pane({ status: 'working', outputAt: NOW - 5 * MIN }), ctx), 3)
     assert.equal(attentionGroup(pane({ status: 'working', outputAt: NOW - 1 * SEC }), ctx), 4)
-    assert.equal(attentionGroup(pane({ status: 'working', outputAt: NOW - 1 * SEC, checks: { gate: 'running' } }), ctx), 5)
+    assert.equal(attentionGroup(pane({ status: 'working', outputAt: NOW - 1 * SEC, checks: { gate: 'none' } }), ctx), 4)
     assert.equal(attentionGroup(pane({ status: 'unknown' }), ctx), 6)
     assert.equal(attentionGroup(pane({ status: 'done', completionSeq: 5 }), { ...ctx, seen: { 'w1:p1': 5 } }), 7)
     assert.equal(attentionGroup(pane({ status: 'idle' }), ctx), 8)
     assert.equal(attentionGroup(shell(), ctx), 9)
   })
 
-  it('a failed gate on a finished pane outranks "unseen", because the row looks done and only the badge says otherwise', () => {
-    const failed = pane({ status: 'done', completionSeq: 5, checks: { gate: 'failed' } })
-    assert.equal(attentionGroup(failed, ctx), ATTENTION_GROUPS.verifyFailed)
-    assert.ok(ATTENTION_GROUPS.verifyFailed < ATTENTION_GROUPS.unread)
-    // Once seen it stays verifyFailed: reading the transcript does not make a red gate go green.
-    assert.equal(attentionGroup(failed, { ...ctx, seen: { 'w1:p1': 5 } }), ATTENTION_GROUPS.verifyFailed)
+  it('finished panes use completion visibility for attention', () => {
+    const done = pane({ status: 'done', completionSeq: 5, checks: { gate: 'none' } })
+    assert.equal(attentionGroup(done, ctx), ATTENTION_GROUPS.unread)
+    assert.equal(attentionGroup(done, { ...ctx, seen: { 'w1:p1': 5 } }), ATTENTION_GROUPS.read)
   })
 
-  it('a working pane with a failed gate is the agent repairing its own work: working, not verifyFailed', () => {
-    const repairing = pane({ status: 'working', outputAt: NOW - 1 * SEC, checks: { gate: 'failed' } })
+  it('working panes remain activity-ranked', () => {
+    const repairing = pane({ status: 'working', outputAt: NOW - 1 * SEC, checks: { gate: 'none' } })
     assert.equal(attentionGroup(repairing, ctx), ATTENTION_GROUPS.working)
   })
 
-  it('a stale gate is not a failure: the verdict expired and needs re-running', () => {
-    assert.equal(attentionGroup(pane({ status: 'done', completionSeq: 5, checks: { gate: 'stale' } }), ctx), ATTENTION_GROUPS.unread)
-    assert.equal(attentionGroup(pane({ status: 'done', completionSeq: 5, checks: { gate: 'passed' } }), ctx), ATTENTION_GROUPS.unread)
-  })
-
-  it('a running gate is shown on any status, and a shell without checks is not an error', () => {
-    assert.equal(attentionGroup(pane({ status: 'blocked', checks: { gate: 'running' } }), ctx), ATTENTION_GROUPS.verifyRunning)
+  it('blocked and shell panes keep their intrinsic rank', () => {
+    assert.equal(attentionGroup(pane({ status: 'blocked', checks: { gate: 'none' } }), ctx), ATTENTION_GROUPS.blocked)
     assert.equal(attentionGroup(pane({ status: 'idle' }), ctx), ATTENTION_GROUPS.idle)
     assert.equal(attentionGroup(shell(), ctx), ATTENTION_GROUPS.shell)
   })

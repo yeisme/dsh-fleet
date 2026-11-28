@@ -6,7 +6,7 @@
  * - V7 upgrades:
  *     1. Staged / Unstaged collapsible dual File Tree sections + batch `全部暂存` / `全部取消暂存`
  *     2. Sticky file headers (`position: sticky; top: 0; z-index: 4`) inside the diff viewport
- *     3. Expandable hidden context lines (`展开上下 20 行`) via `/plugin/fleet/git/context`
+ *     3. Expandable hidden context lines (`展开上下 20 行`) via the SDK git domain
  *     4. Right-edge clickable Diff Overview Minimap Rail (`.dsh-fleet-diff-minimap`)
  *     5. Soft-wrap toggle (`自动换行`) + keyboard navigation (`j`/`k`/`[`/`]`/`c`)
  *     6. Optional subtle read-only GitHub `#123 PR` badge in branch bar (hidden when absent)
@@ -2132,7 +2132,7 @@ export function GitDiffView({
     return list
   }, [visibleFiles, annotatedByPath])
 
-  // Expand hidden context lines around/between hunks via `/plugin/fleet/git/context`
+  // Expand hidden context lines around/between hunks via the SDK git domain
   const handleExpandContext = useCallback(async (gap) => {
     if (!gap || gap.remainingCount <= 0 || gap.loading) return
     const { gapKey, filePath, nextStart, nextEnd, direction } = gap

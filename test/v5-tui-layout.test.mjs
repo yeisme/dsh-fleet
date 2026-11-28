@@ -575,7 +575,7 @@ describe('Multi-machine spawnAgent routing', () => {
 })
 
 describe('FleetTelemetry V5 aggregations', () => {
-  it('computes statusCounts, machines, usageLeaders (sorted & capped at 12), gateStats, and enriched 60m series', () => {
+  it('computes statusCounts, machines, usageLeaders (sorted & capped at 12), and enriched 60m series', () => {
     const emitter = new EventEmitter()
     let clock = 1_700_000_000_000
     const panes = [
@@ -682,14 +682,6 @@ describe('FleetTelemetry V5 aggregations', () => {
       stalled: 1,
       idle: 1,
       offline: 0,
-    })
-
-    assert.deepEqual(snap.gateStats, {
-      passed: 1,
-      failed: 1,
-      running: 1,
-      unknown: 2,
-      maxApprovalWaitSec: 45,
     })
 
     assert.equal(snap.machines.length, 3)

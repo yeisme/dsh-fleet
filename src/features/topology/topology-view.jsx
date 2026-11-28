@@ -11,12 +11,13 @@ import { buildFlyIndex } from './flyto/fly-index.js'
 import { BatchBar } from './batch/batch-bar.jsx'
 import { BatchPlanSheet } from './batch/batch-plan-sheet.jsx'
 import { dryRunBatch } from './batch/batch-model.js'
+import { pop, push } from '../../ui/context-dock/index.js'
 const LENS_TABS = Object.freeze([{ key: 'canvas', label: '2D 语义画布' }, { key: 'planets', label: '3D 星图' }, { key: 'worktrees', label: 'Worktree 树' }, { key: 'tabs', label: 'Tab 分屏蓝图' }, { key: 'hosts', label: '主机层级树' }])
 const asId = (value) => typeof value === 'string' ? value : value?.id
 export function TopologyView({ state, onSelectPane, onOpenTerminal, onOpenDiff, onPinRight, onOpenSsh, metrics = null, transport = null, scene: Scene = null }) {
   const scope = useTopologyScope(); const panes = Array.isArray(state?.panes) ? state.panes.filter(Boolean) : []; const [inspected, setInspected] = useState(null); const [flyOpen, setFlyOpen] = useState(false); const [plan, setPlan] = useState(null)
   const index = useMemo(() => buildFlyIndex({ projects: state?.projects || [], panes, hosts: state?.hosts || [] }), [state?.projects, state?.hosts, panes])
-  const inspect = useCallback((item) => { const id = asId(item); const pane = panes.find((entry) => entry.id === id); if (pane) { topologyScope.setSelection([id]); setInspected(pane) } else setInspected(item) }, [panes])
+  const inspect = useCallback((item) => { const id = asId(item); const pane = panes.find((entry) => entry.id === id); if (pane) { topologyScope.setSelection([id]); push({ type: 'node-detail', id, props: { pane, metrics, transport, onClose: pop, onEnterWorkbench: () => enter(pane), onOpenTerminal, onOpenDiff, onPinRight, onOpenSsh } }) } else setInspected(item) }, [panes, metrics, transport, onOpenTerminal, onOpenDiff, onPinRight, onOpenSsh])
   const enter = useCallback((item) => { const id = asId(item); if (id) onSelectPane?.(id) }, [onSelectPane])
   useEffect(() => { const onKey = (event) => { const target = event.target; const input = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName); if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && !input) { event.preventDefault(); setFlyOpen(true) } }; window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey) }, [])
   const batch = (ids, action = 'broadcast') => setPlan(dryRunBatch(panes.filter((pane) => ids.includes(pane.id)), action))

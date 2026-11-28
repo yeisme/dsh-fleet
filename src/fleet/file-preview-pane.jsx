@@ -363,9 +363,7 @@ export function FilePreviewWorkbench({
     if (typeof transport?.getFileRawUrl === 'function') {
       return transport.getFileRawUrl(pane.id, filePath, opts)
     }
-    const params = new URLSearchParams({ pane: pane.id, path: String(filePath) })
-    if (opts.download) params.set('download', '1')
-    return `${originBase}/plugin/fleet/file/raw?${params.toString()}`
+    return ''
   }, [pane?.id, transport, originBase])
 
   const renderModeOptions = (tab) => {

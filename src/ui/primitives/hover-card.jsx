@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getPortalRoot } from './portal-root.jsx'
-import { formatElapsed, isStalled } from '../../../lib/fleet/attention.js'
+import { formatElapsed, isStalled } from '../../../shared/fleet/attention.js'
 import {
   AgentGlyph,
   IconActivity,

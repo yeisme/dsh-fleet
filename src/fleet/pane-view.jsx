@@ -7,7 +7,7 @@
  *    or jumps straight to the full Agent 舰队 main page.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { isStalled, isUnread, sortByAttention } from '../../lib/fleet/attention.js'
+import { isStalled, isUnread, sortByAttention } from '../../shared/fleet/attention.js'
 import { IconEye } from './icons.jsx'
 import { paneDisplayTitle } from './hover-card.jsx'
 import { collectSessionAssets, decideOpenStrategy } from './file-link-helpers.js'

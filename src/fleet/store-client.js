@@ -1,6 +1,6 @@
 /** Compatibility store facade. Entity data is normalized in EntityStore while UI callers retain the legacy snapshot shape. */
 import { useSyncExternalStore } from 'react'
-import { isUnread } from '../../lib/fleet/attention.js'
+import { isUnread } from '../../shared/fleet/attention.js'
 import { LiveTransport } from './transport.js'
 import { EntityStore } from '../state/entity-store.js'
 

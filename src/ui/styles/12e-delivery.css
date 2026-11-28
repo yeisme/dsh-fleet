@@ -1,5 +1,1 @@
-/* feature slot */
-.wb-delivery-panel { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
-.wb-delivery-panel ol { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; }
-.wb-delivery-panel li { color: var(--fleet-text-2); font-size: 11px; }
-.wb-delivery-panel li[data-current="true"] { color: var(--fleet-text-1); font-weight: 600; }
+.wb-delivery-panel{display:flex;flex-direction:column;gap:10px;padding:12px;}.wb-delivery-panel ol{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:0;padding:0;}.wb-delivery-panel li{color:var(--fleet-text-2);font-size:11px;}.wb-delivery-panel li[data-current="true"]{color:var(--fleet-text-1);font-weight:600;}

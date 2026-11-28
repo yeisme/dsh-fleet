@@ -11,12 +11,12 @@
  * - Clicking any agent in 3D or charts opens `NodeDetailSheet` in-place (never yanking away);
  *   double-click or `进入工作台对话` navigates to Workbench!
  */
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   formatElapsed,
   isStalled,
   sortByAttention,
-} from '../../lib/fleet/attention.js'
+} from '../../shared/fleet/attention.js'
 import {
   CHART_COLORS,
   FleetSwimlaneChart,
@@ -59,6 +59,9 @@ import {
 } from './icons.jsx'
 import { NodeDetailSheet } from './node-detail-sheet.jsx'
 import { ThreeFleetScene } from './three-fleet-scene.jsx'
+import { PlanetDetailSheet } from '../ui/sheets/planet-detail-sheet.jsx'
+import { pop, push } from '../ui/context-dock/index.js'
+import { MonitorScope } from '../features/monitor/scope.js'
 
 const WINDOW_MS_DEFAULT = 3_600_000
 const SERIES_BUCKETS = 30
@@ -414,7 +417,7 @@ function normalizeEvents(rawEvents, agentPanes, paneById, now) {
     .filter((ev) => {
       if (!ev || typeof ev !== 'object') return false
       const t = String(ev.type || ev.kind || '').toLowerCase()
-      return !t.startsWith('gate')
+      return t !== 'verification'
     })
     .map((ev, idx) => {
       const pane = paneById.get(ev.paneId)
@@ -572,6 +575,7 @@ export function MonitorView({
   onRenamePane = null,
   onRefreshTelemetry,
   initialSection = 'overview',
+  scene: Scene = null,
 }) {
   const [section, setSection] = useState(initialSection)
   const [heroMode, setHeroMode] = useState('3d') // '3d' | 'donut'
@@ -580,6 +584,12 @@ export function MonitorView({
   const [machineFilter, setMachineFilter] = useState(null)
   const [radarPaneId, setRadarPaneId] = useState(null)
   const [inspectedPaneId, setInspectedPaneId] = useState(null)
+  const monitorScopeRef = useRef(null)
+  const planetaryProjects = Array.isArray(state?.planetaryState?.projects)
+    ? state.planetaryState.projects
+    : Array.isArray(state?.projects) ? state.projects : []
+  if (!monitorScopeRef.current) monitorScopeRef.current = new MonitorScope({ projects: planetaryProjects, telemetry })
+  useEffect(() => { monitorScopeRef.current?.update({ projects: planetaryProjects, telemetry }) }, [planetaryProjects, telemetry])
 
   const effectivePin = onPinRight || onPinPane
 
@@ -767,6 +777,23 @@ export function MonitorView({
     },
     [model.paneById, onInspectPane],
   )
+
+  const handleSelectProject = useCallback((project) => {
+    if (!project) return
+    monitorScopeRef.current?.selectProject(project.id)
+    push({
+      type: 'planet-detail',
+      id: project.id || 'planet-detail',
+      props: {
+        project,
+        onClose: pop,
+        onSelectSatellite: (satellite) => {
+          const paneId = satellite?.paneId || satellite?.id
+          if (paneId) onSelectPane?.(paneId)
+        },
+      },
+    })
+  }, [onSelectPane])
 
   const inspectedPane = inspectedPaneId ? (model.paneById.get(inspectedPaneId) ?? null) : null
 
@@ -1001,17 +1028,29 @@ export function MonitorView({
             }
           >
             {heroMode === '3d' ? (
-              <ThreeFleetScene
-                state={state}
-                telemetry={telemetry || model}
-                now={now}
-                selectedId={inspectedPaneId}
-                mode="monitor"
-                height={330}
-                activeMachine={machineFilter}
-                onInspectPane={handleInspectPane}
-                onOpenPane={(id) => onSelectPane?.(id)}
-              />
+              Scene ? (
+                <Scene
+                  projects={planetaryProjects}
+                  links={state?.planetaryState?.links || state?.links || []}
+                  selection={null}
+                  filters={machineFilter ? { hostKey: machineFilter } : {}}
+                  mode="monitor"
+                  height={330}
+                  onSelect={handleSelectProject}
+                />
+              ) : (
+                <ThreeFleetScene
+                  state={state}
+                  telemetry={telemetry || model}
+                  now={now}
+                  selectedId={inspectedPaneId}
+                  mode="monitor"
+                  height={330}
+                  activeMachine={machineFilter}
+                  onInspectPane={handleInspectPane}
+                  onOpenPane={(id) => onSelectPane?.(id)}
+                />
+              )
             ) : (
               <EChartsStatusDonut
                 statusCounts={model.statusCounts}

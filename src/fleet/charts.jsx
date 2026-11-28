@@ -5,7 +5,7 @@
  * and full Light + Quartz Dark contrast legibility.
  */
 import { useId, useMemo, useState } from 'react'
-import { formatElapsed, isStalled } from '../../lib/fleet/attention.js'
+import { formatElapsed, isStalled } from '../../shared/fleet/attention.js'
 import { WithTaskHover, paneDisplayTitle, paneMachineKey, paneWorkBrief } from './hover-card.jsx'
 import { AgentGlyph, IconLock, IconServer } from './icons.jsx'
 

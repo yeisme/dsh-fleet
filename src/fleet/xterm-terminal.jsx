@@ -15,9 +15,8 @@
  *     1. `mode === 'herdr'`: zero-flicker DEC Mode 2026 differential ANSI patching
  *        (`buildDifferentialAnsiPatch` + `detectTuiCursorState`) — NO jarring `\x1b[2J` clear,
  *        no double-cursor ghosting, no trailing cursor jump, active selection preserved.
- *     2. `mode === 'pty'`: connects to `/plugin/fleet/pty/open` + SSE `/plugin/fleet/pty/stream`
- *        + `/plugin/fleet/pty/input` + debounced `FitAddon` `/plugin/fleet/pty/resize` + cleanup
- *        `/plugin/fleet/pty/close`, with crisp configurable cursorStyle (`bar` | `block` | `underline`),
+ *     2. `mode === 'pty'`: connects through the SDK adapter and a debounced FitAddon resize lifecycle,
+ *        with crisp configurable cursorStyle (`bar` | `block` | `underline`),
  *        smoothScrollDuration, and clean reconnect UI on disconnect/exit.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -982,7 +981,7 @@ export function XtermTerminal({
         if (typeof cur.transport?.ptyInput === 'function') {
           await cur.transport.ptyInput(sid, chunk)
         } else {
-          await postJson(`${cur.baseUrl}/plugin/fleet/pty/input`, { id: sid, sessionId: sid, data: chunk })
+          await new HttpAdapter({ baseUrl: cur.baseUrl }).ptyInput(sid, chunk)
         }
         return
       }
@@ -997,13 +996,13 @@ export function XtermTerminal({
         } else if (typeof cur.transport?.terminalInput === 'function') {
           await cur.transport.terminalInput(cur.paneId, { keys: payload.keys })
         } else {
-          await postJson(`${cur.baseUrl}/plugin/fleet/terminal/input`, { pane: cur.paneId, keys: payload.keys })
+          await new HttpAdapter({ baseUrl: cur.baseUrl }).terminalInput(cur.paneId, { keys: payload.keys })
         }
       } else if (payload.type === 'text') {
         if (typeof cur.transport?.terminalInput === 'function') {
           await cur.transport.terminalInput(cur.paneId, { text: payload.text })
         } else {
-          await postJson(`${cur.baseUrl}/plugin/fleet/terminal/input`, { pane: cur.paneId, text: payload.text })
+          await new HttpAdapter({ baseUrl: cur.baseUrl }).terminalInput(cur.paneId, { text: payload.text })
         }
       }
     }, { batchMs: INPUT_BATCH_MS })
@@ -1050,7 +1049,7 @@ export function XtermTerminal({
           if (typeof cur.transport?.ptyResize === 'function') {
             void cur.transport.ptyResize(sid, clamped)
           } else {
-            void postJson(`${cur.baseUrl}/plugin/fleet/pty/resize`, {
+            void new HttpAdapter({ baseUrl: cur.baseUrl }).ptyResize(sid, {
               id: sid,
               sessionId: sid,
               cols: clamped.cols,
@@ -1162,7 +1161,7 @@ export function XtermTerminal({
     }
   }, [mode, paneId, screenData?.ansi, screenData?.text, screenData?.revision, screenData?.cursor])
 
-  // Mode B (`pty`): lifecycle for /plugin/fleet/pty/{open,stream,input,resize,close}
+  // Mode B (`pty`): lifecycle through the SDK adapter.
   useEffect(() => {
     if (mode !== 'pty') {
       setPtyStatus({ phase: 'idle', message: '', exitCode: null })
@@ -1193,6 +1192,7 @@ export function XtermTerminal({
 
     let disposed = false
     let es = null
+    let unsubscribePty = null
     let openedSessionId = null
     const cfg = ptyKey ? JSON.parse(ptyKey) : {}
 
@@ -1202,7 +1202,7 @@ export function XtermTerminal({
       if (typeof cur.transport?.ptyClose === 'function') {
         void cur.transport.ptyClose(sid)
       } else {
-        void postJson(`${cur.baseUrl}/plugin/fleet/pty/close`, { id: sid, sessionId: sid }, { keepalive: true })
+            void new HttpAdapter({ baseUrl: cur.baseUrl }).ptyCloseKeepalive(sid)
       }
     }
 
@@ -1241,7 +1241,7 @@ export function XtermTerminal({
 
       const res = typeof latestRef.current.transport?.ptyOpen === 'function'
         ? await latestRef.current.transport.ptyOpen(openPayload)
-        : await postJson(`${latestRef.current.baseUrl}/plugin/fleet/pty/open`, openPayload)
+        : await new HttpAdapter({ baseUrl: latestRef.current.baseUrl }).ptyOpen(openPayload)
 
       if (disposed) {
         const leakedId = res?.sessionId ?? res?.id
@@ -1268,20 +1268,6 @@ export function XtermTerminal({
         mode: res.mode || cfg.mode,
         machine: res.machine || cfg.machine || null,
       })
-
-      const EventSourceCtor = globalThis.EventSource
-      if (typeof EventSourceCtor !== 'function') {
-        updateStatus({ phase: 'error', message: '当前环境不支持 EventSource 流式连接', exitCode: null })
-        return
-      }
-
-      const streamUrl = `${latestRef.current.baseUrl}/plugin/fleet/pty/stream?id=${encodeURIComponent(sid)}`
-      try {
-        es = new EventSourceCtor(streamUrl)
-      } catch (err) {
-        updateStatus({ phase: 'error', message: err instanceof Error ? err.message : '无法建立 PTY 流', exitCode: null })
-        return
-      }
 
       const writeChunk = (rawData, isSnapshot = false) => {
         if (disposed) return
@@ -1320,45 +1306,18 @@ export function XtermTerminal({
         }
       }
 
-      es.onopen = () => {
+      const adapter = latestRef.current.transport || new HttpAdapter({ baseUrl: latestRef.current.baseUrl })
+      unsubscribePty = adapter.subscribePty?.(sid, (event) => {
         if (disposed) return
-        const connectedMsg = cfg.mode === 'herdr-attach'
-          ? 'Herdr PTY 已附着'
-          : cfg.machine
-            ? `SSH · ${cfg.machine}`
-            : '已连接'
-        updateStatus({
-          phase: 'connected',
-          message: connectedMsg,
-          exitCode: null,
-        })
+        if (event?.type === 'exit') {
+          const exitCode = event.exitCode ?? event.code ?? null
+          updateStatus({ phase: 'exited', message: `进程已退出${exitCode !== null ? ` (code ${exitCode})` : ''}`, exitCode })
+          return
+        }
+        writeChunk(event?.data ?? event, event?.type === 'snapshot')
+        updateStatus({ phase: 'connected', message: cfg.machine ? `SSH · ${cfg.machine}` : '已连接', exitCode: null })
         terminalRef.current?.focus()
-      }
-      es.onmessage = (ev) => writeChunk(ev?.data, false)
-      es.addEventListener('snapshot', (ev) => writeChunk(ev?.data, true))
-      es.addEventListener('output', (ev) => writeChunk(ev?.data, false))
-      es.addEventListener('data', (ev) => writeChunk(ev?.data, false))
-      es.addEventListener('exit', (ev) => {
-        if (disposed) return
-        let parsed = {}
-        try { parsed = JSON.parse(ev?.data || '{}') } catch { /* ignore */ }
-        const exitCode = parsed.exitCode ?? parsed.code ?? null
-        updateStatus({
-          phase: 'exited',
-          message: `进程已退出${exitCode !== null ? ` (code ${exitCode})` : ''}`,
-          exitCode,
-        })
-        try { es?.close() } catch { /* ignore */ }
-      })
-      es.onerror = () => {
-        if (disposed) return
-        setPtyStatus((prev) => {
-          if (prev.phase === 'exited') return prev
-          const next = { phase: 'disconnected', message: '终端连接已断开', exitCode: null }
-          latestRef.current.onStatusChange?.(next)
-          return next
-        })
-      }
+      }, { onOpen: () => updateStatus({ phase: 'connected', message: cfg.machine ? `SSH · ${cfg.machine}` : '已连接', exitCode: null }), onError: () => updateStatus({ phase: 'disconnected', message: '终端连接已断开', exitCode: null }) })
     }
 
     void startSession()
@@ -1367,6 +1326,7 @@ export function XtermTerminal({
       disposed = true
       clearTimeout(resizeTimerRef.current)
       try { es?.close() } catch { /* ignore */ }
+      try { unsubscribePty?.() } catch { /* ignore */ }
       if (openedSessionId) {
         if (sessionIdRef.current === openedSessionId) sessionIdRef.current = null
         closeRemoteSession(openedSessionId)
@@ -1393,7 +1353,7 @@ export function XtermTerminal({
       } else if (typeof latestRef.current.transport?.terminalScroll === 'function') {
         void latestRef.current.transport.terminalScroll(latestRef.current.paneId, { deltaLines })
       } else {
-        void postJson(`${latestRef.current.baseUrl}/plugin/fleet/terminal/scroll`, {
+        void new HttpAdapter({ baseUrl: latestRef.current.baseUrl }).terminalScroll(latestRef.current.paneId, {
           pane: latestRef.current.paneId,
           paneId: latestRef.current.paneId,
           deltaLines,

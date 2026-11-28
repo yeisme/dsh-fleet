@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getPortalRoot } from '../ui/primitives/portal-root.jsx'
-import { isStalled, isUnread, sortByAttention } from '../../lib/fleet/attention.js'
+import { isStalled, isUnread, sortByAttention } from '../../shared/fleet/attention.js'
 import { useFleetStore } from './store-client.js'
 import { ensureFleetStyles } from './styles.js'
 

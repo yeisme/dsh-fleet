@@ -1440,7 +1440,7 @@
       }
     },
     "Checks": {
-      "description": "门禁派生状态。不是 herdr 的状态：herdr 只知道 idle/working/blocked/done/unknown，gate 由宿主跑完 verify 后派生。stale 表示门禁跑完后代码又变了，结果作废。",
+      "description": "Protocol v1 compatibility checks placeholder.",
       "type": "object",
       "additionalProperties": false,
       "required": [

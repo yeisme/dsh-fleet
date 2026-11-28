@@ -457,53 +457,13 @@ export function InteractiveTui({
       }
     }
 
-    const EventSourceCtor = globalThis.EventSource
-    if (typeof EventSourceCtor !== 'function') {
-      setStreamMode('fixture')
-      return undefined
-    }
-
-    const params = new URLSearchParams({ pane: paneId, source: desiredSource })
-    const url = `${baseUrl}/plugin/fleet/terminal/stream?${params.toString()}`
-    let closed = false
-    let es
-    try {
-      es = new EventSourceCtor(url)
-    } catch {
-      setStreamMode('fixture')
-      return undefined
-    }
-
-    const handleFrame = (ev) => {
-      if (closed || !ev?.data) return
-      try {
-        const parsed = JSON.parse(ev.data)
-        const payload = parsed?.frame ?? parsed
-        applyIncomingFrame(payload)
-      } catch {
-        // Ignore malformed SSE keepalive frames
-      }
-    }
-
-    es.onopen = () => {
-      if (!closed) setStreamMode('live')
-    }
-    es.onmessage = handleFrame
-    es.addEventListener('screen', handleFrame)
-    es.addEventListener('frame', handleFrame)
-    es.onerror = () => {
-      if (closed) return
-      if (!hasLiveFrameRef.current && screenData) {
-        setStreamMode('fixture')
-      } else {
-        setStreamMode('reconnecting')
-      }
-    }
-
-    return () => {
-      closed = true
-      es.close()
-    }
+    const adapter = transport || new HttpAdapter({ baseUrl })
+    const unsubscribe = adapter.subscribeTerminal?.(paneId, (frame) => applyIncomingFrame(frame?.frame ?? frame), {
+      source: desiredSource,
+      onOpen: () => setStreamMode('live'),
+      onError: () => setStreamMode(!hasLiveFrameRef.current && screenData ? 'fixture' : 'reconnecting'),
+    })
+    return () => { try { unsubscribe?.() } catch { /* ignore */ } }
   }, [paneId, baseUrl, transport, isFixture, desiredSource, usesHerdrStream, reconnectTick, Boolean(screenData)])
 
   const effectiveScreen = streamMode === 'live' && liveScreen
@@ -575,10 +535,7 @@ export function InteractiveTui({
     }
     const res = typeof transport?.terminalInput === 'function'
       ? await transport.terminalInput(paneId, payload)
-      : await postJson(`${baseUrl}/plugin/fleet/terminal/input`, {
-        pane: paneId,
-        ...payload,
-      })
+      : await new HttpAdapter({ baseUrl }).terminalInput(paneId, payload)
     if (res && res.ok === false && res.message) {
       emitHint('error', res.message)
     }
@@ -589,7 +546,7 @@ export function InteractiveTui({
     const body = { pane: paneId, paneId, ...opts }
     const res = typeof transport?.terminalScroll === 'function'
       ? await transport.terminalScroll(paneId, body)
-      : await postJson(`${baseUrl}/plugin/fleet/terminal/scroll`, body)
+      : await new HttpAdapter({ baseUrl }).terminalScroll(paneId, body)
     if (res && res.ok !== false && typeof res.offsetFromBottom === 'number') {
       setScrollState({
         offsetFromBottom: Math.max(0, res.offsetFromBottom),
@@ -616,7 +573,7 @@ export function InteractiveTui({
       const payload = { pane: paneId, paneId, action: 'zoom-toggle' }
       const res = typeof transport?.terminalLayout === 'function'
         ? await transport.terminalLayout(paneId, { action: 'zoom-toggle' })
-        : await postJson(`${baseUrl}/plugin/fleet/terminal/layout`, payload)
+        : await new HttpAdapter({ baseUrl }).terminalLayout(paneId, payload)
       if (res && res.ok === false) {
         emitHint('error', res.message || '切换终端缩放失败')
       }
