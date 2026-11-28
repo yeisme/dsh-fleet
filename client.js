@@ -102264,7 +102264,7 @@ function formatElapsed(ms) {
 // src/fleet/store-client.js
 var import_react = require("react");
 
-// lib/fleet/writability.js
+// shared/fleet/writability.js
 var POLICIES = Object.freeze(["all", "dsh-only", "read-only"]);
 function writability({ id, isAgent }, { policy = "all", dshPanes = new Set, connected = true, stale = false } = {}) {
   if (!isAgent)
@@ -102279,7 +102279,6 @@ function writability({ id, isAgent }, { policy = "all", dshPanes = new Set, conn
     return { writable: false, reason: "offline" };
   return { writable: true, reason: null };
 }
-
 // src/fleet/transport.js
 var BUILTIN_NOW = 1800000000000;
 var NO_CHECKS = {

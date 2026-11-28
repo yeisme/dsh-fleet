@@ -339,6 +339,18 @@
           "items": {
             "$ref": "#/$defs/RecentAction"
           }
+        },
+        "projectKey": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{12}$"
+        },
+        "ahead": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "behind": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     },
