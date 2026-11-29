@@ -1,14 +1,7 @@
 /**
- * macOS Sequoia Mission Control — Pure 2D ECharts 5 + Interactive Project Health Matrix Dashboard.
+ * macOS Sequoia Monitor Command Deck.
  *
- * - Top Row: 4 frosted macOS glass `KpiSparkCard`s (在线 Agent、实时吞吐 tok/s、全局缓存命中%、Token 消耗量)
- * - Hero Row: Left `ProjectHealthMatrix` (项目态势矩阵, with 1-click toggle to `2D 状态分布环`) +
- *   Right `EChartsActivityArea` (60m smooth stacked gradient area chart)
- * - Clean macOS segmented view switcher (`总览` | `效能与流向` | `工具与热力` | `全量仪表盘`)
- *   housing ECharts Sankey, 5-Axis Radar, Token/Cache Stacked Bar, Context Pressure Scatter,
- *   Tool Mix Treemap, P50/P90/P99 Latency Histogram, 24h Intensity Heatmap, Machine Load,
- *   Fleet Velocity Strip, Interactive Swimlane (`FleetSwimlaneChart`), and Live Event Feed.
- * - Clicking any project or agent opens `PlanetDetailSheet` / `NodeDetailSheet` in-place.
+ * Compact telemetry, action-first attention, live swimlanes, and analytical ECharts.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -32,7 +25,6 @@ import {
   EChartsTokenCacheBar,
   EChartsTokenSankey,
   EChartsToolTreemap,
-  KpiSparkCard,
 } from './echarts-suite.jsx'
 import {
   WithTaskHover,
@@ -43,18 +35,12 @@ import {
 import {
   AgentGlyph,
   IconActivity,
-  IconBarChart,
-  IconClock,
   IconClose,
-  IconCpu,
   IconFlame,
-  IconFolderOpen,
   IconLayers,
-  IconNetwork,
   IconRefresh,
   IconServer,
   IconTile,
-  IconZap,
 } from './icons.jsx'
 import { NodeDetailSheet } from './node-detail-sheet.jsx'
 import { PlanetDetailSheet } from '../ui/sheets/planet-detail-sheet.jsx'
@@ -657,7 +643,7 @@ function ProjectHealthMatrix({ projects = [], machineFilter = null, onSelectProj
 
 function SectionCard({ icon: IconComp, tone = 'blue', title, meta, actions = null, className = '', children }) {
   return (
-    <div className={`dsh-fleet-monitor-card dsh-fleet-glass-card ${className}`.trim()}>
+    <div className={`dsh-fleet-monitor-card ${className}`.trim()}>
       <div className="dsh-fleet-monitor-card-head">
         <div className="dsh-fleet-monitor-card-title-group">
           {IconComp && <IconTile icon={IconComp} tone={tone} size={22} />}
@@ -667,6 +653,80 @@ function SectionCard({ icon: IconComp, tone = 'blue', title, meta, actions = nul
         {actions && <div className="dsh-fleet-monitor-card-actions">{actions}</div>}
       </div>
       {children}
+    </div>
+  )
+}
+
+function TelemetryStrip({ model, onStatusFilter, onShowEfficiency, onShowHosts }) {
+  const items = [
+    { key: 'working', label: '运行中', value: model.statusCounts.working, tone: 'working', onClick: () => onStatusFilter('working') },
+    { key: 'blocked', label: '待处理', value: model.statusCounts.blocked, tone: 'blocked', onClick: () => onStatusFilter('blocked') },
+    { key: 'tokens', label: 'Token 消耗', value: model.totalTokens > 0 ? formatCompactTokens(model.totalTokens) : '—', tone: 'blue', onClick: onShowEfficiency },
+    { key: 'hosts', label: '主机在线', value: model.machines.length, tone: 'done', onClick: onShowHosts },
+  ]
+  return (
+    <section className="dsh-fleet-telemetry-strip" aria-label="舰队遥测指标">
+      {items.map((item) => (
+        <button key={item.key} type="button" className="dsh-fleet-telemetry-item" onClick={item.onClick}>
+          <span className={'dsh-fleet-telemetry-dot dsh-fleet-telemetry-dot--' + item.tone} aria-hidden="true" />
+          <span className="dsh-fleet-telemetry-label">{item.label}</span>
+          <strong className="dsh-fleet-telemetry-value dsh-fleet-num">{item.value}</strong>
+        </button>
+      ))}
+    </section>
+  )
+}
+
+function AttentionQueue({ panes, now, onView, onTakeOver, onApprove }) {
+  const blocked = panes.filter((pane) => effectiveStatus(pane, now) === 'blocked')
+  if (blocked.length === 0) return null
+  return (
+    <section className="dsh-fleet-attention-queue" aria-label="待处理行动队列">
+      <div className="dsh-fleet-attention-heading">待处理</div>
+      <div className="dsh-fleet-attention-list">
+        {blocked.map((pane) => {
+          const title = paneDisplayTitle(pane)
+          const workspace = pane.workspaceLabel || pane.workspaceName || pane.projectName || paneMachineKey(pane) || '未命名工作区'
+          const waited = formatElapsed(Math.max(0, now - (pane.stateSince ?? now)))
+          return (
+            <div className="dsh-fleet-attention-row" key={pane.id}>
+              <AgentGlyph kind={pane.agent?.kind} isBot={isBotPane(pane)} isRemote={isRemotePane(pane)} size={14} />
+              <span className="dsh-fleet-attention-agent" title={title}>{title}</span>
+              <span className="dsh-fleet-attention-workspace" title={workspace}>{workspace}</span>
+              <span className="dsh-fleet-attention-wait dsh-fleet-num">等待 {waited}</span>
+              <div className="dsh-fleet-attention-actions">
+                <button type="button" className="dsh-fleet-queue-action" onClick={() => onView?.(pane.id)}>查看</button>
+                <button type="button" className="dsh-fleet-queue-action" onClick={() => onTakeOver?.(pane.id)}>接管</button>
+                <button type="button" className="dsh-fleet-queue-action dsh-fleet-queue-action--primary" onClick={() => onApprove?.(pane.id)}>批准</button>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
+function SessionStatusTable({ lanes, now, onSelectPane }) {
+  return (
+    <div className="dsh-fleet-session-table" role="table" aria-label="会话状态">
+      <div className="dsh-fleet-session-table-head" role="row">
+        <span role="columnheader">会话</span><span role="columnheader">工作区</span><span role="columnheader">状态</span><span role="columnheader">持续</span>
+      </div>
+      <div className="dsh-fleet-session-table-body">
+        {lanes.length === 0 ? <div className="dsh-fleet-session-empty">暂无会话</div> : lanes.slice(0, 40).map(({ pane, status }) => {
+          const label = STATUS_LABELS[status] || status
+          const workspace = pane.workspaceLabel || pane.workspaceName || pane.projectName || paneMachineKey(pane) || '—'
+          return (
+            <button type="button" role="row" className="dsh-fleet-session-row" key={pane.id} onClick={() => onSelectPane?.(pane.id)}>
+              <span className="dsh-fleet-session-name" title={paneDisplayTitle(pane)}><AgentGlyph kind={pane.agent?.kind} isBot={isBotPane(pane)} isRemote={isRemotePane(pane)} size={13} />{paneDisplayTitle(pane)}</span>
+              <span className="dsh-fleet-session-workspace" title={workspace}>{workspace}</span>
+              <span className="dsh-fleet-session-status"><span className={'dsh-fleet-session-dot dsh-fleet-session-dot--' + status} />{label}</span>
+              <span className="dsh-fleet-session-duration dsh-fleet-num">{formatElapsed(Math.max(0, now - (pane.stateSince ?? now)))}</span>
+            </button>
+          )
+        })}
+      </div>
     </div>
   )
 }
@@ -688,6 +748,7 @@ export function MonitorView({
   onOpenSsh = null,
   onSplitCompare = null,
   onRenamePane = null,
+  onAct = null,
   onRefreshTelemetry,
   initialSection = 'overview',
   scene: Scene = null,
@@ -965,15 +1026,15 @@ export function MonitorView({
   }, [filteredUsageLeaders, model.cacheHitPct])
 
   const hasFilters = Boolean(statusFilter || machineFilter)
-  const showHero = section === 'overview' || section === 'all'
-  const showOverviewSplit = section === 'overview'
+  const showHero = section === 'all'
+  const showOverviewSplit = false
   const showEfficiency = section === 'efficiency' || section === 'all'
   const showTools = section === 'tools' || section === 'all'
-  const showVelocityAndTimeline = section === 'overview' || section === 'all'
+  const showVelocityAndTimeline = section === 'all'
 
   return (
     <div
-      className="dsh-fleet-stage-scroll dsh-fleet-monitor dsh-fleet-monitor--v8"
+      className="dsh-fleet-monitor-scroll dsh-fleet-monitor dsh-fleet-monitor--v11"
       data-fleet-view="monitor"
       data-monitor-section={section}
     >
@@ -1070,45 +1131,42 @@ export function MonitorView({
         </div>
       </header>
 
-      {/* Top Row: 4 Frosted macOS Glass KPI Sparkline Cards */}
-      <section className="dsh-fleet-kpi-grid" aria-label="舰队核心指标总览">
-        <KpiSparkCard
-          title="在线 Agent"
-          value={model.kpis.agents}
-          subtitle={`运行 ${model.statusCounts.working} · 待审批 ${model.statusCounts.blocked}`}
-          delta={model.statusCounts.working > 0 ? `${model.statusCounts.working} 活跃` : '平静'}
-          values={activeSpark}
-          tone="blue"
-          icon={IconCpu}
-        />
-        <KpiSparkCard
-          title="实时吞吐"
-          value={model.estimatedTokPerSec > 0 ? `${model.estimatedTokPerSec} tok/s` : '—'}
-          subtitle={model.hasTokPerSec ? '实时解码吞吐率' : `运行中 ${model.statusCounts.working} · 完成 ${model.statusCounts.done}`}
-          delta={model.statusCounts.stalled > 0 ? `${model.statusCounts.stalled} 停滞` : '流畅'}
-          values={workingSpark}
-          tone="indigo"
-          icon={IconZap}
-        />
-        <KpiSparkCard
-          title="全局缓存命中"
-          value={model.cacheHitPct !== null ? `${model.cacheHitPct}%` : '—'}
-          subtitle={model.cacheReadSum > 0 ? `命中读取 ${formatCompactTokens(model.cacheReadSum)} tok` : '等待 Transcript 用量'}
-          delta={model.cacheHitPct !== null && model.cacheHitPct >= 70 ? '高效' : null}
-          values={cacheSpark}
-          tone="emerald"
-          icon={IconLayers}
-        />
-        <KpiSparkCard
-          title="活跃 Token 消耗"
-          value={model.totalTokens > 0 ? formatCompactTokens(model.totalTokens) : '—'}
-          subtitle={model.totalOutputTokens > 0 ? `模型输出 ${formatCompactTokens(model.totalOutputTokens)} · ${filteredUsageLeaders.length} 会话` : `${filteredUsageLeaders.length} 个统计会话`}
-          delta={model.totalTokens > 0 ? `${filteredUsageLeaders.length} 活跃` : null}
-          values={tokenHourSpark}
-          tone="violet"
-          icon={IconFlame}
-        />
-      </section>
+      <TelemetryStrip
+        model={model}
+        onStatusFilter={(next) => setStatusFilter((current) => (current === next ? null : next))}
+        onShowEfficiency={() => setSection('efficiency')}
+        onShowHosts={() => setSection('tools')}
+      />
+      <AttentionQueue
+        panes={model.agentPanes}
+        now={now}
+        onView={handleInspectPane}
+        onTakeOver={(id) => onSelectPane?.(id)}
+        onApprove={(id) => {
+          const request = { verb: 'answer', pane: id, text: 'yes', enter: true }
+          return typeof onAct === 'function' ? onAct(request) : transport?.act?.(request)
+        }}
+      />
+      {section === 'overview' && (
+        <section className="dsh-fleet-monitor-grid-command" aria-label="实时活动与会话状态">
+          <SectionCard icon={IconActivity} tone="blue" title="实时活动" meta={`${filteredLanes.length} / ${model.lanes.length} 个 Agent`}>
+            <FleetSwimlaneChart lanes={filteredLanes} panes={model.agentPanes} windowStart={model.windowStart} windowMs={model.windowMs} now={now} onSelectPane={handleInspectPane} onPinPane={effectivePin} onOpenTerminal={onOpenTerminal} />
+          </SectionCard>
+          <SectionCard icon={IconLayers} tone="slate" title="会话状态" meta={`${model.agentPanes.length} 个会话`}>
+            <SessionStatusTable lanes={filteredLanes} now={now} onSelectPane={handleInspectPane} />
+          </SectionCard>
+        </section>
+      )}
+      {section === 'overview' && (
+        <section className="dsh-fleet-monitor-grid-analysis" aria-label="Token 成本与 24 小时活动">
+          <SectionCard icon={IconFlame} tone="blue" title="Token 与成本" meta={`${filteredUsageLeaders.length} 个会话`}>
+            <EChartsTokenCacheBar usageLeaders={filteredUsageLeaders} onSelectPane={handleInspectPane} height={220} />
+          </SectionCard>
+          <SectionCard icon={IconActivity} tone="blue" title="24 小时活动" meta="按小时聚合">
+            <EChartsActivityHeatmap heatmap24h={model.heatmap24h} panes={model.agentPanes} events={model.events} now={now} height={220} />
+          </SectionCard>
+        </section>
+      )}
 
       {/* Hero Row: 2D Project Health Matrix (Toggleable to 2D Status Donut) + 60m Stacked Area */}
       {showHero && (
@@ -1364,7 +1422,7 @@ export function MonitorView({
       {/* Velocity Strip, Interactive 60m Swimlane, and Global Event Feed */}
       {showVelocityAndTimeline && (
         <>
-          <section aria-label="舰队吞吐与完成健康" className="dsh-fleet-monitor-card dsh-fleet-glass-card">
+          <section aria-label="舰队吞吐与完成健康" className="dsh-fleet-monitor-card">
             <FleetVelocityStrip panes={model.agentPanes} telemetry={telemetry || model} now={now} />
           </section>
 
