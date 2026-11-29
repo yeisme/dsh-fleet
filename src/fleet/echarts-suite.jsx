@@ -10,6 +10,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { isStalled } from '../../shared/fleet/attention.js'
+import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import {
   buildActivityAreaOption,
   buildAgentRadarOption,
@@ -571,21 +572,7 @@ export function EChartsAgentRadar({
         <div className="dsh-fleet-echart-subtoolbar">
           <label className="dsh-fleet-echart-select-label">
             <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>对比对象</span>
-            <select
-              className="dsh-fleet-select dsh-fleet-select--sm"
-              value={activeId || ''}
-              onChange={(e) => {
-                setLocalId(e.target.value)
-                onSelectPane?.(e.target.value)
-              }}
-              aria-label="选择雷达图对比 Agent"
-            >
-              {agents.map((a) => (
-                <option key={a.paneId} value={a.paneId}>
-                  {a.label || a.paneId}
-                </option>
-              ))}
-            </select>
+            <AppleSelect className='dsh-fleet-select dsh-fleet-select--sm' value={activeId || ''} onChange={(nextValue) => { setLocalId(nextValue); onSelectPane?.(nextValue) }} ariaLabel='选择雷达图对比 Agent' options={agents.map((a) => ({ value: a.paneId, label: a.label || a.paneId }))} />
           </label>
         </div>
       )}

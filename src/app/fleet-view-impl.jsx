@@ -48,6 +48,7 @@ import { Stage, formatHandoffContext } from '../fleet/stage.jsx'
 import { ensureFleetStyles } from '../fleet/styles.js'
 import { TopologyView } from '../fleet/topology-view.jsx'
 import { ContextDock } from '../ui/context-dock/index.jsx'
+import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import { createEntityStore } from '../state/entity-store.js'
 import { FixtureTransport, LiveTransport, SCENARIO_NAMES } from '../fleet/transport.js'
 
@@ -168,45 +169,22 @@ function SpawnAgentDrawer({ defaultCwd, machines = [], onClose, onSpawn }) {
         <div className="dsh-fleet-spawn-grid">
           <label className="dsh-fleet-field">
             <span>Agent 类型</span>
-            <select
-              className="dsh-fleet-input"
-              value={kind}
-              onChange={(e) => setKind(e.target.value)}
-              disabled={submitting}
-              aria-label="Agent 类型"
-            >
-              {SPAWN_UI_KINDS.map((opt) => (
-                <option key={opt.value} value={opt.value}>{opt.label}</option>
-              ))}
-            </select>
+            <AppleSelect className="dsh-fleet-input" value={kind} onChange={setKind} disabled={submitting} ariaLabel="Agent 类型" options={SPAWN_UI_KINDS} />
           </label>
           <label className="dsh-fleet-field">
             <span>目标主机</span>
-            <select
+            <AppleSelect
               className="dsh-fleet-input"
               value={targetMachine}
-              onChange={(e) => {
-                setTargetMachine(e.target.value)
-                if (e.target.value !== 'local') setWorktree(false)
-              }}
+              onChange={(nextValue) => { setTargetMachine(nextValue); if (nextValue !== 'local') setWorktree(false) }}
               disabled={submitting}
-              aria-label="目标主机"
-            >
-              <option value="local">本机 (local)</option>
-              {remoteOptions.map((m) => {
+              ariaLabel="目标主机"
+              options={[{ value: 'local', label: '本机 (local)' }, ...remoteOptions.map((m) => {
                 const usable = m.fleetEnabled && m.status === 'connected' && !m.readOnly
-                const suffix = m.readOnly
-                  ? '（只读保护）'
-                  : m.fleetEnabled && m.status === 'connected'
-                    ? ''
-                    : '（未连接）'
-                return (
-                  <option key={m.label} value={m.label} disabled={!usable}>
-                    {m.label}{suffix}
-                  </option>
-                )
-              })}
-            </select>
+                const suffix = m.readOnly ? '（只读保护）' : m.fleetEnabled && m.status === 'connected' ? '' : '（未连接）'
+                return { value: m.label, label: m.label + suffix, disabled: !usable }
+              })]}
+            />
           </label>
           <label className="dsh-fleet-field">
             <span>工作目录 (cwd) *</span>
@@ -1603,18 +1581,7 @@ export function FleetView({
             <span>下一个待处理 ⌘⌥A</span>
           </button>
           {!externalTransport && (
-            <select
-              className="dsh-fleet-select"
-              value={mode}
-              onChange={(e) => setMode(e.target.value)}
-              aria-label="数据源切换"
-              title="切换实时连接或 Fixture 场景"
-            >
-              <option value="live">Live (/plugin/fleet)</option>
-              {SCENARIO_NAMES.map((name) => (
-                <option key={name} value={name}>Fixture: {name}</option>
-              ))}
-            </select>
+            <AppleSelect className="dsh-fleet-select" value={mode} onChange={setMode} ariaLabel="数据源切换" title="切换实时连接或 Fixture 场景" options={[{ value: 'live', label: 'Live' }, ...SCENARIO_NAMES.map((name) => ({ value: name, label: 'Fixture: ' + name }))]} />
           )}
         </div>
       </header>
@@ -1883,18 +1850,7 @@ export function FleetView({
                     <IconSplit size={12} />
                     <span>对比工作台</span>
                   </span>
-                  <select
-                    className="dsh-fleet-select"
-                    value={splitPane.id}
-                    onChange={(e) => setSplitPaneId(e.target.value)}
-                    aria-label="选择对比面板"
-                  >
-                    {(state?.panes ?? []).map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {paneDisplayTitle(p)} ({p.workspaceLabel || p.id})
-                      </option>
-                    ))}
-                  </select>
+                  <AppleSelect className="dsh-fleet-select" value={splitPane.id} onChange={setSplitPaneId} ariaLabel="选择对比面板" options={(state?.panes ?? []).map((p) => ({ value: p.id, label: paneDisplayTitle(p) + ' (' + (p.workspaceLabel || p.id) + ')' }))} />
                   <button
                     type="button"
                     className="dsh-fleet-ghost-btn"

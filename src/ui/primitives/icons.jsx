@@ -35,7 +35,7 @@ function Svg({ size = 14, className, style, children, ...rest }) {
  * inside Node / non-DOM bundle loaders never invokes `React.forwardRef` at load time, while
  * `Bun.build` statically bundles ONLY the referenced subpath files with zero external requires.
  */
-function lazyLucide(loader, defaultSize = 14, defaultStroke = 1.65) {
+function lazyLucide(loader, defaultSize = 14, defaultStroke = 1.5) {
   let Comp = null
   return function WrappedLucideIcon({ size = defaultSize, strokeWidth = defaultStroke, style, ...props }) {
     if (!Comp) {

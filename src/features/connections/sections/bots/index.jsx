@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { IconBot, IconCheck, IconPlus, IconShield, IconTile, IconZap } from '../../../../ui/primitives/icons.jsx'
+import { AppleSelect } from '../../../../ui/primitives/apple-select.jsx'
 import { NOTIFY_CHANNELS, NOTIFY_EVENTS, privacyPreviewJson } from '../../model.js'
 
 export function BotConnectSheet({ onRegister }) {
@@ -14,7 +15,7 @@ export function BotConnectSheet({ onRegister }) {
       <form className="connections-form" onSubmit={submit}>
         <label>Bot ID<input value={id} onChange={(event) => setId(event.target.value)} placeholder="ci-observer" /></label>
         <label>名称<input value={name} onChange={(event) => setName(event.target.value)} placeholder="构建观察员" /></label>
-        <label>类型<select value={kind} onChange={(event) => setKind(event.target.value)}><option value="webhook">webhook</option><option value="daemon">daemon</option><option value="im">im</option></select></label>
+        <label>类型<AppleSelect value={kind} onChange={setKind} ariaLabel="Bot 类型" options={[{ value: 'webhook', label: 'webhook' }, { value: 'daemon', label: 'daemon' }, { value: 'im', label: 'im' }]} /></label>
         <button className="connections-primary" type="submit" disabled={!id.trim()}><IconPlus size={12} /><span>注册 Bot</span></button>
       </form>
       {token && <div className="connections-secret"><strong>令牌仅显示这一次</strong><code>{token}</code></div>}
@@ -31,8 +32,8 @@ export function NotifyRuleEditor({ onSave, onTest }) {
     <div className="connections-card">
       <div className="connections-card-title"><IconShield size={13} /><span>离屏通知规则</span></div>
       <div className="connections-form">
-        <label>事件<select value={event} onChange={(event) => setEvent(event.target.value)}>{NOTIFY_EVENTS.map((value) => <option key={value}>{value}</option>)}</select></label>
-        <label>渠道<select value={channel} onChange={(event) => setChannel(event.target.value)}>{NOTIFY_CHANNELS.map((value) => <option key={value}>{value}</option>)}</select></label>
+        <label>事件<AppleSelect value={event} onChange={setEvent} ariaLabel="通知事件" options={NOTIFY_EVENTS.map((value) => ({ value, label: value }))} /></label>
+        <label>渠道<AppleSelect value={channel} onChange={setChannel} ariaLabel="通知渠道" options={NOTIFY_CHANNELS.map((value) => ({ value, label: value }))} /></label>
         <label><input type="checkbox" checked={onlyWhenAway} onChange={(event) => setOnlyWhenAway(event.target.checked)} /> 仅在离屏时通知</label>
         <div className="connections-preview"><span>隐私白名单预览</span><pre>{preview}</pre></div>
         <div className="connections-actions">

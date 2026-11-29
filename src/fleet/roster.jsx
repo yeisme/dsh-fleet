@@ -2,7 +2,7 @@
  * Compact macOS Sequoia Attention-first & Interactive Tree Sidebar (Roster) for Fleet V8.
  * Features:
  *  - Condensed 2-row Sequoia header (Row 1: Search + Spawn `+` icon + Bot icon;
- *    Row 2: Attention|Tree segmented + Host <select> dropdown + Hide Shell icon toggle +
+ *    Row 2: Attention|Tree segmented + Host picker + Hide Shell icon toggle +
  *    contextual `仅看需要我` toggle when blocked/unread/stalled exist) — reclaims ~150px vertical space.
  *  - Calm gray status dot for raw non-agent shells (`dsh-fleet-dot--shell dsh-fleet-dot--idle`), NEVER red/error.
  *  - Upgraded row iconography (`IconStar`, `IconEdit`, `IconPin`, `IconTerminal`, `IconServer`, `IconGitBranch`).
@@ -38,6 +38,7 @@ import {
   IconWorktree,
 } from './icons.jsx'
 import { WithTaskHover, paneDisplayTitle, paneWorkBrief } from './hover-card.jsx'
+import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 
 export const POLICY_OPTIONS = [
   { value: 'all', label: '全部可写' },
@@ -648,7 +649,7 @@ export function Roster({
     })
   }, [])
 
-  // Single compact Host <select> options: 全部主机 (N) / 本机 / air / s101 (+ Bots when present)
+  // Single compact Host options: 全部主机 (N) / 本机 / air / s101 (+ Bots when present)
   const hostOptions = useMemo(() => {
     const map = new Map()
     let botCount = 0
@@ -983,7 +984,7 @@ export function Roster({
           )}
         </div>
 
-        {/* Row 2: 注意力|结构树 segmented + single Host <select> + Hide Shell icon toggle + contextual 仅看需要我 */}
+        {/* Row 2: 注意力|结构树 segmented + single Host picker + Hide Shell icon toggle + contextual 仅看需要我 */}
         <div className="dsh-fleet-roster-toolbar dsh-fleet-roster-row--secondary">
           <div className="dsh-fleet-segmented dsh-fleet-roster-segmented" role="tablist" aria-label="名册视图模式">
             <button
@@ -1005,20 +1006,7 @@ export function Roster({
               结构树
             </button>
           </div>
-
-          <select
-            className="dsh-fleet-select dsh-fleet-host-select"
-            value={effectiveHostFilter}
-            onChange={(e) => setHostFilter(e.target.value)}
-            aria-label="按主机筛选"
-            title="按主机筛选"
-          >
-            {hostOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+          <AppleSelect className="dsh-fleet-select dsh-fleet-host-select" value={effectiveHostFilter} onChange={setHostFilter} ariaLabel="按主机筛选" title="按主机筛选" options={hostOptions.map((opt) => ({ value: opt.value, label: opt.label }))} />
 
           <button
             type="button"
@@ -1400,18 +1388,7 @@ export function Roster({
           <span className="dsh-fleet-policy-label" title={`policy.write = ${policyWrite}`}>
             {policyWrite === 'read-only' ? <IconLock size={11} /> : <IconUnlock size={11} />}
           </span>
-          <select
-            className={`dsh-fleet-select dsh-fleet-policy-select dsh-fleet-policy-select--${policyWrite}`}
-            value={policyWrite}
-            disabled={policyUpdating || typeof onSetPolicy !== 'function'}
-            onChange={(e) => onSetPolicy?.(e.target.value)}
-            aria-label="写权限安全锁"
-            title={`当前策略：${policyWrite}`}
-          >
-            {POLICY_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
-            ))}
-          </select>
+          <AppleSelect className={'dsh-fleet-select dsh-fleet-policy-select dsh-fleet-policy-select--' + policyWrite} value={policyWrite} disabled={policyUpdating || typeof onSetPolicy !== 'function'} onChange={onSetPolicy} ariaLabel='写权限安全锁' title={'当前策略：' + policyWrite} options={POLICY_OPTIONS} />
         </div>
       </div>
     </aside>

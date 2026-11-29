@@ -22,6 +22,7 @@ import {
 } from './icons.jsx'
 import { getSharedFleetStore, useFleetStore } from './store-client.js'
 import { ensureFleetStyles } from './styles.js'
+import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 
 const POLICY_OPTIONS = [
   { value: 'read-only', label: '只读模式 (read-only)', desc: '所有面板仅查看，禁用所有写入、审批和终端输入。' },
@@ -148,17 +149,7 @@ export function FleetPluginConfig({
             {livePolicy === 'read-only' ? <IconLock size={14} /> : <IconSliders size={14} />}
             <strong>写策略与安全护栏</strong>
           </span>
-          <select
-            className={`dsh-fleet-select dsh-fleet-policy-select--${livePolicy}`}
-            value={livePolicy}
-            disabled={policyBusy}
-            onChange={(e) => void handlePolicyChange(e.target.value)}
-            aria-label="舰队写策略"
-          >
-            {POLICY_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
-            ))}
-          </select>
+          <AppleSelect className={'dsh-fleet-select dsh-fleet-policy-select--' + livePolicy} value={livePolicy} disabled={policyBusy} onChange={(nextValue) => void handlePolicyChange(nextValue)} ariaLabel='舰队写策略' options={POLICY_OPTIONS} />
         </div>
         <p className="dsh-fleet-cfg-desc">{currentPolicyInfo.desc}</p>
         <div className="dsh-fleet-cfg-guards">

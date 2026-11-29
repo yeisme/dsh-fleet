@@ -9,6 +9,7 @@
  *  - Visual Telemetry Bar (segmented Context gauge + 1-click /compact at >=80%, 2x2 stat grid)
  */
 import { useEffect, useMemo, useState } from 'react'
+import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import { formatElapsed } from '../../shared/fleet/attention.js'
 import { stripAnsi } from './ansi.js'
 import { formatTokensCompact } from './composer-helpers.js'
@@ -483,18 +484,7 @@ export function Inspector({
               <strong>交接给目标 Agent</strong>
               <button type="button" className="dsh-fleet-ghost-btn" onClick={() => setHandoffOpen(false)}>取消</button>
             </div>
-            <select
-              className="dsh-fleet-select"
-              value={handoffTarget}
-              onChange={(e) => setHandoffTarget(e.target.value)}
-              aria-label="选择交接目标 Agent"
-            >
-              {handoffTargets.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {paneDisplayTitle(t)} ({t.workspaceLabel || t.id})
-                </option>
-              ))}
-            </select>
+            <AppleSelect className='dsh-fleet-select' value={handoffTarget} onChange={setHandoffTarget} ariaLabel='选择交接目标 Agent' options={handoffTargets.map((t) => ({ value: t.id, label: paneDisplayTitle(t) + ' (' + (t.workspaceLabel || t.id) + ')' }))} />
             <textarea
               className="dsh-fleet-approval-input"
               rows={2}
