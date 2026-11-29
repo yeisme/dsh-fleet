@@ -338,6 +338,33 @@ export class HttpAdapter {
     return await this._json(`${this.baseUrl}/git?${params.toString()}`)
   }
 
+  async gitGraph(paneId, { limit = 40, branch = null } = {}) {
+    const params = new URLSearchParams({ paneId: String(paneId ?? ''), limit: String(limit) })
+    if (branch) params.set('branch', branch)
+    return await this._json(this.baseUrl + '/git/graph?' + params.toString())
+  }
+
+  async gitCommit(paneId, hash) {
+    const params = new URLSearchParams({ paneId: String(paneId ?? ''), hash: String(hash ?? '') })
+    return await this._json(this.baseUrl + '/git/commit?' + params.toString())
+  }
+
+  async gitBranches(paneId) {
+    return await this._json(this.baseUrl + '/git/branches?' + new URLSearchParams({ paneId: String(paneId ?? '') }).toString())
+  }
+
+  async gitStashes(paneId) {
+    return await this._json(this.baseUrl + '/git/stashes?' + new URLSearchParams({ paneId: String(paneId ?? '') }).toString())
+  }
+
+  async gitWorkstationAction(paneId, payload = {}) {
+    return await this._json(this.baseUrl + '/git/workstation-action', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ paneId, ...payload }),
+    })
+  }
+
   async getGitBlame(paneId, file) {
     const params = new URLSearchParams({ pane: paneId, file })
     return await this._json(`${this.baseUrl}/git/blame?${params.toString()}`)

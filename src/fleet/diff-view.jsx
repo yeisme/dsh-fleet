@@ -36,6 +36,8 @@ import {
   IconWrap,
 } from './icons.jsx'
 import { computeDiffOverviewMarks } from './terminal-diff-helpers.js'
+import { AppleSelect } from '../ui/primitives/apple-select.jsx'
+import { GitCommitGraph } from './git-graph.jsx'
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/
 const WORD_TOKEN_RE = /[A-Za-z0-9_$]+|\s+|[^\sA-Za-z0-9_$]/g
@@ -1781,6 +1783,14 @@ export function GitDiffView({
   const [isTightDualSide, setIsTightDualSide] = useState(false)
   const [fileFilter, setFileFilter] = useState('')
   const [copiedKey, setCopiedKey] = useState(null)
+  const [workstationMode, setWorkstationMode] = useState('workspace')
+  const [graphData, setGraphData] = useState(null)
+  const [branches, setBranches] = useState([])
+  const [stashes, setStashes] = useState([])
+  const [selectedCommit, setSelectedCommit] = useState(null)
+  const [commitMessage, setCommitMessage] = useState('')
+  const [commitDetails, setCommitDetails] = useState('')
+  const [amend, setAmend] = useState(false)
 
   // Lazy Blame cache: Map<filePath, { loading, error, byLine: Map<number, entry> }>
   const [blameCache, setBlameCache] = useState(() => new Map())
@@ -1820,6 +1830,22 @@ export function GitDiffView({
   const canWrite = typeof writable === 'boolean'
     ? writable
     : Boolean(pane?.writable && pane?.status !== 'offline')
+
+  const workstationApi = transport?.gitWorkstation ?? transport
+
+  const refreshWorkstation = useCallback(async () => {
+    if (!paneId || !workstationApi) return
+    const [graph, branchResult, stashResult] = await Promise.all([
+      workstationApi.gitGraph?.(paneId, { limit: 40 }),
+      workstationApi.gitBranches?.(paneId),
+      workstationApi.gitStashes?.(paneId),
+    ])
+    if (graph?.ok) setGraphData(graph)
+    if (branchResult?.ok) setBranches(branchResult.branches || [])
+    if (stashResult?.ok) setStashes(stashResult.stashes || [])
+  }, [paneId, workstationApi])
+
+  useEffect(() => { void refreshWorkstation() }, [refreshWorkstation])
 
   const apiOrigin = useMemo(
     () => (baseUrl || (transport?.baseUrl ?? '')).replace(/\/plugin\/fleet\/?$/, '').replace(/\/+$/, ''),
@@ -1909,6 +1935,21 @@ export function GitDiffView({
       setLoading(false)
     }
   }, [paneId, apiOrigin, fixtureDiff, activeBase, ignoreWhitespace])
+
+  const runWorkstationAction = useCallback(async (action, payload = {}) => {
+    if (!canWrite || typeof workstationApi?.gitWorkstationAction !== 'function') return
+    const result = await workstationApi.gitWorkstationAction(paneId, { action, ...payload })
+    if (result?.ok) { await refreshWorkstation(); await loadGit(activeBase, ignoreWhitespace) }
+    else onNotice?.(result?.message || result?.error || 'Git 操作失败')
+  }, [activeBase, canWrite, ignoreWhitespace, loadGit, onNotice, paneId, refreshWorkstation, workstationApi])
+
+  const commitWorkstation = useCallback(() => {
+    if (!commitMessage.trim()) return
+    const message = commitDetails.trim() ? commitMessage.trim() + '\\n\\n' + commitDetails.trim() : commitMessage.trim()
+    void runWorkstationAction('commit', { message, amend })
+    setCommitMessage('')
+    setCommitDetails('')
+  }, [amend, commitDetails, commitMessage, runWorkstationAction])
 
   const prevQueryRef = useRef({ paneId: '', base: 'working', ws: false })
 
@@ -2524,6 +2565,31 @@ export function GitDiffView({
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{gitData.branch || 'HEAD'}</span>
             </span>
           )}
+          {gitData?.isGit && branches.length > 0 && (
+            <AppleSelect
+              value={branches.find((item) => item.current)?.name || gitData.branch || ''}
+              options={branches.filter((item) => !item.remote).map((item) => ({ value: item.name, label: item.name, description: item.upstream || '' }))}
+              onChange={(value) => void runWorkstationAction('checkout', { branch: value })}
+              ariaLabel="当前分支"
+              title="切换分支"
+            />
+          )}
+          {gitData?.isGit && (
+            <button type="button" className="dsh-fleet-ghost-btn" onClick={() => { const name = globalThis.prompt?.('新分支名称'); if (name) void runWorkstationAction('create-branch', { name }) }}>
+              + 新分支
+            </button>
+          )}
+          {gitData?.isGit && (
+            <button type="button" className="dsh-fleet-ghost-btn" onClick={() => void runWorkstationAction('stash-push', { message: 'WIP' })} title="保存贮藏">
+              贮藏 {stashes.length}
+            </button>
+          )}
+          {gitData?.isGit && (
+            <div role="group" aria-label="工作台模式" className="dsh-fleet-diff-mode-seg">
+              <button type="button" aria-pressed={workstationMode === 'workspace'} className="dsh-fleet-ghost-btn" onClick={() => setWorkstationMode('workspace')}>工作区变更</button>
+              <button type="button" aria-pressed={workstationMode === 'graph'} className="dsh-fleet-ghost-btn" onClick={() => setWorkstationMode('graph')}>提交图谱</button>
+            </div>
+          )}
           {gitData?.isGit && ((gitData.ahead ?? 0) > 0 || (gitData.behind ?? 0) > 0) && (
             <span className="dsh-fleet-pill dsh-fleet-num" style={{ fontFamily: 'var(--fleet-mono)' }}>
               {(gitData.ahead ?? 0) > 0 ? `↑${gitData.ahead}` : ''}
@@ -2808,6 +2874,17 @@ export function GitDiffView({
         </div>
       </div>
 
+      {workstationMode === 'workspace' && gitData?.isGit && canWrite && (
+        <section className="dsh-git-commit-box" style={{ display: 'grid', gap: 6, padding: 8, border: '0.5px solid var(--fleet-border)', borderRadius: 8 }}>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input value={commitMessage} onChange={(event) => setCommitMessage(event.target.value)} placeholder="提交摘要" aria-label="提交摘要" style={{ flex: 1 }} />
+            <button type="button" className="dsh-fleet-btn dsh-fleet-btn--primary" disabled={!commitMessage.trim()} onClick={commitWorkstation}>提交 ({stagedFiles.length})</button>
+          </div>
+          <textarea value={commitDetails} onChange={(event) => setCommitDetails(event.target.value)} placeholder="详细说明（可选）" aria-label="提交详细说明" rows={2} />
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11 }}><input type="checkbox" checked={amend} onChange={(event) => setAmend(event.target.checked)} /> Amend</label>
+        </section>
+      )}
+
       {/* Custom Commit Base Banner */}
       {isCustomCommitBase && (
         <div
@@ -2933,7 +3010,20 @@ export function GitDiffView({
       )}
 
       {/* Main 3-Zone GitLens Workspace: [Staged/Unstaged File Tree] | [Sticky Diff + Overview Minimap] | [History Drawer] */}
-      {(mergedFiles.length > 0 || historyOpen) && (() => {
+      {workstationMode === 'graph' && gitData?.isGit && (
+        <section className="dsh-git-graph-panel" style={{ border: '0.5px solid var(--fleet-border)', borderRadius: 10, padding: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <strong>提交图谱</strong>
+            <span className="dsh-fleet-num" style={{ color: 'var(--fleet-text-3)' }}>{graphData?.commits?.length || 0} 个提交</span>
+          </div>
+          <GitCommitGraph data={graphData} selectedHash={selectedCommit?.hash} onSelect={async (commit) => {
+            setSelectedCommit(commit)
+            const detail = await workstationApi?.gitCommit?.(paneId, commit.hash)
+            if (detail?.ok) setGitData({ ...gitData, diff: detail.diff || '', files: detail.files || [], isGit: true, branch: gitData.branch })
+          }} />
+        </section>
+      )}
+      {workstationMode !== 'graph' && (mergedFiles.length > 0 || historyOpen) && (() => {
         const showTreeSidebar = treeOpen && mergedFiles.length > 0 && !(historyOpen && isTightDualSide)
         return (
         <div
@@ -3520,6 +3610,16 @@ export function GitDiffView({
                                 >
                                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{hunk.header}</span>
                                   <span className="dsh-fleet-diff-hunk-actions" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                    {canStageActions && (
+                                      <button
+                                        type="button"
+                                        className="dsh-fleet-ghost-btn"
+                                        onClick={() => void runWorkstationAction(isStagedFile ? 'unstage-hunk' : 'stage-hunk', { patch: buildHunkPatch(file.path, hunk) })}
+                                        title={isStagedFile ? '取消暂存块' : '暂存块'}
+                                      >
+                                        {isStagedFile ? '取消暂存块' : '暂存块'}
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       className="dsh-fleet-ghost-btn"
