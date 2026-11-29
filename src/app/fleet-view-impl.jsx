@@ -11,22 +11,30 @@ import {
 } from '../../shared/fleet/attention.js'
 import {
   IconAlert,
+  IconBarChart,
   IconCheck,
   IconClose,
   IconCommand,
   IconCopy,
+  IconCpu,
   IconExternal,
   IconLock,
   IconMessage,
+  IconNetwork,
+  IconPanelRight,
   IconPlay,
+  IconPlug,
   IconRefresh,
   IconServer,
   IconSliders,
   IconSplit,
   IconStop,
   IconTerminal,
+  IconTerminalSquare,
+  IconTile,
   IconUnlock,
   IconWifiOff,
+  IconZap,
 } from '../fleet/icons.jsx'
 import { FleetCommandPalette } from '../fleet/command-palette.jsx'
 import { ConnectionsHub } from '../fleet/connections-panel.jsx'
@@ -38,9 +46,7 @@ import { MonitorView } from '../features/monitor/index.js'
 import { POLICY_OPTIONS, Roster, machineKeyOf } from '../fleet/roster.jsx'
 import { Stage, formatHandoffContext } from '../fleet/stage.jsx'
 import { ensureFleetStyles } from '../fleet/styles.js'
-import { TopologyView } from '../features/topology/index.js'
-import { WorkbenchView } from '../features/workbench/index.js'
-import { PlanetaryScene } from '../ui/planetary-scene/planetary-scene.jsx'
+import { TopologyView } from '../fleet/topology-view.jsx'
 import { ContextDock } from '../ui/context-dock/index.jsx'
 import { createEntityStore } from '../state/entity-store.js'
 import { FixtureTransport, LiveTransport, SCENARIO_NAMES } from '../fleet/transport.js'
@@ -1445,7 +1451,10 @@ export function FleetView({
       {/* Top Bar */}
       <header className="dsh-fleet-topbar">
         <div className="dsh-fleet-topbar-left">
-          <span className="dsh-fleet-brand">Agent 舰队</span>
+          <span className="dsh-fleet-brand dsh-fleet-brand--iconized">
+            <IconTile icon={IconCpu} tone="blue" size={20} />
+            <span>Agent 舰队</span>
+          </span>
           <nav className="dsh-fleet-tabs dsh-fleet-tabs--topbar" role="tablist" aria-label="舰队视图切换">
             <button
               type="button"
@@ -1454,7 +1463,8 @@ export function FleetView({
               className={`dsh-fleet-tab ${pageView === 'monitor' ? 'dsh-fleet-tab--active' : ''}`}
               onClick={() => setPageView('monitor')}
             >
-              监控大盘
+              <IconBarChart size={13} />
+              <span>监控大盘</span>
             </button>
             <button
               type="button"
@@ -1463,7 +1473,8 @@ export function FleetView({
               className={`dsh-fleet-tab ${pageView === 'topology' ? 'dsh-fleet-tab--active' : ''}`}
               onClick={() => setPageView('topology')}
             >
-              拓扑结构
+              <IconNetwork size={13} />
+              <span>拓扑结构</span>
             </button>
             <button
               type="button"
@@ -1472,7 +1483,8 @@ export function FleetView({
               className={`dsh-fleet-tab ${pageView === 'workspace' ? 'dsh-fleet-tab--active' : ''}`}
               onClick={() => setPageView('workspace')}
             >
-              工作台
+              <IconTerminalSquare size={13} />
+              <span>工作台</span>
             </button>
             <button
               type="button"
@@ -1481,7 +1493,8 @@ export function FleetView({
               className={`dsh-fleet-tab ${pageView === 'connections' ? 'dsh-fleet-tab--active' : ''}`}
               onClick={() => setPageView('connections')}
             >
-              连接管理
+              <IconPlug size={13} />
+              <span>连接管理</span>
               {connectedRemoteCount > 0 && (
                 <span className="dsh-fleet-pill dsh-fleet-pill--passed dsh-fleet-num">{connectedRemoteCount}</span>
               )}
@@ -1561,7 +1574,8 @@ export function FleetView({
               onClick={() => onPinToRightPane(selectedPane.id)}
               title="将当前选中的 Agent 钉到右栏 Pane，方便切回主对话对照查看"
             >
-              钉到右栏 Pane
+              <IconPanelRight size={12} />
+              <span>钉到右栏 Pane</span>
             </button>
           )}
           <button
@@ -1570,7 +1584,8 @@ export function FleetView({
             onClick={jumpNextAttention}
             title="跳到下一个需要你处理的 Agent (⌘⌥A)"
           >
-            下一个待处理 ⌘⌥A
+            <IconZap size={12} />
+            <span>下一个待处理 ⌘⌥A</span>
           </button>
           {!externalTransport && (
             <select
@@ -1712,7 +1727,6 @@ export function FleetView({
             onSplitCompare={(pane) => handleToggleSplitCompare(pane)}
             onRenamePane={handleRenamePane}
             onRefreshTelemetry={refreshTelemetry}
-            scene={PlanetaryScene}
           />
         </div>
       ) : pageView === 'topology' ? (
@@ -1750,7 +1764,6 @@ export function FleetView({
             onOpenSsh={handleOpenSshTerminal}
             onRenamePane={handleRenamePane}
             onZoomPane={handleZoomPane}
-            scene={PlanetaryScene}
           />
         </div>
       ) : pageView === 'connections' ? (
@@ -1766,24 +1779,291 @@ export function FleetView({
           />
         </div>
       ) : (
-        <WorkbenchView
-          intent={{ view: 'workbench', paneId: selectedId, tab: activeTab }}
-          state={state}
-          panes={state?.panes ?? []}
-          pane={selectedPane}
-          now={now}
-          seen={seen}
-          framesData={framesData}
-          framesLoading={framesLoading}
-          onLoadEarlier={handleLoadEarlier}
-          screenData={screenData}
-          screenLoading={screenLoading}
-          onRefreshScreen={refreshScreen}
-          onAct={handleAct}
-          transport={transport}
-          metrics={selectedMetrics}
-          onSelectPane={(pane) => setSelectedId(typeof pane === 'string' ? pane : pane?.id)}
-        />
+        <div
+          className={`dsh-fleet-body ${inspectorOpen && selectedPane && !isRightOverlay ? '' : 'dsh-fleet-body--no-inspector'}`}
+          style={{
+            '--fleet-roster-w': `${rosterWidth}px`,
+            '--fleet-inspector-w': `${effectiveRightWidth}px`,
+          }}
+        >
+          <Roster
+            state={state}
+            machines={machines}
+            now={now}
+            seen={seen}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            searchInputRef={searchInputRef}
+            onSetPolicy={handleSetPolicy}
+            policyUpdating={policyUpdating}
+            viewMode={rosterViewMode}
+            onViewModeChange={setRosterViewMode}
+            renamePaneSignal={renamePaneSignal}
+            onRenamePane={handleRenamePane}
+            onPinRight={onPinToRightPane}
+            onOpenTerminal={handleOpenPaneTerminal}
+            onContextMenu={openPaneContextMenu}
+            onOpenSpawnDrawer={() => {
+              setBotDrawerOpen(false)
+              setMachinesDrawerOpen(false)
+              setSpawnDrawerOpen((v) => !v)
+            }}
+            onOpenBotDrawer={() => {
+              setSpawnDrawerOpen(false)
+              setMachinesDrawerOpen(false)
+              setBotDrawerOpen((v) => !v)
+            }}
+          />
+          <div
+            className="dsh-fleet-split-handle"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整左侧名册宽度"
+            data-dragging={draggingSplit === 'roster' ? 'true' : undefined}
+            onPointerDown={(e) => startSplitDrag('roster', e)}
+            onDoubleClick={() => {
+              setRosterWidth(ROSTER_W_DEFAULT)
+              saveStoredWidth(ROSTER_W_KEY, ROSTER_W_DEFAULT)
+            }}
+          />
+          {splitPane ? (
+            <div className="dsh-fleet-split-compare" data-split-compare="">
+              <div className="dsh-fleet-split-compare-pane">
+                <Stage
+                  pane={selectedPane}
+                  panes={state?.panes ?? []}
+                  now={now}
+                  seen={seen}
+                  activeTab={activeTab}
+                  onTabChange={setActiveTab}
+                  framesData={framesData}
+                  framesLoading={framesLoading}
+                  onLoadEarlier={handleLoadEarlier}
+                  screenData={screenData}
+                  screenLoading={screenLoading}
+                  onRefreshScreen={refreshScreen}
+                  onAct={handleAct}
+                  onHandoff={handleAgentHandoff}
+                  onHandoffContinue={handleHandoff}
+                  onRenamePane={handleRenamePane}
+                  onMetricsChange={handleSelectedMetricsChange}
+                  inspectorOpen={false}
+                  onToggleInspector={null}
+                  transport={transport}
+                  baseUrl={originBase}
+                  machines={machines}
+                  terminalInitialMode={terminalIntent.mode}
+                  sshMachine={terminalIntent.sshMachine}
+                  onOpenOfficialTerminal={onOpenOfficialTerminal}
+                  onOpenSshTerminal={handleOpenSshTerminal}
+                  onOpenMachines={() => setPageView('connections')}
+                  onOpenFile={(req) => void handleSmartOpenFile(req, selectedPane)}
+                  externalInsertProp={stageExternalInsert}
+                  diffFocusFileProp={stageDiffFocusFile}
+                />
+              </div>
+              <div className="dsh-fleet-split-compare-pane dsh-fleet-split-compare-pane--secondary">
+                <div className="dsh-fleet-split-compare-bar">
+                  <span className="dsh-fleet-split-compare-label">
+                    <IconSplit size={12} />
+                    <span>对比工作台</span>
+                  </span>
+                  <select
+                    className="dsh-fleet-select"
+                    value={splitPane.id}
+                    onChange={(e) => setSplitPaneId(e.target.value)}
+                    aria-label="选择对比面板"
+                  >
+                    {(state?.panes ?? []).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {paneDisplayTitle(p)} ({p.workspaceLabel || p.id})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="dsh-fleet-ghost-btn"
+                    onClick={() => setSplitPaneId(null)}
+                    aria-label="关闭双屏对比"
+                    title="关闭双屏对比"
+                  >
+                    <IconClose size={12} />
+                  </button>
+                </div>
+                <Stage
+                  pane={splitPane}
+                  panes={state?.panes ?? []}
+                  now={now}
+                  seen={seen}
+                  activeTab={splitTab}
+                  onTabChange={setSplitTab}
+                  framesData={splitFramesData}
+                  framesLoading={splitFramesLoading}
+                  onLoadEarlier={handleLoadEarlierSplit}
+                  screenData={splitScreenData}
+                  screenLoading={splitScreenLoading}
+                  onRefreshScreen={refreshSplitScreen}
+                  onAct={handleAct}
+                  onHandoff={handleAgentHandoff}
+                  onHandoffContinue={handleHandoff}
+                  onRenamePane={handleRenamePane}
+                  inspectorOpen={false}
+                  onToggleInspector={null}
+                  transport={transport}
+                  baseUrl={originBase}
+                  machines={machines}
+                  onOpenOfficialTerminal={onOpenOfficialTerminal}
+                  onOpenSshTerminal={handleOpenSshTerminal}
+                  onOpenMachines={() => setPageView('connections')}
+                  onOpenFile={(req) => void handleSmartOpenFile(req, splitPane)}
+                />
+              </div>
+            </div>
+          ) : (
+            <Stage
+              pane={selectedPane}
+              panes={state?.panes ?? []}
+              now={now}
+              seen={seen}
+              activeTab={activeTab}
+              onTabChange={setActiveTab}
+              framesData={framesData}
+              framesLoading={framesLoading}
+              onLoadEarlier={handleLoadEarlier}
+              screenData={screenData}
+              screenLoading={screenLoading}
+              onRefreshScreen={refreshScreen}
+              onAct={handleAct}
+              onHandoff={handleAgentHandoff}
+              onHandoffContinue={handleHandoff}
+              onRenamePane={handleRenamePane}
+              onMetricsChange={handleSelectedMetricsChange}
+              inspectorOpen={rightPanelMode === 'inspector'}
+              onToggleInspector={() => setRightPanelMode((m) => (m === 'inspector' ? null : 'inspector'))}
+              onOpenAssets={() => setRightPanelMode((m) => (m === 'assets' ? null : 'assets'))}
+              assetsOpen={rightPanelMode === 'assets'}
+              assetsCount={sessionAssets.length}
+              onOpenFile={(req) => void handleSmartOpenFile(req, selectedPane)}
+              externalInsertProp={stageExternalInsert}
+              diffFocusFileProp={stageDiffFocusFile}
+              transport={transport}
+              baseUrl={originBase}
+              machines={machines}
+              terminalInitialMode={terminalIntent.mode}
+              sshMachine={terminalIntent.sshMachine}
+              onOpenOfficialTerminal={onOpenOfficialTerminal}
+              onOpenSshTerminal={handleOpenSshTerminal}
+              onOpenMachines={() => setPageView('connections')}
+            />
+          )}
+          {rightPanelMode !== null && selectedPane && (
+            <>
+              {!isRightOverlay && (
+                <div
+                  className="dsh-fleet-split-handle dsh-fleet-split-handle--inspector"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="调整右侧工作台宽度"
+                  data-dragging={draggingSplit === 'inspector' ? 'true' : undefined}
+                  onPointerDown={(e) => startSplitDrag('inspector', e)}
+                  onDoubleClick={() => {
+                    if (rightPanelMode === 'inspector') {
+                      setInspectorWidth(INSPECTOR_W_DEFAULT)
+                      saveStoredWidth(INSPECTOR_W_KEY, INSPECTOR_W_DEFAULT)
+                    } else {
+                      setPreviewWidth(PREVIEW_W_DEFAULT)
+                      saveStoredWidth(PREVIEW_W_KEY, PREVIEW_W_DEFAULT)
+                    }
+                  }}
+                />
+              )}
+              <FilePreviewWorkbench
+                mode={rightPanelMode}
+                onModeChange={(next) => {
+                  setRightPanelMode(next)
+                  if (next === 'inspector') setPreviewExpanded(false)
+                }}
+                pane={selectedPane}
+                now={now}
+                metrics={selectedMetrics}
+                tabs={currentPanePreview.tabs}
+                activeTabId={currentPanePreview.activeId}
+                onSelectTab={(id) => updatePanePreview(selectedPane.id, (cur) => ({ ...cur, activeId: id }))}
+                onCloseTab={(id) => {
+                  updatePanePreview(selectedPane.id, (cur) => {
+                    const nextTabs = cur.tabs.filter((t) => t.id !== id)
+                    const nextActive = cur.activeId === id ? (nextTabs[nextTabs.length - 1]?.id ?? null) : cur.activeId
+                    return { tabs: nextTabs, activeId: nextActive }
+                  })
+                }}
+                onRefreshTab={(id) => {
+                  const tab = currentPanePreview.tabs.find((t) => t.id === id)
+                  if (tab?.meta?.path) void loadTabContent(selectedPane.id, id, tab.meta.path, { rev: tab.meta?.gitFallback || null })
+                }}
+                onSwitchViewMode={(id, nextView) => {
+                  updatePanePreview(selectedPane.id, (cur) => ({
+                    ...cur,
+                    tabs: cur.tabs.map((t) => (t.id === id ? { ...t, viewMode: nextView } : t)),
+                  }))
+                }}
+                onPickAlternative={(id, alt) => {
+                  if (!alt?.path) return
+                  void handleSmartOpenFile({ target: alt.path, source: 'disambiguate' }, selectedPane)
+                  updatePanePreview(selectedPane.id, (cur) => ({
+                    ...cur,
+                    tabs: cur.tabs.filter((t) => t.id !== id),
+                  }))
+                }}
+                onLoadMoreLines={(id) => {
+                  const tab = currentPanePreview.tabs.find((t) => t.id === id)
+                  if (!tab?.meta?.path) return
+                  const nextStart = (tab.meta.end || 2000) + 1
+                  updatePanePreview(selectedPane.id, (cur) => ({
+                    ...cur,
+                    tabs: cur.tabs.map((t) => (t.id === id ? { ...t, loadingMore: true } : t)),
+                  }))
+                  void loadTabContent(selectedPane.id, id, tab.meta.path, { start: nextStart, end: nextStart + 1999, append: true })
+                }}
+                onToggleRevealEnv={(id, reveal) => {
+                  const tab = currentPanePreview.tabs.find((t) => t.id === id)
+                  if (!tab?.meta?.path) return
+                  void loadTabContent(selectedPane.id, id, tab.meta.path, { reveal })
+                }}
+                sessionAssets={sessionAssets}
+                transport={transport}
+                originBase={originBase}
+                onOpenFile={(req) => void handleSmartOpenFile(req, selectedPane)}
+                onOpenInDiff={(file) => {
+                  setStageDiffFocusFile(file)
+                  setActiveTab('diff')
+                  if (previewExpanded) setPreviewExpanded(false)
+                }}
+                onOpenDshFile={onOpenDshFile}
+                onQuoteToComposer={handleQuoteToComposer}
+                onAct={handleAct}
+                onRenamePane={handleRenamePane}
+                expanded={previewExpanded}
+                onToggleExpand={() => setPreviewExpanded((v) => !v)}
+                overlay={Boolean(splitPane && rightPanelMode !== null)}
+                onClose={() => {
+                  setPreviewExpanded(false)
+                  setRightPanelMode(null)
+                }}
+                inspectorNode={
+                  <Inspector
+                    pane={selectedPane}
+                    now={now}
+                    metrics={selectedMetrics}
+                    onAct={handleAct}
+                    onRenamePane={handleRenamePane}
+                    onClose={() => setRightPanelMode(null)}
+                    embedded
+                  />
+                }
+              />
+            </>
+          )}
+        </div>
       )}
       {pageView !== 'workspace' && <ContextDock className="dsh-fleet-context-dock--shell" />}
 

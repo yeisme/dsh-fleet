@@ -1,1 +1,11 @@
-
+.dsh-fleet-brand--iconized{display:inline-flex;align-items:center;gap:7px;font-weight:650;letter-spacing:-.01em}
+.dsh-fleet-tabs--topbar{gap:4px}
+.dsh-fleet-tabs--topbar .dsh-fleet-tab{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;transition:background 140ms ease,color 140ms ease}
+.dsh-fleet-tabs--topbar .dsh-fleet-tab:hover{background:var(--fleet-bg-hover,rgba(128,128,128,.08))}
+.dsh-fleet-tabs--topbar .dsh-fleet-tab--active{background:color-mix(in srgb,var(--fl-accent,#007aff) 10%,transparent)}
+.dsh-fleet-topbar-right .dsh-fleet-btn{display:inline-flex;align-items:center;gap:5px;border-radius:8px;transition:background 140ms ease,border-color 140ms ease,transform 120ms ease}
+.dsh-fleet-topbar-right .dsh-fleet-btn:hover{border-color:var(--fleet-border-strong)}
+.dsh-fleet-glass-card{border-radius:14px;border:.5px solid var(--fleet-glass-border,var(--fl-edge-strong));box-shadow:var(--fleet-specular-top),var(--fleet-glass-shadow);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);transition:border-color 160ms ease,box-shadow 180ms ease}
+.dsh-fleet-glass-card:hover{box-shadow:var(--fleet-specular-top),var(--fleet-glass-shadow-hover)}
+.dsh-fleet-kpi-card{border-radius:14px;border:.5px solid var(--fleet-glass-border,var(--fl-edge-strong));box-shadow:var(--fleet-specular-top),var(--fleet-glass-shadow);transition:transform 150ms cubic-bezier(.2,0,0,1),box-shadow 170ms ease,border-color 150ms ease}
+.dsh-fleet-kpi-card:hover{transform:translateY(-1.5px);box-shadow:var(--fleet-specular-top),var(--fleet-glass-shadow-hover)}

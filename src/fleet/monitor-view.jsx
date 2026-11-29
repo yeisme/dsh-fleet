@@ -1,15 +1,14 @@
 /**
- * macOS Sequoia Mission Control — ECharts 5 + Three.js 3D Visualization Dashboard (V8).
+ * macOS Sequoia Mission Control — Pure 2D ECharts 5 + Interactive Project Health Matrix Dashboard.
  *
  * - Top Row: 4 frosted macOS glass `KpiSparkCard`s (在线 Agent、实时吞吐 tok/s、全局缓存命中%、Token 消耗量)
- * - Hero Row: Left `ThreeFleetScene` (3D 实时态势星图, with 1-click toggle to `2D 状态环`) +
+ * - Hero Row: Left `ProjectHealthMatrix` (项目态势矩阵, with 1-click toggle to `2D 状态分布环`) +
  *   Right `EChartsActivityArea` (60m smooth stacked gradient area chart)
  * - Clean macOS segmented view switcher (`总览` | `效能与流向` | `工具与热力` | `全量仪表盘`)
  *   housing ECharts Sankey, 5-Axis Radar, Token/Cache Stacked Bar, Context Pressure Scatter,
  *   Tool Mix Treemap, P50/P90/P99 Latency Histogram, 24h Intensity Heatmap, Machine Load,
  *   Fleet Velocity Strip, Interactive Swimlane (`FleetSwimlaneChart`), and Live Event Feed.
- * - Clicking any agent in 3D or charts opens `NodeDetailSheet` in-place (never yanking away);
- *   double-click or `进入工作台对话` navigates to Workbench!
+ * - Clicking any project or agent opens `PlanetDetailSheet` / `NodeDetailSheet` in-place.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -48,8 +47,8 @@ import {
   IconClock,
   IconClose,
   IconCpu,
-  IconCube3D,
   IconFlame,
+  IconFolderOpen,
   IconLayers,
   IconNetwork,
   IconRefresh,
@@ -58,7 +57,6 @@ import {
   IconZap,
 } from './icons.jsx'
 import { NodeDetailSheet } from './node-detail-sheet.jsx'
-import { ThreeFleetScene } from './three-fleet-scene.jsx'
 import { PlanetDetailSheet } from '../ui/sheets/planet-detail-sheet.jsx'
 import { pop, push } from '../ui/context-dock/index.js'
 import { MonitorScope } from '../features/monitor/scope.js'
@@ -68,10 +66,10 @@ const WINDOW_MS_DEFAULT = 3_600_000
 const SERIES_BUCKETS = 30
 
 const MONITOR_SECTIONS = [
-  { key: 'overview', label: '总览' },
-  { key: 'efficiency', label: '效能与流向' },
-  { key: 'tools', label: '工具与热力' },
-  { key: 'all', label: '全量仪表盘' },
+  { key: 'overview', label: '总览', icon: IconActivity },
+  { key: 'efficiency', label: '效能与流向', icon: IconNetwork },
+  { key: 'tools', label: '工具与热力', icon: IconFlame },
+  { key: 'all', label: '全量仪表盘', icon: IconLayers },
 ]
 
 const STATUS_LABELS = {
@@ -541,6 +539,122 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
   }
 }
 
+const PROJECT_TONE_META = {
+  working: { tile: 'blue', label: '运行中' },
+  blocked: { tile: 'amber', label: '待审批' },
+  conflict: { tile: 'coral', label: '冲突' },
+  stalled: { tile: 'coral', label: '停滞' },
+  done: { tile: 'emerald', label: '已完成' },
+  idle: { tile: 'slate', label: '平静' },
+}
+
+function ProjectHealthMatrix({ projects = [], machineFilter = null, onSelectProject = null }) {
+  const ranked = useMemo(() => {
+    const list = (Array.isArray(projects) ? projects : []).filter((p) => {
+      if (!p) return false
+      if (!machineFilter) return true
+      const hosts = Array.isArray(p.hosts) ? p.hosts : [p.hostKey].filter(Boolean)
+      return hosts.includes(machineFilter) || p.hostKey === machineFilter
+    })
+    const rankTone = (t) => (t === 'blocked' || t === 'conflict' ? 0 : t === 'working' ? 1 : t === 'stalled' ? 2 : t === 'done' ? 3 : 4)
+    return [...list].sort((a, b) => {
+      const td = rankTone(a.tone) - rankTone(b.tone)
+      if (td !== 0) return td
+      const ac = (a.satellites?.length || 0)
+      const bc = (b.satellites?.length || 0)
+      if (bc !== ac) return bc - ac
+      return (b.tokenTotal || 0) - (a.tokenTotal || 0)
+    })
+  }, [projects, machineFilter])
+
+  if (ranked.length === 0) {
+    return (
+      <div className="dsh-fleet-project-matrix-empty">
+        <IconTile icon={IconFolderOpen} tone="slate" size={28} />
+        <span>当前筛选下暂无活跃项目</span>
+      </div>
+    )
+  }
+
+  const visible = ranked.slice(0, 8)
+  const hiddenCount = Math.max(0, ranked.length - visible.length)
+
+  return (
+    <div className="dsh-fleet-project-matrix" data-project-matrix="2d">
+      <div className="dsh-fleet-project-matrix-grid">
+        {visible.map((project) => {
+          const sum = project.statusSummary || {}
+          const working = Number(sum.working) || 0
+          const blocked = Number(sum.blocked) || 0
+          const done = Number(sum.done) || 0
+          const idle = Number(sum.idle) || 0
+          const sats = Array.isArray(project.satellites) ? project.satellites : []
+          const total = Math.max(1, working + blocked + done + idle || sats.length)
+          const meta = PROJECT_TONE_META[project.tone] || PROJECT_TONE_META.idle
+          const hostLabel = project.hostKey && project.hostKey !== 'local' ? project.hostKey : '本机'
+          const kindCounts = new Map()
+          for (const s of sats) {
+            const k = s?.kind || 'agent'
+            kindCounts.set(k, (kindCounts.get(k) || 0) + 1)
+          }
+          const kinds = [...kindCounts.entries()].slice(0, 3)
+
+          return (
+            <button
+              key={project.id || project.name}
+              type="button"
+              className={`dsh-fleet-proj-tile dsh-fleet-proj-tile--${project.tone || 'idle'}`}
+              onClick={() => onSelectProject?.(project)}
+            >
+              <div className="dsh-fleet-proj-tile-head">
+                <IconTile icon={IconFolderOpen} tone={meta.tile} size={22} />
+                <div className="dsh-fleet-proj-tile-title-wrap">
+                  <strong className="dsh-fleet-proj-tile-name">{project.name || project.id}</strong>
+                  <span className="dsh-fleet-proj-tile-host">
+                    <IconServer size={10} />
+                    <span>{hostLabel}</span>
+                    <span>· {sats.length} Agent</span>
+                  </span>
+                </div>
+                <span className={`dsh-fleet-proj-badge dsh-fleet-proj-badge--${project.tone || 'idle'}`}>
+                  {working > 0 ? `运行 ${working}` : blocked > 0 ? `待审 ${blocked}` : done > 0 ? `完成 ${done}` : meta.label}
+                </span>
+              </div>
+
+              <div className="dsh-fleet-proj-bar" aria-hidden="true">
+                {working > 0 && <i className="dsh-fleet-proj-bar--working" style={{ width: `${(working / total) * 100}%` }} />}
+                {blocked > 0 && <i className="dsh-fleet-proj-bar--blocked" style={{ width: `${(blocked / total) * 100}%` }} />}
+                {done > 0 && <i className="dsh-fleet-proj-bar--done" style={{ width: `${(done / total) * 100}%` }} />}
+                {idle > 0 && <i className="dsh-fleet-proj-bar--idle" style={{ width: `${(idle / total) * 100}%` }} />}
+              </div>
+
+              <div className="dsh-fleet-proj-tile-foot">
+                <div className="dsh-fleet-proj-kinds">
+                  {kinds.map(([k, cnt]) => (
+                    <span key={k} className="dsh-fleet-proj-kind-chip">
+                      <AgentGlyph kind={k} size={11} />
+                      <span>{k}</span>
+                      {cnt > 1 && <b>×{cnt}</b>}
+                    </span>
+                  ))}
+                </div>
+                {project.tokenTotal > 0 && (
+                  <span className="dsh-fleet-proj-tok dsh-fleet-num">{formatCompactTokens(project.tokenTotal)}</span>
+                )}
+              </div>
+            </button>
+          )
+        })}
+      </div>
+      {hiddenCount > 0 && (
+        <div className="dsh-fleet-project-matrix-foot dsh-fleet-num">
+          已聚合 {ranked.length} 个活跃项目（其余 {hiddenCount} 个低活跃项目可在拓扑结构查看）
+        </div>
+      )}
+    </div>
+  )
+}
+
 function SectionCard({ icon: IconComp, tone = 'blue', title, meta, actions = null, className = '', children }) {
   return (
     <div className={`dsh-fleet-monitor-card dsh-fleet-glass-card ${className}`.trim()}>
@@ -579,7 +693,7 @@ export function MonitorView({
   scene: Scene = null,
 }) {
   const [section, setSection] = useState(initialSection)
-  const [heroMode, setHeroMode] = useState('3d') // '3d' | 'donut'
+  const [heroMode, setHeroMode] = useState('matrix') // 'matrix' | 'donut'
   const [eventFilter, setEventFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState(null)
   const [machineFilter, setMachineFilter] = useState(null)
@@ -913,6 +1027,7 @@ export function MonitorView({
           >
             {MONITOR_SECTIONS.map((tab) => {
               const active = section === tab.key
+              const TabIcon = tab.icon
               return (
                 <button
                   key={tab.key}
@@ -923,7 +1038,8 @@ export function MonitorView({
                   className={`dsh-fleet-mac-seg-btn ${active ? 'dsh-fleet-mac-seg-btn--active' : ''}`}
                   onClick={() => setSection(tab.key)}
                 >
-                  {tab.label}
+                  {TabIcon && <TabIcon size={12} />}
+                  <span>{tab.label}</span>
                 </button>
               )
             })}
@@ -994,28 +1110,29 @@ export function MonitorView({
         />
       </section>
 
-      {/* Hero Row: 3D Fleet Spatial Galaxy (Toggleable to 2D Donut) + 60m Stacked Area */}
+      {/* Hero Row: 2D Project Health Matrix (Toggleable to 2D Status Donut) + 60m Stacked Area */}
       {showHero && (
         <section
-          aria-label="3D 态势星图与 60 分钟活跃趋势"
+          aria-label="项目态势矩阵与 60 分钟活跃趋势"
           className="dsh-fleet-monitor-grid-hero"
         >
           <SectionCard
-            icon={heroMode === '3d' ? IconCube3D : IconBarChart}
+            icon={heroMode === 'matrix' ? IconFolderOpen : IconBarChart}
             tone="indigo"
-            title={heroMode === '3d' ? '3D 实时态势星图' : '状态分布环'}
-            meta={heroMode === '3d' ? '单击节点查看详情' : '点击扇区筛选泳道'}
+            title={heroMode === 'matrix' ? '活跃项目态势矩阵' : '状态分布环'}
+            meta={heroMode === 'matrix' ? `${planetaryProjects.length} 个项目 · 单击查看详情` : '点击扇区筛选泳道'}
             className="dsh-fleet-hero-spatial"
             actions={
-              <div className="dsh-fleet-mac-segmented dsh-fleet-mac-segmented--sm" role="tablist" aria-label="态势星图模式">
+              <div className="dsh-fleet-mac-segmented dsh-fleet-mac-segmented--sm" role="tablist" aria-label="态势总览模式">
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={heroMode === '3d'}
-                  className={`dsh-fleet-mac-seg-btn ${heroMode === '3d' ? 'dsh-fleet-mac-seg-btn--active' : ''}`}
-                  onClick={() => setHeroMode('3d')}
+                  aria-selected={heroMode === 'matrix'}
+                  className={`dsh-fleet-mac-seg-btn ${heroMode === 'matrix' ? 'dsh-fleet-mac-seg-btn--active' : ''}`}
+                  onClick={() => setHeroMode('matrix')}
                 >
-                  3D 星图
+                  <IconLayers size={11} />
+                  <span>项目矩阵</span>
                 </button>
                 <button
                   type="button"
@@ -1024,42 +1141,25 @@ export function MonitorView({
                   className={`dsh-fleet-mac-seg-btn ${heroMode === 'donut' ? 'dsh-fleet-mac-seg-btn--active' : ''}`}
                   onClick={() => setHeroMode('donut')}
                 >
-                  2D 状态环
+                  <IconBarChart size={11} />
+                  <span>状态分布环</span>
                 </button>
               </div>
             }
           >
-            {heroMode === '3d' ? (
-              Scene ? (
-                <Scene
-                  projects={planetaryProjects}
-                  links={planetary?.links || state?.links || []}
-                  selection={null}
-                  filters={machineFilter ? { hostKey: machineFilter } : {}}
-                  mode="monitor"
-                  height={420}
-                  onSelect={handleSelectProject}
-                />
-              ) : (
-                <ThreeFleetScene
-                  state={state}
-                  telemetry={telemetry || model}
-                  now={now}
-                  selectedId={inspectedPaneId}
-                  mode="monitor"
-                  height={330}
-                  activeMachine={machineFilter}
-                  onInspectPane={handleInspectPane}
-                  onOpenPane={(id) => onSelectPane?.(id)}
-                />
-              )
+            {heroMode === 'matrix' ? (
+              <ProjectHealthMatrix
+                projects={planetaryProjects}
+                machineFilter={machineFilter}
+                onSelectProject={handleSelectProject}
+              />
             ) : (
               <EChartsStatusDonut
                 statusCounts={model.statusCounts}
                 panes={model.agentPanes}
                 activeStatusFilter={statusFilter}
                 onSelectStatus={setStatusFilter}
-                height={330}
+                height={310}
               />
             )}
           </SectionCard>
@@ -1070,7 +1170,7 @@ export function MonitorView({
             title="60 分钟活跃趋势"
             meta={`运行 ${model.statusCounts.working} · 待审 ${model.statusCounts.blocked} · 完成 ${model.statusCounts.done}`}
           >
-            <EChartsActivityArea series={model.series} height={330} />
+            <EChartsActivityArea series={model.series} height={310} />
           </SectionCard>
         </section>
       )}
