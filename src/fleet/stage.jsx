@@ -12,6 +12,7 @@
  *  - Secondary actions (`转交`, `新会话继续`, `复制上下文`, `重启`, `关闭`) unified in header `更多` menu
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import { formatElapsed } from '../../shared/fleet/attention.js'
 import { stripAnsi } from './ansi.js'
 import { ComposerDock, DockNoticeStrip } from './composer-dock.jsx'
@@ -1487,28 +1488,7 @@ export function Stage({
               <div className="dsh-fleet-handoff-composer-head">
                 <label className="dsh-fleet-handoff-label">
                   <span>目标 Agent / Bot</span>
-                  <select
-                    className="dsh-fleet-select"
-                    value={handoffTargetId}
-                    onChange={(e) => setHandoffTargetId(e.target.value)}
-                    disabled={handoffTargets.length === 0 || handoffSending}
-                    aria-label="选择交接目标 Agent 或 Bot"
-                  >
-                    {handoffTargets.length === 0 ? (
-                      <option value="">暂无其他可写 Agent / Bot</option>
-                    ) : (
-                      handoffTargets.map((target) => {
-                        const tag = target.agent?.name ? `@${target.agent.name}` : (target.title || target.id)
-                        const suffix = target.id.startsWith('bot:') ? ' [Bot]' : ''
-                        const blockedSuffix = target.status === 'blocked' ? ' (等待审批)' : ''
-                        return (
-                          <option key={target.id} value={target.id}>
-                            {tag} · {target.agent?.kind ?? 'agent'}{suffix}{blockedSuffix}
-                          </option>
-                        )
-                      })
-                    )}
-                  </select>
+                  <AppleSelect className='dsh-fleet-select' value={handoffTargetId} onChange={setHandoffTargetId} disabled={handoffTargets.length === 0 || handoffSending} ariaLabel='选择交接目标 Agent 或 Bot' placeholder='暂无其他可写 Agent / Bot' options={handoffTargets.map((target) => { const tag = target.agent?.name ? '@' + target.agent.name : (target.title || target.id); const suffix = target.id.startsWith('bot:') ? ' [Bot]' : ''; const blockedSuffix = target.status === 'blocked' ? ' (等待审批)' : ''; return { value: target.id, label: tag + ' · ' + (target.agent?.kind ?? 'agent') + suffix + blockedSuffix } })} />
                 </label>
                 <button
                   type="button"

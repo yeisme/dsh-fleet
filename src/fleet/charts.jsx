@@ -8,6 +8,7 @@ import { useId, useMemo, useState } from 'react'
 import { formatElapsed, isStalled } from '../../shared/fleet/attention.js'
 import { WithTaskHover, paneDisplayTitle, paneMachineKey, paneWorkBrief } from './hover-card.jsx'
 import { AgentGlyph, IconLock, IconServer } from './icons.jsx'
+import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 
 export const CHART_COLORS = {
   working: 'var(--dsw-alias-state-business-primary, var(--fleet-c-working, #3964fe))',
@@ -2459,19 +2460,7 @@ export function AgentRadarChart({
       {/* Agent selector + Legend */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
         {data.agents.length > 0 && (
-          <select
-            className="dsh-fleet-select"
-            aria-label="选择对比的 Agent"
-            value={activeAgent?.paneId || ''}
-            onChange={(e) => handleSelectChange(e.target.value)}
-            style={{ maxWidth: 195 }}
-          >
-            {data.agents.map((a) => (
-              <option key={a.paneId} value={a.paneId}>
-                {a.label || a.paneId}
-              </option>
-            ))}
-          </select>
+          <AppleSelect className='dsh-fleet-select' ariaLabel='选择对比的 Agent' value={activeAgent?.paneId || ''} onChange={handleSelectChange} style={{ maxWidth: 195 }} options={data.agents.map((a) => ({ value: a.paneId, label: a.label || a.paneId }))} />
         )}
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10, fontSize: 11, color: CHART_COLORS.textSecondary }}>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
