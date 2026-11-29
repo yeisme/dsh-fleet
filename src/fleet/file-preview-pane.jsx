@@ -447,8 +447,8 @@ export function FilePreviewWorkbench({
       opts.push({ id: 'html', label: '实时预览' }, { id: 'source', label: '源码' })
     } else if (kind === 'svg') {
       opts.push({ id: 'image', label: '图形' }, { id: 'source', label: '源码' })
-    } else if (kind === 'json' || kind === 'csv') {
-      opts.push({ id: 'structured', label: kind === 'csv' ? '表格' : '结构树' }, { id: 'source', label: '源码' })
+    } else if (kind === 'json' || kind === 'csv' || kind === 'spreadsheet') {
+      opts.push({ id: 'structured', label: kind === 'csv' || kind === 'spreadsheet' ? '表格' : '结构树' }, { id: 'source', label: '源码' })
     } else if (kind === 'code') {
       opts.push({ id: 'source', label: '源码' })
     }
@@ -561,7 +561,7 @@ export function FilePreviewWorkbench({
       return <HtmlSandboxPreview content={activeTab.content || ''} />
     }
     if (viewMode === 'structured') {
-      return <StructuredDataPreview meta={meta} content={activeTab.content || ''} />
+      return <StructuredDataPreview meta={meta} content={activeTab.content || ''} sheets={activeTab.sheets || activeTab.preview?.sheets || null} />
     }
     if (viewMode === 'media') {
       return <MediaDocPreview meta={meta} rawUrl={rawUrl} downloadUrl={downloadUrl} />
