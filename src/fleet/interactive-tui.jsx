@@ -14,6 +14,7 @@
  * - Keeps backwards-compatible exports (`InteractiveTui`, `mapKeyEventToPayload`, `computeTerminalMetrics`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import { HttpAdapter } from '../sdk/adapters/http.js'
 import { parseAnsi, spanToReactStyle } from './ansi.js'
 import { computeAutoFitMetrics, measureDisplayCols } from './composer-helpers.js'
@@ -770,18 +771,18 @@ export function InteractiveTui({
           </span>
 
           {termMode === 'ssh-shell' && Array.isArray(machines) && machines.length > 1 && (
-            <select
+            <AppleSelect
               className="dsh-fleet-tui-host-select"
+              variant="compact"
+              size="sm"
               value={selectedSshLabel}
-              onChange={(e) => setSelectedSshLabel(e.target.value)}
-              aria-label="选择 SSH 远程主机"
-            >
-              {machines.map((m) => (
-                <option key={m.label} value={m.label}>
-                  {m.label}{m.readOnly ? ' (只读)' : ''}
-                </option>
-              ))}
-            </select>
+              options={machines.map((m) => ({
+                value: m.label,
+                label: `${m.label}${m.readOnly ? ' (只读)' : ''}`,
+              }))}
+              onChange={(nextValue) => setSelectedSshLabel(nextValue)}
+              ariaLabel="选择 SSH 远程主机"
+            />
           )}
         </div>
 

@@ -12,7 +12,7 @@ function CheckIcon() {
 }
 
 function ChevronIcon() {
-  return <svg className="dsh-fleet-apple-select-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6 3.5 3.5L11.5 6" /><path d="m4.5 10 3.5-3.5 3.5 3.5" /></svg>
+  return <svg className="dsh-fleet-apple-select-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m5 6 3-3 3 3" /><path d="m5 10 3 3 3-3" /></svg>
 }
 
 function optionLabel(option) {
