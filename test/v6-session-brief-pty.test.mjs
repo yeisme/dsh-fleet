@@ -547,6 +547,13 @@ describe('PtyBridge: security, DSH subprocess backend, python3 fallback, ring bu
     })
     assert.deepEqual(herdrSpec.argv, ['/tmp/demo/bin/herdr', 'session', 'attach', 'work'])
 
+    const herdrPaneSpec = buildPtyCommandSpec({
+      mode: 'herdr-attach',
+      herdrBin: '/tmp/demo/bin/herdr',
+      paneId: 'w2:p1',
+    })
+    assert.deepEqual(herdrPaneSpec.argv, ['/tmp/demo/bin/herdr', 'agent', 'attach', 'w2:p1', '--takeover'])
+
     const sshShellSpec = buildPtyCommandSpec({
       mode: 'ssh-shell',
       machine: 'air',
@@ -559,18 +566,21 @@ describe('PtyBridge: security, DSH subprocess backend, python3 fallback, ring bu
       '-o', 'ServerAliveCountMax=3',
       '-o', 'ControlMaster=no',
       '-o', 'ControlPath=none',
+      '--',
       'dev@air.example',
     ])
 
-    // SSH shell with cwd quotes safely against injection
+    // SSH shell with cwd quotes safely against injection and never places `--` as remote cmd 0
     const sshCwdSpec = buildPtyCommandSpec({
       mode: 'ssh-shell',
       machine: 'air',
       target: 'dev@air.example',
       cwd: "/tmp/demo/it's;rm -rf /",
     })
-    assert.equal(sshCwdSpec.argv.slice(0, 11).at(-1), 'dev@air.example')
-    assert.ok(sshCwdSpec.argv[11].includes("'\\''"))
+    const targetIdx = sshCwdSpec.argv.indexOf('dev@air.example')
+    assert.ok(targetIdx > 0 && sshCwdSpec.argv[targetIdx - 1] === '--')
+    assert.equal(sshCwdSpec.argv[targetIdx + 1], 'exec')
+    assert.ok(sshCwdSpec.argv.some((part) => part.includes("'\\''")))
 
     const sshHerdrSpec = buildPtyCommandSpec({
       mode: 'ssh-herdr',
@@ -578,18 +588,18 @@ describe('PtyBridge: security, DSH subprocess backend, python3 fallback, ring bu
       target: 'dev@air.example',
       session: 'gpu',
     })
-    assert.deepEqual(sshHerdrSpec.argv, [
-      'ssh',
-      '-tt',
-      '-o', 'ServerAliveInterval=15',
-      '-o', 'ServerAliveCountMax=3',
-      '-o', 'ControlMaster=no',
-      '-o', 'ControlPath=none',
-      'dev@air.example',
-      'herdr',
-      '--session',
-      'gpu',
-    ])
+    const herdrTargetIdx = sshHerdrSpec.argv.indexOf('dev@air.example')
+    assert.ok(herdrTargetIdx > 0 && sshHerdrSpec.argv[herdrTargetIdx - 1] === '--')
+    assert.equal(sshHerdrSpec.argv[herdrTargetIdx + 1], 'exec')
+    assert.ok(sshHerdrSpec.argv.includes("'session'") && sshHerdrSpec.argv.includes("'attach'") && sshHerdrSpec.argv.includes("'gpu'"))
+
+    const sshHerdrPaneSpec = buildPtyCommandSpec({
+      mode: 'ssh-herdr',
+      machine: 'air',
+      target: 'dev@air.example',
+      paneId: 'm:air:w5:p2',
+    })
+    assert.ok(sshHerdrPaneSpec.argv.includes("'agent'") && sshHerdrPaneSpec.argv.includes("'w5:p2'") && sshHerdrPaneSpec.argv.includes("'--takeover'"))
 
     // Rejects SSH target flag injection
     assert.throws(() => buildPtyCommandSpec({ mode: 'ssh-shell', machine: 'air', target: '-oProxyCommand=evil' }))

@@ -1,5 +1,5 @@
 export const PTY_STATES = Object.freeze(['idle', 'opening', 'attaching', 'live', 'reconnecting', 'lost', 'failed', 'exited', 'disposed'])
-const result = (state, effects = [], extra = {}) => ({ state, effects, ...extra })
+const result = (state, effects = [], extra = {}) => ({ ...extra, state, effects })
 export function createPtySessionState(overrides = {}) { return { state: 'idle', sessionId: null, retries: 0, ...overrides } }
 export function ptyReducer(current, event = {}) {
   const state = typeof current === 'string' ? createPtySessionState({ state: current }) : { ...createPtySessionState(), ...(current || {}) }

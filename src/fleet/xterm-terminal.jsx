@@ -1306,20 +1306,39 @@ export function XtermTerminal({
         }
       }
 
+      let terminalExited = false
       const adapter = latestRef.current.transport || new HttpAdapter({ baseUrl: latestRef.current.baseUrl })
       unsubscribePty = adapter.subscribePty?.(sid, (event) => {
         if (disposed) return
         if (event?.type === 'exit') {
+          terminalExited = true
           const exitCode = event.exitCode ?? event.code ?? null
           try { unsubscribePty?.() } catch { /* ignore */ }
           unsubscribePty = null
-          updateStatus({ phase: 'exited', message: event.hint || `进程已退出${exitCode !== null ? ` (code ${exitCode})` : ''}`, exitCode })
+          updateStatus({ phase: 'exited', message: event.message || event.hint || `进程已退出${exitCode !== null ? ` (code ${exitCode})` : ''}`, exitCode })
           return
         }
         writeChunk(event?.data ?? event, event?.type === 'snapshot')
         updateStatus({ phase: 'connected', message: cfg.machine ? `SSH · ${cfg.machine}` : '已连接', exitCode: null })
         terminalRef.current?.focus()
-      }, { onOpen: () => updateStatus({ phase: 'connected', message: cfg.machine ? `SSH · ${cfg.machine}` : '已连接', exitCode: null }), onError: (_err, info) => { if (info?.readyState === 0) updateStatus({ phase: 'disconnected', message: '正在重连…', exitCode: null }) } })
+      }, {
+        onOpen: () => {
+          if (disposed || terminalExited) return
+          updateStatus({ phase: 'connected', message: cfg.machine ? `SSH · ${cfg.machine}` : '已连接', exitCode: null })
+        },
+        onError: (_err, info) => {
+          if (disposed || terminalExited) return
+          if (info?.readyState === 2) {
+            try { unsubscribePty?.() } catch { /* ignore */ }
+            unsubscribePty = null
+            updateStatus({ phase: 'disconnected', message: '终端会话已失效，请点击重连', exitCode: null })
+            return
+          }
+          if (info?.readyState === 0) {
+            updateStatus({ phase: 'disconnected', message: '正在重连…', exitCode: null })
+          }
+        },
+      })
     }
 
     void startSession()
