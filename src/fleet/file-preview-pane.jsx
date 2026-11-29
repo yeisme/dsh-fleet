@@ -555,7 +555,7 @@ export function FilePreviewWorkbench({
       )
     }
     if (viewMode === 'image') {
-      return <ImageCanvasPreview meta={meta} rawUrl={rawUrl} />
+      return <ImageCanvasPreview meta={meta} rawUrl={rawUrl} content={activeTab.content || ''} />
     }
     if (viewMode === 'html') {
       return <HtmlSandboxPreview content={activeTab.content || ''} />

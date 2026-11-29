@@ -28,7 +28,7 @@ import {
   IconWrap,
 } from './icons.jsx'
 import { RichMarkdown } from './rich-render.jsx'
-import { DshCodeBlock, DshJsonTree, hasDshPrimitive } from '../ui/dsh-bridge.jsx'
+import { DshCodeBlock, DshDraggableImage, DshImageLightbox, DshJsonTree, hasDshPrimitive } from '../ui/dsh-bridge.jsx'
 import { tokenizeCodeLine } from './screen-digest.js'
 
 const SYNTAX_STYLE = {
@@ -303,18 +303,23 @@ export function MarkdownPreview({ content = '', onOpenFile = null, resolveRawUrl
 
 /* ------------------------------------------------------------------- 3. ImageCanvasPreview */
 
-export function ImageCanvasPreview({ meta, rawUrl = '' }) {
+export function ImageCanvasPreview({ meta, rawUrl = '', content = '' }) {
   const [zoom, setZoom] = useState(1) // 0.25 .. 4, or 'fit'
   const [fitMode, setFitMode] = useState(true)
   const [backdrop, setBackdrop] = useState('checker') // 'checker' | 'dark' | 'light'
   const [naturalSize, setNaturalSize] = useState(null)
   const [imgError, setImgError] = useState(false)
+  const [svgSource, setSvgSource] = useState(false)
+  const [lightboxOpen, setLightboxOpen] = useState(false)
+  const isSvg = meta?.ext === 'svg' || /svg/i.test(meta?.mime || '')
 
   useEffect(() => {
     setFitMode(true)
     setZoom(1)
     setNaturalSize(null)
     setImgError(false)
+    setSvgSource(false)
+    setLightboxOpen(false)
   }, [rawUrl])
 
   const adjustZoom = (delta) => {
@@ -326,68 +331,118 @@ export function ImageCanvasPreview({ meta, rawUrl = '' }) {
     <div className="dsh-fleet-img-viewer">
       <div className="dsh-fleet-preview-subbar">
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-          <button type="button" className="dsh-fleet-ghost-btn" onClick={() => adjustZoom(-0.25)} title="缩小">
-            −
-          </button>
-          <span className="dsh-fleet-num" style={{ fontSize: 11, minWidth: 42, textAlign: 'center' }}>
-            {fitMode ? '适应' : `${Math.round(zoom * 100)}%`}
-          </span>
-          <button type="button" className="dsh-fleet-ghost-btn" onClick={() => adjustZoom(0.25)} title="放大">
-            +
-          </button>
-          <button
-            type="button"
-            className={`dsh-fleet-ghost-btn ${fitMode ? 'dsh-fleet-ghost-btn--active' : ''}`}
-            onClick={() => { setFitMode(true); setZoom(1) }}
-          >
-            适应
-          </button>
-          <button
-            type="button"
-            className={`dsh-fleet-ghost-btn ${!fitMode && zoom === 1 ? 'dsh-fleet-ghost-btn--active' : ''}`}
-            onClick={() => { setFitMode(false); setZoom(1) }}
-          >
-            1:1
-          </button>
+          {!svgSource && (
+            <>
+              <button type="button" className="dsh-fleet-ghost-btn" onClick={() => adjustZoom(-0.25)} title="缩小">
+                −
+              </button>
+              <span className="dsh-fleet-num" style={{ fontSize: 11, minWidth: 42, textAlign: 'center' }}>
+                {fitMode ? '适应' : `${Math.round(zoom * 100)}%`}
+              </span>
+              <button type="button" className="dsh-fleet-ghost-btn" onClick={() => adjustZoom(0.25)} title="放大">
+                +
+              </button>
+              <button
+                type="button"
+                className={`dsh-fleet-ghost-btn ${fitMode ? 'dsh-fleet-ghost-btn--active' : ''}`}
+                onClick={() => { setFitMode(true); setZoom(1) }}
+              >
+                适应
+              </button>
+              <button
+                type="button"
+                className={`dsh-fleet-ghost-btn ${!fitMode && zoom === 1 ? 'dsh-fleet-ghost-btn--active' : ''}`}
+                onClick={() => { setFitMode(false); setZoom(1) }}
+              >
+                1:1
+              </button>
+            </>
+          )}
+          {isSvg && content && (
+            <button
+              type="button"
+              className={`dsh-fleet-ghost-btn ${svgSource ? 'dsh-fleet-ghost-btn--active' : ''}`}
+              onClick={() => setSvgSource((v) => !v)}
+            >
+              {svgSource ? 'SVG 渲染' : 'SVG 源码'}
+            </button>
+          )}
         </div>
 
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginLeft: 'auto' }}>
-          <button
-            type="button"
-            className="dsh-fleet-ghost-btn"
-            onClick={() => setBackdrop((b) => (b === 'checker' ? 'dark' : b === 'dark' ? 'light' : 'checker'))}
-            title="切换画布背景（棋盘格 / 深色 / 浅色）"
-          >
-            背景: {backdrop === 'checker' ? '透明格' : backdrop === 'dark' ? '深色' : '浅色'}
-          </button>
+          {!svgSource && rawUrl && hasDshPrimitive('ImageLightbox') && (
+            <button type="button" className="dsh-fleet-ghost-btn" onClick={() => setLightboxOpen(true)}>
+              灯箱
+            </button>
+          )}
+          {!svgSource && (
+            <button
+              type="button"
+              className="dsh-fleet-ghost-btn"
+              onClick={() => setBackdrop((b) => (b === 'checker' ? 'dark' : b === 'dark' ? 'light' : 'checker'))}
+              title="切换画布背景（棋盘格 / 深色 / 浅色）"
+            >
+              背景: {backdrop === 'checker' ? '透明格' : backdrop === 'dark' ? '深色' : '浅色'}
+            </button>
+          )}
         </div>
       </div>
 
-      <div
-        className={`dsh-fleet-img-canvas dsh-fleet-img-canvas--${backdrop}`}
-        onWheel={(e) => {
-          if (e.ctrlKey || e.metaKey) {
-            e.preventDefault()
-            adjustZoom(e.deltaY < 0 ? 0.15 : -0.15)
-          }
-        }}
-      >
-        {imgError || !rawUrl ? (
-          <div className="dsh-fleet-preview-empty">无法加载图像资产</div>
-        ) : (
-          <img
-            src={rawUrl}
-            alt={meta?.name || 'image preview'}
-            onLoad={(e) => {
-              setNaturalSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
-            }}
-            onError={() => setImgError(true)}
-            style={fitMode
-              ? { maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }
-              : { width: naturalSize ? `${Math.round(naturalSize.w * zoom)}px` : `${Math.round(zoom * 100)}%`, maxWidth: 'none' }}
-          />
-        )}
-      </div>
+      {svgSource && content ? (
+        <div className="dsh-fleet-json-scroll">
+          <DshCodeBlock code={content} lang="xml" lineNumbers fallback={<pre className="dsh-fleet-code-block">{content}</pre>} />
+        </div>
+      ) : (
+        <div
+          className={`dsh-fleet-img-canvas dsh-fleet-img-canvas--${backdrop}`}
+          onWheel={(e) => {
+            if (e.ctrlKey || e.metaKey) {
+              e.preventDefault()
+              adjustZoom(e.deltaY < 0 ? 0.15 : -0.15)
+            }
+          }}
+        >
+          {imgError || !rawUrl ? (
+            <div className="dsh-fleet-preview-empty">无法加载图像资产</div>
+          ) : (
+            <DshDraggableImage
+              src={rawUrl}
+              name={meta?.name || 'image preview'}
+              alt={meta?.name || 'image preview'}
+              onClick={() => { if (hasDshPrimitive('ImageLightbox')) setLightboxOpen(true) }}
+              onLoad={(e) => {
+                setNaturalSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
+              }}
+              onError={() => setImgError(true)}
+              style={fitMode
+                ? { maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }
+                : { width: naturalSize ? `${Math.round(naturalSize.w * zoom)}px` : `${Math.round(zoom * 100)}%`, maxWidth: 'none' }}
+              fallback={(
+                <img
+                  src={rawUrl}
+                  alt={meta?.name || 'image preview'}
+                  onLoad={(e) => {
+                    setNaturalSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
+                  }}
+                  onError={() => setImgError(true)}
+                  style={fitMode
+                    ? { maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }
+                    : { width: naturalSize ? `${Math.round(naturalSize.w * zoom)}px` : `${Math.round(zoom * 100)}%`, maxWidth: 'none' }}
+                />
+              )}
+            />
+          )}
+        </div>
+      )}
+
+      {lightboxOpen && rawUrl && (
+        <DshImageLightbox
+          src={rawUrl}
+          alt={meta?.name || 'image preview'}
+          onClose={() => setLightboxOpen(false)}
+          fallback={null}
+        />
+      )}
 
       <div className="dsh-fleet-preview-metabar dsh-fleet-num">
         <span>{meta?.mime || 'image'}</span>
@@ -402,18 +457,34 @@ export function ImageCanvasPreview({ meta, rawUrl = '' }) {
 
 export function HtmlSandboxPreview({ content = '' }) {
   const [viewport, setViewport] = useState('auto') // 'auto' | '1280' | '768' | '390'
+  const [viewTab, setViewTab] = useState('preview') // 'preview' | 'split' | 'source'
   const [reloadKey, setReloadKey] = useState(0)
 
   return (
     <div className="dsh-fleet-html-viewer">
       <div className="dsh-fleet-preview-subbar">
-        <span style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>沙盒实时预览</span>
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, marginLeft: 'auto' }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
           {[
+            { id: 'preview', label: '预览' },
+            { id: 'split', label: '分屏' },
+            { id: 'source', label: '源码' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={`dsh-fleet-ghost-btn ${viewTab === tab.id ? 'dsh-fleet-ghost-btn--active' : ''}`}
+              onClick={() => setViewTab(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, marginLeft: 'auto' }}>
+          {viewTab !== 'source' && [
             { id: 'auto', label: '自适应' },
-            { id: '1280', label: '1280' },
-            { id: '768', label: '768' },
-            { id: '390', label: '390' },
+            { id: '1280', label: '桌面' },
+            { id: '768', label: '平板' },
+            { id: '390', label: '移动' },
           ].map((preset) => (
             <button
               key={preset.id}
@@ -424,26 +495,38 @@ export function HtmlSandboxPreview({ content = '' }) {
               {preset.label}
             </button>
           ))}
-          <button
-            type="button"
-            className="dsh-fleet-ghost-btn"
-            onClick={() => setReloadKey((n) => n + 1)}
-            title="重新渲染沙盒"
-          >
-            <IconRefresh size={11} />
-          </button>
+          {viewTab !== 'source' && (
+            <button
+              type="button"
+              className="dsh-fleet-ghost-btn"
+              onClick={() => setReloadKey((n) => n + 1)}
+              title="重新渲染沙盒"
+            >
+              <IconRefresh size={11} />
+            </button>
+          )}
         </div>
       </div>
 
-      <div className="dsh-fleet-html-frame-wrap">
-        <iframe
-          key={reloadKey}
-          title="HTML 沙盒预览"
-          sandbox="allow-scripts"
-          srcDoc={content}
-          className="dsh-fleet-html-iframe"
-          style={viewport === 'auto' ? { width: '100%' } : { width: `${viewport}px`, maxWidth: '100%' }}
-        />
+      <div
+        className="dsh-fleet-html-frame-wrap"
+        style={viewTab === 'split' ? { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 8 } : undefined}
+      >
+        {viewTab !== 'source' && (
+          <iframe
+            key={reloadKey}
+            title="HTML 沙盒预览"
+            sandbox="allow-scripts"
+            srcDoc={content}
+            className="dsh-fleet-html-iframe"
+            style={viewport === 'auto' || viewTab === 'split' ? { width: '100%' } : { width: `${viewport}px`, maxWidth: '100%' }}
+          />
+        )}
+        {viewTab !== 'preview' && (
+          <div className="dsh-fleet-json-scroll" style={{ minHeight: 0, height: '100%' }}>
+            <DshCodeBlock code={content} lang="html" lineNumbers fallback={<pre className="dsh-fleet-code-block">{content}</pre>} />
+          </div>
+        )}
       </div>
     </div>
   )
@@ -622,6 +705,10 @@ export function StructuredDataPreview({ meta, content = '', sheets = null }) {
 export function MediaDocPreview({ meta, rawUrl = '', downloadUrl = '' }) {
   const kind = meta?.kind
   const [rate, setRate] = useState(1)
+  const mediaRef = useRef(null)
+  useEffect(() => {
+    if (mediaRef.current) mediaRef.current.playbackRate = rate
+  }, [rate, rawUrl])
   if (!rawUrl) {
     return <div className="dsh-fleet-preview-empty">当前模式无法加载媒体流</div>
   }
@@ -635,8 +722,8 @@ export function MediaDocPreview({ meta, rawUrl = '', downloadUrl = '' }) {
   if (kind === 'audio') {
     return (
       <div className="dsh-fleet-media-viewer dsh-fleet-media-viewer--centered">
-        <audio controls src={rawUrl} playbackRate={rate} onRateChange={(e) => setRate(e.currentTarget.playbackRate)} style={{ width: '100%', maxWidth: 420 }} />
-        <div className="dsh-fleet-media-rates">{[1, 1.25, 1.5, 2].map((value) => <button type="button" key={value} className={rate === value ? 'dsh-fleet-ghost-btn dsh-fleet-ghost-btn--active' : 'dsh-fleet-ghost-btn'} onClick={(e) => { const media = e.currentTarget.closest('.dsh-fleet-media-viewer')?.querySelector('audio'); if (media) media.playbackRate = value; setRate(value) }}>{value}x</button>)}</div>
+        <audio ref={mediaRef} controls src={rawUrl} onRateChange={(e) => setRate(e.currentTarget.playbackRate)} style={{ width: '100%', maxWidth: 420 }} />
+        <div className="dsh-fleet-media-rates">{[1, 1.25, 1.5, 2].map((value) => <button type="button" key={value} className={rate === value ? 'dsh-fleet-ghost-btn dsh-fleet-ghost-btn--active' : 'dsh-fleet-ghost-btn'} onClick={() => setRate(value)}>{value}x</button>)}</div>
         <div className="dsh-fleet-preview-metabar dsh-fleet-num">
           <span>{meta?.name}</span>
           <span>{formatBytesCompact(meta?.size)}</span>
@@ -647,8 +734,8 @@ export function MediaDocPreview({ meta, rawUrl = '', downloadUrl = '' }) {
   if (kind === 'video') {
     return (
       <div className="dsh-fleet-media-viewer dsh-fleet-media-viewer--centered">
-        <video controls src={rawUrl} style={{ maxWidth: '100%', maxHeight: '100%', borderRadius: 8 }} onRateChange={(e) => setRate(e.currentTarget.playbackRate)} />
-        <div className="dsh-fleet-media-rates">{[1, 1.25, 1.5, 2].map((value) => <button type="button" key={value} className={rate === value ? 'dsh-fleet-ghost-btn dsh-fleet-ghost-btn--active' : 'dsh-fleet-ghost-btn'} onClick={(e) => { const media = e.currentTarget.closest('.dsh-fleet-media-viewer')?.querySelector('video'); if (media) media.playbackRate = value; setRate(value) }}>{value}x</button>)}</div>
+        <video ref={mediaRef} controls src={rawUrl} style={{ maxWidth: '100%', maxHeight: '100%', borderRadius: 8 }} onRateChange={(e) => setRate(e.currentTarget.playbackRate)} />
+        <div className="dsh-fleet-media-rates">{[1, 1.25, 1.5, 2].map((value) => <button type="button" key={value} className={rate === value ? 'dsh-fleet-ghost-btn dsh-fleet-ghost-btn--active' : 'dsh-fleet-ghost-btn'} onClick={() => setRate(value)}>{value}x</button>)}</div>
         <div className="dsh-fleet-preview-metabar dsh-fleet-num">
           <span>{meta?.name}</span>
           <span>{formatBytesCompact(meta?.size)}</span>
