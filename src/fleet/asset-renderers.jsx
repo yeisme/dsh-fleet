@@ -28,6 +28,7 @@ import {
   IconWrap,
 } from './icons.jsx'
 import { RichMarkdown } from './rich-render.jsx'
+import { DshCodeBlock, DshJsonTree, hasDshPrimitive } from '../ui/dsh-bridge.jsx'
 import { tokenizeCodeLine } from './screen-digest.js'
 
 const SYNTAX_STYLE = {
@@ -257,6 +258,7 @@ export function CodePreview({
 /* ------------------------------------------------------------------- 2. MarkdownPreview */
 
 export function MarkdownPreview({ content = '', onOpenFile = null, resolveRawUrl = null }) {
+  const [source, setSource] = useState(false)
   const [tocOpen, setTocOpen] = useState(false)
   const headings = useMemo(() => {
     const out = []
@@ -267,6 +269,7 @@ export function MarkdownPreview({ content = '', onOpenFile = null, resolveRawUrl
     return out
   }, [content])
 
+  if (source) return <div className="dsh-fleet-md-preview"><div className="dsh-fleet-preview-subbar"><button type="button" className="dsh-fleet-ghost-btn" onClick={() => setSource(false)}>预览</button></div><DshCodeBlock code={content} lang="markdown" fallback={<pre className="dsh-fleet-code-block">{content}</pre>} /></div>
   return (
     <div className="dsh-fleet-md-preview">
       {headings.length >= 3 && (
@@ -281,6 +284,7 @@ export function MarkdownPreview({ content = '', onOpenFile = null, resolveRawUrl
           </button>
         </div>
       )}
+      <div className="dsh-fleet-preview-subbar"><button type="button" className="dsh-fleet-ghost-btn" onClick={() => setSource(true)}>源码</button></div>
       {tocOpen && headings.length > 0 && (
         <div className="dsh-fleet-md-toc">
           {headings.map((h, i) => (
@@ -527,8 +531,20 @@ function parseCsvRows(text, delimiter = ',') {
   return rows
 }
 
-export function StructuredDataPreview({ meta, content = '' }) {
+export function StructuredDataPreview({ meta, content = '', sheets = null }) {
   const [filter, setFilter] = useState('')
+  const [sheetIndex, setSheetIndex] = useState(0)
+  const [sortColumn, setSortColumn] = useState(null)
+  if (meta?.kind === 'spreadsheet' || Array.isArray(sheets)) {
+    const list = Array.isArray(sheets) ? sheets : []
+    const sheet = list[sheetIndex] || { name: 'Sheet1', rows: [] }
+    const rows = Array.isArray(sheet.rows) ? sheet.rows : []
+    const needle = filter.trim().toLowerCase()
+    const shown = rows.filter((row) => !needle || row.some((cell) => String(cell).toLowerCase().includes(needle)))
+    const visible = sortColumn === null ? shown : [...shown].sort((a, b) => String(a[sortColumn] ?? '').localeCompare(String(b[sortColumn] ?? ''), undefined, { numeric: true }))
+    const columns = Math.max(sheet.totalCols || 0, ...rows.map((row) => row.length), 0)
+    return <div className="dsh-fleet-structured-viewer dsh-fleet-spreadsheet"><div className="dsh-fleet-sheet-tabs">{list.map((item, index) => <button type="button" key={item.name + index} className={index === sheetIndex ? 'dsh-fleet-sheet-tab dsh-fleet-sheet-tab--active' : 'dsh-fleet-sheet-tab'} onClick={() => setSheetIndex(index)}>{item.name}</button>)}</div><div className="dsh-fleet-preview-subbar"><input type="search" className="dsh-fleet-preview-find" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="过滤表格行…" /><span className="dsh-fleet-num">{visible.length} / {sheet.totalRows || rows.length} 行 · {columns} 列</span></div><div className="dsh-fleet-csv-scroll"><table className="dsh-fleet-md-table"><thead><tr>{Array.from({ length: columns }, (_, index) => <th key={index}><button type="button" className="dsh-fleet-sheet-sort" onClick={() => setSortColumn(index)}>列 {index + 1}</button></th>)}</tr></thead><tbody>{visible.slice(0, 500).map((row, rowIndex) => <tr key={rowIndex}>{Array.from({ length: columns }, (_, column) => <td key={column}>{String(row[column] ?? '')}</td>)}</tr>)}</tbody></table></div></div>
+  }
   const isCsv = meta?.kind === 'csv' || meta?.ext === 'csv' || meta?.ext === 'tsv'
 
   const parsedJson = useMemo(() => {
@@ -588,6 +604,7 @@ export function StructuredDataPreview({ meta, content = '' }) {
   }
 
   if (parsedJson?.ok) {
+    if (hasDshPrimitive('JsonTree')) return <div className="dsh-fleet-structured-viewer"><DshJsonTree data={parsedJson.data} fallback={<JsonTreeNode name={null} value={parsedJson.data} depth={0} />} /></div>
     return (
       <div className="dsh-fleet-structured-viewer">
         <div className="dsh-fleet-json-scroll">
@@ -604,6 +621,7 @@ export function StructuredDataPreview({ meta, content = '' }) {
 
 export function MediaDocPreview({ meta, rawUrl = '', downloadUrl = '' }) {
   const kind = meta?.kind
+  const [rate, setRate] = useState(1)
   if (!rawUrl) {
     return <div className="dsh-fleet-preview-empty">当前模式无法加载媒体流</div>
   }
@@ -617,7 +635,8 @@ export function MediaDocPreview({ meta, rawUrl = '', downloadUrl = '' }) {
   if (kind === 'audio') {
     return (
       <div className="dsh-fleet-media-viewer dsh-fleet-media-viewer--centered">
-        <audio controls src={rawUrl} style={{ width: '100%', maxWidth: 420 }} />
+        <audio controls src={rawUrl} playbackRate={rate} onRateChange={(e) => setRate(e.currentTarget.playbackRate)} style={{ width: '100%', maxWidth: 420 }} />
+        <div className="dsh-fleet-media-rates">{[1, 1.25, 1.5, 2].map((value) => <button type="button" key={value} className={rate === value ? 'dsh-fleet-ghost-btn dsh-fleet-ghost-btn--active' : 'dsh-fleet-ghost-btn'} onClick={(e) => { const media = e.currentTarget.closest('.dsh-fleet-media-viewer')?.querySelector('audio'); if (media) media.playbackRate = value; setRate(value) }}>{value}x</button>)}</div>
         <div className="dsh-fleet-preview-metabar dsh-fleet-num">
           <span>{meta?.name}</span>
           <span>{formatBytesCompact(meta?.size)}</span>
@@ -628,7 +647,8 @@ export function MediaDocPreview({ meta, rawUrl = '', downloadUrl = '' }) {
   if (kind === 'video') {
     return (
       <div className="dsh-fleet-media-viewer dsh-fleet-media-viewer--centered">
-        <video controls src={rawUrl} style={{ maxWidth: '100%', maxHeight: '100%', borderRadius: 8 }} />
+        <video controls src={rawUrl} style={{ maxWidth: '100%', maxHeight: '100%', borderRadius: 8 }} onRateChange={(e) => setRate(e.currentTarget.playbackRate)} />
+        <div className="dsh-fleet-media-rates">{[1, 1.25, 1.5, 2].map((value) => <button type="button" key={value} className={rate === value ? 'dsh-fleet-ghost-btn dsh-fleet-ghost-btn--active' : 'dsh-fleet-ghost-btn'} onClick={(e) => { const media = e.currentTarget.closest('.dsh-fleet-media-viewer')?.querySelector('video'); if (media) media.playbackRate = value; setRate(value) }}>{value}x</button>)}</div>
         <div className="dsh-fleet-preview-metabar dsh-fleet-num">
           <span>{meta?.name}</span>
           <span>{formatBytesCompact(meta?.size)}</span>

@@ -46,6 +46,7 @@ import { extractFileReferences, parseFileRefString } from './file-link-helpers.j
 import { CompactionCard, SwarmMissionCard, parseCompactionSystemText } from './swarm-card.jsx'
 import { fold } from '../features/workbench/trace/fold-trace.js'
 import { ExplorationCapsule } from '../features/workbench/trace/exploration-capsule.jsx'
+import { DshMarkdown, DshCodeBlock, hasDshPrimitive } from '../ui/dsh-bridge.jsx'
 
 export { CompactionCard, SwarmMissionCard, parseCompactionSystemText }
 
@@ -739,7 +740,7 @@ function RenderListBlock({ block, onOpenFile, depth = 0 }) {
 
 /* ------------------------------------------------------------------- Public RichMarkdown */
 
-export function RichMarkdown({ text, onOpenFile = null, resolveRawUrl = null }) {
+function RichMarkdownFallback({ text, onOpenFile = null, resolveRawUrl = null }) {
   const blocks = useMemo(() => parseRichMarkdownAst(text), [text])
 
   return (
@@ -803,6 +804,11 @@ export function RichMarkdown({ text, onOpenFile = null, resolveRawUrl = null }) 
       })}
     </div>
   )
+}
+
+export function RichMarkdown({ text, onOpenFile = null, resolveRawUrl = null }) {
+  if (!hasDshPrimitive('MarkdownText')) return <RichMarkdownFallback text={text} onOpenFile={onOpenFile} resolveRawUrl={resolveRawUrl} />
+  return <DshMarkdown text={text} openFile={onOpenFile} fileImages={resolveRawUrl} fallback={<RichMarkdownFallback text={text} onOpenFile={onOpenFile} resolveRawUrl={resolveRawUrl} />} renderCode={({ code, lang }) => <DshCodeBlock code={code} lang={lang} fallback={<pre>{code}</pre>} />} />
 }
 
 /* ------------------------------------------------------------------- RichToolCard (V8 Humanized macOS Badges) */
