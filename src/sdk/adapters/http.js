@@ -152,6 +152,12 @@ export class HttpAdapter {
     return await this._json(`${this.baseUrl}/worktrees?${params.toString()}`)
   }
 
+  async listFiles(paneId, q = '') {
+    const params = new URLSearchParams({ pane: paneId })
+    if (q) params.set('q', String(q))
+    return await this._json(`${this.baseUrl}/files?${params.toString()}`)
+  }
+
   async listMachines(opts) {
     return await this.getMachines(opts)
   }
