@@ -722,6 +722,31 @@ export class FixtureTransport {
     }
   }
 
+  async gitGraph(paneId, { limit = 40, branch = null } = {}) {
+    const now = this._now?.() ?? BUILTIN_NOW
+    const commits = [
+      { hash: 'a'.repeat(40), shortHash: 'aaaaaaa', parents: ['b'.repeat(40)], refs: [{ type: 'head', name: 'HEAD' }, { type: 'branch', name: branch || 'main' }], subject: 'Refine staged diff workspace', author: 'Fleet Fixture', date: new Date(now - 18 * 60_000).toISOString(), lane: 0, colorIndex: 0, edges: [{ parent: 'b'.repeat(40), fromLane: 0, toLane: 0 }] },
+      { hash: 'b'.repeat(40), shortHash: 'bbbbbbb', parents: ['c'.repeat(40), 'd'.repeat(40)], refs: [{ type: 'branch', name: 'feature/gitkraken' }], subject: 'Add branch-aware commit graph', author: 'Fleet Fixture', date: new Date(now - 52 * 60_000).toISOString(), lane: 0, colorIndex: 0, edges: [{ parent: 'c'.repeat(40), fromLane: 0, toLane: 0 }, { parent: 'd'.repeat(40), fromLane: 0, toLane: 1 }] },
+      { hash: 'c'.repeat(40), shortHash: 'ccccccc', parents: [], refs: [], subject: 'Prepare source control panel', author: 'Fleet Fixture', date: new Date(now - 2 * 3600_000).toISOString(), lane: 0, colorIndex: 0, edges: [] },
+      { hash: 'd'.repeat(40), shortHash: 'ddddddd', parents: [], refs: [{ type: 'tag', name: 'v11.0' }], subject: 'Baseline Fleet workspace', author: 'Fleet Fixture', date: new Date(now - 3 * 3600_000).toISOString(), lane: 1, colorIndex: 1, edges: [] },
+    ]
+    return { ok: true, paneId, head: commits[0].hash, branch: branch || 'main', commits: commits.slice(0, Math.max(1, Math.min(Number(limit) || 40, commits.length))) }
+  }
+
+  async gitCommit(paneId, hash) {
+    const graph = await this.gitGraph(paneId)
+    const commit = graph.commits.find((item) => item.hash === hash || item.shortHash === hash) || graph.commits[0]
+    return { ok: true, paneId, ...commit, files: [{ path: 'src/fleet/diff-view.jsx', status: 'M' }], diff: 'diff --git a/src/fleet/diff-view.jsx b/src/fleet/diff-view.jsx\n@@ -1,2 +1,3 @@\n context\n+staged hunk\n' }
+  }
+
+  async gitBranches(paneId) { return { ok: true, paneId, branches: [{ name: 'main', current: true, upstream: 'origin/main', ahead: 0, behind: 0, lastCommitDate: new Date(BUILTIN_NOW).toISOString(), remote: false }, { name: 'feature/gitkraken', current: false, upstream: null, ahead: 2, behind: 0, lastCommitDate: new Date(BUILTIN_NOW - 3600_000).toISOString(), remote: false }] } }
+  async gitStashes(paneId) { return { ok: true, paneId, stashes: [{ index: 0, ref: 'stash@{0}', branch: 'main', message: 'WIP: diff polish', date: new Date(BUILTIN_NOW - 25 * 60_000).toISOString() }] } }
+  async gitWorkstationAction(paneId, payload = {}) {
+    if (this._state.policy.write === 'read-only') return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止执行 Git 写操作' }
+    if (payload.action === 'stash-drop' && payload.confirm !== true) return { ok: false, status: 400, reason: 'confirm-required', message: 'stash-drop 需要 confirm: true' }
+    return { ok: true, paneId, action: payload.action, branch: payload.branch || payload.name || null }
+  }
+
   async getGitBlame(paneId, file) {
     return { ok: true, paneId, file, lines: [] }
   }

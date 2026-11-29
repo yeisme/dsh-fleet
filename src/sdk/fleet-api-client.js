@@ -14,6 +14,7 @@ import { createHandoffDomain } from './domains/handoff.js'
 import { createPtyDomain } from './domains/pty.js'
 import { createFilesDomain } from './domains/files.js'
 import { createGitDomain } from './domains/git.js'
+import { createGitWorkstationDomain } from './domains/git-workstation.js'
 import { createPreviewDomain } from './domains/preview.js'
 import { createMachinesDomain } from './domains/machines.js'
 import { createBotsDomain } from './domains/bots.js'
@@ -30,7 +31,7 @@ export function createFleetApiClient({ adapter = new HttpAdapter() } = {}) {
     spawn: createSpawnDomain(adapter), policy: createPolicyDomain(adapter), capabilities: createCapabilitiesDomain(adapter),
     planets: createPlanetsDomain(adapter), telemetry: createTelemetryDomain(adapter), worktrees: createWorktreesDomain(adapter),
     batch: createBatchDomain(adapter), sessions: createSessionsDomain(adapter), handoff: createHandoffDomain(adapter),
-    pty: createPtyDomain(adapter), files: createFilesDomain(adapter), git: createGitDomain(adapter), preview: createPreviewDomain(adapter),
+    pty: createPtyDomain(adapter), files: createFilesDomain(adapter), git: createGitDomain(adapter), gitWorkstation: createGitWorkstationDomain(adapter), preview: createPreviewDomain(adapter),
     machines: createMachinesDomain(adapter), bots: createBotsDomain(adapter), acp: createAcpDomain(adapter), notify: createNotifyDomain(adapter),
     cicd: createCicdDomain(adapter), blueprints: createBlueprintsDomain(adapter),
   }
