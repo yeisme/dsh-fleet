@@ -160,7 +160,7 @@ describe('V6 `PopupSelectView` filtering, grouping, and slash commands', () => {
     assert.deepEqual(Object.keys(SLASH_POPUP_COMMANDS).sort(), ['diff', 'handoff', 'ssh'])
 
     const v5 = getSlashCommands('agy')
-    assert.deepEqual(v5.fleet.map((c) => c.cmd), ['diff', 'tui', 'handoff', 'interrupt', 'compact'])
+    assert.deepEqual(v5.fleet.map((c) => c.cmd), ['review', 'diff', 'clear', 'tui', 'handoff', 'interrupt', 'compact', 'status'])
 
     const v6 = getV6SlashCommands('agy')
     assert.equal(v6.fleet.some((c) => c.cmd === 'gate' || c.cmd === 'checks'), false)

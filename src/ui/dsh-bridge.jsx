@@ -1,6 +1,40 @@
-import React, { Component, createElement } from 'react'
+import React, { createElement } from 'react'
 
 let primitiveCache
+let cachedBoundaryClass = null
+
+function getBridgeErrorBoundary() {
+  if (cachedBoundaryClass) return cachedBoundaryClass
+  const Base = React?.Component
+  if (typeof Base !== 'function' || !Base.prototype) return null
+  class BridgeErrorBoundary extends Base {
+    constructor(props) {
+      super(props)
+      this.state = { failed: false }
+    }
+
+    static getDerivedStateFromError() {
+      return { failed: true }
+    }
+
+    render() {
+      if (this.state.failed) return fallbackFor(this.props, this.props.children)
+      return this.props.children
+    }
+  }
+  cachedBoundaryClass = BridgeErrorBoundary
+  return cachedBoundaryClass
+}
+
+function wrapWithBoundary(fallback, node) {
+  const Boundary = getBridgeErrorBoundary()
+  if (!Boundary) return node
+  return createElement(
+    Boundary,
+    { fallback: typeof fallback === 'function' ? fallback : fallback ?? null },
+    node,
+  )
+}
 
 export function getDshPrimitives() {
   if (primitiveCache !== undefined) return primitiveCache
@@ -26,30 +60,10 @@ function fallbackFor(props, children = null) {
   return children
 }
 
-class BridgeErrorBoundary extends Component {
-  constructor(props) {
-    super(props)
-    this.state = { failed: false }
-  }
-
-  static getDerivedStateFromError() {
-    return { failed: true }
-  }
-
-  render() {
-    if (this.state.failed) return fallbackFor(this.props, this.props.children)
-    return this.props.children
-  }
-}
-
 function SafePrimitive({ name, fallback, children, ...props }) {
   const Primitive = getDshPrimitive(name)
   if (!Primitive) return typeof fallback === 'function' ? fallback(props) : fallback ?? children ?? null
-  return createElement(
-    BridgeErrorBoundary,
-    { fallback: typeof fallback === 'function' ? fallback : fallback ?? null },
-    createElement(Primitive, props, children),
-  )
+  return wrapWithBoundary(fallback, createElement(Primitive, props, children))
 }
 
 export function DshMarkdown({ fallback, children, ...props }) {
@@ -67,7 +81,7 @@ export function DshMarkdown({ fallback, children, ...props }) {
       renderCode: props.renderCode,
     }, markdown)
     : markdown
-  return createElement(BridgeErrorBoundary, { fallback: typeof fallback === 'function' ? fallback : fallback ?? null }, content)
+  return wrapWithBoundary(fallback, content)
 }
 
 export function DshCodeBlock(props) { return createElement(SafePrimitive, { ...props, name: 'CodeBlock' }) }

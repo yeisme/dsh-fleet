@@ -35,7 +35,7 @@ describe('detectSlashTrigger & getSlashCommands', () => {
 
   it('returns fleet instant commands and agent-kind-specific native commands', () => {
     const agy = getSlashCommands('agy')
-    assert.deepEqual(agy.fleet.map((c) => c.label), ['/diff', '/tui', '/handoff', '/interrupt', '/compact'])
+    assert.deepEqual(agy.fleet.map((c) => c.label), ['/review', '/diff', '/clear', '/tui', '/handoff', '/interrupt', '/compact', '/status'])
     assert.deepEqual(agy.native.map((c) => c.label), ['/plan', '/swarm', '/goal', '/grill-me', '/compact'])
 
     assert.deepEqual(getSlashCommands('antigravity').native.map((c) => c.label), ['/plan', '/swarm', '/goal', '/grill-me', '/compact'])

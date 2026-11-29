@@ -38,6 +38,7 @@ import {
   IconClose,
   IconFlame,
   IconLayers,
+  IconNetwork,
   IconRefresh,
   IconServer,
   IconTile,
