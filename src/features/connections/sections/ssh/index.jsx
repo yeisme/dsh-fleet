@@ -115,7 +115,7 @@ export function MachineList({ machines = [], onToggle, onReconnect, onDiagnose, 
   )
 }
 
-export function SshSection({ machines = [], onAdd, onToggle, onReconnect, onDiagnose, onResetPool, policy = 'all', diagnose = null }) {
+export function SshSection({ machines = [], onAdd, onToggle, onReconnect, onDiagnose, onResetPool, sshConnections = null, onResetSshConnection, onWarmSshConnection, policy = 'all', diagnose = null }) {
   return (
     <section className="connections-section" aria-labelledby="connections-ssh-title">
       <header className="connections-section-head">
@@ -130,6 +130,18 @@ export function SshSection({ machines = [], onAdd, onToggle, onReconnect, onDiag
         <span className="connections-count"><IconServer size={12} /><span>{machines.length} 台主机</span></span>
       </header>
       <MachineForm onSubmit={onAdd} readOnly={policy === 'read-only'} />
+      <div className="connections-card">
+        <div className="connections-card-title"><span>连接复用与缓存</span></div>
+        <table><thead><tr><th>主机</th><th>Master</th><th>并发</th><th>缓存命中</th><th>最近延迟</th><th>操作</th></tr></thead><tbody>
+          {(sshConnections?.hosts || machines).map((host) => {
+            const master = host.master || {}
+            const pool = host.pool || {}
+            const cache = sshConnections?.cache || {}
+            const total = Number(cache.hits || 0) + Number(cache.misses || 0)
+            return <tr key={host.label || host.target}><td>{host.label || host.target || '—'}</td><td>{master.alive ? 'active' : 'idle'}</td><td>{pool.active ?? 0}/{pool.maxConcurrency ?? 0}</td><td>{total ? String(Math.round((cache.hits / total) * 100)) + '%' : '—'}</td><td>{host.lastLatencyMs ?? host.rttMs ?? '—'}{host.lastLatencyMs != null || host.rttMs != null ? 'ms' : ''}</td><td><button type="button" className="connections-link" onClick={() => onWarmSshConnection?.(host)}>预热</button><button type="button" className="connections-link" onClick={() => onResetSshConnection?.(host)} disabled={policy === 'read-only'}>重置</button></td></tr>
+          })}
+        </tbody></table>
+      </div>
       <MachineList machines={machines} onToggle={onToggle} onReconnect={onReconnect} onDiagnose={onDiagnose} onResetPool={onResetPool} policy={policy} />
       {diagnose && <DiagnoseStepper result={diagnose} />}
     </section>

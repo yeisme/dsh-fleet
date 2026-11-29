@@ -254,6 +254,13 @@ export class HttpAdapter {
     })
   }
 
+  async getSshConnections() { return await this._json(this.baseUrl + '/connections/ssh') }
+  async resetSshConnection(label) { return await this._json(this.baseUrl + '/connections/ssh/reset', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label }) }) }
+  async warmSshConnection(label) { return await this._json(this.baseUrl + '/connections/ssh/warm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label }) }) }
+
+  async getSshConnections() { return await this._json(this.baseUrl + '/connections/ssh') }
+  async resetSshConnection(label) { return await this._json(this.baseUrl + '/connections/ssh/reset', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label }) }) }
+  async warmSshConnection(label) { return await this._json(this.baseUrl + '/connections/ssh/warm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label }) }) }
   async ptyOpen(payload = {}) {
     return await this._json(`${this.baseUrl}/pty/open`, {
       method: 'POST',
@@ -276,7 +283,7 @@ export class HttpAdapter {
     try {
       es = new this._EventSource(url)
     } catch {
-      opts?.onError?.()
+      opts?.onError?.(undefined, { readyState: 2 })
       return () => {}
     }
     const dispatch = (eventType) => (event) => {
@@ -293,7 +300,7 @@ export class HttpAdapter {
     es.addEventListener?.('snapshot', dispatch('snapshot'))
     es.addEventListener?.('output', dispatch('output'))
     es.addEventListener?.('exit', dispatch('exit'))
-    es.onerror = (err) => { if (!closed) opts?.onError?.(err) }
+    es.onerror = (err) => { if (!closed) opts?.onError?.(err, { readyState: es.readyState }) }
     return () => {
       closed = true
       try { es.close() } catch { /* ignore */ }

@@ -1191,7 +1191,6 @@ export function XtermTerminal({
     }
 
     let disposed = false
-    let es = null
     let unsubscribePty = null
     let openedSessionId = null
     const cfg = ptyKey ? JSON.parse(ptyKey) : {}
@@ -1285,7 +1284,8 @@ export function XtermTerminal({
               message: `进程已退出${exitCode !== null ? ` (code ${exitCode})` : ''}`,
               exitCode,
             })
-            try { es?.close() } catch { /* ignore */ }
+            try { unsubscribePty?.() } catch { /* ignore */ }
+            unsubscribePty = null
             return
           }
           const chunk = decodePtyChunk(parsed)
@@ -1311,13 +1311,15 @@ export function XtermTerminal({
         if (disposed) return
         if (event?.type === 'exit') {
           const exitCode = event.exitCode ?? event.code ?? null
-          updateStatus({ phase: 'exited', message: `进程已退出${exitCode !== null ? ` (code ${exitCode})` : ''}`, exitCode })
+          try { unsubscribePty?.() } catch { /* ignore */ }
+          unsubscribePty = null
+          updateStatus({ phase: 'exited', message: event.hint || `进程已退出${exitCode !== null ? ` (code ${exitCode})` : ''}`, exitCode })
           return
         }
         writeChunk(event?.data ?? event, event?.type === 'snapshot')
         updateStatus({ phase: 'connected', message: cfg.machine ? `SSH · ${cfg.machine}` : '已连接', exitCode: null })
         terminalRef.current?.focus()
-      }, { onOpen: () => updateStatus({ phase: 'connected', message: cfg.machine ? `SSH · ${cfg.machine}` : '已连接', exitCode: null }), onError: () => updateStatus({ phase: 'disconnected', message: '终端连接已断开', exitCode: null }) })
+      }, { onOpen: () => updateStatus({ phase: 'connected', message: cfg.machine ? `SSH · ${cfg.machine}` : '已连接', exitCode: null }), onError: (_err, info) => { if (info?.readyState === 0) updateStatus({ phase: 'disconnected', message: '正在重连…', exitCode: null }) } })
     }
 
     void startSession()
@@ -1325,7 +1327,6 @@ export function XtermTerminal({
     return () => {
       disposed = true
       clearTimeout(resizeTimerRef.current)
-      try { es?.close() } catch { /* ignore */ }
       try { unsubscribePty?.() } catch { /* ignore */ }
       if (openedSessionId) {
         if (sessionIdRef.current === openedSessionId) sessionIdRef.current = null

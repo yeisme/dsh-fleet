@@ -650,6 +650,12 @@ export class FixtureTransport {
     }
   }
 
+  async getSshConnections() { return { ok: true, mux: { enabled: false, masters: [] }, hosts: [], cache: { size: 0, hits: 0, misses: 0, staleHits: 0, coalesced: 0, errors: 0, inflight: 0, byNs: {} }, pty: { sessions: 0, backend: 'fixture' } } }
+  async resetSshConnection(label) { return { ok: true, label, closed: false } }
+  async warmSshConnection(label) { return { ok: true, label, alive: false, reused: false } }
+  async getSshConnections() { return { ok: true, mux: { enabled: false, masters: [] }, hosts: [], cache: { size: 0, hits: 0, misses: 0, staleHits: 0, coalesced: 0, errors: 0, inflight: 0, byNs: {} }, pty: { sessions: 0, backend: 'fixture' } } }
+  async resetSshConnection(label) { return { ok: true, label, closed: false } }
+  async warmSshConnection(label) { return { ok: true, label, alive: false, reused: false } }
   async ptyOpen(payload = {}) {
     if (this._state.policy.write === 'read-only') {
       return { ok: false, status: 403, error: 'policy-read-only', reason: 'policy-read-only', message: '只读策略下无法启动交互式 PTY 终端' }
