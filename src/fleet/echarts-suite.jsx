@@ -67,6 +67,7 @@ export function loadECharts() {
         components.LegendComponent,
         components.MarkLineComponent,
         components.TitleComponent,
+        components.VisualMapComponent,
       ])
       echartsRegistered = true
     }

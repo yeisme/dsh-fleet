@@ -1474,6 +1474,8 @@ function normalizeSwimlaneEntries(lanes, panes, now, windowMs) {
   })
 }
 
+const SWIMLANE_DEFAULT_LIMIT = 15
+
 export function FleetSwimlaneChart({
   lanes = [],
   panes = [],
@@ -1485,6 +1487,8 @@ export function FleetSwimlaneChart({
   onOpenTerminal,
 }) {
   const [hoveredTip, setHoveredTip] = useState(null)
+  const [expanded, setExpanded] = useState(false)
+  const [onlyActive, setOnlyActive] = useState(false)
   const windowStart = finite(propWindowStart) ? propWindowStart : now - windowMs
   const span = Math.max(1, windowMs)
 
@@ -1492,6 +1496,21 @@ export function FleetSwimlaneChart({
     () => normalizeSwimlaneEntries(lanes, panes, now, windowMs),
     [lanes, panes, now, windowMs],
   )
+
+  const activeCount = useMemo(
+    () => entries.filter((e) => e.status === 'blocked' || e.status === 'working' || e.status === 'stalled').length,
+    [entries],
+  )
+
+  const filteredEntries = useMemo(
+    () => (onlyActive
+      ? entries.filter((e) => e.status === 'blocked' || e.status === 'working' || e.status === 'stalled')
+      : entries),
+    [entries, onlyActive],
+  )
+
+  const visibleEntries = expanded ? filteredEntries : filteredEntries.slice(0, SWIMLANE_DEFAULT_LIMIT)
+  const hiddenCount = Math.max(0, filteredEntries.length - visibleEntries.length)
 
   if (entries.length === 0) {
     return (
@@ -1506,7 +1525,7 @@ export function FleetSwimlaneChart({
 
   return (
     <div className="dsh-fleet-chart-swimlane" style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 5 }}>
-      {/* Legend */}
+      {/* Legend & filter controls */}
       <div
         style={{
           display: 'flex',
@@ -1535,13 +1554,39 @@ export function FleetSwimlaneChart({
             </span>
           ))}
         </div>
-        <span style={{ fontSize: 10.5, color: CHART_COLORS.textTertiary }}>
-          悬停色块查看起止时间与耗时 · 点击行进入工作台
-        </span>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={`dsh-fleet-btn dsh-fleet-btn--sm${onlyActive ? ' dsh-fleet-btn--primary' : ''}`}
+            onClick={() => setOnlyActive((v) => !v)}
+            aria-pressed={onlyActive}
+          >
+            仅看活跃 ({activeCount})
+          </button>
+          <span style={{ fontSize: 10.5, color: CHART_COLORS.textTertiary }}>
+            显示 {visibleEntries.length}/{filteredEntries.length} 条 · 点击行进入工作台
+          </span>
+        </div>
       </div>
 
-      {/* Swimlane rows */}
-      {entries.map(({ pane, status, segments }) => {
+      {/* Bounded scrollable swimlane rows */}
+      <div
+        className="dsh-fleet-chart-swimlane-list"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+          maxHeight: expanded ? 560 : 420,
+          overflowY: 'auto',
+          overscrollBehavior: 'contain',
+          paddingRight: 2,
+        }}
+      >
+      {visibleEntries.length === 0 ? (
+        <div className="dsh-fleet-empty" style={{ padding: '20px 12px', fontSize: 12 }}>
+          当前没有进行中或待审批的 Agent，可关闭「仅看活跃」查看全部 {entries.length} 条泳道。
+        </div>
+      ) : visibleEntries.map(({ pane, status, segments }) => {
         const title = paneDisplayTitle(pane)
         const brief = paneWorkBrief(pane)
         const elapsed = formatElapsed(Math.max(0, now - (pane.stateSince ?? now)))
@@ -1762,6 +1807,21 @@ export function FleetSwimlaneChart({
           </div>
         )
       })}
+      </div>
+
+      {filteredEntries.length > SWIMLANE_DEFAULT_LIMIT && (
+        <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 4 }}>
+          <button
+            type="button"
+            className="dsh-fleet-btn dsh-fleet-btn--sm"
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded
+              ? `收起为前 ${SWIMLANE_DEFAULT_LIMIT} 条泳道`
+              : `展开其余 ${hiddenCount} 条泳道（共 ${filteredEntries.length} 条）`}
+          </button>
+        </div>
+      )}
 
       {/* Bottom time axis aligned under SVG tracks */}
       <div

@@ -9,3 +9,7 @@
 .dsh-fleet-glass-card:hover{box-shadow:var(--fleet-specular-top),var(--fleet-glass-shadow-hover)}
 .dsh-fleet-kpi-card{border-radius:14px;border:.5px solid var(--fleet-glass-border,var(--fl-edge-strong));box-shadow:var(--fleet-specular-top),var(--fleet-glass-shadow);transition:transform 150ms cubic-bezier(.2,0,0,1),box-shadow 170ms ease,border-color 150ms ease}
 .dsh-fleet-kpi-card:hover{transform:translateY(-1.5px);box-shadow:var(--fleet-specular-top),var(--fleet-glass-shadow-hover)}
+[data-fl-portal],.dsh-fleet-root[data-fl-portal]{position:fixed;inset:0;width:0;height:0;min-height:0;overflow:visible;background:transparent;pointer-events:none;z-index:var(--fl-z-popover,40)}
+[data-fl-portal]>*{pointer-events:auto}
+.dsh-fleet-page-scroll,.dsh-fleet-stage-scroll,.dsh-fleet-roster-list,.dsh-fleet-inspector,.dsh-fleet-assets-scroll{overscroll-behavior:contain}
+.dsh-fleet-pane-compact>.dsh-fleet-stage,.dsh-fleet-pane-compact .dsh-fleet-stage{flex:1 1 auto;min-height:0}

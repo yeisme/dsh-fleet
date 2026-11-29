@@ -66,9 +66,9 @@ const PREVIEW_W_KEY = 'dsh-fleet:preview-w'
 const ROSTER_W_DEFAULT = 268
 const ROSTER_W_MIN = 220
 const ROSTER_W_MAX = 380
-const INSPECTOR_W_DEFAULT = 276
-const INSPECTOR_W_MIN = 240
-const INSPECTOR_W_MAX = 420
+const INSPECTOR_W_DEFAULT = 300
+const INSPECTOR_W_MIN = 260
+const INSPECTOR_W_MAX = 460
 const PREVIEW_W_DEFAULT = 480
 const PREVIEW_W_MIN = 340
 const PREVIEW_W_MAX = 860
@@ -626,9 +626,14 @@ export function FleetView({
     }
   }, [state?.panes, splitPaneId])
 
-  // Secondary split-compare stage frames & screen fetch
+  const splitHasAgent = Boolean(splitPane?.agent)
+  const selectedHasAgent = Boolean(selectedPane?.agent)
+  const isWorkspaceActive = pageView === 'workspace'
+
+  // Secondary split-compare stage frames & screen loader when workspace is visible
   useEffect(() => {
-    if (!splitPane || !splitPane.agent) {
+    if (!isWorkspaceActive) return undefined
+    if (!splitPane || !splitHasAgent) {
       setSplitFramesData(null)
       splitLastFetchedRef.current = { paneId: null, revision: null, cursorEnd: null }
       return undefined
@@ -664,10 +669,12 @@ export function FleetView({
       if (!cancelled) setSplitFramesLoading(false)
     })
     return () => { cancelled = true }
-  }, [transport, splitPane?.id, splitPane?.revision, splitPane?.agent])
+  }, [transport, isWorkspaceActive, splitPane?.id, splitPane?.revision, splitHasAgent])
 
   const splitScreenNeeded = Boolean(
-    splitPane && (splitTab === 'screen' || splitPane.status === 'blocked' || splitFramesData?.source === 'screen'),
+    isWorkspaceActive
+    && splitPane
+    && (splitTab === 'screen' || splitPane.status === 'blocked' || splitFramesData?.source === 'screen'),
   )
 
   const refreshSplitScreen = useCallback(async () => {
@@ -746,16 +753,17 @@ export function FleetView({
     if (jumpSignal > 0) jumpNextAttention()
   }, [jumpSignal, jumpNextAttention])
 
-  // On-demand /frames fetch when selected pane or its revision changes.
+  // On-demand /frames fetch when workspace is active and selected pane or its revision changes.
   useEffect(() => {
-    if (!selectedPane || !selectedPane.agent) {
+    if (!isWorkspaceActive) return undefined
+    if (!selectedPane || !selectedHasAgent) {
       setFramesData(null)
       lastFetchedRef.current = { paneId: null, revision: null, cursorEnd: null }
-      return
+      return undefined
     }
     const prev = lastFetchedRef.current
     const samePane = prev.paneId === selectedPane.id
-    if (samePane && prev.revision === selectedPane.revision) return
+    if (samePane && prev.revision === selectedPane.revision) return undefined
 
     let cancelled = false
     setFramesLoading(true)
@@ -785,7 +793,7 @@ export function FleetView({
       if (!cancelled) setFramesLoading(false)
     })
     return () => { cancelled = true }
-  }, [transport, selectedPane?.id, selectedPane?.revision, selectedPane?.agent])
+  }, [transport, isWorkspaceActive, selectedPane?.id, selectedPane?.revision, selectedHasAgent])
 
   const handleLoadEarlier = useCallback(async (beforeCursor) => {
     if (!selectedPane || !beforeCursor) return
@@ -811,14 +819,16 @@ export function FleetView({
     }
   }, [transport, selectedPane])
 
-  // Visible-only /screen fetch: also fetch once for selected live agent panes so V7 fixed Runtime Dock
-  // (`auto/plan · Orchestrator · Gemini 4 Neon · xhigh`) & live Swarm post counts populate immediately on 对话 tab.
+  // Visible-only /screen fetch: also fetch once for selected live agent panes when workspace is visible
+  // so fixed Runtime Dock & Inspector live mini-screen populate immediately on 对话 tab.
   const screenNeeded = Boolean(
-    selectedPane && (
+    isWorkspaceActive
+    && selectedPane
+    && (
       activeTab === 'screen'
       || selectedPane.status === 'blocked'
       || framesData?.source === 'screen'
-      || (selectedPane.agent !== null && selectedPane.status !== 'offline')
+      || (selectedHasAgent && selectedPane.status !== 'offline')
     ),
   )
 
@@ -855,6 +865,11 @@ export function FleetView({
         e.preventDefault()
         setContextMenu(null)
         setPaletteOpen((v) => !v)
+        return
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ']') {
+        e.preventDefault()
+        setRightPanelMode((m) => (m ? null : 'inspector'))
         return
       }
       const tag = e.target?.tagName
@@ -2052,10 +2067,26 @@ export function FleetView({
                 inspectorNode={
                   <Inspector
                     pane={selectedPane}
+                    panes={state?.panes ?? []}
                     now={now}
                     metrics={selectedMetrics}
+                    screenData={screenData}
+                    screenLoading={screenLoading}
+                    sessionAssets={sessionAssets}
+                    onRefreshScreen={refreshScreen}
                     onAct={handleAct}
                     onRenamePane={handleRenamePane}
+                    onHandoff={handleAgentHandoff}
+                    onSelectPane={(id) => setSelectedId(id)}
+                    onOpenTerminal={handleOpenPaneTerminal}
+                    onOpenSshTerminal={handleOpenSshTerminal}
+                    onOpenDiff={(file) => {
+                      if (file) setStageDiffFocusFile(file)
+                      setActiveTab('diff')
+                    }}
+                    onOpenFile={(req) => void handleSmartOpenFile(req, selectedPane)}
+                    onPinRight={onPinToRightPane}
+                    onSplitCompare={handleToggleSplitCompare}
                     onClose={() => setRightPanelMode(null)}
                     embedded
                   />
@@ -2148,7 +2179,7 @@ export function FleetView({
 
       {/* Compact bottom keyboard hint strip */}
       <footer className="dsh-fleet-hintbar dsh-fleet-num" aria-label="快捷键提示">
-        <span>⌘K 命令面板 · j/k 切换 · ⌘⌥A 跳待处理 · 右键菜单 · Esc 关闭</span>
+        <span>⌘K 命令面板 · ⌘] 右侧栏 · j/k 切换 · ⌘⌥A 跳待处理 · 右键菜单 · Esc 关闭</span>
       </footer>
     </div>
   )

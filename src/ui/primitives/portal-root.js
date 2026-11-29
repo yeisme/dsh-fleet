@@ -33,6 +33,16 @@ export function getPortalRoot() {
   portalRoot = doc.createElement('div')
   portalRoot.dataset.flPortal = ''
   portalRoot.className = 'dsh-fleet-root'
+  if (portalRoot.style) {
+    portalRoot.style.position = 'fixed'
+    portalRoot.style.inset = '0'
+    portalRoot.style.width = '0'
+    portalRoot.style.height = '0'
+    portalRoot.style.minHeight = '0'
+    portalRoot.style.overflow = 'visible'
+    portalRoot.style.background = 'transparent'
+    portalRoot.style.pointerEvents = 'none'
+  }
   doc.body.appendChild(portalRoot)
   syncPortalTheme()
   if (typeof MutationObserver === 'function') {

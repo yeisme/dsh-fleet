@@ -384,6 +384,7 @@ export function Stage({
   inspectorOpen,
   onToggleInspector,
   compact = false,
+  hideHeader = false,
   onOpenMain = null,
   transport = null,
   baseUrl = '',
@@ -917,7 +918,7 @@ export function Stage({
       data-pane-readonly={!canWritePane ? '' : undefined}
     >
       {/* Header */}
-      <header className="dsh-fleet-stage-header">
+      {!hideHeader && <header className="dsh-fleet-stage-header">
         <div className="dsh-fleet-stage-title-wrap">
           {compact ? (
             <div className="dsh-fleet-stage-title">
@@ -1137,7 +1138,7 @@ export function Stage({
             </button>
           )}
         </div>
-      </header>
+      </header>}
 
       {/* Confirm Guard Bar for restart / close */}
       {pendingConfirm && (
@@ -1356,7 +1357,16 @@ export function Stage({
                   ))}
                   {!framesLoading && allFrames.length === 0 && (
                     <div className="dsh-fleet-empty">
-                      <span>暂无对话帧</span>
+                      <strong>暂无结构化对话帧</strong>
+                      <span>可直接发送指令，或切换到实时交互终端查看原始输出。</span>
+                      <button
+                        type="button"
+                        className="dsh-fleet-btn dsh-fleet-btn--sm"
+                        onClick={() => onTabChange('screen')}
+                      >
+                        <IconTerminal size={12} />
+                        <span>查看实时交互终端</span>
+                      </button>
                     </div>
                   )}
                 </>

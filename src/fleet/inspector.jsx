@@ -1,10 +1,16 @@
 /**
- * Collapsible right inspector (V7) showing Session Identity (with inline rename),
- * Runtime Model/Mode & Swarm orchestration summary, Workspace/Branch coordinates,
- * and live session telemetry metrics.
+ * Interactive Command & Telemetry Hub (Inspector 2.0):
+ *  - Session Identity Card with status pill & inline title rename
+ *  - 2x3 Tactile Quick Action Grid (Interrupt / Handoff / Terminal / Diff / Pin / Copy CWD)
+ *    + inline Agent Handoff target picker
+ *  - Collapsible Live Mini-Screen Peek (6-line ANSI-stripped terminal pulse)
+ *  - Git Changed Files Quick-Jump (click to Preview or jump to Diff)
+ *  - Interactive Swarm Member Chips (click to focus member pane)
+ *  - Visual Telemetry Bar (segmented Context gauge + 1-click /compact at >=80%, 2x2 stat grid)
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { formatElapsed } from '../../shared/fleet/attention.js'
+import { stripAnsi } from './ansi.js'
 import { formatTokensCompact } from './composer-helpers.js'
 import {
   extractRuntimeBadge,
@@ -15,17 +21,48 @@ import {
 } from './hover-card.jsx'
 import {
   AgentGlyph,
+  IconAlert,
+  IconCheck,
+  IconChevronDown,
+  IconChevronRight,
+  IconCopy,
+  IconDiff,
+  IconEdit,
   IconGitBranch,
   IconLock,
+  IconPanelRight,
+  IconRefresh,
   IconServer,
   IconSliders,
+  IconSplit,
+  IconStop,
   IconTerminal,
+  IconTransfer,
   IconWorktree,
+  IconZap,
 } from './icons.jsx'
 
 const AGENT_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v)
+
+const STATUS_META = {
+  working: { label: '运行中', tone: 'working' },
+  blocked: { label: '待审批', tone: 'blocked' },
+  done: { label: '已完成', tone: 'success' },
+  idle: { label: '空闲', tone: 'idle' },
+  offline: { label: '离线', tone: 'idle' },
+}
+
+export function extractScreenPreviewLines(screenText, maxLines = 6) {
+  if (typeof screenText !== 'string' || !screenText) return []
+  const cleaned = stripAnsi(screenText)
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0)
+  return cleaned.slice(-Math.max(1, maxLines))
+}
 
 function resolveMetricsSummary(pane, metricsProp) {
   const src = (metricsProp && typeof metricsProp === 'object')
@@ -89,17 +126,81 @@ function isBotPane(pane) {
   return Boolean(pane && (pane.id?.startsWith('bot:') || pane.workspaceId === 'bots'))
 }
 
-export function Inspector({ pane, now, metrics = null, onAct, onRenamePane = null, onClose }) {
+function gitStatusTone(status) {
+  const code = String(status || '').trim().toUpperCase()
+  if (code.includes('A')) return 'A'
+  if (code.includes('D')) return 'D'
+  if (code.includes('?')) return 'U'
+  return 'M'
+}
+
+export function Inspector({
+  pane,
+  panes = [],
+  now,
+  metrics = null,
+  screenData = null,
+  screenLoading = false,
+  sessionAssets = [],
+  onRefreshScreen = null,
+  onAct,
+  onRenamePane = null,
+  onHandoff = null,
+  onSelectPane = null,
+  onOpenTerminal = null,
+  onOpenSshTerminal = null,
+  onOpenDiff = null,
+  onOpenFile = null,
+  onPinRight = null,
+  onSplitCompare = null,
+  onClose = null,
+  embedded = false,
+}) {
   const initialTitle = pane ? (typeof onRenamePane === 'function' ? paneDisplayTitle(pane) : (pane.agent?.name ?? '')) : ''
   const [nameInput, setNameInput] = useState(initialTitle)
+  const [editingTitle, setEditingTitle] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameMsg, setRenameMsg] = useState('')
+  const [copiedCwd, setCopiedCwd] = useState(false)
+  const [peekOpen, setPeekOpen] = useState(true)
+  const [handoffOpen, setHandoffOpen] = useState(false)
+  const [handoffTarget, setHandoffTarget] = useState('')
+  const [handoffNote, setHandoffNote] = useState('')
+  const [handoffBusy, setHandoffBusy] = useState(false)
+  const [actionBusy, setActionBusy] = useState(false)
 
   useEffect(() => {
     const nextVal = pane ? (typeof onRenamePane === 'function' ? paneDisplayTitle(pane) : (pane.agent?.name ?? '')) : ''
     setNameInput(nextVal)
+    setEditingTitle(false)
     setRenameMsg('')
+    setHandoffOpen(false)
+    setHandoffNote('')
+    setCopiedCwd(false)
   }, [pane?.id, pane?.sessionTitle, pane?.title, pane?.agent?.name, onRenamePane])
+
+  const handoffTargets = useMemo(
+    () => (Array.isArray(panes) ? panes : []).filter((p) => p && p.id !== pane?.id && p.agent !== null && p.writable),
+    [panes, pane?.id],
+  )
+
+  useEffect(() => {
+    if (handoffOpen && !handoffTarget && handoffTargets.length > 0) {
+      setHandoffTarget(handoffTargets[0].id)
+    }
+  }, [handoffOpen, handoffTarget, handoffTargets])
+
+  const peekLines = useMemo(
+    () => extractScreenPreviewLines(screenData?.text, 6),
+    [screenData?.text],
+  )
+
+  const dirtyAssets = useMemo(
+    () => (Array.isArray(sessionAssets) ? sessionAssets : [])
+      .filter((a) => a && (a.category === 'modified' || a.gitStatus))
+      .slice(0, 6),
+    [sessionAssets],
+  )
 
   if (!pane) return null
 
@@ -113,6 +214,9 @@ export function Inspector({ pane, now, metrics = null, onAct, onRenamePane = nul
   const swarm = extractSwarmSummary(pane, metrics)
   const metricsSummary = resolveMetricsSummary(pane, metrics)
   const supportsTitleRename = typeof onRenamePane === 'function'
+  const statusInfo = STATUS_META[pane.status] || { label: pane.status || '未知', tone: 'idle' }
+  const canInterrupt = Boolean(pane.writable && (pane.status === 'working' || pane.status === 'blocked') && typeof onAct === 'function')
+  const canCompact = Boolean(pane.writable && pane.agent && typeof onAct === 'function')
 
   async function handleRename(e) {
     e.preventDefault()
@@ -131,285 +235,472 @@ export function Inspector({ pane, now, metrics = null, onAct, onRenamePane = nul
       const res = supportsTitleRename
         ? await onRenamePane(pane.id, next)
         : await onAct?.({ verb: 'rename', pane: pane.id, name: next })
-      if (!res || res.ok !== false) setRenameMsg('已更新名称')
-      else setRenameMsg(res.message || res.reason || '重命名失败')
+      if (!res || res.ok !== false) {
+        setRenameMsg('已更新名称')
+        setEditingTitle(false)
+      } else {
+        setRenameMsg(res.message || res.reason || '重命名失败')
+      }
     } finally {
       setRenaming(false)
     }
   }
 
+  async function handleCopyCwd() {
+    if (!pane.cwd) return
+    try {
+      await globalThis.navigator?.clipboard?.writeText(String(pane.cwd))
+      setCopiedCwd(true)
+      setTimeout(() => setCopiedCwd(false), 1500)
+    } catch { /* ignore */ }
+  }
+
+  async function handleInterrupt() {
+    if (!canInterrupt || actionBusy) return
+    setActionBusy(true)
+    try {
+      await onAct({ verb: 'interrupt', pane: pane.id })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  async function handleCompact() {
+    if (!canCompact || actionBusy) return
+    setActionBusy(true)
+    try {
+      await onAct({ verb: 'prompt', pane: pane.id, text: '/compact' })
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  async function handleSendHandoff(e) {
+    e.preventDefault()
+    if (!handoffTarget || typeof onHandoff !== 'function' || handoffBusy) return
+    setHandoffBusy(true)
+    try {
+      const lines = [
+        `[来自 ${title} (${pane.id}) 的任务交接]`,
+        pane.cwd ? `目录: ${pane.cwd}` : null,
+        pane.branch ? `分支: ${pane.branch}` : null,
+        brief ? `当前进展: ${brief}` : null,
+        handoffNote.trim() ? `交接说明: ${handoffNote.trim()}` : '请基于以上上下文继续推进后续工作。',
+      ].filter(Boolean)
+      const res = await onHandoff(handoffTarget, lines.join('\n'))
+      if (!res || res.ok !== false) {
+        setHandoffOpen(false)
+        setHandoffNote('')
+      }
+    } finally {
+      setHandoffBusy(false)
+    }
+  }
+
+  function findSwarmWorkerPane(worker) {
+    if (!worker) return null
+    const list = Array.isArray(panes) ? panes : []
+    if (worker.paneId) {
+      const direct = list.find((p) => p.id === worker.paneId)
+      if (direct) return direct
+    }
+    const needle = String(worker.name || '').trim().toLowerCase()
+    if (!needle) return null
+    return list.find((p) => (
+      String(p.agent?.name || '').toLowerCase() === needle
+      || String(p.title || '').toLowerCase().includes(needle)
+      || String(p.sessionTitle || '').toLowerCase().includes(needle)
+    )) || null
+  }
+
   return (
     <aside className="dsh-fleet-inspector" aria-label="面板详情">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <span className="dsh-fleet-section-title">详情 · {pane.id}</span>
-        {onClose && (
-          <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={onClose}>
-            收起
-          </button>
-        )}
-      </div>
+      {!embedded && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <span className="dsh-fleet-section-title">详情 · {pane.id}</span>
+          {onClose && (
+            <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={onClose}>
+              收起
+            </button>
+          )}
+        </div>
+      )}
 
-      {/* 1. Session Identity */}
-      <section className="dsh-fleet-section">
-        <div className="dsh-fleet-section-title">会话身份</div>
-        <div className="dsh-fleet-inspector-identity" style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-          <span style={{ paddingTop: 2, flexShrink: 0 }}>
+      {/* 1. Identity & Status Card */}
+      <section className="dsh-fleet-ins-card">
+        <div className="dsh-fleet-ins-id-head">
+          <span className="dsh-fleet-ins-avatar">
             {isShell ? (
               <IconTerminal size={15} style={{ color: 'var(--fleet-text-3)' }} />
             ) : (
-              <AgentGlyph kind={pane.agent?.kind} isBot={isBot} isRemote={isRemote} size={16} />
+              <AgentGlyph kind={pane.agent?.kind} isBot={isBot} isRemote={isRemote} size={17} />
             )}
           </span>
-          <div style={{ minWidth: 0, flex: '1 1 auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <strong style={{ fontSize: 13, fontWeight: 600, wordBreak: 'break-word' }}>{title}</strong>
-            {brief && (
-              <span style={{ fontSize: 11.5, color: 'var(--fleet-text-2)', lineHeight: 1.4 }}>{brief}</span>
-            )}
+          <div className="dsh-fleet-ins-id-main">
+            <div className="dsh-fleet-ins-id-row">
+              <strong className="dsh-fleet-ins-title" title={title}>{title}</strong>
+              {(supportsTitleRename || (pane.agent && pane.writable)) && (
+                <button
+                  type="button"
+                  className="dsh-fleet-ghost-btn"
+                  onClick={() => setEditingTitle((v) => !v)}
+                  title={supportsTitleRename ? '重命名会话标题' : '重命名 Agent'}
+                  aria-label="编辑名称"
+                >
+                  <IconEdit size={11} />
+                </button>
+              )}
+            </div>
+            <div className="dsh-fleet-ins-pills dsh-fleet-num">
+              <span className={`dsh-fleet-ins-status dsh-fleet-ins-status--${statusInfo.tone}`}>
+                <span className={`dsh-fleet-dot dsh-fleet-dot--${statusInfo.tone}`} />
+                <span>{statusInfo.label}{pane.stalled ? '·停滞' : ''}</span>
+              </span>
+              <span className="dsh-fleet-pill">{formatElapsed(Math.max(0, now - pane.stateSince))}</span>
+              <span className="dsh-fleet-pill" title={pane.writable ? '允许发送指令' : `只读 (${pane.writableReason ?? 'policy'})`}>
+                {!pane.writable && <IconLock size={9} />}
+                <span>{pane.writable ? '可写' : '只读'}</span>
+              </span>
+            </div>
           </div>
         </div>
+        {brief && <div className="dsh-fleet-ins-brief">{brief}</div>}
 
-        <div className="dsh-fleet-kv">
-          <span className="dsh-fleet-kv-k">类型</span>
-          <span className="dsh-fleet-kv-v">{isShell ? 'Shell 终端' : (isBot ? '外部 Bot' : pane.agent.kind)}</span>
-          {pane.agent?.display && (
-            <>
-              <span className="dsh-fleet-kv-k">展示名</span>
-              <span className="dsh-fleet-kv-v">{pane.agent.display}</span>
-            </>
-          )}
-          {pane.agent?.name && (
-            <>
-              <span className="dsh-fleet-kv-k">标识</span>
-              <span className="dsh-fleet-kv-v" style={{ fontFamily: 'var(--fleet-mono)', fontSize: 11 }}>@{pane.agent.name}</span>
-            </>
-          )}
-          {pane.agent?.session && (
-            <>
-              <span className="dsh-fleet-kv-k">会话来源</span>
-              <span className="dsh-fleet-kv-v">{pane.agent.session.source} ({pane.agent.session.kind})</span>
-            </>
-          )}
-          <span className="dsh-fleet-kv-k">写权限</span>
-          <span className="dsh-fleet-kv-v" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            {!pane.writable && <IconLock size={10} />}
-            <span>{pane.writable ? '可写' : `只读 (${pane.writableReason ?? 'unknown'})`}</span>
-          </span>
+        {editingTitle && (
+          <form onSubmit={handleRename} className="dsh-fleet-ins-rename">
+            <input
+              id={`fleet-rename-${pane.id}`}
+              type="text"
+              className="dsh-fleet-approval-input"
+              value={nameInput}
+              onChange={(e) => setNameInput(e.target.value)}
+              placeholder={supportsTitleRename ? '输入会话名称…' : 'my-agent-name'}
+              disabled={renaming}
+              autoFocus
+            />
+            <button type="submit" className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm" disabled={renaming}>
+              保存
+            </button>
+          </form>
+        )}
+        {renameMsg && <div className="dsh-fleet-ins-hint">{renameMsg}</div>}
+      </section>
+
+      {/* 2. Quick Command Matrix (2x3) */}
+      <section className="dsh-fleet-section">
+        <div className="dsh-fleet-section-title">快捷控制</div>
+        <div className="dsh-fleet-ins-actions">
+          <button
+            type="button"
+            className={`dsh-fleet-ins-act${pane.status === 'working' && canInterrupt ? ' dsh-fleet-ins-act--danger' : ''}`}
+            disabled={!canInterrupt || actionBusy}
+            onClick={() => void handleInterrupt()}
+            title={canInterrupt ? '发送中断信号 (Ctrl+C)' : '当前状态或写策略不支持中断'}
+          >
+            {pane.status === 'blocked' ? <IconAlert size={14} /> : <IconStop size={14} />}
+            <span>{pane.status === 'blocked' ? '中断审批' : '中断运行'}</span>
+          </button>
+          <button
+            type="button"
+            className={`dsh-fleet-ins-act${handoffOpen ? ' dsh-fleet-ins-act--active' : ''}`}
+            disabled={typeof onHandoff !== 'function' || handoffTargets.length === 0}
+            onClick={() => setHandoffOpen((v) => !v)}
+            title={handoffTargets.length > 0 ? '将当前任务上下文交接给另一在线 Agent' : '暂无可交接的其他在线可写 Agent'}
+          >
+            <IconTransfer size={14} />
+            <span>任务交接</span>
+          </button>
+          <button
+            type="button"
+            className="dsh-fleet-ins-act"
+            disabled={typeof onOpenTerminal !== 'function'}
+            onClick={() => onOpenTerminal?.(pane)}
+            title="打开交互式终端 PTY"
+          >
+            <IconTerminal size={14} />
+            <span>交互终端</span>
+          </button>
+          <button
+            type="button"
+            className="dsh-fleet-ins-act"
+            disabled={typeof onOpenDiff !== 'function'}
+            onClick={() => onOpenDiff?.()}
+            title="查看当前工作区代码变更 Diff"
+          >
+            <IconDiff size={14} />
+            <span>变更 Diff{dirtyAssets.length > 0 ? ` (${dirtyAssets.length})` : ''}</span>
+          </button>
+          <button
+            type="button"
+            className="dsh-fleet-ins-act"
+            disabled={typeof onPinRight !== 'function' && typeof onSplitCompare !== 'function'}
+            onClick={() => (onPinRight ? onPinRight(pane.id) : onSplitCompare?.(pane))}
+            title={onPinRight ? '固定到 DSH 右侧常驻边栏' : '与另一 Agent 开启双屏对比'}
+          >
+            {onPinRight ? <IconPanelRight size={14} /> : <IconSplit size={14} />}
+            <span>{onPinRight ? '钉到右栏' : '双屏对比'}</span>
+          </button>
+          <button
+            type="button"
+            className="dsh-fleet-ins-act"
+            disabled={!pane.cwd}
+            onClick={() => void handleCopyCwd()}
+            title={pane.cwd ? `复制目录：${pane.cwd}` : '暂无目录信息'}
+          >
+            {copiedCwd ? <IconCheck size={14} /> : <IconCopy size={14} />}
+            <span>{copiedCwd ? '已复制目录' : '复制目录'}</span>
+          </button>
         </div>
 
-        {(supportsTitleRename || (pane.agent && pane.writable)) && (
-          <form onSubmit={handleRename} style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
-            <label className="dsh-fleet-section-title" htmlFor={`fleet-rename-${pane.id}`}>
-              {supportsTitleRename ? '重命名会话标题' : '重命名 Agent'}
-            </label>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input
-                id={`fleet-rename-${pane.id}`}
-                type="text"
-                className="dsh-fleet-approval-input"
-                value={nameInput}
-                onChange={(e) => setNameInput(e.target.value)}
-                placeholder={supportsTitleRename ? '输入会话名称…' : 'my-agent-name'}
-                disabled={renaming}
-              />
-              <button type="submit" className="dsh-fleet-btn dsh-fleet-btn--sm" disabled={renaming}>
-                保存
+        {(onSplitCompare || (isRemote && onOpenSshTerminal)) && (
+          <div className="dsh-fleet-ins-subacts">
+            {onSplitCompare && onPinRight && (
+              <button
+                type="button"
+                className="dsh-fleet-btn dsh-fleet-btn--sm"
+                onClick={() => onSplitCompare(pane)}
+              >
+                <IconSplit size={11} />
+                <span>双屏对比</span>
               </button>
-            </div>
-            {renameMsg && (
-              <span style={{ fontSize: 11, color: 'var(--fleet-text-2)' }}>{renameMsg}</span>
             )}
+            {isRemote && onOpenSshTerminal && (
+              <button
+                type="button"
+                className="dsh-fleet-btn dsh-fleet-btn--sm"
+                onClick={() => onOpenSshTerminal(machine)}
+              >
+                <IconServer size={11} />
+                <span>SSH 终端 ({machine})</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {handoffOpen && (
+          <form className="dsh-fleet-ins-handoff" onSubmit={handleSendHandoff}>
+            <div className="dsh-fleet-ins-handoff-head">
+              <strong>交接给目标 Agent</strong>
+              <button type="button" className="dsh-fleet-ghost-btn" onClick={() => setHandoffOpen(false)}>取消</button>
+            </div>
+            <select
+              className="dsh-fleet-select"
+              value={handoffTarget}
+              onChange={(e) => setHandoffTarget(e.target.value)}
+              aria-label="选择交接目标 Agent"
+            >
+              {handoffTargets.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {paneDisplayTitle(t)} ({t.workspaceLabel || t.id})
+                </option>
+              ))}
+            </select>
+            <textarea
+              className="dsh-fleet-approval-input"
+              rows={2}
+              value={handoffNote}
+              onChange={(e) => setHandoffNote(e.target.value)}
+              placeholder="补充交接说明（可选，将自动附带目录、分支与进展）…"
+            />
+            <button
+              type="submit"
+              className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
+              disabled={!handoffTarget || handoffBusy}
+            >
+              <IconTransfer size={11} />
+              <span>{handoffBusy ? '发送中…' : '立即发送交接'}</span>
+            </button>
           </form>
         )}
       </section>
 
-      {/* 2. Runtime Model / Mode & Swarm */}
-      {(runtime || swarm || pane.agent) && (
-        <section className="dsh-fleet-section">
-          <div className="dsh-fleet-section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <IconSliders size={11} />
-            <span>运行态与模型</span>
+      {/* 3. Live Mini-Screen Peek */}
+      {pane.status !== 'offline' && (
+        <section className="dsh-fleet-ins-card">
+          <div className="dsh-fleet-ins-card-head">
+            <button
+              type="button"
+              className="dsh-fleet-ins-collapse"
+              onClick={() => setPeekOpen((v) => !v)}
+              aria-expanded={peekOpen}
+            >
+              {peekOpen ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
+              <IconTerminal size={11} />
+              <span>实时终端微屏</span>
+            </button>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+              {typeof onRefreshScreen === 'function' && (
+                <button
+                  type="button"
+                  className="dsh-fleet-ghost-btn"
+                  disabled={screenLoading}
+                  onClick={() => void onRefreshScreen()}
+                  title="刷新终端屏幕"
+                  aria-label="刷新终端屏幕"
+                >
+                  <IconRefresh size={11} />
+                </button>
+              )}
+              {typeof onOpenTerminal === 'function' && (
+                <button
+                  type="button"
+                  className="dsh-fleet-ghost-btn"
+                  onClick={() => onOpenTerminal(pane)}
+                  title="切换到完整交互终端"
+                >
+                  展开
+                </button>
+              )}
+            </div>
           </div>
-          {runtime ? (
-            <div className="dsh-fleet-kv">
-              {runtime.mode && (
-                <>
-                  <span className="dsh-fleet-kv-k">模式</span>
-                  <span className="dsh-fleet-kv-v" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                    <span style={{ width: 6, height: 6, borderRadius: '50%', background: runtime.modeColor }} />
-                    <span style={{ fontFamily: 'var(--fleet-mono)', fontSize: 11.5 }}>{runtime.mode}</span>
-                  </span>
-                </>
-              )}
-              {runtime.profile && (
-                <>
-                  <span className="dsh-fleet-kv-k">角色</span>
-                  <span className="dsh-fleet-kv-v">{runtime.profile}</span>
-                </>
-              )}
-              {runtime.model && (
-                <>
-                  <span className="dsh-fleet-kv-k">模型</span>
-                  <span className="dsh-fleet-kv-v" style={{ fontFamily: 'var(--fleet-mono)', fontSize: 11.5 }}>{runtime.model}</span>
-                </>
-              )}
-              {runtime.effort && (
-                <>
-                  <span className="dsh-fleet-kv-k">推理强度</span>
-                  <span className="dsh-fleet-kv-v">
-                    <span className="dsh-fleet-pill" style={{ fontFamily: 'var(--fleet-mono)', fontSize: 10.5 }}>{runtime.effort}</span>
-                  </span>
-                </>
-              )}
+          {peekOpen && (
+            <pre className="dsh-fleet-ins-peek">
+              {screenLoading && peekLines.length === 0
+                ? '正在读取终端输出…'
+                : peekLines.length > 0
+                  ? peekLines.join('\n')
+                  : '暂无终端输出样本'}
+            </pre>
+          )}
+        </section>
+      )}
+
+      {/* 4. Git Changed Files Quick-Jump */}
+      {(dirtyAssets.length > 0 || pane.branch) && (
+        <section className="dsh-fleet-ins-card">
+          <div className="dsh-fleet-ins-card-head">
+            <span className="dsh-fleet-ins-card-title">
+              <IconGitBranch size={11} />
+              <span>{pane.branch || '工作区变更'}</span>
+            </span>
+            {dirtyAssets.length > 0 && (
+              <span className="dsh-fleet-pill dsh-fleet-num">{dirtyAssets.length} 变更</span>
+            )}
+          </div>
+          {dirtyAssets.length > 0 ? (
+            <div className="dsh-fleet-ins-git-list">
+              {dirtyAssets.map((item) => {
+                const tone = gitStatusTone(item.gitStatus)
+                return (
+                  <div key={item.path} className="dsh-fleet-ins-git-row">
+                    <button
+                      type="button"
+                      className="dsh-fleet-ins-git-open"
+                      onClick={() => onOpenFile?.({ target: item.path, source: 'inspector-git' })}
+                      title={`预览 ${item.path}`}
+                    >
+                      <span className={`dsh-fleet-wt-git dsh-fleet-wt-git--${tone}`}>
+                        {item.gitStatus || 'M'}
+                      </span>
+                      <span className="dsh-fleet-ins-git-name">{item.name || item.path}</span>
+                    </button>
+                    {typeof onOpenDiff === 'function' && (
+                      <button
+                        type="button"
+                        className="dsh-fleet-ghost-btn"
+                        onClick={() => onOpenDiff(item.path)}
+                        title={`在 Diff 中查看 ${item.path}`}
+                        aria-label={`查看 ${item.name} Diff`}
+                      >
+                        <IconDiff size={11} />
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           ) : (
-            <div className="dsh-fleet-kv">
-              <span className="dsh-fleet-kv-k">交互就绪</span>
-              <span className="dsh-fleet-kv-v">
-                {pane.agent?.interactiveReady === null || pane.agent?.interactiveReady === undefined
-                  ? '未知'
-                  : (pane.agent.interactiveReady ? '是' : '否')}
-              </span>
-            </div>
+            <div className="dsh-fleet-ins-hint">工作区暂无追踪到的未提交修改</div>
           )}
+        </section>
+      )}
 
-          {swarm && (
-            <div
-              className="dsh-fleet-inspector-swarm dsh-fleet-num"
-              style={{
-                marginTop: 6,
-                padding: '7px 9px',
-                borderRadius: 8,
-                border: '0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 28%, var(--fleet-border))',
-                background: 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 6%, transparent)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11.5 }}>
-                <strong style={{ fontWeight: 580 }}>{swarm.title}</strong>
-                <span className="dsh-fleet-pill">{swarm.state}</span>
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--fleet-text-2)' }}>
-                {swarm.totalWorkers > 0 ? `成员 ${swarm.totalWorkers}（运行 ${swarm.activeWorkers} · 完成 ${swarm.doneWorkers}）` : 'Swarm 协作会话'}
-                {swarm.posts !== null ? ` · Board ${swarm.posts} 帖` : ''}
-              </div>
+      {/* 5. Interactive Swarm Collaboration Card */}
+      {swarm && (
+        <section className="dsh-fleet-inspector-swarm dsh-fleet-num">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11.5 }}>
+            <strong style={{ fontWeight: 580 }}>{swarm.title}</strong>
+            <span className="dsh-fleet-pill">{swarm.state}</span>
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--fleet-text-2)' }}>
+            {swarm.totalWorkers > 0 ? `成员 ${swarm.totalWorkers}（运行 ${swarm.activeWorkers} · 完成 ${swarm.doneWorkers}）` : 'Swarm 协作会话'}
+            {swarm.posts !== null ? ` · Board ${swarm.posts} 帖` : ''}
+          </div>
+          {Array.isArray(swarm.workers) && swarm.workers.length > 0 && (
+            <div className="dsh-fleet-ins-swarm-chips">
+              {swarm.workers.slice(0, 8).map((w, idx) => {
+                const match = findSwarmWorkerPane(w)
+                const st = w.state || w.status || 'idle'
+                const dotTone = st === 'working' ? 'working' : st === 'done' ? 'success' : st === 'blocked' ? 'blocked' : 'idle'
+                return (
+                  <button
+                    key={`${w.name || 'w'}-${idx}`}
+                    type="button"
+                    className="dsh-fleet-ins-swarm-chip"
+                    disabled={!match || typeof onSelectPane !== 'function'}
+                    onClick={() => match && onSelectPane?.(match.id)}
+                    title={match ? `切换到成员 ${w.name}` : (w.task || w.name)}
+                  >
+                    <span className={`dsh-fleet-dot dsh-fleet-dot--${dotTone}`} />
+                    <span>{w.name || `worker-${idx + 1}`}</span>
+                  </button>
+                )
+              })}
             </div>
           )}
         </section>
       )}
 
-      {/* 3. Workspace & Branch */}
-      <section className="dsh-fleet-section">
-        <div className="dsh-fleet-section-title">工作区与分支</div>
-        <div className="dsh-fleet-kv">
-          <span className="dsh-fleet-kv-k">主机</span>
-          <span className="dsh-fleet-kv-v" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <IconServer size={11} />
-            <span>{isRemote ? machine : '本机'}</span>
+      {/* 6. Visual Telemetry Summary */}
+      <section className="dsh-fleet-ins-card">
+        <div className="dsh-fleet-ins-card-head">
+          <span className="dsh-fleet-ins-card-title">
+            <IconSliders size={11} />
+            <span>遥测与上下文</span>
           </span>
-          <span className="dsh-fleet-kv-k">工作区</span>
-          <span className="dsh-fleet-kv-v">{pane.workspaceLabel} / {pane.tabLabel}</span>
-          {pane.branch && (
-            <>
-              <span className="dsh-fleet-kv-k">分支</span>
-              <span className="dsh-fleet-kv-v" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'var(--fleet-mono)', fontSize: 11 }}>
-                <IconGitBranch size={11} />
-                <span>{pane.branch}</span>
-              </span>
-            </>
+          {runtime?.effort && (
+            <span className="dsh-fleet-pill dsh-fleet-num" style={{ fontFamily: 'var(--fleet-mono)', fontSize: 10 }}>
+              {runtime.effort}
+            </span>
           )}
-          {pane.worktree && (
-            <>
-              <span className="dsh-fleet-kv-k">Worktree</span>
-              <span className="dsh-fleet-kv-v" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'var(--fleet-mono)', fontSize: 11 }}>
-                <IconWorktree size={11} />
-                <span>{pane.worktree}</span>
-              </span>
-            </>
-          )}
-          <span className="dsh-fleet-kv-k">目录</span>
-          <span className="dsh-fleet-kv-v" style={{ fontFamily: 'var(--fleet-mono)', fontSize: 11 }}>{pane.cwd}</span>
-          <span className="dsh-fleet-kv-k">状态</span>
-          <span className="dsh-fleet-kv-v">{pane.status}{pane.stalled ? '（停滞）' : ''}</span>
-          <span className="dsh-fleet-kv-k">持续时长</span>
-          <span className="dsh-fleet-kv-v dsh-fleet-num">{formatElapsed(now - pane.stateSince)}</span>
-          <span className="dsh-fleet-kv-k">最近输出</span>
-          <span className="dsh-fleet-kv-v dsh-fleet-num">
-            {pane.outputAt !== null ? `${formatElapsed(now - pane.outputAt)} 前` : '—'}
-          </span>
-          <span className="dsh-fleet-kv-k">Revision</span>
-          <span className="dsh-fleet-kv-v dsh-fleet-num">#{pane.revision}</span>
         </div>
-      </section>
-
-      {/* 4. Metrics Summary */}
-      <section className="dsh-fleet-section">
-        <div className="dsh-fleet-section-title">会话遥测摘要</div>
         {metricsSummary ? (
-          <div className="dsh-fleet-inspector-metrics dsh-fleet-num" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div className="dsh-fleet-kv">
-              {metricsSummary.turns !== null && (
-                <>
-                  <span className="dsh-fleet-kv-k">轮次</span>
-                  <span className="dsh-fleet-kv-v">{metricsSummary.turns}</span>
-                </>
-              )}
-              {metricsSummary.totalTokens !== null && (
-                <>
-                  <span className="dsh-fleet-kv-k">Token 总量</span>
-                  <span className="dsh-fleet-kv-v">{formatTokensCompact(metricsSummary.totalTokens)}</span>
-                </>
-              )}
-              {metricsSummary.cacheHitPercent !== null && (
-                <>
-                  <span className="dsh-fleet-kv-k">缓存命中</span>
-                  <span
-                    className="dsh-fleet-kv-v"
-                    style={{
-                      color: metricsSummary.cacheHitPercent >= 70
-                        ? 'var(--dsw-alias-state-success-primary, var(--fleet-c-success))'
-                        : 'var(--fleet-text)',
-                    }}
-                  >
-                    {metricsSummary.cacheHitPercent}%
-                  </span>
-                </>
-              )}
-              {metricsSummary.tokensPerSec !== null && (
-                <>
-                  <span className="dsh-fleet-kv-k">生成速率</span>
-                  <span className="dsh-fleet-kv-v">{metricsSummary.tokensPerSec} tok/s</span>
-                </>
-              )}
-              {metricsSummary.latencyP50Ms !== null && (
-                <>
-                  <span className="dsh-fleet-kv-k">P50 响应</span>
-                  <span className="dsh-fleet-kv-v">{formatElapsed(metricsSummary.latencyP50Ms)}</span>
-                </>
-              )}
-            </div>
-
+          <div className="dsh-fleet-num" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {metricsSummary.contextPercent !== null && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--fleet-text-2)' }}>
-                  <span>上下文窗口占用</span>
-                  <strong
-                    style={{
-                      color: metricsSummary.contextPercent >= 80
-                        ? 'var(--dsw-alias-state-error-primary, var(--fleet-c-error))'
-                        : metricsSummary.contextPercent >= 65
-                          ? 'var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked))'
-                          : 'var(--fleet-text)',
-                    }}
-                  >
-                    {metricsSummary.contextPercent}%
-                  </strong>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, color: 'var(--fleet-text-2)' }}>
+                  <span>上下文窗口</span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <strong
+                      style={{
+                        color: metricsSummary.contextPercent >= 80
+                          ? 'var(--dsw-alias-state-error-primary, var(--fleet-c-error))'
+                          : metricsSummary.contextPercent >= 65
+                            ? 'var(--dsw-alias-state-warning-primary, var(--fleet-c-blocked))'
+                            : 'var(--fleet-text)',
+                      }}
+                    >
+                      {metricsSummary.contextPercent}%
+                    </strong>
+                    {metricsSummary.contextPercent >= 80 && canCompact && (
+                      <button
+                        type="button"
+                        className="dsh-fleet-btn dsh-fleet-btn--sm"
+                        disabled={actionBusy}
+                        onClick={() => void handleCompact()}
+                        title="上下文占用偏高，立即发送 /compact 压缩"
+                      >
+                        <IconZap size={10} />
+                        <span>/compact</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div style={{ height: 4, borderRadius: 999, background: 'var(--fleet-border)', overflow: 'hidden' }}>
+                <div style={{ height: 5, borderRadius: 999, background: 'var(--fleet-border)', overflow: 'hidden' }}>
                   <div
                     style={{
                       height: '100%',
+                      borderRadius: 999,
                       width: `${Math.max(2, Math.min(100, metricsSummary.contextPercent))}%`,
                       background: metricsSummary.contextPercent >= 80
                         ? 'var(--dsw-alias-state-error-primary, var(--fleet-c-error))'
@@ -421,10 +712,97 @@ export function Inspector({ pane, now, metrics = null, onAct, onRenamePane = nul
                 </div>
               </div>
             )}
+
+            <div className="dsh-fleet-ins-stat-grid">
+              {metricsSummary.totalTokens !== null && (
+                <div className="dsh-fleet-ins-stat">
+                  <span className="dsh-fleet-ins-stat-k">Token</span>
+                  <strong className="dsh-fleet-ins-stat-v">{formatTokensCompact(metricsSummary.totalTokens)}</strong>
+                </div>
+              )}
+              {metricsSummary.cacheHitPercent !== null && (
+                <div className="dsh-fleet-ins-stat">
+                  <span className="dsh-fleet-ins-stat-k">缓存命中</span>
+                  <strong
+                    className="dsh-fleet-ins-stat-v"
+                    style={{
+                      color: metricsSummary.cacheHitPercent >= 70
+                        ? 'var(--dsw-alias-state-success-primary, var(--fleet-c-success))'
+                        : 'var(--fleet-text)',
+                    }}
+                  >
+                    {metricsSummary.cacheHitPercent}%
+                  </strong>
+                </div>
+              )}
+              {metricsSummary.tokensPerSec !== null && (
+                <div className="dsh-fleet-ins-stat">
+                  <span className="dsh-fleet-ins-stat-k">吞吐</span>
+                  <strong className="dsh-fleet-ins-stat-v">{metricsSummary.tokensPerSec}/s</strong>
+                </div>
+              )}
+              {metricsSummary.latencyP50Ms !== null ? (
+                <div className="dsh-fleet-ins-stat">
+                  <span className="dsh-fleet-ins-stat-k">P50 响应</span>
+                  <strong className="dsh-fleet-ins-stat-v">{formatElapsed(metricsSummary.latencyP50Ms)}</strong>
+                </div>
+              ) : metricsSummary.turns !== null ? (
+                <div className="dsh-fleet-ins-stat">
+                  <span className="dsh-fleet-ins-stat-k">轮次</span>
+                  <strong className="dsh-fleet-ins-stat-v">{metricsSummary.turns}</strong>
+                </div>
+              ) : null}
+            </div>
           </div>
         ) : (
-          <span style={{ fontSize: 12, color: 'var(--fleet-text-3)' }}>等待会话遥测样本</span>
+          <div className="dsh-fleet-ins-hint">等待会话遥测样本</div>
         )}
+      </section>
+
+      {/* 7. Runtime & Workspace Coordinates */}
+      <section className="dsh-fleet-section">
+        <div className="dsh-fleet-section-title">运行态与坐标</div>
+        <div className="dsh-fleet-kv">
+          {runtime?.model && (
+            <>
+              <span className="dsh-fleet-kv-k">模型</span>
+              <span className="dsh-fleet-kv-v" style={{ fontFamily: 'var(--fleet-mono)', fontSize: 11 }}>{runtime.model}</span>
+            </>
+          )}
+          {runtime?.mode && (
+            <>
+              <span className="dsh-fleet-kv-k">模式</span>
+              <span className="dsh-fleet-kv-v" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: runtime.modeColor }} />
+                <span style={{ fontFamily: 'var(--fleet-mono)', fontSize: 11 }}>{runtime.mode}</span>
+              </span>
+            </>
+          )}
+          <span className="dsh-fleet-kv-k">主机</span>
+          <span className="dsh-fleet-kv-v" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <IconServer size={11} />
+            <span>{isRemote ? machine : '本机'}</span>
+          </span>
+          <span className="dsh-fleet-kv-k">工作区</span>
+          <span className="dsh-fleet-kv-v">{pane.workspaceLabel} / {pane.tabLabel}</span>
+          {pane.worktree && (
+            <>
+              <span className="dsh-fleet-kv-k">Worktree</span>
+              <span className="dsh-fleet-kv-v" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontFamily: 'var(--fleet-mono)', fontSize: 11 }}>
+                <IconWorktree size={11} />
+                <span>{pane.worktree}</span>
+              </span>
+            </>
+          )}
+          <span className="dsh-fleet-kv-k">目录</span>
+          <span className="dsh-fleet-kv-v" style={{ fontFamily: 'var(--fleet-mono)', fontSize: 10.5 }}>{pane.cwd}</span>
+          <span className="dsh-fleet-kv-k">最近输出</span>
+          <span className="dsh-fleet-kv-v dsh-fleet-num">
+            {pane.outputAt !== null ? `${formatElapsed(Math.max(0, now - pane.outputAt))} 前` : '—'}
+          </span>
+          <span className="dsh-fleet-kv-k">Revision</span>
+          <span className="dsh-fleet-kv-v dsh-fleet-num">#{pane.revision}</span>
+        </div>
       </section>
     </aside>
   )

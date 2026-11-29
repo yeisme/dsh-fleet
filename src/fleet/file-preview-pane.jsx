@@ -24,6 +24,7 @@ import {
 import {
   FileTypeIcon,
   IconAlert,
+  IconAt,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
@@ -32,8 +33,11 @@ import {
   IconDiff,
   IconExpand,
   IconExternal,
+  IconEye,
   IconFile,
   IconFolder,
+  IconInfoCircle,
+  IconLayers,
   IconRefresh,
   IconServer,
 } from './icons.jsx'
@@ -46,9 +50,24 @@ const CATEGORY_LABELS = {
   read: '最近读取',
 }
 
+const ASSET_FILTER_PILLS = [
+  { id: 'all', label: '全部' },
+  { id: 'modified', label: '已变更' },
+  { id: 'artifact', label: '产物' },
+  { id: 'media', label: '媒体' },
+]
+
+function gitToneOf(status) {
+  const s = String(status || '').trim().toUpperCase()
+  if (s.includes('A')) return 'A'
+  if (s.includes('D')) return 'D'
+  if (s.includes('?')) return 'U'
+  return 'M'
+}
+
 /* ------------------------------------------------------------------- Lazy Workspace Tree Node */
 
-function WorkspaceTreeNode({ entry, depth, paneId, transport, onOpenFile, filterNeedle }) {
+function WorkspaceTreeNode({ entry, depth, paneId, transport, onOpenFile, onQuoteToComposer, filterNeedle }) {
   const [expanded, setExpanded] = useState(false)
   const [children, setChildren] = useState(null)
   const [loading, setLoading] = useState(false)
@@ -75,22 +94,38 @@ function WorkspaceTreeNode({ entry, depth, paneId, transport, onOpenFile, filter
 
   return (
     <div className="dsh-fleet-wt-node">
-      <button
-        type="button"
-        className="dsh-fleet-wt-row"
-        style={{ paddingLeft: 8 + depth * 14 }}
-        onClick={() => void handleClick()}
-        title={entry.relPath}
-      >
-        <span className="dsh-fleet-wt-chev">
-          {entry.isDir ? (expanded ? <IconChevronDown size={10} /> : <IconChevronRight size={10} />) : null}
-        </span>
-        {entry.isDir ? <IconFolder size={13} /> : <FileTypeIcon path={entry.name} size={13} />}
-        <span className="dsh-fleet-wt-name">{entry.name}</span>
-        {entry.gitStatus && (
-          <span className="dsh-fleet-wt-git dsh-fleet-num">{entry.gitStatus}</span>
+      <div className="dsh-fleet-wt-row-wrap">
+        <button
+          type="button"
+          className="dsh-fleet-wt-row"
+          style={{ paddingLeft: 8 + depth * 14 }}
+          onClick={() => void handleClick()}
+          title={entry.relPath}
+        >
+          <span className="dsh-fleet-wt-chev">
+            {entry.isDir ? (expanded ? <IconChevronDown size={10} /> : <IconChevronRight size={10} />) : null}
+          </span>
+          {entry.isDir ? <IconFolder size={13} /> : <FileTypeIcon path={entry.name} size={13} />}
+          <span className="dsh-fleet-wt-name">{entry.name}</span>
+          {entry.gitStatus && (
+            <span className={`dsh-fleet-wt-git dsh-fleet-wt-git--${gitToneOf(entry.gitStatus)} dsh-fleet-num`}>{entry.gitStatus}</span>
+          )}
+        </button>
+        {!entry.isDir && typeof onQuoteToComposer === 'function' && (
+          <button
+            type="button"
+            className="dsh-fleet-asset-quote-btn"
+            onClick={(e) => {
+              e.stopPropagation()
+              onQuoteToComposer({ file: entry.relPath || entry.path, startLine: null, endLine: null, code: '' })
+            }}
+            title={`引用 @${entry.relPath || entry.name} 到输入框`}
+            aria-label={`引用 ${entry.name}`}
+          >
+            <IconAt size={11} />
+          </button>
         )}
-      </button>
+      </div>
       {entry.isDir && expanded && (
         <div className="dsh-fleet-wt-children">
           {loading ? (
@@ -106,6 +141,7 @@ function WorkspaceTreeNode({ entry, depth, paneId, transport, onOpenFile, filter
                   paneId={paneId}
                   transport={transport}
                   onOpenFile={onOpenFile}
+                  onQuoteToComposer={onQuoteToComposer}
                   filterNeedle={filterNeedle}
                 />
               ))
@@ -120,15 +156,16 @@ function WorkspaceTreeNode({ entry, depth, paneId, transport, onOpenFile, filter
 
 /* ------------------------------------------------------------------- Assets & Workspace Files Panel */
 
-function AssetsAndFilesPanel({ pane, sessionAssets = [], transport, onOpenFile }) {
+function AssetsAndFilesPanel({ pane, sessionAssets = [], transport, onOpenFile, onQuoteToComposer = null }) {
   const [filter, setFilter] = useState('')
-  const [onlyModified, setOnlyModified] = useState(false)
+  const [categoryFilter, setCategoryFilter] = useState('all')
   const [rootEntries, setRootEntries] = useState(null)
   const [treeLoading, setTreeLoading] = useState(false)
   const [treeError, setTreeError] = useState(null)
   const [treeTick, setTreeTick] = useState(0)
 
   const paneId = pane?.id || ''
+  const onlyModified = categoryFilter === 'modified'
 
   useEffect(() => {
     if (!paneId || typeof transport?.getFileTree !== 'function') {
@@ -163,11 +200,13 @@ function AssetsAndFilesPanel({ pane, sessionAssets = [], transport, onOpenFile }
   const needle = filter.trim().toLowerCase()
   const filteredAssets = useMemo(() => {
     return (sessionAssets || []).filter((a) => {
-      if (onlyModified && a.category !== 'modified' && !a.gitStatus) return false
+      if (categoryFilter === 'modified' && a.category !== 'modified' && !a.gitStatus) return false
+      if (categoryFilter === 'artifact' && a.category !== 'artifact') return false
+      if (categoryFilter === 'media' && a.category !== 'media') return false
       if (!needle) return true
       return a.path.toLowerCase().includes(needle) || a.name.toLowerCase().includes(needle)
     })
-  }, [sessionAssets, onlyModified, needle])
+  }, [sessionAssets, categoryFilter, needle])
 
   const groupedAssets = useMemo(() => {
     const groups = { modified: [], media: [], artifact: [], read: [] }
@@ -197,22 +236,28 @@ function AssetsAndFilesPanel({ pane, sessionAssets = [], transport, onOpenFile }
           placeholder="过滤会话资产或工作区文件…"
           aria-label="过滤资产与文件"
         />
-        <label className="dsh-fleet-assets-filter-check">
-          <input
-            type="checkbox"
-            checked={onlyModified}
-            onChange={(e) => setOnlyModified(e.target.checked)}
-          />
-          <span>仅变更</span>
-        </label>
         <button
           type="button"
           className="dsh-fleet-ghost-btn"
           onClick={() => setTreeTick((n) => n + 1)}
           title="刷新工作区文件树"
+          aria-label="刷新工作区文件树"
         >
           <IconRefresh size={11} />
         </button>
+      </div>
+
+      <div className="dsh-fleet-assets-pills" role="group" aria-label="资产类别筛选">
+        {ASSET_FILTER_PILLS.map((pill) => (
+          <button
+            key={pill.id}
+            type="button"
+            className={`dsh-fleet-assets-pill${categoryFilter === pill.id ? ' dsh-fleet-assets-pill--active' : ''}`}
+            onClick={() => setCategoryFilter(pill.id)}
+          >
+            {pill.label}
+          </button>
+        ))}
       </div>
 
       <div className="dsh-fleet-assets-scroll">
@@ -230,32 +275,56 @@ function AssetsAndFilesPanel({ pane, sessionAssets = [], transport, onOpenFile }
                 <div key={cat} className="dsh-fleet-assets-group">
                   <div className="dsh-fleet-assets-group-label">{CATEGORY_LABELS[cat] || cat} ({list.length})</div>
                   {list.map((item) => (
-                    <button
-                      key={item.path}
-                      type="button"
-                      className="dsh-fleet-asset-row"
-                      onClick={() => onOpenFile?.({
-                        target: item.path,
-                        line: item.line,
-                        source: 'asset-list',
-                      })}
-                      title={item.path}
-                    >
-                      <FileTypeIcon path={item.path} size={13} />
-                      <span className="dsh-fleet-asset-row-main">
-                        <span className="dsh-fleet-asset-row-name">{item.name}</span>
-                        <span className="dsh-fleet-asset-row-path">{item.path}</span>
-                      </span>
-                      <span className="dsh-fleet-asset-row-meta dsh-fleet-num">
-                        {item.gitStatus && <span className="dsh-fleet-wt-git">{item.gitStatus}</span>}
-                        {typeof item.added === 'number' && typeof item.deleted === 'number' && (item.added > 0 || item.deleted > 0) && (
-                          <span className="dsh-fleet-work-diffstat">
-                            <span className="dsh-fleet-work-diffstat-add">+{item.added}</span>
-                            <span className="dsh-fleet-work-diffstat-del">-{item.deleted}</span>
-                          </span>
-                        )}
-                      </span>
-                    </button>
+                    <div key={item.path} className="dsh-fleet-asset-row-wrap">
+                      <button
+                        type="button"
+                        className="dsh-fleet-asset-row"
+                        onClick={() => onOpenFile?.({
+                          target: item.path,
+                          line: item.line,
+                          source: 'asset-list',
+                        })}
+                        title={item.path}
+                      >
+                        <FileTypeIcon path={item.path} size={13} />
+                        <span className="dsh-fleet-asset-row-main">
+                          <span className="dsh-fleet-asset-row-name">{item.name}</span>
+                          <span className="dsh-fleet-asset-row-path">{item.path}</span>
+                        </span>
+                        <span className="dsh-fleet-asset-row-meta dsh-fleet-num">
+                          {item.gitStatus && (
+                            <span className={`dsh-fleet-wt-git dsh-fleet-wt-git--${gitToneOf(item.gitStatus)}`}>
+                              {item.gitStatus}
+                            </span>
+                          )}
+                          {typeof item.added === 'number' && typeof item.deleted === 'number' && (item.added > 0 || item.deleted > 0) && (
+                            <span className="dsh-fleet-work-diffstat">
+                              <span className="dsh-fleet-work-diffstat-add">+{item.added}</span>
+                              <span className="dsh-fleet-work-diffstat-del">-{item.deleted}</span>
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                      {typeof onQuoteToComposer === 'function' && (
+                        <button
+                          type="button"
+                          className="dsh-fleet-asset-quote-btn"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            onQuoteToComposer({
+                              file: item.path,
+                              startLine: item.line ?? null,
+                              endLine: null,
+                              code: '',
+                            })
+                          }}
+                          title={`引用 @${item.path} 到输入框`}
+                          aria-label={`引用 ${item.name}`}
+                        >
+                          <IconAt size={11} />
+                        </button>
+                      )}
+                    </div>
                   ))}
                 </div>
               )
@@ -284,6 +353,7 @@ function AssetsAndFilesPanel({ pane, sessionAssets = [], transport, onOpenFile }
                   paneId={paneId}
                   transport={transport}
                   onOpenFile={onOpenFile}
+                  onQuoteToComposer={onQuoteToComposer}
                   filterNeedle={needle}
                 />
               ))}
@@ -325,6 +395,7 @@ export function FilePreviewWorkbench({
   onToggleExpand = null,
   overlay = false,
   compact = false,
+  inspectorNode = null,
   onClose,
 }) {
   const [altsOpen, setAltsOpen] = useState(false)
@@ -528,29 +599,9 @@ export function FilePreviewWorkbench({
 
   return (
     <aside className={rootClass} aria-label="文件与资产预览工作台" data-dsh-fleet-preview-workbench="">
-      {/* Top 3-Segment Switcher */}
+      {/* Top 3-Segment Switcher (single-line icon tabs) */}
       <div className="dsh-fleet-wb-head">
         <div className="dsh-fleet-wb-seg" role="tablist" aria-label="右侧栏模式">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'preview'}
-            className={`dsh-fleet-wb-seg-btn ${mode === 'preview' ? 'dsh-fleet-wb-seg-btn--active' : ''}`}
-            onClick={() => onModeChange?.('preview')}
-          >
-            <span>预览</span>
-            {tabs.length > 0 && <span className="dsh-fleet-num">({tabs.length})</span>}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'assets'}
-            className={`dsh-fleet-wb-seg-btn ${mode === 'assets' ? 'dsh-fleet-wb-seg-btn--active' : ''}`}
-            onClick={() => onModeChange?.('assets')}
-          >
-            <span>资产</span>
-            {sessionAssets.length > 0 && <span className="dsh-fleet-num">({sessionAssets.length})</span>}
-          </button>
           {!compact && (
             <button
               type="button"
@@ -559,13 +610,36 @@ export function FilePreviewWorkbench({
               className={`dsh-fleet-wb-seg-btn ${mode === 'inspector' ? 'dsh-fleet-wb-seg-btn--active' : ''}`}
               onClick={() => onModeChange?.('inspector')}
             >
+              <IconInfoCircle size={12} />
               <span>详情</span>
             </button>
           )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'assets'}
+            className={`dsh-fleet-wb-seg-btn ${mode === 'assets' ? 'dsh-fleet-wb-seg-btn--active' : ''}`}
+            onClick={() => onModeChange?.('assets')}
+          >
+            <IconLayers size={12} />
+            <span>资产</span>
+            {sessionAssets.length > 0 && <span className="dsh-fleet-wb-badge dsh-fleet-num">{sessionAssets.length}</span>}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'preview'}
+            className={`dsh-fleet-wb-seg-btn ${mode === 'preview' ? 'dsh-fleet-wb-seg-btn--active' : ''}`}
+            onClick={() => onModeChange?.('preview')}
+          >
+            <IconEye size={12} />
+            <span>预览</span>
+            {tabs.length > 0 && <span className="dsh-fleet-wb-badge dsh-fleet-num">{tabs.length}</span>}
+          </button>
         </div>
-        <span className="dsh-fleet-source-badge" aria-label="文件来源">{pane?.machine?.label && pane.machine.label !== 'local' ? `ssh:${pane.machine.label}` : (pane?.isRemote ? `ssh:${pane?.hostKey || 'remote'}` : 'local')}</span>
 
         <div className="dsh-fleet-wb-head-actions">
+          <span className="dsh-fleet-source-badge" aria-label="文件来源">{pane?.machine?.label && pane.machine.label !== 'local' ? `ssh:${pane.machine.label}` : (pane?.isRemote ? `ssh:${pane?.hostKey || 'remote'}` : 'local')}</span>
           {!compact && typeof onToggleExpand === 'function' && (
             <button
               type="button"
@@ -582,7 +656,7 @@ export function FilePreviewWorkbench({
               type="button"
               className="dsh-fleet-ghost-btn"
               onClick={onClose}
-              title="关闭右侧工作台 (Esc)"
+              title="关闭右侧工作台 (⌘] / Esc)"
               aria-label="关闭"
             >
               <IconClose size={13} />
@@ -771,20 +845,24 @@ export function FilePreviewWorkbench({
           sessionAssets={sessionAssets}
           transport={transport}
           onOpenFile={onOpenFile}
+          onQuoteToComposer={onQuoteToComposer}
         />
       )}
 
       {/* Mode 3: Session Inspector */}
       {mode === 'inspector' && !compact && (
         <div className="dsh-fleet-wb-inspector-wrap">
-          <Inspector
-            pane={pane}
-            now={now}
-            metrics={metrics}
-            onAct={onAct}
-            onRenamePane={onRenamePane}
-            onClose={null}
-          />
+          {inspectorNode || (
+            <Inspector
+              pane={pane}
+              now={now}
+              metrics={metrics}
+              onAct={onAct}
+              onRenamePane={onRenamePane}
+              onClose={null}
+              embedded
+            />
+          )}
         </div>
       )}
     </aside>

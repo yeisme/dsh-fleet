@@ -50,6 +50,13 @@ export class HttpAdapter {
           void this.getState().then((state) => { if (state?.ok === true) this._notify(state) }).catch(() => {})
           return
         }
+        if (
+          delta.revision === this._state.revision
+          && !(delta.upsertPanes?.length)
+          && !(delta.removePaneIds?.length)
+        ) {
+          return
+        }
         const panes = new Map((this._state.panes || []).map((pane) => [String(pane.id), pane]))
         for (const pane of delta.upsertPanes || []) panes.set(String(pane.id), pane)
         for (const id of delta.removePaneIds || []) panes.delete(String(id))
@@ -112,7 +119,9 @@ export class HttpAdapter {
     if (typeof this._fetch !== 'function') {
       return { ok: false, status: 503, reason: 'herdr-offline', message: 'fetch 不可用' }
     }
-    try {
+    const method = String(init?.method || 'GET').toUpperCase()
+    const isIdempotentGet = method === 'GET'
+    const attempt = async () => {
       const response = await this._fetch(url, { credentials: 'same-origin', ...init })
       let payload
       try {
@@ -124,8 +133,33 @@ export class HttpAdapter {
         return { status: response.status, ...payload }
       }
       return { ok: false, status: response.status, reason: 'internal', message: '响应格式错误' }
+    }
+    try {
+      return await attempt()
     } catch (error) {
-      return { ok: false, status: 503, reason: 'herdr-offline', message: String(error?.message ?? error) }
+      if (error?.name === 'AbortError') {
+        return { ok: false, status: 0, aborted: true, reason: 'aborted', message: '请求已取消' }
+      }
+      if (isIdempotentGet) {
+        await new Promise((resolve) => setTimeout(resolve, 250))
+        try {
+          return await attempt()
+        } catch (retryError) {
+          if (retryError?.name === 'AbortError') {
+            return { ok: false, status: 0, aborted: true, reason: 'aborted', message: '请求已取消' }
+          }
+          const raw = String(retryError?.message ?? retryError)
+          const friendly = /failed to fetch|load failed|networkerror/i.test(raw)
+            ? '网络请求暂时中断，正在自动重连…'
+            : raw
+          return { ok: false, status: 503, reason: 'herdr-offline', message: friendly }
+        }
+      }
+      const raw = String(error?.message ?? error)
+      const friendly = /failed to fetch|load failed|networkerror/i.test(raw)
+        ? '网络请求暂时中断，请稍后重试'
+        : raw
+      return { ok: false, status: 503, reason: 'herdr-offline', message: friendly }
     }
   }
 
