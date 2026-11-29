@@ -639,7 +639,9 @@ export function FilePreviewWorkbench({
         </div>
 
         <div className="dsh-fleet-wb-head-actions">
-          <span className="dsh-fleet-source-badge" aria-label="文件来源">{pane?.machine?.label && pane.machine.label !== 'local' ? `ssh:${pane.machine.label}` : (pane?.isRemote ? `ssh:${pane?.hostKey || 'remote'}` : 'local')}</span>
+          {mode !== 'inspector' && (
+            <span className="dsh-fleet-source-badge" aria-label="文件来源">{pane?.machine?.label && pane.machine.label !== 'local' ? `ssh:${pane.machine.label}` : (pane?.isRemote ? `ssh:${pane?.hostKey || 'remote'}` : 'local')}</span>
+          )}
           {!compact && typeof onToggleExpand === 'function' && (
             <button
               type="button"
