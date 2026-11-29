@@ -26,12 +26,17 @@ import {
   filterPopupOptions,
   filterV6SlashCommands,
   groupPopupOptions,
+  getPromptHistory,
+  groupMentionItems,
   isDestructiveCommand,
+  rememberPrompt,
   resolveMentionCrumbView,
+  splitMentionMatch,
   shouldFoldPaste,
   SLASH_POPUP_COMMANDS,
   summarizePaste,
 } from './composer-helpers.js'
+import { DshFileTypeIcon, DshReferenceChip, rankByNameSafe } from '../ui/dsh-bridge.jsx'
 import {
   AgentGlyph,
   IconAlert,
@@ -67,7 +72,10 @@ const SLASH_GROUP_LABELS = {
   native: 'Agent 指令',
 }
 
+const mentionCache = new Map()
+
 function renderItemIcon(kind, size = 14) {
+  if (kind === 'file') return <DshFileTypeIcon size={size} fallback={<IconFile size={size} />} />
   if (kind === 'diff') return <IconDiff size={size} />
   if (kind === 'git' || kind === 'commit') return <IconGitCommit size={size} />
   if (kind === 'worktree') return <IconWorktree size={size} />
@@ -240,6 +248,9 @@ export function SmartComposer({
   const [rawWorktrees, setRawWorktrees] = useState([])
   const [rawCommits, setRawCommits] = useState([])
   const [filesLoading, setFilesLoading] = useState(false)
+  const [promptHistory, setPromptHistory] = useState(() => new Map())
+  const [historyIndex, setHistoryIndex] = useState(-1)
+  const [historyDraft, setHistoryDraft] = useState('')
 
   // Secondary DSH `PopupSelectView` card state
   const [popupState, setPopupState] = useState(null) // { cmd, spec, search, active, options }
@@ -272,9 +283,12 @@ export function SmartComposer({
     setPopupState(null)
     setRiskState(null)
     setActiveIndex(0)
-    setRawFiles([])
-    setRawWorktrees([])
-    setRawCommits([])
+    const cached = mentionCache.get(paneId)
+    setRawFiles(cached?.files ?? [])
+    setRawWorktrees(cached?.worktrees ?? [])
+    setRawCommits(cached?.commits ?? [])
+    setHistoryIndex(-1)
+    setHistoryDraft('')
   }, [paneId])
 
   // Handle `externalInsert` prop (Diff inline line comments)
@@ -365,7 +379,7 @@ export function SmartComposer({
     })
   }, [popupOpen, riskState])
 
-  // Debounced workspace files + worktrees + git commits fetch when `@` menu is open
+  // Refine the instant local menu silently. Network data is intentionally secondary.
   const mentionQuery = mentionTrigger?.query ?? ''
 
   useEffect(() => {
@@ -378,6 +392,7 @@ export function SmartComposer({
         const sdk = createFleetApiClient({ adapter: new HttpAdapter({ baseUrl }) })
         const json = await sdk.files.listFiles(paneId, mentionQuery)
         if (!cancelled && json?.ok && Array.isArray(json.files)) {
+          mentionCache.set(paneId, { ...(mentionCache.get(paneId) || {}), files: json.files })
           setRawFiles(json.files)
         } else if (!cancelled) {
           setRawFiles([])
@@ -387,13 +402,19 @@ export function SmartComposer({
       } finally {
         if (!cancelled) setFilesLoading(false)
       }
-    }, 100)
+    }, 0)
 
     return () => {
       cancelled = true
       clearTimeout(timer)
     }
   }, [mentionOpen, mentionQuery, paneId, baseUrl])
+
+  const mentionItems = useMemo(() => {
+    if (!mentionOpen) return []
+    return groupMentionItems(mentionCrumbView.items)
+      .flatMap(({ items }) => rankByNameSafe(items, mentionQuery))
+  }, [mentionOpen, mentionCrumbView.items, mentionQuery])
 
   // Load worktrees and recent commits once per `@` menu open
   useEffect(() => {
@@ -407,8 +428,14 @@ export function SmartComposer({
           sdk.worktrees.getWorktrees(paneId).catch(() => null),
           sdk.git.getGitDiff(paneId).catch(() => null),
         ])
-        if (!cancelled && wtJson?.ok && Array.isArray(wtJson.worktrees)) setRawWorktrees(wtJson.worktrees)
-        if (!cancelled && gitJson?.ok && Array.isArray(gitJson.commits)) setRawCommits(gitJson.commits)
+        if (!cancelled && wtJson?.ok && Array.isArray(wtJson.worktrees)) {
+          mentionCache.set(paneId, { ...(mentionCache.get(paneId) || {}), worktrees: wtJson.worktrees })
+          setRawWorktrees(wtJson.worktrees)
+        }
+        if (!cancelled && gitJson?.ok && Array.isArray(gitJson.commits)) {
+          mentionCache.set(paneId, { ...(mentionCache.get(paneId) || {}), commits: gitJson.commits })
+          setRawCommits(gitJson.commits)
+        }
       } catch { /* ignore transient workspace metadata errors */ }
     })()
 
@@ -449,7 +476,7 @@ export function SmartComposer({
     return resolveMentionCrumbView(mentionRoot, mentionCrumbs, mentionQuery)
   }, [mentionOpen, mentionRoot, mentionCrumbs, mentionQuery])
 
-  const activeFlatItems = slashOpen ? slashFlatItems : mentionCrumbView.items
+  const activeFlatItems = slashOpen ? slashFlatItems : mentionItems
 
   useEffect(() => {
     if (activeFlatItems.length === 0) {
@@ -533,6 +560,10 @@ export function SmartComposer({
   function handleChange(e) {
     const nextVal = e.target.value
     setText(nextVal)
+    if (historyIndex >= 0) {
+      setHistoryIndex(-1)
+      setHistoryDraft('')
+    }
     setArmedChipIndex(null)
     updateTriggersFromInput(nextVal, e.target.selectionStart ?? nextVal.length)
   }
@@ -898,12 +929,41 @@ export function SmartComposer({
       if (!fullText) return
       const res = await onSend?.(fullText)
       if (res?.ok !== false) {
+        setPromptHistory((prev) => rememberPrompt(prev, paneId, text))
+        setHistoryIndex(-1)
+        setHistoryDraft('')
         setText('')
         setChips([])
       }
     } finally {
       setSubmitting(false)
     }
+  }
+
+  function handlePromptHistoryKey(e) {
+    if (menuOpen || popupOpen || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return false
+    const el = e.target
+    const atStart = e.key === 'ArrowUp' && (el.selectionStart === 0 && el.selectionEnd === 0)
+    const atEnd = e.key === 'ArrowDown' && (el.selectionStart === text.length && el.selectionEnd === text.length)
+    if (!atStart && !atEnd) return false
+    const entries = getPromptHistory(promptHistory, paneId)
+    if (entries.length === 0 && historyIndex < 0) return false
+    e.preventDefault()
+    if (e.key === 'ArrowUp') {
+      const next = Math.min(historyIndex + 1, entries.length - 1)
+      if (historyIndex < 0) setHistoryDraft(text)
+      setHistoryIndex(next)
+      setText(entries[next] ?? '')
+      focusCursor(0)
+    } else if (historyIndex >= 0) {
+      const next = historyIndex - 1
+      setHistoryIndex(next)
+      const restored = next < 0 ? historyDraft : entries[next]
+      setText(restored ?? '')
+      focusCursor((restored ?? '').length)
+    }
+    return true
   }
 
   function handlePopupKeyDown(ev) {
@@ -948,6 +1008,7 @@ export function SmartComposer({
   function handleKeyDown(e) {
     const composing = Boolean(e.isComposing || e.nativeEvent?.isComposing || e.keyCode === 229)
     if (composing) return
+    if (handlePromptHistoryKey(e)) return
 
     // DSH MenuView keyboard navigation (`/` slash or `@` mention)
     if (menuOpen) {
@@ -1117,6 +1178,7 @@ export function SmartComposer({
                           <span className="dsh-fleet-menu-item-alias">选择器</span>
                         )}
                         <span className="dsh-fleet-menu-item-desc">{item.description}</span>
+                        {item.shortcut && <kbd className="dsh-fleet-menu-shortcut">{item.shortcut}</kbd>}
                         {item.hasPopup && (
                           <span className="dsh-fleet-menu-trailing" aria-hidden="true">
                             <span className="dsh-fleet-menu-drill-text">打开</span>
@@ -1194,9 +1256,9 @@ export function SmartComposer({
               </div>
             ) : (
               <>
-                {mentionCrumbView.items.map((item, idx) => {
+                {mentionItems.map((item, idx) => {
                   const isActive = idx === activeIndex
-                  const prevSection = idx > 0 ? mentionCrumbView.items[idx - 1]?.section : undefined
+                  const prevSection = idx > 0 ? mentionItems[idx - 1]?.section : undefined
                   const showSection = Boolean(item.section && item.section !== prevSection)
                   const showAlias = Boolean(item.alias && item.alias.toLowerCase() !== String(item.label || '').toLowerCase())
 
@@ -1237,7 +1299,9 @@ export function SmartComposer({
                         )}
 
                         <span className={`dsh-fleet-menu-item-name ${item.kind === 'file' || item.kind === 'folder' || item.kind === 'commit' ? 'dsh-fleet-mention-label--mono' : ''}`}>
-                          {item.label}
+                          {splitMentionMatch(item.label, mentionQuery).map((part, partIndex) => (
+                            <span key={`${item.id}-match-${partIndex}`} className={part.match ? 'dsh-fleet-mention-match' : undefined}>{part.text}</span>
+                          ))}
                         </span>
 
                         {showAlias && (
@@ -1254,6 +1318,12 @@ export function SmartComposer({
 
                         {item.description && (
                           <span className="dsh-fleet-menu-item-desc">{item.description}</span>
+                        )}
+                        {item.shortcut && (
+                          <kbd className="dsh-fleet-menu-shortcut">{item.shortcut}</kbd>
+                        )}
+                        {item.path && (
+                          <span className="dsh-fleet-menu-item-path">{item.path}</span>
                         )}
 
                         {item.drill && (
@@ -1430,7 +1500,13 @@ export function SmartComposer({
                     <span className="dsh-fleet-composer-chip-text">{chip.label}</span>
                   </button>
                 ) : (
-                  <span className="dsh-fleet-composer-chip-text">{chip.label}</span>
+                  <DshReferenceChip
+                    label={chip.label}
+                    title={chip.path || chip.description || chip.label}
+                    appearance="default"
+                    onActivate={() => chip.onActivate?.(chip)}
+                    fallback={() => <span className="dsh-fleet-composer-chip-text">{chip.label}</span>}
+                  />
                 )}
                 {chip.modified && (
                   <span className="dsh-fleet-composer-chip-mod">M</span>

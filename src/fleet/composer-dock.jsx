@@ -222,9 +222,7 @@ export function ComposerDock({
     [context, metrics],
   )
 
-  if (!hasActivity && !hasUsage && !hasContext && !showMachine && !hasRuntime && !hasSwarm && !activeBranch && !warningInfo) {
-    return null
-  }
+  const dockVisible = Boolean(pane || hasActivity || hasUsage || hasContext || showMachine || hasRuntime || hasSwarm || activeBranch || warningInfo)
 
   const contextPercent = hasMetricsContext
     ? Math.max(0, Math.min(100, Math.round(context.percent)))
@@ -256,6 +254,7 @@ export function ComposerDock({
         compact ? 'dsh-fleet-dock--compact' : '',
       ].filter(Boolean).join(' ')}
       aria-label="会话遥测与运行时状态栏"
+      data-dock-empty={!dockVisible ? '' : undefined}
     >
       <div className="dsh-fleet-dock-left">
         {/* Activity Pill */}
@@ -303,6 +302,12 @@ export function ComposerDock({
               </div>
             )}
           </div>
+        )}
+        {pane?.agent?.kind && (
+          <span className="dsh-fleet-dock-pill" title="当前 Agent 类型">
+            <AgentGlyph kind={pane.agent.kind} isBot={pane?.isBot} isRemote={pane?.isRemote} size={12} />
+            <span>{pane.agent.kind}</span>
+          </span>
         )}
 
         {/* Token & Cache Pill */}

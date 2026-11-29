@@ -9,11 +9,14 @@ import { HttpAdapter } from '../sdk/adapters/http.js'
 const sdkAdapter = new HttpAdapter()
 
 const FLEET_SLASH_COMMANDS = Object.freeze([
-  { id: 'fleet:diff', cmd: 'diff', name: 'diff', group: 'fleet', label: '/diff', description: '切换到变更 Diff 视图' },
+  { id: 'fleet:review', cmd: 'review', name: 'review', group: 'fleet', label: '/review', description: '打开当前工作区审阅', shortcut: '⌘↵' },
+  { id: 'fleet:diff', cmd: 'diff', name: 'diff', group: 'fleet', label: '/diff', description: '切换到变更 Diff 视图', shortcut: 'Tab' },
+  { id: 'fleet:clear', cmd: 'clear', name: 'clear', group: 'fleet', label: '/clear', description: '清空当前会话上下文' },
   { id: 'fleet:tui', cmd: 'tui', name: 'tui', group: 'fleet', label: '/tui', description: '切换到交互 TUI 终端' },
-  { id: 'fleet:handoff', cmd: 'handoff', name: 'handoff', group: 'fleet', label: '/handoff', description: '打开 Agent / Bot 转交面板' },
-  { id: 'fleet:interrupt', cmd: 'interrupt', name: 'interrupt', group: 'fleet', label: '/interrupt', description: '中断当前正在执行的任务' },
+  { id: 'fleet:handoff', cmd: 'handoff', name: 'handoff', group: 'fleet', label: '/handoff', description: '打开 Agent / Bot 转交面板', shortcut: 'Tab' },
+  { id: 'fleet:interrupt', cmd: 'interrupt', name: 'interrupt', group: 'fleet', label: '/interrupt', description: '中断当前正在执行的任务', shortcut: 'Esc' },
   { id: 'fleet:compact', cmd: 'compact', name: 'compact', group: 'fleet', label: '/compact', description: '压缩当前会话上下文' },
+  { id: 'fleet:status', cmd: 'status', name: 'status', group: 'fleet', label: '/status', description: '查看 Agent 与工作区状态' },
 ])
 
 const V6_EXTRA_FLEET_SLASH_COMMANDS = Object.freeze([
@@ -51,6 +54,61 @@ const NATIVE_SLASH_COMMANDS_BY_KIND = Object.freeze({
     { id: 'native:default:clear', cmd: 'clear', name: 'clear', group: 'native', label: '/clear', description: '清空当前对话历史' },
   ]),
 })
+
+const PROMPT_HISTORY_LIMIT = 20
+
+/** Keep the last prompts for one pane without sharing drafts between panes. */
+export function rememberPrompt(history, paneId, prompt, limit = PROMPT_HISTORY_LIMIT) {
+  const key = String(paneId ?? '')
+  const value = String(prompt ?? '').trim()
+  if (!key || !value) return history instanceof Map ? history : new Map()
+  const next = history instanceof Map ? new Map(history) : new Map()
+  const entries = Array.isArray(next.get(key)) ? next.get(key) : []
+  next.set(key, [value, ...entries.filter((item) => item !== value)].slice(0, Math.max(1, limit)))
+  return next
+}
+
+/** Return a pane's newest-first prompt history, capped at twenty entries. */
+export function getPromptHistory(history, paneId) {
+  if (!(history instanceof Map)) return []
+  const entries = history.get(String(paneId ?? ''))
+  return Array.isArray(entries) ? entries.slice(0, PROMPT_HISTORY_LIMIT) : []
+}
+
+/** Render a matched substring for the mention menu without using HTML injection. */
+export function splitMentionMatch(value, query = '') {
+  const text = String(value ?? '')
+  const needle = String(query ?? '').trim()
+  if (!needle) return [{ text, match: false }]
+  const index = text.toLocaleLowerCase().indexOf(needle.toLocaleLowerCase())
+  if (index < 0) return [{ text, match: false }]
+  return [
+    ...(index > 0 ? [{ text: text.slice(0, index), match: false }] : []),
+    { text: text.slice(index, index + needle.length), match: true },
+    ...(index + needle.length < text.length ? [{ text: text.slice(index + needle.length), match: false }] : []),
+  ]
+}
+
+/** Group mention rows in the stable specification order. */
+export function groupMentionItems(items) {
+  const order = ['文件', 'Agent 面板', 'Git / 变更', '工作区']
+  const groups = new Map()
+  for (const item of Array.isArray(items) ? items : []) {
+    const kind = String(item?.kind || '')
+    const inferred = kind === 'agent' || kind === 'agent-view'
+      ? 'Agent 面板'
+      : kind === 'file' || kind === 'folder'
+        ? '文件'
+        : kind === 'diff' || kind === 'git' || kind === 'commit' || kind === 'worktree'
+          ? 'Git / 变更'
+          : '工作区'
+    const key = order.includes(item?.section) ? item.section : inferred
+    const rows = groups.get(key) || []
+    rows.push(item)
+    groups.set(key, rows)
+  }
+  return order.filter((key) => groups.has(key)).map((key) => ({ key, items: groups.get(key) }))
+}
 
 /**
  * Parameterized slash commands that open the DSH-style secondary PopupSelectView card.
@@ -485,7 +543,7 @@ export function buildMentionDrillRoot({
     alias: '@diff',
     description: '当前未提交 Diff 摘要',
     drill: false,
-    section: '上下文',
+    section: 'Git / 变更',
   })
 
   const commitChildren = Array.isArray(commits)
@@ -501,7 +559,7 @@ export function buildMentionDrillRoot({
         alias: c?.author ? String(c.author) : '',
         description: subject,
         drill: false,
-        section: '最近提交',
+        section: 'Git / 变更',
       }
     })
     : []
@@ -513,7 +571,7 @@ export function buildMentionDrillRoot({
     alias: '@git',
     description: commitChildren.length > 0 ? `分支与最近 ${commitChildren.length} 次提交` : '当前分支、提交与状态',
     drill: commitChildren.length > 0,
-    section: '上下文',
+    section: 'Git / 变更',
     ...(commitChildren.length > 0 ? { children: commitChildren } : {}),
   })
 
@@ -534,7 +592,7 @@ export function buildMentionDrillRoot({
         alias: head ? `@${head}` : base,
         description: pathStr || base,
         drill: false,
-        section: 'Git Worktrees',
+        section: 'Git / 变更',
       }
     })
     : []
@@ -546,7 +604,7 @@ export function buildMentionDrillRoot({
     alias: '@worktree',
     description: wtChildren.length > 0 ? `${wtChildren.length} 个工作树` : '仓库全部 Worktree 状态',
     drill: wtChildren.length > 0,
-    section: '上下文',
+    section: 'Git / 变更',
     ...(wtChildren.length > 0 ? { children: wtChildren } : {}),
   })
 
@@ -557,11 +615,11 @@ export function buildMentionDrillRoot({
     alias: '@context',
     description: '当前会话最近对话摘要',
     drill: false,
-    section: '上下文',
+    section: '工作区',
   })
 
   // 2. Workspace Folders & Files (hierarchical drillable tree)
-  const fileTreeItems = buildFileTreeChildren(files)
+  const fileTreeItems = buildFileTreeChildren(files).map((item) => ({ ...item, section: '文件' }))
   for (const item of fileTreeItems) {
     root.push(item)
   }
@@ -593,7 +651,7 @@ export function buildMentionDrillRoot({
         alias: shortHandle,
         description: isBot && desc ? `Bot · ${desc}` : (desc || (isBot ? '外部 Bot' : agentKind)),
         drill: true,
-        section: '舰队 Agents & Bots',
+        section: 'Agent 面板',
         children: [
           {
             id: `agent-view:${p.id}:summary`,
