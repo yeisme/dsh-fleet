@@ -11,20 +11,20 @@ import { AgentGlyph, IconLock, IconServer } from './icons.jsx'
 import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 
 export const CHART_COLORS = {
-  working: 'var(--dsw-alias-state-business-primary, var(--fleet-c-working, #3964fe))',
-  blocked: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, var(--fleet-c-blocked, #ff9f0a)))',
-  done: 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #30d158))',
-  stalled: 'var(--dsw-alias-state-error-primary, var(--fleet-c-error, #ff453a))',
-  idle: 'var(--fleet-c-idle, var(--dsw-alias-text-tertiary, #8e8e93))',
-  offline: 'var(--dsw-alias-text-tertiary, var(--fleet-text-3, #86868b))',
-  cacheRead: 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #30d158))',
-  uncachedInput: 'var(--dsw-alias-chart-system, var(--dsw-alias-state-business-primary, #3964fe))',
-  cacheWrite: 'var(--dsw-alias-chart-tools, #0ea5e9)',
-  output: 'var(--dsw-alias-chart-messages, #8b5cf6)',
-  grid: 'var(--dsw-alias-border-l2, var(--fleet-border, rgba(0, 0, 0, 0.09)))',
-  textPrimary: 'var(--dsw-alias-text-primary, var(--fleet-text, #1d1d1f))',
-  textSecondary: 'var(--dsw-alias-text-secondary, var(--fleet-text-2, #515154))',
-  textTertiary: 'var(--dsw-alias-text-tertiary, var(--fleet-text-3, #86868b))',
+  working: 'var(--fleet-c-blue, #007AFF)',
+  blocked: 'var(--fleet-c-amber, #FF9500)',
+  done: 'var(--fleet-c-success, #34C759)',
+  stalled: 'var(--fleet-c-error, #FF3B30)',
+  idle: 'var(--fleet-c-idle, #8E8E93)',
+  offline: 'var(--fleet-c-idle, #8E8E93)',
+  cacheRead: 'var(--fleet-c-success, #34C759)',
+  uncachedInput: 'var(--fleet-c-blue, #007AFF)',
+  cacheWrite: 'var(--fleet-c-blue, #007AFF)',
+  output: 'var(--fleet-c-blue, #007AFF)',
+  grid: 'var(--fleet-border, rgba(60, 60, 67, .14))',
+  textPrimary: 'var(--fleet-text, #1D1D1F)',
+  textSecondary: 'var(--fleet-text-2, #48484A)',
+  textTertiary: 'var(--fleet-text-3, #8E8E93)',
 }
 
 const STATUS_ORDER = [
