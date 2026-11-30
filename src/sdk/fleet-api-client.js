@@ -22,6 +22,7 @@ import { createAcpDomain } from './domains/acp.js'
 import { createNotifyDomain } from './domains/notify.js'
 import { createCicdDomain } from './domains/cicd.js'
 import { createBlueprintsDomain } from './domains/blueprints.js'
+import { createWorkspaceSyncDomain } from './domains/workspace-sync.js'
 
 /** Assemble the headless Fleet client from one adapter and stable domain facades. */
 export function createFleetApiClient({ adapter = new HttpAdapter() } = {}) {
@@ -33,7 +34,7 @@ export function createFleetApiClient({ adapter = new HttpAdapter() } = {}) {
     batch: createBatchDomain(adapter), sessions: createSessionsDomain(adapter), handoff: createHandoffDomain(adapter),
     pty: createPtyDomain(adapter), files: createFilesDomain(adapter), git: createGitDomain(adapter), gitWorkstation: createGitWorkstationDomain(adapter), preview: createPreviewDomain(adapter),
     machines: createMachinesDomain(adapter), bots: createBotsDomain(adapter), acp: createAcpDomain(adapter), notify: createNotifyDomain(adapter),
-    cicd: createCicdDomain(adapter), blueprints: createBlueprintsDomain(adapter),
+    cicd: createCicdDomain(adapter), blueprints: createBlueprintsDomain(adapter), workspaceSync: createWorkspaceSyncDomain(adapter),
   }
 }
 
