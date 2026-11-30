@@ -300,7 +300,7 @@ function opaqueColor(color, fallbackBg) {
   return `rgb(${rgb.join(', ')})`
 }
 
-function resolveDshTerminalColors(node) {
+export function resolveTerminalPalette(node) {
   const win = globalThis.window
   const docEl = globalThis.document?.documentElement
   const isDarkHint = Boolean(
@@ -311,24 +311,24 @@ function resolveDshTerminalColors(node) {
       && docEl?.getAttribute('data-theme') !== 'light'
       && !docEl?.classList?.contains('light')),
   )
-  const fallbackBg = isDarkHint ? '#16171a' : '#ffffff'
-  const fallbackFg = isDarkHint ? '#e6edf3' : '#1d1d1f'
+  const fallbackBg = isDarkHint ? '#0e1015' : '#ffffff'
+  const fallbackFg = isDarkHint ? '#eef1f6' : '#1d1d1f'
+  return { background: fallbackBg, foreground: fallbackFg, fontFamily: TERMINAL_FONT_STACK }
+}
+
+function resolveDshTerminalColors(node) {
+  const palette = resolveTerminalPalette(node)
 
   if (!node || typeof globalThis.getComputedStyle !== 'function') {
-    return { background: fallbackBg, foreground: fallbackFg, fontFamily: TERMINAL_FONT_STACK }
+    return palette
   }
 
   const nodeStyle = globalThis.getComputedStyle(node)
+  const docEl = globalThis.document?.documentElement
   const rootStyle = docEl ? globalThis.getComputedStyle(docEl) : null
-
-  const tokenBg = (nodeStyle.getPropertyValue('--dsw-alias-bg-base') || rootStyle?.getPropertyValue('--dsw-alias-bg-base') || '').trim()
-  const tokenFg = (nodeStyle.getPropertyValue('--dsw-alias-label-primary') || rootStyle?.getPropertyValue('--dsw-alias-label-primary') || '').trim()
-  const computedBg = nodeStyle.backgroundColor
-  const computedFg = nodeStyle.color
-
-  const hasOpaqueComputedBg = computedBg && computedBg !== 'transparent' && !computedBg.startsWith('rgba(0, 0, 0, 0)')
-  const background = hasOpaqueComputedBg ? computedBg : (tokenBg || fallbackBg)
-  const foreground = (computedFg && computedFg !== 'transparent') ? computedFg : (tokenFg || fallbackFg)
+  // Terminal surfaces always use an opaque palette. Theme tokens may be translucent.
+  const background = palette.background
+  const foreground = palette.foreground
 
   const customFont = (
     nodeStyle.getPropertyValue('--dsw-font-terminal')
@@ -679,6 +679,7 @@ export function XtermTerminal({
   fontSize = 12.5,
   visible = true,
   cursorStyle = null,
+  externalInput = null,
 }) {
   const hostRef = useRef(null)
   const rootRef = useRef(null)
@@ -1174,13 +1175,13 @@ export function XtermTerminal({
     }
 
     if (!writable) {
-      const msg = readOnlyReason || '只读模式下已禁用真交互 PTY / SSH 会话，请先允许写入或解除主机只读锁。'
+      const msg = readOnlyReason || '只读模式下已禁用真交互 PTY，请先允许写入。'
       updateStatus({ phase: 'readonly', message: msg, exitCode: null })
       return undefined
     }
 
     if (isFixture) {
-      const msg = 'Fixture 演示模式：真交互 PTY / SSH 会话仅在实时后端连接时可用。'
+      const msg = 'Fixture 演示模式：真交互 PTY 仅在实时后端连接时可用。'
       updateStatus({ phase: 'fixture', message: msg, exitCode: null })
       const xterm = terminalRef.current
       if (xterm) {
@@ -1208,11 +1209,7 @@ export function XtermTerminal({
     const startSession = async () => {
       const connectingMsg = cfg.mode === 'herdr-attach'
         ? '正在附着 Herdr 原生 PTY…'
-        : cfg.mode === 'ssh-herdr' && cfg.machine
-          ? `正在附着远程 Herdr (${cfg.machine})…`
-          : cfg.machine
-            ? `正在连接 ${cfg.machine}…`
-            : '正在启动交互终端…'
+        : '正在启动交互终端…'
 
       updateStatus({ phase: 'connecting', message: connectingMsg, exitCode: null })
       let proposed = { cols: 80, rows: 24 }
@@ -1266,6 +1263,7 @@ export function XtermTerminal({
         title: res.title || cfg.machine || cfg.mode,
         mode: res.mode || cfg.mode,
         machine: res.machine || cfg.machine || null,
+        cwdFallback: Boolean(res.cwdFallback),
       })
 
       const writeChunk = (rawData, isSnapshot = false) => {
@@ -1319,12 +1317,12 @@ export function XtermTerminal({
           return
         }
         writeChunk(event?.data ?? event, event?.type === 'snapshot')
-        updateStatus({ phase: 'connected', message: cfg.machine ? `SSH · ${cfg.machine}` : '已连接', exitCode: null })
+        updateStatus({ phase: 'connected', message: '已连接', exitCode: null, cwdFallback: Boolean(res.cwdFallback) })
         terminalRef.current?.focus()
       }, {
         onOpen: () => {
           if (disposed || terminalExited) return
-          updateStatus({ phase: 'connected', message: cfg.machine ? `SSH · ${cfg.machine}` : '已连接', exitCode: null })
+          updateStatus({ phase: 'connected', message: '已连接', exitCode: null })
         },
         onError: (_err, info) => {
           if (disposed || terminalExited) return
@@ -1353,6 +1351,11 @@ export function XtermTerminal({
       }
     }
   }, [mode, ptyKey, writable, readOnlyReason, isFixture, reconnectSeq])
+
+  useEffect(() => {
+    if (!externalInput || !inputQueueRef.current || !writable) return
+    inputQueueRef.current.push(String(externalInput.data ?? externalInput))
+  }, [externalInput, writable])
 
   // Herdr mode mouse wheel -> throttled `terminalScroll`
   const handleWheel = (e) => {
@@ -1395,6 +1398,12 @@ export function XtermTerminal({
       data-xterm-cursor-style={mode === 'pty' ? resolvedCursorStyle : 'hidden'}
       data-xterm-readonly={!writable ? '' : undefined}
     >
+      {ptyStatus.cwdFallback && (
+        <div className="dsh-fleet-ovis-cwd-note" role="status" style={{ padding: '6px 10px', background: '#fff', color: '#1d1d1f' }}>
+          工作目录在本机不可访问，已自动切至主目录
+          <button type="button" aria-label="关闭工作目录提示" onClick={() => setPtyStatus((prev) => ({ ...prev, cwdFallback: false }))}>×</button>
+        </div>
+      )}
       {showStatusBanner && (
         <div
           className={`dsh-fleet-xterm-status dsh-fleet-xterm-status--${ptyStatus.phase}`}

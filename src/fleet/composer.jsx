@@ -7,7 +7,7 @@
  *  - Exact DSH 34px row geometry: `[14px Icon] [Name] [Alias] ...right-aligned... [Description] [Tab ▸]`,
  *    combobox focus retention (`onMouseDown` + `preventDefault`), shared single highlight via `onMouseMove`
  *    (never `mouseenter`), and breathing skeleton rows (`32%` / `48%`) during async file/worktree fetch.
- *  - Secondary `PopupSelectView` card for parameterized slash commands (`/handoff`, `/ssh`, `/diff`)
+ *  - Secondary `PopupSelectView` card for parameterized slash commands (`/handoff`, `/diff`)
  *    with auto-focused search input, sticky group headers, and `Escape`/`Shift+Tab` back to composer.
  *  - DSH `RiskConfirmation` modal before executing destructive commands (`/interrupt`, `/discard`, `/clear`, etc.)
  *    requiring explicit acknowledge checkbox before confirmation.
@@ -228,7 +228,6 @@ export function SmartComposer({
   compact = false,
   baseUrl = '',
   machines = [],
-  onOpenSshTerminal = null,
   onSelectDiffBase = null,
   onHandoff = null,
   externalInsert = null,
@@ -591,32 +590,6 @@ export function SmartComposer({
       })
     }
 
-    if (cmd === 'ssh') {
-      const remoteGroup = { name: 'remote', label: '远程 SSH 主机' }
-      const localGroup = { name: 'local', label: '本机交互终端' }
-      const hostRows = (machines ?? []).map((m) => ({
-        id: `ssh:host:${m.label}`,
-        label: m.label,
-        badge: m.readOnly ? '只读' : 'SSH',
-        detail: m.target || m.hostName || '远程 Herdr 主机',
-        group: remoteGroup,
-        mode: 'ssh-shell',
-        machine: m,
-      }))
-      return [
-        ...hostRows,
-        {
-          id: 'ssh:local-shell',
-          label: '本机交互 Shell (PTY)',
-          badge: 'LOCAL',
-          detail: pane?.cwd || '在当前工作目录打开本地 Shell',
-          group: localGroup,
-          mode: 'pty-shell',
-          machine: null,
-        },
-      ]
-    }
-
     if (cmd === 'diff') {
       const baseGroup = { name: 'bases', label: 'GitLens 对比基准' }
       return [
@@ -658,16 +631,6 @@ export function SmartComposer({
         onHandoff(option.paneId, option.paneObj)
       } else if (typeof onFleetCommand === 'function') {
         onFleetCommand('handoff', { targetPaneId: option.paneId, option })
-      }
-      focusCursor()
-      return
-    }
-
-    if (cmd === 'ssh') {
-      if (typeof onOpenSshTerminal === 'function') {
-        onOpenSshTerminal(option.machine, option.mode)
-      } else if (typeof onFleetCommand === 'function') {
-        onFleetCommand('tui', { mode: option.mode, machine: option.machine })
       }
       focusCursor()
       return
@@ -1365,7 +1328,7 @@ export function SmartComposer({
         </div>
       )}
 
-      {/* 1:1 DSH Official Secondary `PopupSelectView` Card (`/handoff`, `/ssh`, `/diff`) */}
+      {/* Secondary `PopupSelectView` Card (`/handoff`, `/diff`) */}
       {popupOpen && popupState && (
         <div
           ref={popupCardRef}
@@ -1586,7 +1549,7 @@ export function SmartComposer({
             className={`dsh-fleet-composer-circle-btn ${slashOpen || popupOpen ? 'dsh-fleet-composer-circle-btn--active' : ''}`}
             disabled={busy}
             onClick={handleTriggerSlashButton}
-            title="斜杠命令 (/diff /ssh /handoff /tui /compact …)"
+            title="斜杠命令 (/diff /handoff /tui /compact …)"
             aria-label="打开斜杠命令菜单"
           >
             <IconSlash size={14} />

@@ -298,7 +298,6 @@ function PaneContextMenu({
   onPinRight,
   onSplitCompare,
   onOpenTerminal,
-  onOpenSsh,
   onRenamePane,
   onInterrupt,
   onCopySummary,
@@ -333,8 +332,6 @@ function PaneContextMenu({
   const left = Math.max(8, Math.min(menu.x, vw - 224))
   const top = Math.max(8, Math.min(menu.y, vh - 310))
   const machineKey = machineKeyOf(pane)
-  const isRemote = Boolean(pane.isRemote || machineKey !== 'local')
-  const sshTargetLabel = isRemote ? machineKey : null
   const canInterrupt = Boolean(pane.writable && (pane.status === 'working' || pane.status === 'blocked'))
 
   return (
@@ -366,12 +363,6 @@ function PaneContextMenu({
         <IconTerminal size={13} />
         <span>打开交互终端</span>
       </button>
-      {sshTargetLabel && (
-        <button type="button" role="menuitem" className="dsh-fleet-context-menu-item" onClick={() => { onClose(); onOpenSsh(sshTargetLabel) }}>
-          <IconServer size={13} />
-          <span>SSH 直连主机 ({sshTargetLabel})</span>
-        </button>
-      )}
       <div className="dsh-fleet-context-menu-sep" />
       <button
         type="button"
@@ -409,9 +400,7 @@ export function FleetView({
   onHandoffContinue,
   onPinToRightPane,
   onOpenOfficialTerminal = null,
-  onOpenSshTerminal: externalOpenSshTerminal = null,
   onOpenDshFile = null,
-  sshLaunch = null,
   jumpSignal = 0,
 }) {
   const [mode, setMode] = useState(externalTransport ? 'custom' : initialMode)
@@ -448,14 +437,13 @@ export function FleetView({
   const [rosterViewMode, setRosterViewMode] = useState('attention') // 'attention' | 'tree'
   const [renamePaneSignal, setRenamePaneSignal] = useState({ paneId: null, seq: 0 })
   const [selectedMetrics, setSelectedMetrics] = useState(null)
-  const [terminalIntent, setTerminalIntent] = useState({ mode: null, sshMachine: null, seq: 0 })
+  const [terminalIntent, setTerminalIntent] = useState({ mode: null, seq: 0 })
   const [splitPaneId, setSplitPaneId] = useState(null)
   const [splitTab, setSplitTab] = useState('transcript')
   const [splitFramesData, setSplitFramesData] = useState(null)
   const [splitFramesLoading, setSplitFramesLoading] = useState(false)
   const [splitScreenData, setSplitScreenData] = useState(null)
   const [splitScreenLoading, setSplitScreenLoading] = useState(false)
-  const lastSshSeqRef = useRef(0)
   const splitLastFetchedRef = useRef({ paneId: null, revision: null, cursorEnd: null })
 
   const searchInputRef = useRef(null)
@@ -891,39 +879,10 @@ export function FleetView({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [orderedPanes, selectedId, botDrawerOpen, spawnDrawerOpen, machinesDrawerOpen, paletteOpen, contextMenu])
 
-  const handleOpenSshTerminal = useCallback((machine) => {
-    const label = typeof machine === 'string' ? machine : machine?.label
-    if (!label) return
-    const info = machines.find((m) => m.label === label)
-    if (info?.readOnly) {
-      showToast({ kind: 'error', text: `远程主机 ${label} 当前已开启只读保护，请先在「连接管理」解除只读。` })
-      return
-    }
-    const matchingPane = (state?.panes ?? []).find((p) => machineKeyOf(p) === label)
-    if (matchingPane) {
-      setSelectedId(matchingPane.id)
-    }
-    setTerminalIntent((prev) => ({ mode: 'ssh-shell', sshMachine: label, seq: prev.seq + 1 }))
-    setPageView('workspace')
-    setActiveTab('screen')
-    externalOpenSshTerminal?.(machine)
-  }, [machines, state?.panes, showToast, externalOpenSshTerminal])
-
-  useEffect(() => {
-    if (!sshLaunch?.seq || sshLaunch.seq === lastSshSeqRef.current) return
-    lastSshSeqRef.current = sshLaunch.seq
-    const label = sshLaunch.payload?.label ?? sshLaunch.payload?.machine?.label
-    if (label) {
-      setTerminalIntent((prev) => ({ mode: 'ssh-shell', sshMachine: label, seq: prev.seq + 1 }))
-      setPageView('workspace')
-      setActiveTab('screen')
-    }
-  }, [sshLaunch])
-
   const handleOpenPaneTerminal = useCallback((paneOrId) => {
     const id = typeof paneOrId === 'string' ? paneOrId : paneOrId?.id
     if (id) setSelectedId(id)
-    setTerminalIntent((prev) => ({ mode: 'herdr', sshMachine: null, seq: prev.seq + 1 }))
+    setTerminalIntent((prev) => ({ mode: 'herdr-attach', seq: prev.seq + 1 }))
     setPageView('workspace')
     setActiveTab('screen')
   }, [])
@@ -1710,8 +1669,7 @@ export function FleetView({
               setActiveTab('diff')
             }}
             onOpenFile={(req, targetPane) => void handleSmartOpenFile(req, targetPane || selectedPane)}
-            onOpenSsh={handleOpenSshTerminal}
-            onSplitCompare={(pane) => handleToggleSplitCompare(pane)}
+                onSplitCompare={(pane) => handleToggleSplitCompare(pane)}
             onRenamePane={handleRenamePane}
             onRefreshTelemetry={refreshTelemetry}
           />
@@ -1750,8 +1708,7 @@ export function FleetView({
               setSpawnDrawerOpen(true)
             }}
             onSplitCompare={(pane) => handleToggleSplitCompare(pane)}
-            onOpenSsh={handleOpenSshTerminal}
-            onRenamePane={handleRenamePane}
+                onRenamePane={handleRenamePane}
             onZoomPane={handleZoomPane}
           />
         </div>
@@ -1763,7 +1720,6 @@ export function FleetView({
             transport={transport}
             baseUrl={originBase}
             onRefreshMachines={refreshMachines}
-            onOpenSshTerminal={handleOpenSshTerminal}
             onOpenFleet={() => setPageView('workspace')}
           />
         </div>
@@ -1842,9 +1798,7 @@ export function FleetView({
                   baseUrl={originBase}
                   machines={machines}
                   terminalInitialMode={terminalIntent.mode}
-                  sshMachine={terminalIntent.sshMachine}
                   onOpenOfficialTerminal={onOpenOfficialTerminal}
-                  onOpenSshTerminal={handleOpenSshTerminal}
                   onOpenMachines={() => setPageView('connections')}
                   onOpenFile={(req) => void handleSmartOpenFile(req, selectedPane)}
                   externalInsertProp={stageExternalInsert}
@@ -1891,7 +1845,6 @@ export function FleetView({
                   baseUrl={originBase}
                   machines={machines}
                   onOpenOfficialTerminal={onOpenOfficialTerminal}
-                  onOpenSshTerminal={handleOpenSshTerminal}
                   onOpenMachines={() => setPageView('connections')}
                   onOpenFile={(req) => void handleSmartOpenFile(req, splitPane)}
                 />
@@ -1928,9 +1881,7 @@ export function FleetView({
               baseUrl={originBase}
               machines={machines}
               terminalInitialMode={terminalIntent.mode}
-              sshMachine={terminalIntent.sshMachine}
               onOpenOfficialTerminal={onOpenOfficialTerminal}
-              onOpenSshTerminal={handleOpenSshTerminal}
               onOpenMachines={() => setPageView('connections')}
             />
           )}
@@ -2043,8 +1994,7 @@ export function FleetView({
                     onHandoff={handleAgentHandoff}
                     onSelectPane={(id) => setSelectedId(id)}
                     onOpenTerminal={handleOpenPaneTerminal}
-                    onOpenSshTerminal={handleOpenSshTerminal}
-                    onOpenDiff={(file) => {
+                      onOpenDiff={(file) => {
                       if (file) setStageDiffFocusFile(file)
                       setActiveTab('diff')
                     }}
@@ -2078,7 +2028,6 @@ export function FleetView({
             setPageView(viewKey)
           }
         }}
-        onOpenSsh={handleOpenSshTerminal}
         onOpenSpawn={() => {
           setBotDrawerOpen(false)
           setMachinesDrawerOpen(false)
@@ -2129,7 +2078,6 @@ export function FleetView({
         onPinRight={onPinToRightPane}
         onSplitCompare={(pane) => handleToggleSplitCompare(pane)}
         onOpenTerminal={handleOpenPaneTerminal}
-        onOpenSsh={handleOpenSshTerminal}
         onRenamePane={(pane) => triggerInlineRename(pane)}
         onInterrupt={async (pane) => {
           const res = await handleAct({ verb: 'interrupt', pane: pane.id })

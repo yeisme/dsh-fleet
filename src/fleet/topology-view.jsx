@@ -199,7 +199,6 @@ export function TopologyView({
   onZoomPane,
   onRenamePane = null,
   onSplitCompare = null,
-  onOpenSsh = null,
   worktrees = null,
   machines = null,
   initialLens = null,
@@ -1539,7 +1538,6 @@ export function TopologyView({
             onOpenDiff={onOpenDiff}
             onOpenFile={onOpenFile}
             onPinRight={effectivePin}
-            onOpenSsh={onOpenSsh}
             onSplitCompare={onSplitCompare}
             onRenamePane={onRenamePane}
           />
