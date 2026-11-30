@@ -40,13 +40,14 @@ function groupTranscriptMessages(frames, fallbackSummary = '') {
   return groups
 }
 
-const PANEL_BG = 'var(--fl-bg-panel-solid, var(--dsw-alias-bg-base, #ffffff))'
-const CARD_BG = 'var(--fl-bg-card-solid, var(--dsw-alias-bg-elevated, #ffffff))'
-const POPOVER_BG = 'var(--fl-bg-popover-solid, var(--dsw-alias-bg-elevated, #ffffff))'
-const BORDER = 'var(--dsw-alias-border-subtle, var(--fleet-border, #d2d2d7))'
-const TEXT = 'var(--dsw-alias-text-primary, var(--fleet-text, #1d1d1f))'
-const TEXT_2 = 'var(--dsw-alias-text-secondary, var(--fleet-text-2, #636366))'
-const TEXT_3 = 'var(--dsw-alias-text-tertiary, var(--fleet-text-3, #8e8e93))'
+const PANEL_BG = 'var(--fleet-bg)'
+const CARD_BG = 'var(--fleet-card)'
+const POPOVER_BG = 'var(--fleet-menu-bg)'
+const BORDER = 'var(--fleet-border)'
+const TEXT = 'var(--fleet-text)'
+const TEXT_2 = 'var(--fleet-text-2)'
+const TEXT_3 = 'var(--fleet-text-3)'
+const ACCENT = 'var(--fleet-accent)'
 
 export function FleetNativeSessionView({ sessionId: propSessionId, useSession, onOpenInFleet, onOpenFile, onOpenOfficialTerminal }) {
   useEffect(() => { ensureFleetStyles() }, [])
@@ -59,10 +60,10 @@ export function FleetNativeSessionView({ sessionId: propSessionId, useSession, o
   const transport = getBridgeTransport()
   const answer = (approval) => answerBridgedSession(sessionId, 'y', approval?.revision)
   const send = (text) => sendBridgedPrompt(sessionId, text)
-  if (!binding) return <div style={{ padding: 20, color: TEXT_2, background: PANEL_BG }}>这是普通 DSH 对话。请返回原生 Chat Tab。</div>
+  if (!binding) return <div className="dsh-fleet-root" style={{ padding: 20, color: TEXT_2, background: PANEL_BG }}>这是普通 DSH 对话。请返回原生 Chat Tab。</div>
   const groups = groupTranscriptMessages(frames, binding.summary || '等待桥接会话输出…')
   return (
-    <div className="dsh-fleet" data-fleet-native-view={binding.sessionId} style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%', background: PANEL_BG, color: TEXT }}>
+    <div className="dsh-fleet-root" data-fleet-native-view={binding.sessionId} style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%', background: PANEL_BG, color: TEXT }}>
       <SessionSurface
         pane={pane}
         frames={frames}
@@ -87,8 +88,8 @@ export function FleetNativeSessionView({ sessionId: propSessionId, useSession, o
                   width: group.role === 'user' ? 'auto' : '100%',
                   padding: group.role === 'user' ? '9px 14px' : '12px 16px',
                   borderRadius: 12,
-                  border: '1px solid ' + (group.role === 'user' ? 'var(--dsw-alias-accent, #0A84FF)' : BORDER),
-                  background: group.role === 'user' ? 'var(--dsw-alias-accent, #0A84FF)' : CARD_BG,
+                  border: '1px solid ' + (group.role === 'user' ? ACCENT : BORDER),
+                  background: group.role === 'user' ? ACCENT : CARD_BG,
                   color: group.role === 'user' ? '#ffffff' : TEXT,
                 }}>
                   <RichMarkdown text={group.parts.join('\n\n')} onOpenFile={onOpenFile} />
@@ -122,8 +123,8 @@ export function FleetNativeComposer({ matched, sessionId, onOpenOfficialTerminal
     try { await sendBridgedPrompt(bridgedSessionId, text); setValue('') } finally { setSending(false) }
   }
   return (
-    <div className="dsh-fleet" data-fleet-native-composer={bridgedSessionId} style={{ padding: '10px 16px 12px', borderTop: '1px solid ' + BORDER, background: PANEL_BG, color: TEXT }}>
-      <div style={{ maxWidth: 880, margin: '0 auto', border: '1px solid ' + BORDER, borderRadius: 14, background: CARD_BG, padding: '8px 10px', boxShadow: '0 2px 10px rgba(0, 0, 0, 0.04)' }}>
+    <div className="dsh-fleet-root" data-fleet-native-composer={bridgedSessionId} style={{ height: 'auto', overflow: 'visible', padding: '10px 16px 12px', borderTop: '1px solid ' + BORDER, background: PANEL_BG, color: TEXT }}>
+      <div style={{ maxWidth: 880, width: '100%', margin: '0 auto', border: '1px solid ' + BORDER, borderRadius: 14, background: 'var(--fleet-input-bg)', padding: '8px 10px', boxShadow: '0 2px 10px rgba(0, 0, 0, 0.06)' }}>
         <textarea
           value={value}
           rows={1}
@@ -138,7 +139,7 @@ export function FleetNativeComposer({ matched, sessionId, onOpenOfficialTerminal
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button type="button" aria-label="中断会话" title="中断会话" onClick={() => interruptBridgedSession(bridgedSessionId)} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid ' + BORDER, borderRadius: 8, width: 30, height: 30, background: PANEL_BG, color: TEXT, cursor: 'pointer' }}><IconRefresh size={13} /></button>
             <button type="button" aria-label="打开真终端" title="打开官方终端" onClick={() => onOpenOfficialTerminal?.(binding)} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', border: '1px solid ' + BORDER, borderRadius: 8, width: 30, height: 30, background: PANEL_BG, color: TEXT, cursor: 'pointer' }}><IconTerminal size={13} /></button>
-            <button type="button" disabled={sending || !value.trim()} onClick={() => void submit()} style={{ border: 0, borderRadius: 8, padding: '6px 14px', background: 'var(--dsw-alias-accent, #0A84FF)', color: '#fff', fontSize: 12, fontWeight: 500, cursor: sending || !value.trim() ? 'default' : 'pointer', opacity: sending || !value.trim() ? 0.55 : 1 }}>{sending ? '发送中…' : '发送'}</button>
+            <button type="button" disabled={sending || !value.trim()} onClick={() => void submit()} style={{ border: 0, borderRadius: 8, padding: '6px 14px', background: ACCENT, color: '#fff', fontSize: 12, fontWeight: 500, cursor: sending || !value.trim() ? 'default' : 'pointer', opacity: sending || !value.trim() ? 0.55 : 1 }}>{sending ? '发送中…' : '发送'}</button>
           </div>
         </div>
       </div>
@@ -151,6 +152,7 @@ function EngineChoice({ label, detail, onClick }) {
 }
 
 export function FleetNewChatEnginePicker({ onOpenedSession, cwd = '' }) {
+  useEffect(() => { ensureFleetStyles() }, [])
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const choose = async (engine) => {
@@ -158,5 +160,5 @@ export function FleetNewChatEnginePicker({ onOpenedSession, cwd = '' }) {
     setBusy(true)
     try { const result = await spawnBridgedSession({ engine, cwd }); if (result?.sessionId) { setOpen(false); onOpenedSession?.(result.sessionId, result) } } finally { setBusy(false) }
   }
-  return <div className="dsh-fleet" style={{ position: 'relative', display: 'inline-flex' }}><button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} style={{ border: '1px solid ' + BORDER, borderRadius: 7, padding: '4px 8px', background: CARD_BG, color: TEXT, fontSize: 11, cursor: 'pointer' }}>{busy ? '创建中…' : '引擎: DSH'}</button>{open && <div role="dialog" aria-label="新建会话引擎" style={{ position: 'absolute', zIndex: 40, bottom: 'calc(100% + 6px)', left: 0, width: 250, padding: 10, display: 'grid', gap: 6, background: POPOVER_BG, border: '1px solid ' + BORDER, borderRadius: 10, color: TEXT, boxShadow: '0 10px 28px rgba(0,0,0,.18)' }}><EngineChoice label="DSH 原生" detail="继续使用原生 Chat 会话" onClick={() => void choose('dsh')} /><EngineChoice label="ACP" detail="OpenCode · Gemini · DSH · 自定义" onClick={() => void choose('acp')} /><EngineChoice label="Herdr 新开 Pane" detail="在当前工作区启动新的 Pane" onClick={() => void choose('herdr')} /></div>}</div>
+  return <div className="dsh-fleet-root" style={{ position: 'relative', display: 'inline-flex', height: 'auto', width: 'auto', overflow: 'visible', background: 'transparent' }}><button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} style={{ border: '1px solid ' + BORDER, borderRadius: 7, padding: '4px 8px', background: CARD_BG, color: TEXT, fontSize: 11, cursor: 'pointer' }}>{busy ? '创建中…' : '引擎: DSH'}</button>{open && <div role="dialog" aria-label="新建会话引擎" style={{ position: 'absolute', zIndex: 40, bottom: 'calc(100% + 6px)', left: 0, width: 250, padding: 10, display: 'grid', gap: 6, background: POPOVER_BG, border: '1px solid ' + BORDER, borderRadius: 10, color: TEXT, boxShadow: '0 10px 28px rgba(0,0,0,.22)' }}><EngineChoice label="DSH 原生" detail="继续使用原生 Chat 会话" onClick={() => void choose('dsh')} /><EngineChoice label="ACP" detail="OpenCode · Gemini · DSH · 自定义" onClick={() => void choose('acp')} /><EngineChoice label="Herdr 新开 Pane" detail="在当前工作区启动新的 Pane" onClick={() => void choose('herdr')} /></div>}</div>
 }

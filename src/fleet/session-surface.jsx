@@ -189,18 +189,18 @@ export function SessionSurface({
     fontSize: 12,
     fontWeight: selected ? 600 : 500,
     cursor: 'pointer',
-    background: selected ? 'var(--fl-bg-card-solid, var(--fl-bg-panel-solid, #ffffff))' : 'transparent',
-    color: selected ? 'var(--dsw-alias-text-primary, var(--fleet-text, #1d1d1f))' : 'var(--dsw-alias-text-secondary, var(--fleet-text-2, #636366))',
-    boxShadow: selected ? '0 1px 2px rgba(0, 0, 0, 0.08)' : 'none',
+    background: selected ? 'var(--fleet-card)' : 'transparent',
+    color: selected ? 'var(--fleet-text)' : 'var(--fleet-text-2)',
+    boxShadow: selected ? '0 1px 2px rgba(0, 0, 0, 0.14)' : 'none',
   })
 
   return (
     <section className="fl-session-surface" data-host-mode={hostMode} style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%', flex: '1 1 auto' }}>
       {!hideTopBar && (
-        <header className="fl-session-surface-topbar" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px', borderBottom: '1px solid var(--dsw-alias-border-subtle, var(--fleet-border))', background: 'var(--fl-bg-panel-solid, var(--fleet-card))', flex: '0 0 auto' }}>
-          <span className="fl-session-surface-engine" style={{ fontSize: 12, fontWeight: 600, color: 'var(--dsw-alias-text-primary, var(--fleet-text))' }}>{sourceLabel(pane, frames)}</span>
-          {(pane?.branch || pane?.worktree) && <span style={{ fontSize: 11, padding: '2px 7px', borderRadius: 6, background: 'var(--fl-bg-chip-solid, var(--fleet-bg-subtle))', color: 'var(--dsw-alias-text-secondary, var(--fleet-text-2))' }}>{pane.branch || pane.worktree}</span>}
-          <nav className="fl-session-surface-tabs" role="tablist" aria-label="会话表面" style={{ display: 'inline-flex', alignItems: 'center', gap: 2, padding: 2, borderRadius: 9, background: 'var(--fl-bg-chip-solid, var(--fleet-bg-subtle))', marginLeft: 'auto' }}>
+        <header className="fl-session-surface-topbar" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px', borderBottom: '1px solid var(--fleet-border)', background: 'var(--fleet-bg)', flex: '0 0 auto' }}>
+          <span className="fl-session-surface-engine" style={{ fontSize: 12, fontWeight: 600, color: 'var(--fleet-text)' }}>{sourceLabel(pane, frames)}</span>
+          {(pane?.branch || pane?.worktree) && <span style={{ fontSize: 11, padding: '2px 7px', borderRadius: 6, background: 'var(--fleet-bg-subtle)', color: 'var(--fleet-text-2)' }}>{pane.branch || pane.worktree}</span>}
+          <nav className="fl-session-surface-tabs" role="tablist" aria-label="会话表面" style={{ display: 'inline-flex', alignItems: 'center', gap: 2, padding: 2, borderRadius: 9, background: 'var(--fleet-bg-subtle)', marginLeft: 'auto' }}>
             <button type="button" role="tab" aria-selected={tab === 'transcript'} style={tabBtnStyle(tab === 'transcript')} onClick={() => changeTab('transcript')}>对话</button>
             <button type="button" role="tab" aria-selected={tab === 'terminal'} style={tabBtnStyle(tab === 'terminal')} onClick={() => changeTab('terminal')}>真终端 {approval ? '·' : ''}</button>
             <button type="button" role="tab" aria-selected={tab === 'diff'} style={tabBtnStyle(tab === 'diff')} onClick={() => changeTab('diff')}>Diff {diffCount ? `·${diffCount}` : ''}</button>
