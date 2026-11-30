@@ -11,7 +11,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import { formatElapsed } from '../../shared/fleet/attention.js'
-import { stripAnsi } from './ansi.js'
+import { parseAnsi, spanToReactStyle, stripAnsi } from './ansi.js'
+import { RichMarkdown } from './rich-render.jsx'
+import { cleanScreenExcerpt, sanitizeWorkBrief } from './topology-helpers.js'
 import { formatTokensCompact } from './composer-helpers.js'
 import {
   extractRuntimeBadge,
@@ -56,13 +58,24 @@ const STATUS_META = {
 }
 
 export function extractScreenPreviewLines(screenText, maxLines = 6) {
-  if (typeof screenText !== 'string' || !screenText) return []
-  const cleaned = stripAnsi(screenText)
-    .replace(/\r/g, '')
-    .split('\n')
-    .map((line) => line.trimEnd())
-    .filter((line) => line.trim().length > 0)
-  return cleaned.slice(-Math.max(1, maxLines))
+  return cleanScreenExcerpt(screenText, { maxLines }).map((line) => stripAnsi(line))
+}
+
+function isMarkdownExcerpt(text) {
+  return /```|^\s{0,3}#{1,6}\s|^\s*[-*+]\s+|^\s*\d+[.)]\s+|\[[^\]]+\]\([^)]*\)/m.test(text)
+}
+
+function InspectorScreenExcerpt({ rawText, mode = 'rendered', onOpenFile = null }) {
+  const lines = cleanScreenExcerpt(rawText || '', { maxLines: 18 })
+  if (lines.length === 0) return null
+  const text = lines.join('\n')
+  if (mode === 'raw') return <pre className="dsh-fleet-screen-raw">{text}</pre>
+  const plain = stripAnsi(lines.join('\n'))
+  if (!/\x1b\[/.test(text) || isMarkdownExcerpt(plain)) {
+    return <RichMarkdown text={plain} onOpenFile={onOpenFile} />
+  }
+  const parsed = parseAnsi(text)
+  return <pre className="dsh-fleet-screen-ansi">{parsed.map((line, lineIndex) => <span key={lineIndex}>{line.map((span, spanIndex) => <span key={`${lineIndex}-${spanIndex}`} style={spanToReactStyle(span.style)}>{span.text}</span>)}{lineIndex < parsed.length - 1 ? '\n' : null}</span>)}</pre>
 }
 
 function resolveMetricsSummary(pane, metricsProp) {
@@ -164,6 +177,7 @@ export function Inspector({
   const [renameMsg, setRenameMsg] = useState('')
   const [copiedCwd, setCopiedCwd] = useState(false)
   const [peekOpen, setPeekOpen] = useState(true)
+  const [peekMode, setPeekMode] = useState('rendered')
   const [handoffOpen, setHandoffOpen] = useState(false)
   const [handoffTarget, setHandoffTarget] = useState('')
   const [handoffNote, setHandoffNote] = useState('')
@@ -192,7 +206,7 @@ export function Inspector({
   }, [handoffOpen, handoffTarget, handoffTargets])
 
   const peekLines = useMemo(
-    () => extractScreenPreviewLines(screenData?.text, 6),
+    () => cleanScreenExcerpt(screenData?.text, { maxLines: 18 }),
     [screenData?.text],
   )
 
@@ -206,7 +220,7 @@ export function Inspector({
   if (!pane) return null
 
   const title = paneDisplayTitle(pane)
-  const brief = paneWorkBrief(pane)
+  const brief = sanitizeWorkBrief(paneWorkBrief(pane))
   const machine = paneMachineKey(pane)
   const isRemote = Boolean(pane.isRemote || machine !== 'local')
   const isBot = isBotPane(pane)
@@ -390,17 +404,19 @@ export function Inspector({
       {/* 2. Quick Command Matrix (2x3) */}
       <section className="dsh-fleet-section">
         <div className="dsh-fleet-section-title">快捷控制</div>
-        <div className="dsh-fleet-ins-actions">
-          <button
-            type="button"
-            className={`dsh-fleet-ins-act${pane.status === 'working' && canInterrupt ? ' dsh-fleet-ins-act--danger' : ''}`}
-            disabled={!canInterrupt || actionBusy}
-            onClick={() => void handleInterrupt()}
-            title={canInterrupt ? '发送中断信号 (Ctrl+C)' : '当前状态或写策略不支持中断'}
-          >
-            {pane.status === 'blocked' ? <IconAlert size={14} /> : <IconStop size={14} />}
-            <span>{pane.status === 'blocked' ? '中断审批' : '中断运行'}</span>
-          </button>
+        <div className="dsh-fleet-ins-actions dsh-fleet-ins-actions--toolbar">
+          {canInterrupt && (
+            <button
+              type="button"
+              className="dsh-fleet-ins-act dsh-fleet-ins-act--danger"
+              disabled={actionBusy}
+              onClick={() => void handleInterrupt()}
+              title="发送中断信号"
+            >
+              {pane.status === 'blocked' ? <IconAlert size={14} /> : <IconStop size={14} />}
+              <span>中断</span>
+            </button>
+          )}
           <button
             type="button"
             className={`dsh-fleet-ins-act${handoffOpen ? ' dsh-fleet-ins-act--active' : ''}`}
@@ -441,20 +457,16 @@ export function Inspector({
             {onPinRight ? <IconPanelRight size={14} /> : <IconSplit size={14} />}
             <span>{onPinRight ? '钉到右栏' : '双屏对比'}</span>
           </button>
-          <button
-            type="button"
-            className="dsh-fleet-ins-act"
-            disabled={!pane.cwd}
-            onClick={() => void handleCopyCwd()}
-            title={pane.cwd ? `复制目录：${pane.cwd}` : '暂无目录信息'}
-          >
-            {copiedCwd ? <IconCheck size={14} /> : <IconCopy size={14} />}
-            <span>{copiedCwd ? '已复制目录' : '复制目录'}</span>
-          </button>
         </div>
 
-        {(onSplitCompare || (isRemote && onOpenSshTerminal)) && (
+        {(pane.cwd || onSplitCompare || (isRemote && onOpenSshTerminal)) && (
           <div className="dsh-fleet-ins-subacts">
+            {pane.cwd && (
+              <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={() => void handleCopyCwd()} title={`复制目录：${pane.cwd}`}>
+                {copiedCwd ? <IconCheck size={11} /> : <IconCopy size={11} />}
+                <span>{copiedCwd ? '已复制目录' : '复制目录'}</span>
+              </button>
+            )}
             {onSplitCompare && onPinRight && (
               <button
                 type="button"
@@ -518,7 +530,11 @@ export function Inspector({
               <IconTerminal size={11} />
               <span>实时终端微屏</span>
             </button>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+              <div className="dsh-fleet-screen-toggle" role="group" aria-label="摘录显示模式">
+                <button type="button" className={peekMode === 'rendered' ? 'is-active' : ''} onClick={() => setPeekMode('rendered')}>渲染</button>
+                <button type="button" className={peekMode === 'raw' ? 'is-active' : ''} onClick={() => setPeekMode('raw')}>原文</button>
+              </div>
               {typeof onRefreshScreen === 'function' && (
                 <button
                   type="button"
@@ -538,19 +554,19 @@ export function Inspector({
                   onClick={() => onOpenTerminal(pane)}
                   title="切换到完整交互终端"
                 >
-                  展开
+                  打开终端
                 </button>
               )}
             </div>
           </div>
           {peekOpen && (
-            <pre className="dsh-fleet-ins-peek">
+            <div className="dsh-fleet-ins-peek">
               {screenLoading && peekLines.length === 0
-                ? '正在读取终端输出…'
+                ? <div className="dsh-fleet-screen-empty">正在读取终端输出…</div>
                 : peekLines.length > 0
-                  ? peekLines.join('\n')
-                  : '暂无终端输出样本'}
-            </pre>
+                  ? <InspectorScreenExcerpt rawText={screenData?.text} mode={peekMode} onOpenFile={onOpenFile} />
+                  : <div className="dsh-fleet-screen-empty">{screenData?.text ? '当前仅检测到终端状态栏，暂无正文输出。' : '暂无终端输出样本'}</div>}
+            </div>
           )}
         </section>
       )}
