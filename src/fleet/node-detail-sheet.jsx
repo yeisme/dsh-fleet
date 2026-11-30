@@ -47,7 +47,9 @@ import {
   IconWorktree,
 } from './icons.jsx'
 import { extractRuntimeFooter, mergeRuntimeInfo } from './screen-digest.js'
-import { classifyNodeTone, extractScreenPreviewLines } from './topology-helpers.js'
+import { parseAnsi, spanToReactStyle, stripAnsi } from './ansi.js'
+import { RichMarkdown } from './rich-render.jsx'
+import { classifyNodeTone, cleanScreenExcerpt, sanitizeWorkBrief } from './topology-helpers.js'
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v)
 const RING_R = 5.5
@@ -118,6 +120,36 @@ function ActionIcon({ kind }) {
   }
 }
 
+function isMarkdownExcerpt(text) {
+  return /```|^\s{0,3}#{1,6}\s|^\s*[-*+]\s+|^\s*\d+[.)]\s+|\[[^\]]+\]\([^)]*\)/m.test(text)
+}
+
+function ScreenExcerpt({ rawText, maxLines = 18, mode = 'rendered', onOpenFile = null }) {
+  const lines = cleanScreenExcerpt(rawText || '', { maxLines })
+  if (lines.length === 0) return null
+  const text = lines.join('\n')
+  if (mode === 'raw') {
+    return <pre className="dsh-fleet-screen-raw">{text}</pre>
+  }
+  const plain = stripAnsi(lines.join('\n'))
+  if (!/\x1b\[/.test(text) || isMarkdownExcerpt(plain)) {
+    return <RichMarkdown text={plain} onOpenFile={onOpenFile} />
+  }
+  const parsed = parseAnsi(text)
+  return (
+    <pre className="dsh-fleet-screen-ansi">
+      {parsed.map((line, lineIndex) => (
+        <span key={lineIndex}>
+          {line.map((span, spanIndex) => (
+            <span key={`${lineIndex}-${spanIndex}`} style={spanToReactStyle(span.style)}>{span.text}</span>
+          ))}
+          {lineIndex < parsed.length - 1 ? '\n' : null}
+        </span>
+      ))}
+    </pre>
+  )
+}
+
 function resolveMetricsSummary(pane, metrics, footerRuntime) {
   const src = (metrics && typeof metrics === 'object')
     ? metrics
@@ -167,6 +199,7 @@ export function NodeDetailSheet({
   onEnterWorkbench,
   onOpenTerminal,
   onOpenDiff,
+  onOpenFile = null,
   onPinRight,
   onOpenSsh,
   onSplitCompare,
@@ -179,6 +212,7 @@ export function NodeDetailSheet({
   const [loadingPreview, setLoadingPreview] = useState(false)
   const [previewUnavailable, setPreviewUnavailable] = useState(false)
   const [refreshTick, setRefreshTick] = useState(0)
+  const [previewMode, setPreviewMode] = useState('rendered')
   const [copiedCwd, setCopiedCwd] = useState(false)
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
@@ -196,6 +230,7 @@ export function NodeDetailSheet({
     setLiveScreenText(null)
     setLiveMetrics(null)
     setPreviewUnavailable(false)
+    setPreviewMode('rendered')
   }, [paneId])
 
   useEffect(() => () => {
@@ -280,7 +315,7 @@ export function NodeDetailSheet({
     [liveScreenText],
   )
   const previewLines = useMemo(
-    () => extractScreenPreviewLines(liveScreenText || '', 6),
+    () => cleanScreenExcerpt(liveScreenText || '', { maxLines: 18 }),
     [liveScreenText],
   )
 
@@ -341,7 +376,7 @@ export function NodeDetailSheet({
   const machine = paneMachineKey(pane)
   const isRemote = Boolean(pane.isRemote || machine !== 'local')
   const title = titleOverride || paneDisplayTitle(pane)
-  const brief = paneWorkBrief(pane)
+  const brief = sanitizeWorkBrief(paneWorkBrief(pane))
   const elapsed = finite(pane.stateSince) ? formatElapsed(Math.max(0, now - pane.stateSince)) : '—'
   const worktree = inferWorktreeName(pane)
   const branch = (typeof pane.branch === 'string' && pane.branch.trim())
@@ -1002,44 +1037,37 @@ export function NodeDetailSheet({
               <IconTerminal size={11} />
               <span>实时屏幕摘录（只读）</span>
             </span>
-            <button
-              type="button"
-              className="dsh-fleet-btn dsh-fleet-btn--sm"
-              onClick={() => setRefreshTick((n) => n + 1)}
-              disabled={loadingPreview}
-              title="刷新实时预览"
-              style={{ padding: '1px 7px', fontSize: 10.5 }}
-            >
-              <IconRefresh size={10} className={loadingPreview ? 'dsh-fleet-spin' : undefined} />
-              <span>刷新</span>
-            </button>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <div className="dsh-fleet-screen-toggle" role="group" aria-label="摘录显示模式">
+                <button type="button" className={previewMode === 'rendered' ? 'is-active' : ''} onClick={() => setPreviewMode('rendered')}>渲染</button>
+                <button type="button" className={previewMode === 'raw' ? 'is-active' : ''} onClick={() => setPreviewMode('raw')}>原文</button>
+              </div>
+              <button
+                type="button"
+                className="dsh-fleet-btn dsh-fleet-btn--sm"
+                onClick={() => setRefreshTick((n) => n + 1)}
+                disabled={loadingPreview}
+                title="刷新实时预览"
+                style={{ padding: '1px 7px', fontSize: 10.5 }}
+              >
+                <IconRefresh size={10} className={loadingPreview ? 'dsh-fleet-spin' : undefined} />
+                <span>刷新</span>
+              </button>
+              {typeof onOpenTerminal === 'function' && (
+                <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={() => onOpenTerminal(pane.id, pane)} style={{ padding: '1px 7px', fontSize: 10.5 }}>
+                  <IconTerminal size={10} />
+                  <span>打开终端</span>
+                </button>
+              )}
+            </div>
           </div>
-          <pre
-            className="dsh-fleet-node-sheet-preview"
-            style={{
-              margin: 0,
-              padding: '9px 10px',
-              borderRadius: 10,
-              border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-              background: 'var(--dsw-alias-bg-layer-2, var(--fleet-bg-elev))',
-              fontFamily: 'var(--fleet-mono)',
-              fontSize: 11,
-              lineHeight: 1.48,
-              color: previewLines.length > 0 ? 'var(--fleet-text-2)' : 'var(--fleet-text-3)',
-              whiteSpace: 'pre-wrap',
-              wordBreak: 'break-word',
-              maxHeight: 132,
-              overflowY: 'auto',
-            }}
-          >
+          <div className="dsh-fleet-node-sheet-preview">
             {loadingPreview
-              ? '正在读取实时终端画面…'
+              ? <div className="dsh-fleet-screen-empty">正在读取实时终端画面…</div>
               : previewLines.length > 0
-                ? previewLines.join('\n')
-                : previewUnavailable
-                  ? '实时屏幕预览暂不可用（可点击下方进入工作台或交互终端查看）。'
-                  : '屏幕当前为空白。'}
-          </pre>
+                ? <ScreenExcerpt rawText={liveScreenText} mode={previewMode} maxLines={18} />
+                : <div className="dsh-fleet-screen-empty">{previewUnavailable && liveScreenText ? '当前仅检测到终端状态栏，暂无正文输出。' : '屏幕当前为空白。'}</div>}
+          </div>
         </section>
       </div>
 

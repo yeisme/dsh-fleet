@@ -296,7 +296,7 @@ export function reduceInspectState(state, action) {
   }
 }
 
-const PREVIEW_CHROME_PATTERNS = [
+export const PREVIEW_CHROME_PATTERNS = Object.freeze([
   /^[\u2500-\u257f=\-_~\s]+$/,
   /^\s*\?\s+for shortcuts\b/i,
   /\bfor agents\b.*\bfor shortcuts\b/i,
@@ -304,28 +304,68 @@ const PREVIEW_CHROME_PATTERNS = [
   /^\s*esc to (?:cancel|interrupt|close)\b/i,
   /\bContext\s+\d{1,3}%/i,
   /\b\d{1,3}%\s+context\b/i,
-  /^\s*(?:auto|plan|bypass)\s*\u00b7/i,
-  /^\s*shift\+tab\b/i,
-]
+  /^\s*(?:auto|plan|bypass)\s*[·•→>-]/i,
+  /\bpi-lens\b/i,
+  /\bPyright:report\w+/i,
+  /[●•!]\s*\d+E\b/i,
+  /!\d+W\b/i,
+  /[●•]\s*L\d+\s+(?:Pyright|TS|TypeScript|ESLint|Ruff|Clippy):/i,
+  /\.py\s+\d+E(?:\d+W)?\b/i,
+  /\bauto\s*(?:→|->)\s*\w+/i,
+  /\bthink:\s*\w+/i,
+  /\btotal:\s*[\d.]+[smhd]\b/i,
+  /\bAC\s+LSP\b/i,
+  /\bLSP\s+(?:Inactive|Active|Ready|Off)\b/i,
+  /\$\d+(?:\.\d+)?\s*\|\s*[\d.]+[kKmM]\/\s*[\d.]+[kKmM]/i,
+  /\besc to interrupt\b/i,
+  /\bshift\+tab to cycle\b/i,
+  /\bctrl\+[a-z] to /i,
+  /\btip:\s/i,
+  /^[›❯>$]\s*$/,
+])
+
+/** Return true when a terminal line is navigation/status chrome rather than work output. */
+export function isTuiChromeLine(line) {
+  if (typeof line !== 'string') return true
+  const plain = stripAnsi(line).replace(/\r/g, '').trim()
+  if (!plain) return true
+  return PREVIEW_CHROME_PATTERNS.some((pattern) => pattern.test(plain))
+}
+
+/** Filter terminal chrome while retaining the original ANSI sequences in useful lines. */
+export function cleanScreenExcerpt(rawScreenText, { maxLines = 18 } = {}) {
+  if (typeof rawScreenText !== 'string' || !rawScreenText) return []
+  const limit = finite(maxLines) && maxLines > 0 ? Math.floor(maxLines) : 18
+  const useful = []
+  for (const rawLine of rawScreenText.replace(/\r\n?/g, '\n').split('\n')) {
+    if (isTuiChromeLine(rawLine)) continue
+    useful.push(rawLine.trimEnd())
+  }
+  return useful.length <= limit ? useful : useful.slice(-limit)
+}
+
+/** Keep one-line work summaries useful even when providers include terminal diagnostics. */
+export function sanitizeWorkBrief(text) {
+  if (typeof text !== 'string') return ''
+  const chromeMarker = /\bpi-lens\b|\bPyright:|\bauto\s*(?:→|->)\s*\w+|\bthink:\s*\w+|\btotal:\s*[\d.]+[smhd]|\bAC\s+LSP\b|\bLSP\s+(?:Inactive|Active|Ready|Off)\b/i
+  return text
+    .split(/\r?\n/)[0]
+    .replace(/\b(?:CommandLine|NotificationTimeoutSeconds|WaitMsBeforeAsync)\s*[:=]\s*[^,}\s]+[,}]?/gi, '')
+    .replace(chromeMarker, '\u0000')
+    .split('\u0000', 1)[0]
+    .replace(/\s*[|·]+\s*/g, ' · ')
+    .replace(/(?:^\s*[·|]+|[·|]+\s*$)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
 
 /**
  * Extract a clean N-line live terminal preview excerpt for `NodeDetailSheet`.
  * Strips ANSI codes, pure rule lines, and TUI footer chrome.
  */
 export function extractScreenPreviewLines(rawScreenText, maxLines = 6) {
-  if (typeof rawScreenText !== 'string' || !rawScreenText) return []
-  const limit = finite(maxLines) && maxLines > 0 ? Math.floor(maxLines) : 6
-  const plain = stripAnsi(rawScreenText).replace(/\r\n?/g, '\n')
-  const cleaned = []
-  for (const rawLine of plain.split('\n')) {
-    const trimmed = rawLine.trimEnd()
-    const compact = trimmed.trim()
-    if (!compact) continue
-    if (PREVIEW_CHROME_PATTERNS.some((re) => re.test(compact))) continue
-    cleaned.push(trimmed)
-  }
-  if (cleaned.length <= limit) return cleaned
-  return cleaned.slice(cleaned.length - limit)
+  return cleanScreenExcerpt(rawScreenText, { maxLines })
+    .map((line) => stripAnsi(line))
 }
 
 /**
