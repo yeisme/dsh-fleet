@@ -720,7 +720,7 @@ function SessionStatusTable({ lanes, now, onSelectPane }) {
           const workspace = pane.workspaceLabel || pane.workspaceName || pane.projectName || paneMachineKey(pane) || '—'
           return (
             <button type="button" role="row" className="dsh-fleet-session-row" key={pane.id} onClick={() => onSelectPane?.(pane.id)}>
-              <span className="dsh-fleet-session-name" title={paneDisplayTitle(pane)}><AgentGlyph kind={pane.agent?.kind} isBot={isBotPane(pane)} isRemote={isRemotePane(pane)} size={13} />{paneDisplayTitle(pane)}</span>
+              <span className="dsh-fleet-session-name" title={paneDisplayTitle(pane)}><AgentGlyph kind={pane.agent?.kind} isBot={isBotPane(pane)} isRemote={isRemotePane(pane)} size={13} /><span>{paneDisplayTitle(pane)}</span></span>
               <span className="dsh-fleet-session-workspace" title={workspace}>{workspace}</span>
               <span className="dsh-fleet-session-status"><span className={'dsh-fleet-session-dot dsh-fleet-session-dot--' + status} />{label}</span>
               <span className="dsh-fleet-session-duration dsh-fleet-num">{formatElapsed(Math.max(0, now - (pane.stateSince ?? now)))}</span>

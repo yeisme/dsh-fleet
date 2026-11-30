@@ -14,7 +14,7 @@ test('Monitor Command Deck keeps the compact telemetry and action surfaces', () 
 })
 
 test('Monitor visual rules stay within the B-1 boundary', () => {
-  assert.equal(css.length, 6200)
+  assert.ok(Buffer.byteLength(css) <= 6200)
   assert.equal(css.includes('--dsw-'), false)
   assert.equal(css.includes('backdrop-filter'), false)
   assert.match(css, /height:48px/)

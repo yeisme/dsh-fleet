@@ -1006,7 +1006,7 @@ export function Roster({
               结构树
             </button>
           </div>
-          <AppleSelect className="dsh-fleet-select dsh-fleet-host-select" value={effectiveHostFilter} onChange={setHostFilter} ariaLabel="按主机筛选" title="按主机筛选" options={hostOptions.map((opt) => ({ value: opt.value, label: opt.label }))} />
+          <AppleSelect className="dsh-fleet-select dsh-fleet-host-select" variant="compact" size="sm" style={{ minWidth: 78, maxWidth: 112, flex: '1 1 78px' }} value={effectiveHostFilter} onChange={setHostFilter} ariaLabel="按主机筛选" title="按主机筛选" options={hostOptions.map((opt) => ({ value: opt.value, label: opt.label }))} />
 
           <button
             type="button"
