@@ -128,7 +128,6 @@ export function FleetPaneView({
   onHandoffContinue,
   onRenamePane = null,
   onOpenOfficialTerminal = null,
-  onOpenSshTerminal = null,
   onOpenDshFile = null,
 }) {
   useEffect(() => { ensureFleetStyles() }, [])
@@ -722,7 +721,6 @@ export function FleetPaneView({
         hideHeader={true}
         onOpenMain={onOpenMain}
         onOpenOfficialTerminal={onOpenOfficialTerminal}
-        onOpenSshTerminal={onOpenSshTerminal}
         onOpenFile={handleSmartOpenFile}
         externalInsertProp={externalInsert}
         diffFocusFileProp={diffFocusFile}

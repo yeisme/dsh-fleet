@@ -146,7 +146,6 @@ export function Inspector({
   onHandoff = null,
   onSelectPane = null,
   onOpenTerminal = null,
-  onOpenSshTerminal = null,
   onOpenDiff = null,
   onOpenFile = null,
   onPinRight = null,
@@ -452,7 +451,7 @@ export function Inspector({
           </button>
         </div>
 
-        {(pane.cwd || onSplitCompare || (isRemote && onOpenSshTerminal)) && (
+        {(pane.cwd || onSplitCompare) && (
           <div className="dsh-fleet-ins-subacts">
             {pane.cwd && (
               <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={() => void handleCopyCwd()} title={`复制目录：${pane.cwd}`}>
@@ -470,16 +469,7 @@ export function Inspector({
                 <span>双屏对比</span>
               </button>
             )}
-            {isRemote && onOpenSshTerminal && (
-              <button
-                type="button"
-                className="dsh-fleet-btn dsh-fleet-btn--sm"
-                onClick={() => onOpenSshTerminal(machine)}
-              >
-                <IconServer size={11} />
-                <span>SSH 终端 ({machine})</span>
-              </button>
-            )}
+
           </div>
         )}
 

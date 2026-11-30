@@ -170,7 +170,6 @@ export function NodeDetailSheet({
   onOpenDiff,
   onOpenFile = null,
   onPinRight,
-  onOpenSsh,
   onSplitCompare,
   onRenamePane = null,
   className = '',
@@ -1045,18 +1044,7 @@ export function NodeDetailSheet({
               <span>钉到右栏</span>
             </button>
           )}
-          {isRemote && typeof onOpenSsh === 'function' && (
-            <button
-              type="button"
-              className="dsh-fleet-btn dsh-fleet-btn--sm"
-              data-node-sheet-action="open-ssh"
-              onClick={() => onOpenSsh(machine, pane)}
-              style={{ flex: '1 1 auto', justifyContent: 'center' }}
-            >
-              <IconGlobe size={11} />
-              <span>SSH 终端</span>
-            </button>
-          )}
+
           {typeof onSplitCompare === 'function' && (
             <button
               type="button"

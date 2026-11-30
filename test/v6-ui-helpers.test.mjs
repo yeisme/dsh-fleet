@@ -156,20 +156,19 @@ describe('V6 `@` Breadcrumb Drill-Down (MenuView)', () => {
 })
 
 describe('V6 `PopupSelectView` filtering, grouping, and slash commands', () => {
-  it('defines popup specs for /handoff, /ssh, and /diff cleanly (zero gate slash commands)', () => {
-    assert.deepEqual(Object.keys(SLASH_POPUP_COMMANDS).sort(), ['diff', 'handoff', 'ssh'])
+  it('defines popup specs for /handoff and /diff without remote SSH commands', () => {
+    assert.deepEqual(Object.keys(SLASH_POPUP_COMMANDS).sort(), ['diff', 'handoff'])
 
     const v5 = getSlashCommands('agy')
     assert.deepEqual(v5.fleet.map((c) => c.cmd), ['review', 'diff', 'clear', 'tui', 'handoff', 'interrupt', 'compact', 'status'])
 
     const v6 = getV6SlashCommands('agy')
     assert.equal(v6.fleet.some((c) => c.cmd === 'gate' || c.cmd === 'checks'), false)
-    assert.ok(v6.fleet.some((c) => c.cmd === 'ssh' && c.hasPopup === true))
     assert.ok(v6.fleet.some((c) => c.cmd === 'handoff' && c.hasPopup === true))
     assert.ok(v6.fleet.some((c) => c.cmd === 'interrupt' && c.destructive === true))
 
     const filtered = filterV6SlashCommands('agy', 'ssh')
-    assert.deepEqual(filtered.fleet.map((c) => c.cmd), ['ssh'])
+    assert.deepEqual(filtered.fleet.map((c) => c.cmd), [])
   })
 
   it('groups options in first-occurrence order without sorting groups or rows', () => {

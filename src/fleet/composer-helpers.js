@@ -19,9 +19,7 @@ const FLEET_SLASH_COMMANDS = Object.freeze([
   { id: 'fleet:status', cmd: 'status', name: 'status', group: 'fleet', label: '/status', description: '查看 Agent 与工作区状态' },
 ])
 
-const V6_EXTRA_FLEET_SLASH_COMMANDS = Object.freeze([
-  { id: 'fleet:ssh', cmd: 'ssh', name: 'ssh', group: 'fleet', label: '/ssh', description: '打开远程主机 SSH 交互终端', hasPopup: true },
-])
+const V6_EXTRA_FLEET_SLASH_COMMANDS = Object.freeze([])
 
 const NATIVE_SLASH_COMMANDS_BY_KIND = Object.freeze({
   agy: Object.freeze([
@@ -120,14 +118,6 @@ export const SLASH_POPUP_COMMANDS = Object.freeze({
     placeholder: '搜索目标 Agent、Session 或 Bot…',
     emptyText: '暂无其他可写的 Agent 或 Bot',
     noResultsText: '未找到匹配的 Agent 或 Bot',
-    searchMode: 'substring',
-  }),
-  ssh: Object.freeze({
-    cmd: 'ssh',
-    title: '打开交互式终端 / SSH',
-    placeholder: '搜索远程主机标签、地址或本机 Shell…',
-    emptyText: '暂无可用终端主机',
-    noResultsText: '未找到匹配的终端主机',
     searchMode: 'substring',
   }),
   diff: Object.freeze({
@@ -236,7 +226,7 @@ export function getSlashCommands(agentKind) {
 }
 
 /**
- * Return extended `{ fleet, native }` slash commands including `/ssh`
+ * Return extended `{ fleet, native }` slash commands without remote SSH entries
  * with `hasPopup` and `destructive` metadata for the DSH MenuView + PopupSelectView UI.
  */
 export function getV6SlashCommands(agentKind) {
