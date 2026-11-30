@@ -382,18 +382,32 @@ function registerFleet(ctx) {
         console.warn('[dsh-fleet] optional bridge slot unavailable:', slotName, error)
       }
     }
+    let uiConversationService = null
+    let clientSessionsService = null
+    try {
+      ctx.inject(['uiConversation'], (s) => {
+        uiConversationService = s.uiConversation
+        return () => { uiConversationService = null }
+      })
+    } catch { /* uiConversation is optional */ }
+    try {
+      ctx.inject(['sessions'], (s) => {
+        clientSessionsService = s.sessions
+        return () => { clientSessionsService = null }
+      })
+    } catch { /* client sessions service is optional */ }
     const openBridgeInFleet = (binding) => openMainFleet(scope, binding?.paneId || binding?.sessionId)
     const openBridgeTerminal = (binding) => openOfficialTerminal(scope, binding)
     const openSyncHub = () => openMainFleet(scope)
     const activateFleetView = (sessionId) => {
       try {
-        const uiConv = scope.uiConversation ?? ctx.uiConversation
+        const uiConv = uiConversationService ?? scope.uiConversation ?? ctx.uiConversation
         uiConv?.binding?.(sessionId)?.activate?.('fleet-session')
       } catch { /* host uiConversation is optional */ }
     }
     const resolveSessionCwd = (sessionId) => {
       try {
-        const sessSvc = scope.sessions ?? ctx.sessions
+        const sessSvc = clientSessionsService ?? scope.sessions ?? ctx.sessions
         const snap = sessSvc?.binding?.(sessionId)?.session?.getSnapshot?.()
         return snap?.cwd || snap?.header?.cwd || ''
       } catch {
@@ -419,7 +433,10 @@ function registerFleet(ctx) {
     }))
     bridgeEffect('fleet: register workspace filter action', 'sidebar.panellist.actions', {
       name: 'sidebar.panellist.actions', id: 'fleet-bridge-filter', order: 20,
-    }, () => React.createElement(FleetWorkspaceFilterAction, { onOpenSyncHub: openSyncHub }))
+    }, () => React.createElement(FleetWorkspaceFilterAction, { onOpenSyncHub: openSyncHub, placement: 'down' }))
+    bridgeEffect('fleet: register sidebar footer filter action', 'sidebar.footer.action', {
+      name: 'sidebar.footer.action', id: 'fleet-sidebar-footer-filter', order: 20,
+    }, () => React.createElement(FleetWorkspaceFilterAction, { onOpenSyncHub: openSyncHub, placement: 'up' }))
     bridgeEffect('fleet: register native bridge session view', 'conversation.view', {
       name: 'conversation.view', id: 'fleet-session', order: -10, label: () => 'Herdr / ACP',
       inject: (sessionId) => ({ sessionId }),

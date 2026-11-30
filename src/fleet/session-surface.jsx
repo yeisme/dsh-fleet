@@ -182,30 +182,42 @@ export function SessionSurface({
   const renderContext = { pane, frames, screenData, approval, tab, onSend, onInterrupt, onAnswer, onApprove, onOpenFile }
   const diffCount = pane?.changesCount ?? pane?.changedFiles?.length ?? pane?.diff?.files?.length ?? 0
 
+  const tabBtnStyle = (selected) => ({
+    border: 'none',
+    borderRadius: 7,
+    padding: '4px 11px',
+    fontSize: 12,
+    fontWeight: selected ? 600 : 500,
+    cursor: 'pointer',
+    background: selected ? 'var(--fl-bg-card-solid, var(--fl-bg-panel-solid, #ffffff))' : 'transparent',
+    color: selected ? 'var(--dsw-alias-text-primary, var(--fleet-text, #1d1d1f))' : 'var(--dsw-alias-text-secondary, var(--fleet-text-2, #636366))',
+    boxShadow: selected ? '0 1px 2px rgba(0, 0, 0, 0.08)' : 'none',
+  })
+
   return (
-    <section className="fl-session-surface" data-host-mode={hostMode} style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+    <section className="fl-session-surface" data-host-mode={hostMode} style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%', flex: '1 1 auto' }}>
       {!hideTopBar && (
-        <header className="fl-session-surface-topbar" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderBottom: '1px solid var(--fleet-border)', background: 'var(--fl-bg-panel-solid, var(--fleet-card))' }}>
-          <span className="fl-session-surface-engine" style={{ fontSize: 11, color: 'var(--fleet-text-2)' }}>{sourceLabel(pane, frames)}</span>
-          {(pane?.branch || pane?.worktree) && <span style={{ fontSize: 11, color: 'var(--fleet-text-3)' }}>{pane.branch || pane.worktree}</span>}
-          <nav className="fl-session-surface-tabs" role="tablist" aria-label="会话表面" style={{ display: 'flex', gap: 4, marginLeft: 'auto' }}>
-            <button type="button" role="tab" aria-selected={tab === 'transcript'} onClick={() => changeTab('transcript')}>对话</button>
-            <button type="button" role="tab" aria-selected={tab === 'terminal'} onClick={() => changeTab('terminal')}>真终端 {approval ? '·' : ''}</button>
-            <button type="button" role="tab" aria-selected={tab === 'diff'} onClick={() => changeTab('diff')}>Diff {diffCount ? `·${diffCount}` : ''}</button>
+        <header className="fl-session-surface-topbar" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px', borderBottom: '1px solid var(--dsw-alias-border-subtle, var(--fleet-border))', background: 'var(--fl-bg-panel-solid, var(--fleet-card))', flex: '0 0 auto' }}>
+          <span className="fl-session-surface-engine" style={{ fontSize: 12, fontWeight: 600, color: 'var(--dsw-alias-text-primary, var(--fleet-text))' }}>{sourceLabel(pane, frames)}</span>
+          {(pane?.branch || pane?.worktree) && <span style={{ fontSize: 11, padding: '2px 7px', borderRadius: 6, background: 'var(--fl-bg-chip-solid, var(--fleet-bg-subtle))', color: 'var(--dsw-alias-text-secondary, var(--fleet-text-2))' }}>{pane.branch || pane.worktree}</span>}
+          <nav className="fl-session-surface-tabs" role="tablist" aria-label="会话表面" style={{ display: 'inline-flex', alignItems: 'center', gap: 2, padding: 2, borderRadius: 9, background: 'var(--fl-bg-chip-solid, var(--fleet-bg-subtle))', marginLeft: 'auto' }}>
+            <button type="button" role="tab" aria-selected={tab === 'transcript'} style={tabBtnStyle(tab === 'transcript')} onClick={() => changeTab('transcript')}>对话</button>
+            <button type="button" role="tab" aria-selected={tab === 'terminal'} style={tabBtnStyle(tab === 'terminal')} onClick={() => changeTab('terminal')}>真终端 {approval ? '·' : ''}</button>
+            <button type="button" role="tab" aria-selected={tab === 'diff'} style={tabBtnStyle(tab === 'diff')} onClick={() => changeTab('diff')}>Diff {diffCount ? `·${diffCount}` : ''}</button>
           </nav>
           {typeof onJumpToFleet === 'function' && <button type="button" className="dsh-fleet-ghost-btn" onClick={() => onJumpToFleet(pane)}>在舰队中定位</button>}
         </header>
       )}
 
-      <div className="fl-session-surface-body" style={{ minHeight: 0, flex: '1 1 auto' }}>
+      <div className="fl-session-surface-body" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: '1 1 auto', overflow: 'hidden' }}>
         {tab === 'transcript' && (
-          <div className="fl-session-surface-transcript">
+          <div className="fl-session-surface-transcript" style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
             {approval && <OvisApprovalCard approval={approval} busy={false} onApprove={onApprove} onDeny={onAnswer} onAlwaysAllow={onApprove} />}
             {typeof renderTranscript === 'function' ? renderTranscript(renderContext) : children}
           </div>
         )}
         {mountedTabs.has('terminal') && (
-          <div className="fl-session-surface-terminal" style={{ display: tab === 'terminal' ? 'flex' : 'none', flexDirection: 'column', minHeight: 0, height: '100%' }}>
+          <div className="fl-session-surface-terminal" style={{ display: tab === 'terminal' ? 'flex' : 'none', flexDirection: 'column', minHeight: 0, flex: '1 1 auto', height: '100%' }}>
             {approval && <OvisApprovalCard approval={approval} busy={false} onApprove={onApprove} onDeny={onAnswer} onAlwaysAllow={onApprove} />}
             <InteractiveTui
               pane={pane}
@@ -224,7 +236,7 @@ export function SessionSurface({
           </div>
         )}
         {tab === 'diff' && (
-          <div className="fl-session-surface-diff">
+          <div className="fl-session-surface-diff" style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, overflow: 'hidden' }}>
             {typeof renderDiff === 'function' ? renderDiff(renderContext) : null}
           </div>
         )}
