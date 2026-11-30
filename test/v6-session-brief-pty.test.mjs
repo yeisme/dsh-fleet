@@ -518,8 +518,8 @@ describe('PtyBridge: security, DSH subprocess backend, python3 fallback, ring bu
     while (bridges.length > 0) await bridges.pop().closeAll()
   })
 
-  it('validates requests and builds exact shell:false specs for all 4 PTY_MODES', () => {
-    assert.deepEqual(PTY_MODES, ['shell', 'herdr-attach', 'ssh-shell', 'ssh-herdr'])
+  it('validates requests and builds exact shell:false specs for local PTY modes', () => {
+    assert.deepEqual(PTY_MODES, ['shell', 'herdr-attach'])
 
     assert.equal(validatePtyRequest({ mode: 'bad-mode' }).ok, false)
     assert.equal(validatePtyRequest({ mode: 'ssh-shell', machine: '-injected' }).ok, false)
@@ -529,13 +529,13 @@ describe('PtyBridge: security, DSH subprocess backend, python3 fallback, ring bu
 
     const shellSpec = buildPtyCommandSpec({
       mode: 'shell',
-      cwd: '/tmp/demo/repo',
+      cwd: '/tmp',
       shell: '/bin/zsh',
       cols: 120,
       rows: 36,
     })
     assert.deepEqual(shellSpec.argv, ['/bin/zsh', '-l'])
-    assert.equal(shellSpec.cwd, '/tmp/demo/repo')
+    assert.equal(shellSpec.cwd, '/tmp')
     assert.equal(shellSpec.cols, 120)
     assert.equal(shellSpec.rows, 36)
     assert.equal(shellSpec.terminalType, 'xterm-256color')
@@ -554,66 +554,13 @@ describe('PtyBridge: security, DSH subprocess backend, python3 fallback, ring bu
     })
     assert.deepEqual(herdrPaneSpec.argv, ['/tmp/demo/bin/herdr', 'agent', 'attach', 'w2:p1', '--takeover'])
 
-    const sshShellSpec = buildPtyCommandSpec({
-      mode: 'ssh-shell',
-      machine: 'air',
-      target: 'dev@air.example',
-    })
-    assert.deepEqual(sshShellSpec.argv, [
-      'ssh',
-      '-tt',
-      '-o', 'ServerAliveInterval=15',
-      '-o', 'ServerAliveCountMax=3',
-      '-o', 'ControlMaster=no',
-      '-o', 'ControlPath=none',
-      '--',
-      'dev@air.example',
-    ])
-
-    // SSH shell with cwd quotes safely against injection and never places `--` as remote cmd 0
-    const sshCwdSpec = buildPtyCommandSpec({
-      mode: 'ssh-shell',
-      machine: 'air',
-      target: 'dev@air.example',
-      cwd: "/tmp/demo/it's;rm -rf /",
-    })
-    const targetIdx = sshCwdSpec.argv.indexOf('dev@air.example')
-    assert.ok(targetIdx > 0 && sshCwdSpec.argv[targetIdx - 1] === '--')
-    assert.equal(sshCwdSpec.argv[targetIdx + 1], 'exec')
-    assert.ok(sshCwdSpec.argv.some((part) => part.includes("'\\''")))
-
-    const sshHerdrSpec = buildPtyCommandSpec({
-      mode: 'ssh-herdr',
-      machine: 'air',
-      target: 'dev@air.example',
-      session: 'gpu',
-    })
-    const herdrTargetIdx = sshHerdrSpec.argv.indexOf('dev@air.example')
-    assert.ok(herdrTargetIdx > 0 && sshHerdrSpec.argv[herdrTargetIdx - 1] === '--')
-    assert.equal(sshHerdrSpec.argv[herdrTargetIdx + 1], 'exec')
-    assert.ok(sshHerdrSpec.argv.includes("'session'") && sshHerdrSpec.argv.includes("'attach'") && sshHerdrSpec.argv.includes("'gpu'"))
-
-    const sshHerdrPaneSpec = buildPtyCommandSpec({
-      mode: 'ssh-herdr',
-      machine: 'air',
-      target: 'dev@air.example',
-      paneId: 'm:air:w5:p2',
-    })
-    assert.ok(sshHerdrPaneSpec.argv.includes("'agent'") && sshHerdrPaneSpec.argv.includes("'w5:p2'") && sshHerdrPaneSpec.argv.includes("'--takeover'"))
-
-    // Rejects SSH target flag injection
-    assert.throws(() => buildPtyCommandSpec({ mode: 'ssh-shell', machine: 'air', target: '-oProxyCommand=evil' }))
+    assert.equal(shellSpec.shell, false)
+    assert.throws(() => buildPtyCommandSpec({ mode: 'ssh-shell' }))
+    assert.throws(() => buildPtyCommandSpec({ mode: 'ssh-herdr' }))
   })
-
-  it('enforces policy read-only and per-machine readOnly locks strictly before spawning', async () => {
+  it('enforces policy read-only before spawning', async () => {
     let spawnCount = 0
-    const machines = new Map([
-      ['air', { label: 'air', target: 'dev@air.example', readOnly: true }],
-      ['s101', { label: 's101', target: 'dev@s101.example', readOnly: false }],
-    ])
-
     const bridge = new PtyBridge({
-      resolveMachine: (label) => machines.get(label) ?? null,
       spawnPty: () => {
         spawnCount += 1
         return makeFakeSubprocessTerminal()
@@ -629,21 +576,7 @@ describe('PtyBridge: security, DSH subprocess backend, python3 fallback, ring bu
     const roPolicy = await bridge.open({ mode: 'shell', cwd: '/tmp', policy: { write: 'read-only' } })
     assert.deepEqual({ ok: roPolicy.ok, error: roPolicy.error }, { ok: false, error: 'policy-read-only' })
 
-    // Machine readOnly refused for both ssh-shell and ssh-herdr
-    const roSsh = await bridge.open({ mode: 'ssh-shell', machine: 'air', policy: { write: 'all' } })
-    assert.deepEqual({ ok: roSsh.ok, error: roSsh.error }, { ok: false, error: 'machine-read-only' })
-
-    const roHerdr = await bridge.open({ mode: 'ssh-herdr', machine: 'air', policy: { write: 'all' } })
-    assert.deepEqual({ ok: roHerdr.ok, error: roHerdr.error }, { ok: false, error: 'machine-read-only' })
-
-    // Unknown machine refused
-    const unknown = await bridge.open({ mode: 'ssh-shell', machine: 'missing', policy: { write: 'all' } })
-    assert.deepEqual({ ok: unknown.ok, error: unknown.error }, { ok: false, error: 'unknown-machine' })
-
-    assert.equal(spawnCount, 0)
-
-    // Writable machine succeeds
-    const okRes = await bridge.open({ mode: 'ssh-shell', machine: 's101', policy: { write: 'all' } })
+    const okRes = await bridge.open({ mode: 'shell', cwd: '/tmp', policy: { write: 'all' } })
     assert.equal(okRes.ok, true)
     assert.equal(spawnCount, 1)
   })

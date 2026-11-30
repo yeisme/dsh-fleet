@@ -254,13 +254,11 @@ export class HttpAdapter {
     })
   }
 
-  async getSshConnections() { return await this._json(this.baseUrl + '/connections/ssh') }
-  async resetSshConnection(label) { return await this._json(this.baseUrl + '/connections/ssh/reset', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label }) }) }
-  async warmSshConnection(label) { return await this._json(this.baseUrl + '/connections/ssh/warm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label }) }) }
+  // Compatibility responses for connection panels awaiting the discovery-only API.
+  async getSshConnections() { return { ok: true, hosts: [] } }
+  async resetSshConnection(label) { return { ok: true, label: String(label ?? ''), closed: false } }
+  async warmSshConnection(label) { return { ok: true, label: String(label ?? ''), alive: false, reused: false } }
 
-  async getSshConnections() { return await this._json(this.baseUrl + '/connections/ssh') }
-  async resetSshConnection(label) { return await this._json(this.baseUrl + '/connections/ssh/reset', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label }) }) }
-  async warmSshConnection(label) { return await this._json(this.baseUrl + '/connections/ssh/warm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label }) }) }
   async ptyOpen(payload = {}) {
     return await this._json(`${this.baseUrl}/pty/open`, {
       method: 'POST',
@@ -307,12 +305,16 @@ export class HttpAdapter {
     }
   }
 
-  async ptyInput(sessionId, data) {
+  async ptyWrite(sessionId, data) {
     return await this._json(`${this.baseUrl}/pty/input`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ id: sessionId, sessionId, data }),
     })
+  }
+
+  async ptyInput(sessionId, data) {
+    return await this.ptyWrite(sessionId, data)
   }
 
   async ptyResize(sessionId, { cols, rows } = {}) {

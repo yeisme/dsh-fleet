@@ -34,7 +34,7 @@ test('ptyReducer handles reconnect budget and explicit user reconnect', () => {
   assert.equal(st.state, 'lost')
   assert.equal(st.effects.some((e) => e.type === 'unsubscribe'), true)
 
-  const reopened = ptyReducer(st, { type: 'USER_RECONNECT', config: { mode: 'ssh-shell', machine: 'air' } })
+  const reopened = ptyReducer(st, { type: 'USER_RECONNECT', config: { mode: 'shell' } })
   assert.equal(reopened.state, 'opening')
   assert.equal(reopened.effects[0].type, 'closeOld')
   assert.equal(reopened.effects[1].type, 'open')
