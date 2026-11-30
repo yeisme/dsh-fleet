@@ -1325,6 +1325,9 @@ export function FleetView({
   const handleSmartOpenFile = useCallback(async (req, explicitPane = null) => {
     const targetPane = explicitPane || selectedPane
     if (!targetPane) return
+    if (explicitPane && explicitPane.id !== selectedId) setSelectedId(explicitPane.id)
+    if (pageView !== 'workspace') setPageView('workspace')
+    setRightPanelMode('preview')
     const rawTarget = typeof req === 'string' ? req : (req?.target || req?.file || '')
     if (!rawTarget) return
     const trigger = typeof req === 'object' && req ? req : { target: rawTarget, source: 'chat-link' }
@@ -1705,6 +1708,7 @@ export function FleetView({
               setPageView('workspace')
               setActiveTab('diff')
             }}
+            onOpenFile={(req, targetPane) => void handleSmartOpenFile(req, targetPane || selectedPane)}
             onOpenSsh={handleOpenSshTerminal}
             onSplitCompare={(pane) => handleToggleSplitCompare(pane)}
             onRenamePane={handleRenamePane}
@@ -1737,6 +1741,7 @@ export function FleetView({
               setPageView('workspace')
               setActiveTab('diff')
             }}
+            onOpenFile={(req, targetPane) => void handleSmartOpenFile(req, targetPane || selectedPane)}
             onSpawnInWorktree={() => {
               setBotDrawerOpen(false)
               setMachinesDrawerOpen(false)
@@ -2027,6 +2032,7 @@ export function FleetView({
                     now={now}
                     metrics={selectedMetrics}
                     screenData={screenData}
+                    transport={transport}
                     screenLoading={screenLoading}
                     sessionAssets={sessionAssets}
                     onRefreshScreen={refreshScreen}

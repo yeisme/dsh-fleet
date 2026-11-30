@@ -746,6 +746,7 @@ export function MonitorView({
   onPinRight,
   onOpenTerminal,
   onOpenDiff = null,
+  onOpenFile = null,
   onOpenSsh = null,
   onSplitCompare = null,
   onRenamePane = null,
@@ -1559,6 +1560,7 @@ export function MonitorView({
             setInspectedPaneId(null)
             onOpenDiff(id || inspectedPane.id)
           } : null}
+          onOpenFile={onOpenFile}
           onPinRight={effectivePin ? (id) => effectivePin(id || inspectedPane.id) : null}
           onOpenSsh={onOpenSsh}
           onSplitCompare={onSplitCompare}

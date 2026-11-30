@@ -14,6 +14,7 @@ import { formatElapsed } from '../../shared/fleet/attention.js'
 import { parseAnsi, spanToReactStyle, stripAnsi } from './ansi.js'
 import { RichMarkdown } from './rich-render.jsx'
 import { cleanScreenExcerpt, sanitizeWorkBrief } from './topology-helpers.js'
+import { collectDetailQuickFiles, DetailCwdBar, DetailQuickFilesBar, DetailRichExcerpt, DetailRichText } from './detail-render.jsx'
 import { formatTokensCompact } from './composer-helpers.js'
 import {
   extractRuntimeBadge,
@@ -154,6 +155,7 @@ export function Inspector({
   now,
   metrics = null,
   screenData = null,
+  transport = null,
   screenLoading = false,
   sessionAssets = [],
   onRefreshScreen = null,
@@ -221,6 +223,13 @@ export function Inspector({
 
   const title = paneDisplayTitle(pane)
   const brief = sanitizeWorkBrief(paneWorkBrief(pane))
+  const quickFiles = collectDetailQuickFiles({
+    brief,
+    screenText: screenData?.text || '',
+    gitFiles: dirtyAssets,
+    recentActions: pane.recentActions || [],
+  })
+  const resolveRawUrl = (filePath, opts = {}) => (typeof transport?.getFileRawUrl === 'function' && pane?.id ? transport.getFileRawUrl(pane.id, filePath, opts) : '')
   const machine = paneMachineKey(pane)
   const isRemote = Boolean(pane.isRemote || machine !== 'local')
   const isBot = isBotPane(pane)
@@ -379,7 +388,9 @@ export function Inspector({
             </div>
           </div>
         </div>
-        {brief && <div className="dsh-fleet-ins-brief">{brief}</div>}
+        {brief && <div className="dsh-fleet-ins-brief"><DetailRichText text={brief} onOpenFile={onOpenFile} fallbackText={brief} /></div>}
+        <DetailCwdBar cwd={pane.cwd} onOpenFile={onOpenFile} onCopy={handleCopyCwd} copied={copiedCwd} />
+        <DetailQuickFilesBar files={quickFiles} onOpenFile={onOpenFile} onOpenDiff={onOpenDiff} />
 
         {editingTitle && (
           <form onSubmit={handleRename} className="dsh-fleet-ins-rename">
@@ -564,7 +575,7 @@ export function Inspector({
               {screenLoading && peekLines.length === 0
                 ? <div className="dsh-fleet-screen-empty">正在读取终端输出…</div>
                 : peekLines.length > 0
-                  ? <InspectorScreenExcerpt rawText={screenData?.text} mode={peekMode} onOpenFile={onOpenFile} />
+                  ? <DetailRichExcerpt rawText={screenData?.text} mode={peekMode} maxLines={18} onOpenFile={onOpenFile} />
                   : <div className="dsh-fleet-screen-empty">{screenData?.text ? '当前仅检测到终端状态栏，暂无正文输出。' : '暂无终端输出样本'}</div>}
             </div>
           )}

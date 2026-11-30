@@ -194,6 +194,7 @@ export function TopologyView({
   onPinRight,
   onOpenTerminal,
   onOpenDiff,
+  onOpenFile = null,
   onSpawnInWorktree,
   onZoomPane,
   onRenamePane = null,
@@ -951,6 +952,7 @@ export function TopologyView({
             onEnterPane={enterWorkbench}
             onSelectPane={enterWorkbench}
             onOpenDiff={onOpenDiff}
+            onOpenFile={onOpenFile}
             onSpawnInWorktree={onSpawnInWorktree}
             onPinRight={effectivePin}
             onOpenTerminal={onOpenTerminal}
@@ -1535,6 +1537,7 @@ export function TopologyView({
             onEnterWorkbench={enterWorkbench}
             onOpenTerminal={onOpenTerminal}
             onOpenDiff={onOpenDiff}
+            onOpenFile={onOpenFile}
             onPinRight={effectivePin}
             onOpenSsh={onOpenSsh}
             onSplitCompare={onSplitCompare}
