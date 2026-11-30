@@ -10,8 +10,8 @@
 [data-fl-portal] ::-webkit-scrollbar-thumb { border-radius: 999px; background: transparent; }
 .dsh-fleet-root :hover::-webkit-scrollbar-thumb,
 [data-fl-portal] :hover::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fl-text-2) 42%, transparent); }
-.dsh-fleet-root :focus-visible,
-[data-fl-portal] :focus-visible { outline: 2px solid color-mix(in srgb, var(--fl-accent) 64%, transparent); outline-offset: 2px; }
+.dsh-fleet-root :focus-visible:not(textarea):not(.dsh-fleet-composer-textarea),
+[data-fl-portal] :focus-visible:not(textarea):not(.dsh-fleet-composer-textarea) { outline: 2px solid color-mix(in srgb, var(--fl-accent) 64%, transparent); outline-offset: 2px; }
 .dsh-fleet-apple-select { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; height: 30px; padding: 0 9px; border: 1px solid var(--fl-edge-strong); border-radius: 6px; background: var(--fl-bg-elevated, var(--fl-bg-panel-solid)); color: var(--fl-text-1); font: inherit; cursor: pointer; text-align: left; }
 .dsh-fleet-apple-select--md { height: 34px; }
 .dsh-fleet-apple-select--pill { border-radius: 999px; }

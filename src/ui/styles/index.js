@@ -23,11 +23,16 @@ export function ensureStyles(group = 'all', doc = globalThis.document) {
   const active = installed.get(doc) ?? new Set()
   for (const name of selected) {
     if (!groups[name] || active.has(name)) continue
-    const style = doc.createElement('style')
-    style.id = name === 'base' ? FLEET_STYLE_ID : FLEET_STYLE_ID + '-' + name
-    style.setAttribute('data-fl-style', name)
-    style.textContent = groups[name].join('\n')
-    doc.head.appendChild(style)
+    const id = name === 'base' ? FLEET_STYLE_ID : FLEET_STYLE_ID + '-' + name
+    const cssText = groups[name].join('\n')
+    const matches = typeof doc.querySelectorAll === 'function' ? [...doc.querySelectorAll(`style#${id}`)] : []
+    const existing = matches[0] ?? (typeof doc.getElementById === 'function' ? doc.getElementById(id) : null)
+    for (let i = 1; i < matches.length; i += 1) matches[i].remove?.()
+    const style = existing ?? doc.createElement('style')
+    style.id = id
+    style.setAttribute?.('data-fl-style', name)
+    if (style.textContent !== cssText) style.textContent = cssText
+    if (!existing || style.parentNode !== doc.head || group === 'all') doc.head.appendChild(style)
     active.add(name)
   }
   installed.set(doc, active)

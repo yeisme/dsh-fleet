@@ -43,5 +43,59 @@ test('slash registry includes Fleet controls and agent-specific commands', () =>
 test('composer polish keeps overlays full width and textarea borderless', () => {
   assert.match(composerCss, /left:0;right:0;width:100%;max-width:none/)
   assert.match(composerCss, /dsh-fleet-composer-textarea:focus[^}]*outline:none!important/)
-  assert.ok(Buffer.byteLength(composerCss) <= 4100, '12d-composer.css exceeds 4,100 B')
+  assert.ok(Buffer.byteLength(composerCss) <= 4100, `12d-composer.css exceeds 4,100 B (${Buffer.byteLength(composerCss)} B)`)
+  const tokensCss = fs.readFileSync(new URL('../src/ui/styles/00-tokens.css', import.meta.url), 'utf8')
+  const primCss = fs.readFileSync(new URL('../src/ui/styles/03-primitives.css', import.meta.url), 'utf8')
+  assert.doesNotMatch(tokensCss, /\.dsh-fleet-(?:mention-menu|slash-menu|menu-surface|popup-card)\{[^}]*max-width:4[24]0px/)
+  assert.match(primCss, /:focus-visible:not\(textarea\)/)
+})
+
+test('ensureStyles updates existing style tags in place across HMR reloads', () => {
+  const stylesDir = new URL('../src/ui/styles/', import.meta.url)
+  const src = fs.readFileSync(new URL('./index.js', stylesDir), 'utf8')
+    .replace(/^import\s+(\w+)\s+from\s+'(\.\/[^']+)'\s+with\s+\{\s*type:\s*'text'\s*\}\s*$/gm, (_, name, rel) => {
+      const css = fs.readFileSync(new URL(rel, stylesDir), 'utf8')
+      return `const ${name} = ${JSON.stringify(css)}`
+    })
+    .replace(/\bexport\s+(?=const|function)/g, '')
+  const { ensureStyles, FLEET_STYLE_ID } = new Function(`${src}\nreturn { ensureStyles, FLEET_STYLE_ID }`)()
+  const nodes = []
+  const makeStyle = (id, text) => {
+    const el = {
+      id,
+      textContent: text,
+      parentNode: head,
+      attrs: {},
+      setAttribute(k, v) { this.attrs[k] = v },
+      remove() { const i = nodes.indexOf(el); if (i >= 0) nodes.splice(i, 1) },
+    }
+    return el
+  }
+  const head = {
+    appendChild(el) {
+      const i = nodes.indexOf(el)
+      if (i >= 0) nodes.splice(i, 1)
+      el.parentNode = head
+      nodes.push(el)
+    },
+  }
+  const stale = makeStyle(FLEET_STYLE_ID + '-workbench', '/* stale */')
+  const dup = makeStyle(FLEET_STYLE_ID + '-workbench', '/* dup */')
+  nodes.push(stale, dup)
+  const doc = {
+    head,
+    createElement: () => makeStyle('', ''),
+    getElementById: (id) => nodes.find((n) => n.id === id) ?? null,
+    querySelectorAll: (sel) => {
+      const id = sel.replace(/^style#/, '')
+      return nodes.filter((n) => n.id === id)
+    },
+  }
+  ensureStyles('all', doc)
+  const wbNodes = nodes.filter((n) => n.id === FLEET_STYLE_ID + '-workbench')
+  assert.equal(wbNodes.length, 1)
+  assert.match(wbNodes[0].textContent, /max-width:none/)
+  const baseIdx = nodes.findIndex((n) => n.id === FLEET_STYLE_ID)
+  const wbIdx = nodes.findIndex((n) => n.id === FLEET_STYLE_ID + '-workbench')
+  assert.ok(baseIdx >= 0 && wbIdx > baseIdx, 'workbench styles must follow base styles')
 })
