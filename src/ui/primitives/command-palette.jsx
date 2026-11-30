@@ -515,7 +515,6 @@ export function FleetCommandPalette({
         inset: 0,
         zIndex: 9995,
         background: 'rgba(0, 0, 0, 0.34)',
-        backdropFilter: 'blur(2px)',
         display: 'flex',
         alignItems: 'flex-start',
         justifyContent: 'center',

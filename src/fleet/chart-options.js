@@ -223,7 +223,7 @@ function macTooltip(p, extra = {}) {
       fontSize: 12,
       fontFamily: FONT_SANS,
     },
-    extraCssText: `border-radius:10px;backdrop-filter:blur(18px) saturate(180%);-webkit-backdrop-filter:blur(18px) saturate(180%);box-shadow:${p.tooltipShadow};`,
+    extraCssText: `border-radius:10px;box-shadow:${p.tooltipShadow};`,
     ...extra,
   }
 }

@@ -980,7 +980,6 @@ function DiffRiskModal({ targetFile, busy, onCancel, onConfirm }) {
         justifyContent: 'center',
         padding: 16,
         background: 'rgba(0, 0, 0, 0.36)',
-        backdropFilter: 'blur(4px)',
       }}
     >
       <div
