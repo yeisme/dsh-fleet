@@ -1,6 +1,17 @@
-import React, { useEffect, useState } from 'react'
-import { IconEye, IconRefresh, IconShield, IconTile } from '../../../../ui/primitives/icons.jsx'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  IconBolt,
+  IconCacheHit,
+  IconEye,
+  IconGauge,
+  IconQueue,
+  IconRefresh,
+  IconShield,
+  IconTile,
+  IconTrash,
+} from '../../../../ui/primitives/icons.jsx'
 import { AppleSelect } from '../../../../ui/primitives/apple-select.jsx'
+import { connectionClient } from '../../api.js'
 
 const SYNC_MODES = [
   { value: 'active-24h', label: '仅活跃 24h' },
@@ -15,15 +26,149 @@ const ENGINE_FILTERS = [
 ]
 
 const EMPTY = { enabled: true, syncMode: 'active-24h', hideShells: true, hideDormantHours: 24, engineFilter: 'all', activeOnly: false, hiddenWorkspaces: [], hiddenSessions: [], includedWorkspaces: [] }
+const finite = (v) => typeof v === 'number' && Number.isFinite(v)
 
-export function WorkspaceSyncSection({ prefs = null, onLoad = null, onSave = null, onUnhide = null }) {
+export function summarizeSyncDiagnostics(diagnostics = null) {
+  const cacheStats = diagnostics?.cacheStats ?? diagnostics?.cache ?? null
+  const schedulerStats = diagnostics?.schedulerStats ?? diagnostics?.scheduler ?? null
+
+  let hitRatePct = null
+  let savedSpawns = 0
+  if (cacheStats && typeof cacheStats === 'object') {
+    const hits = finite(cacheStats.hits) ? Math.max(0, cacheStats.hits) : 0
+    const stale = finite(cacheStats.staleHits) ? Math.max(0, cacheStats.staleHits) : 0
+    const coalesced = finite(cacheStats.coalesced) ? Math.max(0, cacheStats.coalesced) : 0
+    const misses = finite(cacheStats.misses) ? Math.max(0, cacheStats.misses) : 0
+    const total = hits + stale + coalesced + misses
+    savedSpawns = finite(cacheStats.savedLoads)
+      ? Math.max(0, Math.round(cacheStats.savedLoads))
+      : finite(cacheStats.savedSpawns)
+        ? Math.max(0, Math.round(cacheStats.savedSpawns))
+        : hits + stale + coalesced
+    if (finite(cacheStats.hitRate)) {
+      hitRatePct = Math.round((cacheStats.hitRate <= 1 ? cacheStats.hitRate * 100 : cacheStats.hitRate) * 10) / 10
+    } else if (total > 0) {
+      hitRatePct = Math.round(((hits + stale + coalesced) / total) * 1000) / 10
+    }
+  }
+
+  let activeSlots = 0
+  let capacitySlots = 0
+  let laneCount = 0
+  const laneEntries = schedulerStats?.lanes
+    ? (Array.isArray(schedulerStats.lanes) ? schedulerStats.lanes : Object.values(schedulerStats.lanes))
+    : []
+  for (const lane of laneEntries) {
+    if (!lane || typeof lane !== 'object') continue
+    laneCount += 1
+    activeSlots += finite(lane.active) ? Math.max(0, lane.active) : 0
+    capacitySlots += finite(lane.maxConcurrency ?? lane.capacity)
+      ? Math.max(0, lane.maxConcurrency ?? lane.capacity)
+      : 0
+  }
+
+  return {
+    hitRatePct,
+    savedSpawns,
+    activeSlots,
+    capacitySlots,
+    laneCount,
+    openCircuits: Array.isArray(schedulerStats?.openCircuits) ? schedulerStats.openCircuits.length : 0,
+  }
+}
+
+export function WorkspaceSyncSection({
+  prefs = null,
+  onLoad = null,
+  onSave = null,
+  onUnhide = null,
+  diagnostics: externalDiagnostics = null,
+  onClearCache = null,
+  onRefreshDiagnostics = null,
+  api: externalApi = null,
+  transport = null,
+  baseUrl = '',
+}) {
   const [draft, setDraft] = useState({ ...EMPTY, ...(prefs || {}) })
   const [busy, setBusy] = useState(false)
+  const [liveDiagnostics, setLiveDiagnostics] = useState(null)
+  const [diagBusy, setDiagBusy] = useState(false)
+  const [diagStatus, setDiagStatus] = useState('')
+
+  const api = useMemo(() => {
+    if (externalApi && typeof externalApi === 'object') return externalApi
+    try {
+      return connectionClient({ transport, baseUrl })
+    } catch {
+      return null
+    }
+  }, [externalApi, transport, baseUrl])
+
   useEffect(() => { if (prefs) setDraft({ ...EMPTY, ...prefs }) }, [prefs])
   useEffect(() => { if (!prefs) void onLoad?.() }, [])
+
+  const loadDiagnostics = useCallback(async () => {
+    if (typeof onRefreshDiagnostics === 'function') {
+      setDiagBusy(true)
+      try {
+        const res = await onRefreshDiagnostics()
+        if (res && typeof res === 'object') setLiveDiagnostics(res)
+        setDiagStatus('诊断已更新')
+      } catch {
+        setDiagStatus('诊断读取失败')
+      } finally {
+        setDiagBusy(false)
+      }
+      return
+    }
+    const diagApi = api?.diagnostics
+    if (!diagApi || typeof diagApi.getDiagnostics !== 'function') return
+    setDiagBusy(true)
+    try {
+      const res = await diagApi.getDiagnostics()
+      if (res && typeof res === 'object') setLiveDiagnostics(res)
+      setDiagStatus('')
+    } catch {
+      setDiagStatus('诊断接口暂不可用')
+    } finally {
+      setDiagBusy(false)
+    }
+  }, [api, onRefreshDiagnostics])
+
+  useEffect(() => {
+    if (externalDiagnostics) return
+    if (typeof api?.diagnostics?.getDiagnostics === 'function') {
+      void loadDiagnostics()
+    }
+  }, [externalDiagnostics, api, loadDiagnostics])
+
+  const clearCache = useCallback(async () => {
+    setDiagBusy(true)
+    try {
+      if (typeof onClearCache === 'function') {
+        const res = await onClearCache()
+        if (res && typeof res === 'object') setLiveDiagnostics((cur) => ({ ...(cur || {}), ...res }))
+        setDiagStatus('缓存已清空')
+      } else if (typeof api?.diagnostics?.clearCache === 'function') {
+        const res = await api.diagnostics.clearCache()
+        if (res && typeof res === 'object') setLiveDiagnostics((cur) => ({ ...(cur || {}), ...res }))
+        setDiagStatus('缓存已清空')
+      } else {
+        setDiagStatus('诊断清理接口未启用')
+      }
+    } catch {
+      setDiagStatus('清空缓存失败')
+    } finally {
+      setDiagBusy(false)
+    }
+  }, [api, onClearCache])
+
   const patch = (value) => setDraft((current) => ({ ...current, ...value }))
   async function save() { setBusy(true); try { await onSave?.(draft) } finally { setBusy(false) } }
   const hidden = [...new Set([...(draft.hiddenWorkspaces || []).map((key) => ({ key, kind: 'workspace' })), ...(draft.hiddenSessions || []).map((key) => ({ key, kind: 'session' }))])]
+  const diagSummary = summarizeSyncDiagnostics(externalDiagnostics || liveDiagnostics)
+  const canQueryDiag = Boolean(onRefreshDiagnostics || typeof api?.diagnostics?.getDiagnostics === 'function')
+
   return (
     <section className="connections-section" aria-labelledby="connections-workspace-sync-title">
       <header className="connections-section-head">
@@ -39,6 +184,66 @@ export function WorkspaceSyncSection({ prefs = null, onLoad = null, onSave = nul
         <label className="connections-checkbox"><input type="checkbox" checked={draft.activeOnly === true} onChange={(event) => patch({ activeOnly: event.target.checked })} />仅展示活跃面板</label>
       </div>
       <div className="connections-callout"><IconShield size={14} /><span>隐藏只改变展示层，后台会话、进程和任务继续运行。</span></div>
+
+      {/* Runtime Self-Observability & Cache Diagnostics Solid Card */}
+      <div className="connections-card" data-runtime-diagnostics-card="v13" aria-label="运行时自观测与缓存诊断">
+        <div className="connections-card-title" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <IconTile icon={IconGauge} tone="emerald" size={22} />
+            <span>运行时自观测与缓存诊断</span>
+          </span>
+          <span className="connections-actions">
+            {diagStatus && <span className="connections-chip" role="status">{diagStatus}</span>}
+            {canQueryDiag && (
+              <button type="button" className="connections-link" disabled={diagBusy} onClick={() => void loadDiagnostics()}>
+                <IconRefresh size={12} />
+                <span>刷新</span>
+              </button>
+            )}
+            <button type="button" className="connections-link" disabled={diagBusy} onClick={() => void clearCache()}>
+              <IconTrash size={12} />
+              <span>清空缓存</span>
+            </button>
+          </span>
+        </div>
+        <div className="connections-tool-grid">
+          <div className="connections-capability">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <IconCacheHit size={13} />
+              <span>缓存命中率</span>
+            </span>
+            <strong className={diagSummary.hitRatePct !== null ? 'connections-cap--on' : 'connections-cap--off'}>
+              {diagSummary.hitRatePct !== null ? `${diagSummary.hitRatePct.toFixed(1)}%` : '—'}
+            </strong>
+            <small>L1 LRU + SWR 实时命中</small>
+          </div>
+          <div className="connections-capability">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <IconBolt size={13} />
+              <span>节省子进程</span>
+            </span>
+            <strong className={diagSummary.savedSpawns > 0 ? 'connections-cap--on' : 'connections-cap--off'}>
+              {diagSummary.savedSpawns} 次
+            </strong>
+            <small>请求合并与缓存免 Spawn</small>
+          </div>
+          <div className="connections-capability">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <IconQueue size={13} />
+              <span>活跃并发车道</span>
+            </span>
+            <strong className={diagSummary.openCircuits > 0 ? 'connections-status-pill--warn' : 'connections-cap--on'}>
+              {diagSummary.capacitySlots > 0
+                ? `${diagSummary.activeSlots} / ${diagSummary.capacitySlots}`
+                : `${diagSummary.activeSlots} 活跃`}
+            </strong>
+            <small>
+              {diagSummary.laneCount > 0 ? `${diagSummary.laneCount} 条隔离舱壁车道` : '等待后端调度遥测'}
+            </small>
+          </div>
+        </div>
+      </div>
+
       <div className="connections-card"><div className="connections-card-title"><IconEye size={13} /><span>已隐藏项目 / 会话</span></div>{hidden.length === 0 ? <p className="connections-empty">暂无隐藏项目或会话</p> : <div className="connections-hidden-list">{hidden.map((item) => <div className="connections-row" key={item.kind + ':' + item.key}><strong>{item.key}</strong><span className="connections-chip">{item.kind === 'session' ? '会话' : '项目'}</span><button type="button" className="connections-link" onClick={() => onUnhide?.(item)}>一键恢复</button></div>)}</div>}</div>
     </section>
   )
