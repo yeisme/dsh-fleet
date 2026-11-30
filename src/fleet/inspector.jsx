@@ -438,7 +438,7 @@ export function Inspector({
             title="查看当前工作区代码变更 Diff"
           >
             <IconDiff size={14} />
-            <span>变更 Diff{dirtyAssets.length > 0 ? ` (${dirtyAssets.length})` : ''}</span>
+            <span>{dirtyAssets.length > 0 ? `变更 (${dirtyAssets.length})` : '变更 Diff'}</span>
           </button>
           <button
             type="button"

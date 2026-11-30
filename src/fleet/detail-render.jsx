@@ -50,11 +50,11 @@ export function collectDetailQuickFiles({ brief = '', screenText = '', gitFiles 
   }
   for (const action of Array.isArray(recentActions) ? recentActions : []) {
     const explicit = action?.path || action?.file || action?.target
-    const refs = explicit ? [asFileRef(explicit)] : extractFileReferences(action?.label || '', { includeBare: true, includeDirs: false })
+    const refs = explicit ? [asFileRef(explicit)] : extractFileReferences(stripAnsi(String(action?.label || '')), { includeBare: true, includeDirs: false })
     for (const ref of refs) addRef(files, ref, 'action')
   }
-  const excerpt = cleanScreenExcerpt(String(screenText || ''), { maxLines: 18 }).join('\n')
-  for (const text of [excerpt, String(brief || '')]) {
+  const excerpt = stripAnsi(cleanScreenExcerpt(String(screenText || ''), { maxLines: 18 }).join('\n'))
+  for (const text of [excerpt, stripAnsi(String(brief || ''))]) {
     for (const ref of extractFileReferences(text, { includeBare: true, includeDirs: false })) addRef(files, ref, 'mention')
   }
   const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 8
@@ -110,7 +110,7 @@ export function DetailRichExcerpt({ rawText, maxLines = 18, mode = 'rendered', o
       <pre className="dsh-fleet-screen-raw">
         {lines.map((line, index) => (
           <span key={index}>
-            <ClickableExcerptText text={line} onOpenFile={onOpenFile} />
+            <ClickableExcerptText text={stripAnsi(line)} onOpenFile={onOpenFile} />
             {index < lines.length - 1 ? '\n' : null}
           </span>
         ))}
@@ -135,24 +135,27 @@ export function DetailRichExcerpt({ rawText, maxLines = 18, mode = 'rendered', o
 export function DetailQuickFilesBar({ files = [], onOpenFile = null, onOpenDiff = null }) {
   if (!Array.isArray(files) || files.length === 0) return null
   return (
-    <div className="dsh-fleet-detail-files" aria-label="快捷打开文件">
-      {files.map((file) => (
-        <span className="dsh-fleet-detail-file-chip-wrap" key={`${file.target}:${file.line || ''}`}>
-          <button type="button" className="dsh-fleet-detail-file-chip" onClick={() => onOpenFile?.({ target: file.target, line: file.line, endLine: file.endLine, source: `detail-${file.source}` })} title={`打开 ${file.target}`}>
-            <FileTypeIcon path={file.target} size={12} />
-            <span>{file.label}</span>{file.line != null && <small>:{file.line}{file.endLine != null ? `-${file.endLine}` : ''}</small>}
-            {file.gitStatus && <b data-git-status={file.gitStatus}>{file.gitStatus}</b>}
-          </button>
-          {file.gitStatus && onOpenDiff && <button type="button" className="dsh-fleet-detail-file-diff" title={`查看 ${file.target} Diff`} onClick={() => onOpenDiff(file.target)}><IconDiff size={10} /></button>}
-        </span>
-      ))}
+    <div className="dsh-fleet-detail-files-wrap" aria-label="快捷打开文件">
+      <div className="dsh-fleet-detail-files-head">相关文件 · 点击预览</div>
+      <div className="dsh-fleet-detail-files">
+        {files.map((file) => (
+          <span className="dsh-fleet-detail-file-chip-wrap" key={`${file.target}:${file.line || ''}`}>
+            <button type="button" className="dsh-fleet-detail-file-chip" onClick={() => onOpenFile?.({ target: file.target, line: file.line, endLine: file.endLine, source: `detail-${file.source}` })} title={`打开 ${file.target}`}>
+              <FileTypeIcon path={file.target} size={12} />
+              <span>{file.label}</span>{file.line != null && <small>:{file.line}{file.endLine != null ? `-${file.endLine}` : ''}</small>}
+              {file.gitStatus && <b data-git-status={file.gitStatus}>{file.gitStatus}</b>}
+            </button>
+            {file.gitStatus && onOpenDiff && <button type="button" className="dsh-fleet-detail-file-diff" title={`查看 ${file.target} Diff`} onClick={() => onOpenDiff(file.target)}><IconDiff size={10} /></button>}
+          </span>
+        ))}
+      </div>
     </div>
   )
 }
 
 export function DetailActionRow({ action, now = Date.now(), onOpenFile = null }) {
   const explicit = action?.path || action?.file || action?.target
-  const ref = asFileRef(explicit) || extractFileReferences(action?.label || '', { includeBare: true, includeDirs: false })[0]
+  const ref = asFileRef(explicit) || extractFileReferences(stripAnsi(String(action?.label || '')), { includeBare: true, includeDirs: false })[0]
   const age = Number.isFinite(action?.at) ? `${Math.max(0, Math.round((now - action.at) / 1000))}秒前` : ''
   const content = <><span>{action?.label || action?.kind || '动作'}</span>{age && <small>{age}</small>}</>
   if (!ref) return <div className="dsh-fleet-detail-action">{content}</div>
