@@ -957,11 +957,11 @@ export function buildTokenCacheBarOption(usageLeaders = [], isDark = false) {
       data: ['缓存命中', '未缓存输入', '输出'],
     },
     grid: {
-      left: 118,
+      left: 12,
       right: 22,
-      top: 32,
+      top: 34,
       bottom: 22,
-      containLabel: false,
+      containLabel: true,
     },
     xAxis: {
       type: 'value',
@@ -2312,11 +2312,11 @@ export function buildCacheEfficiencyOption(cacheStats = null, isDark = false) {
       data: ['L1 命中', 'SWR 命中', '请求合并', '未命中'],
     },
     grid: {
-      left: 102,
+      left: 12,
       right: 22,
-      top: 32,
+      top: 34,
       bottom: 22,
-      containLabel: false,
+      containLabel: true,
     },
     xAxis: {
       type: 'value',
@@ -2449,7 +2449,7 @@ export function buildPercentileBandOption(latencySeries = null, isDark = false) 
     }),
     legend: {
       top: 0,
-      right: 8,
+      left: 0,
       itemWidth: 10,
       itemHeight: 6,
       itemGap: 12,
@@ -2459,8 +2459,8 @@ export function buildPercentileBandOption(latencySeries = null, isDark = false) 
     },
     grid: {
       left: 52,
-      right: 40,
-      top: 34,
+      right: 42,
+      top: 46,
       bottom: 24,
       containLabel: false,
     },
@@ -2480,6 +2480,7 @@ export function buildPercentileBandOption(latencySeries = null, isDark = false) 
     yAxis: [
       {
         type: 'value',
+        alignTicks: false,
         min: 0,
         max: yMaxLatency,
         splitNumber: 4,
@@ -2495,7 +2496,9 @@ export function buildPercentileBandOption(latencySeries = null, isDark = false) 
       },
       {
         type: 'value',
+        alignTicks: false,
         name: '并发',
+        nameGap: 10,
         nameTextStyle: { color: p.textTertiary, fontSize: 10, fontFamily: FONT_SANS },
         min: 0,
         max: Math.max(4, Math.ceil(maxConcurrency * 2.6)),
@@ -3134,7 +3137,7 @@ export function buildProviderBenchmarkOption(providerBenchmark = null, isDark = 
 
   if (rows.length === 0) return null
 
-  const maxSpeed = Math.max(20, Math.ceil((Math.max(...rows.map((r) => r.decodeTokPerSec)) * 1.2) / 10) * 10)
+  const maxSpeed = Math.max(40, Math.ceil((Math.max(...rows.map((r) => r.decodeTokPerSec)) * 1.15) / 40) * 40)
   const maxLatSec = Math.max(1, Math.ceil(Math.max(...rows.map((r) => r.avgTurnLatencySec)) * 1.25))
 
   return {
@@ -3160,7 +3163,7 @@ export function buildProviderBenchmarkOption(providerBenchmark = null, isDark = 
     }),
     legend: {
       top: 0,
-      right: 8,
+      left: 0,
       itemWidth: 10,
       itemHeight: 6,
       itemGap: 12,
@@ -3170,8 +3173,8 @@ export function buildProviderBenchmarkOption(providerBenchmark = null, isDark = 
     },
     grid: {
       left: 48,
-      right: 44,
-      top: 34,
+      right: 46,
+      top: 48,
       bottom: 26,
       containLabel: false,
     },
@@ -3185,7 +3188,9 @@ export function buildProviderBenchmarkOption(providerBenchmark = null, isDark = 
     yAxis: [
       {
         type: 'value',
+        alignTicks: false,
         name: 'tok/s',
+        nameGap: 10,
         nameTextStyle: { color: p.textTertiary, fontSize: 10, fontFamily: FONT_MONO },
         min: 0,
         max: maxSpeed,
@@ -3197,11 +3202,13 @@ export function buildProviderBenchmarkOption(providerBenchmark = null, isDark = 
       },
       {
         type: 'value',
+        alignTicks: false,
         name: '命中%',
+        nameGap: 10,
         nameTextStyle: { color: p.textTertiary, fontSize: 10, fontFamily: FONT_SANS },
         min: 0,
         max: 100,
-        splitNumber: 4,
+        interval: 25,
         axisLine: { show: false },
         axisTick: { show: false },
         splitLine: { show: false },
@@ -3209,6 +3216,7 @@ export function buildProviderBenchmarkOption(providerBenchmark = null, isDark = 
       },
       {
         type: 'value',
+        alignTicks: false,
         show: false,
         min: 0,
         max: maxLatSec,
@@ -3328,7 +3336,7 @@ export function buildCodeChurnOption(codeChurn = null, isDark = false) {
     }),
     legend: {
       top: 0,
-      right: 8,
+      left: 0,
       itemWidth: 10,
       itemHeight: 6,
       itemGap: 12,
@@ -3338,8 +3346,8 @@ export function buildCodeChurnOption(codeChurn = null, isDark = false) {
     },
     grid: {
       left: 50,
-      right: 40,
-      top: 34,
+      right: 42,
+      top: 46,
       bottom: 28,
       containLabel: false,
     },
@@ -3353,6 +3361,7 @@ export function buildCodeChurnOption(codeChurn = null, isDark = false) {
     yAxis: [
       {
         type: 'value',
+        alignTicks: false,
         min: -bound,
         max: bound,
         splitNumber: 4,
@@ -3368,7 +3377,9 @@ export function buildCodeChurnOption(codeChurn = null, isDark = false) {
       },
       {
         type: 'value',
+        alignTicks: false,
         name: '文件',
+        nameGap: 10,
         nameTextStyle: { color: p.textTertiary, fontSize: 10, fontFamily: FONT_SANS },
         min: 0,
         max: maxFiles,

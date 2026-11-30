@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { IconLink, IconRadio, IconShield, IconTile } from '../../../../ui/primitives/icons.jsx'
+import { AgentGlyph } from '../../../../fleet/icons.jsx'
 
 export function AcpSection({ enabled = true, sessions = [], presets = [], available = [], onToggle, onConnect }) {
   const [argv, setArgv] = useState('')
@@ -40,6 +41,7 @@ export function AcpSection({ enabled = true, sessions = [], presets = [], availa
           <div className="connections-list"><h3 className="connections-subheading">自动探测到的本机 CLI</h3>
             {launchable.length === 0 ? <p className="connections-empty">未在本机 PATH 检出内置 ACP CLI，可使用下方自定义命令接入。</p> : launchable.map((item) => (
               <article key={item.id || item.command || item.name} className="connections-row">
+                <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
                 <strong>{item.name || item.command || item.id}</strong>
                 <code>{Array.isArray(item.argv) ? item.argv.join(' ') : (item.command || '')}</code>
                 <span className="connections-chip">已安装</span>
@@ -48,6 +50,7 @@ export function AcpSection({ enabled = true, sessions = [], presets = [], availa
             ))}
             {templates.map((item) => (
               <article key={item.id || item.name} className="connections-row" style={{ opacity: 0.72 }}>
+                <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
                 <strong>{item.name || item.id}</strong>
                 <code>{Array.isArray(item.argv) ? item.argv.join(' ') : ''}</code>
                 <span className="connections-chip">未安装</span>
@@ -59,6 +62,7 @@ export function AcpSection({ enabled = true, sessions = [], presets = [], availa
               <p className="connections-empty">暂无 ACP 会话</p>
             ) : sessions.map((session) => (
               <article key={session.id} className="connections-row">
+                <AgentGlyph kind={session.kind || session.presetId || session.agent || session.command || session.label || session.name || 'acp'} size={18} />
                 <strong>{session.name || session.id}</strong>
                 <span>{session.status || 'disconnected'}</span>
                 <code>{JSON.stringify(session.capabilities || session.initialize || {})}</code>
