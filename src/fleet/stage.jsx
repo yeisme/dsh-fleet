@@ -41,6 +41,7 @@ import {
   IconWorktree,
 } from './icons.jsx'
 import { InteractiveTui } from './interactive-tui.jsx'
+import { OvisApprovalCard, extractPendingApproval } from './session-surface.jsx'
 import { RichMarkdown, RichToolCard } from './rich-render.jsx'
 import { dotClassFor, isBotPane, machineKeyOf, statusLabelFor } from './roster.jsx'
 import {
@@ -424,6 +425,7 @@ export function Stage({
   const [diffFocusFile, setDiffFocusFile] = useState(null)
   const [diffBase, setDiffBase] = useState(null)
   const [externalInsert, setExternalInsert] = useState(null)
+  const [mountedTabs, setMountedTabs] = useState(() => new Set(['transcript']))
   const insertSeqRef = useRef(1)
   const moreRef = useRef(null)
   const scrollRef = useRef(null)
@@ -431,7 +433,7 @@ export function Stage({
   const prevFrameMetaRef = useRef({ paneId: null, count: 0, lastId: null })
 
   const originBase = useMemo(
-    () => (baseUrl || (transport?.baseUrl ?? '')).replace(/\/plugin\/fleet\/?$/, ''),
+    () => (baseUrl || (transport?.baseUrl ?? '')).replace(/\/plugin\/f(?:leet)\/?$/, ''),
     [baseUrl, transport?.baseUrl],
   )
 
@@ -448,12 +450,18 @@ export function Stage({
     setDiffFocusFile(null)
     setDiffBase(null)
     setExternalInsert(null)
+    setMountedTabs(new Set(['transcript']))
     setVisibleFrameLimit(80)
     setHasUnreadBelow(false)
     stickToBottomRef.current = true
     prevFrameMetaRef.current = { paneId: pane?.id ?? null, count: 0, lastId: null }
     setShowScrollBottom(false)
   }, [pane?.id])
+
+  useEffect(() => {
+    const tab = activeTab === 'screen' ? 'screen' : activeTab === 'diff' ? 'diff' : 'transcript'
+    setMountedTabs((previous) => previous.has(tab) ? previous : new Set([...previous, tab]))
+  }, [activeTab])
 
   // Fetch per-pane telemetry metrics for ComposerDock & Inspector when pane / revision / status updates
   useEffect(() => {
@@ -596,6 +604,11 @@ export function Stage({
     if (!screenData?.ok || !screenData.text) return []
     return parseScreenDigest(screenData.text)
   }, [screenData?.ok, screenData?.text])
+
+  const pendingApproval = useMemo(
+    () => extractPendingApproval(pane, framesData?.frames ?? []),
+    [pane, framesData?.frames],
+  )
 
   const screenFooter = useMemo(
     () => extractRuntimeFooter(screenData?.ansi || screenData?.text || ''),
@@ -844,13 +857,28 @@ export function Stage({
   }
 
   async function handleSendKey(key) {
-    if (sending || typeof screenData?.revision !== 'number') return
+    const revision = typeof screenData?.revision === 'number'
+      ? screenData.revision
+      : typeof pendingApproval?.revision === 'number'
+        ? pendingApproval.revision
+        : typeof pane?.revision === 'number'
+          ? pane.revision
+          : null
+    if (sending || revision === null) return
     await dispatchAct({
       verb: 'keys',
       pane: pane.id,
       keys: [key],
-      expectRevision: screenData.revision,
+      expectRevision: revision,
     })
+  }
+
+  function handleApprovalApprove() {
+    void handleSendKey('y')
+  }
+
+  function handleApprovalDeny() {
+    void handleSendKey('n')
   }
 
   async function handleConfirmedDanger(verb) {
@@ -1187,7 +1215,7 @@ export function Stage({
           className={`dsh-fleet-tab ${activeTab === 'screen' ? 'dsh-fleet-tab--active' : ''}`}
           onClick={() => onTabChange('screen')}
         >
-          交互终端
+          真终端
         </button>
         <button
           type="button"
@@ -1196,7 +1224,7 @@ export function Stage({
           className={`dsh-fleet-tab ${activeTab === 'diff' ? 'dsh-fleet-tab--active' : ''}`}
           onClick={() => onTabChange('diff')}
         >
-          变更 Diff
+          Diff
         </button>
       </nav>}
 
@@ -1283,6 +1311,15 @@ export function Stage({
         >
           {activeTab === 'transcript' && (
             <div className="dsh-fleet-dialogue">
+              {pendingApproval && (
+                <OvisApprovalCard
+                  approval={pendingApproval}
+                  busy={sending}
+                  onApprove={handleApprovalApprove}
+                  onDeny={handleApprovalDeny}
+                  onAlwaysAllow={handleApprovalApprove}
+                />
+              )}
               {hiddenLocalCount > 0 ? (
                 <div style={{ display: 'flex', justifyContent: 'center', paddingBottom: 4 }}>
                   <button
@@ -1398,8 +1435,17 @@ export function Stage({
             </div>
           )}
 
-          {activeTab === 'screen' && (
-            <div className="dsh-fleet-screen-wrap">
+          {mountedTabs.has('screen') && (
+            <div className="dsh-fleet-screen-wrap" style={{ display: activeTab === 'screen' ? 'block' : 'none' }}>
+              {pendingApproval && (
+                <OvisApprovalCard
+                  approval={pendingApproval}
+                  busy={sending}
+                  onApprove={handleApprovalApprove}
+                  onDeny={handleApprovalDeny}
+                  onAlwaysAllow={handleApprovalApprove}
+                />
+              )}
               <InteractiveTui
                 pane={pane}
                 transport={transport}
@@ -1424,6 +1470,7 @@ export function Stage({
                     })
                   }
                 }}
+                visible={activeTab === 'screen'}
               />
             </div>
           )}
