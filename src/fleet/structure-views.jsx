@@ -629,10 +629,8 @@ export function WorktreeTreeView({
             style={{
               borderRadius: 14,
               border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-              background: 'color-mix(in srgb, var(--fleet-bg) 88%, transparent)',
-              backdropFilter: 'blur(18px) saturate(165%)',
-              WebkitBackdropFilter: 'blur(18px) saturate(165%)',
-              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 4px 16px rgba(0, 0, 0, 0.05)',
+              background: 'var(--fl-bg-panel-solid, var(--fleet-bg))',
+              boxShadow: '0 4px 16px rgba(0, 0, 0, 0.05)',
               overflow: 'hidden',
             }}
           >
@@ -1392,10 +1390,8 @@ export function TabSpatialBlueprint({
                 style={{
                   borderRadius: 14,
                   border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-                  background: 'color-mix(in srgb, var(--fleet-bg) 88%, transparent)',
-                  backdropFilter: 'blur(18px) saturate(165%)',
-                  WebkitBackdropFilter: 'blur(18px) saturate(165%)',
-                  boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 4px 16px rgba(0, 0, 0, 0.05)',
+                  background: 'var(--fl-bg-panel-solid, var(--fleet-bg))',
+                  boxShadow: '0 4px 16px rgba(0, 0, 0, 0.05)',
                   padding: '11px 12px 12px',
                   display: 'flex',
                   flexDirection: 'column',
@@ -2087,10 +2083,8 @@ export function HostHierarchyTree({
             style={{
               borderRadius: 14,
               border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-              background: 'color-mix(in srgb, var(--fleet-bg) 88%, transparent)',
-              backdropFilter: 'blur(18px) saturate(165%)',
-              WebkitBackdropFilter: 'blur(18px) saturate(165%)',
-              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 4px 16px rgba(0, 0, 0, 0.05)',
+              background: 'var(--fl-bg-panel-solid, var(--fleet-bg))',
+              boxShadow: '0 4px 16px rgba(0, 0, 0, 0.05)',
               overflow: 'hidden',
             }}
           >

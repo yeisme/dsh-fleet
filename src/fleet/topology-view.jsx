@@ -810,9 +810,7 @@ export function TopologyView({
               padding: 3,
               borderRadius: 10,
               border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-              background: 'color-mix(in srgb, var(--fleet-bg-elev) 82%, transparent)',
-              backdropFilter: 'blur(14px)',
-              WebkitBackdropFilter: 'blur(14px)',
+              background: 'var(--fl-bg-panel-solid, var(--fleet-bg-elev))',
             }}
           >
             {LENS_TABS.map((tab) => {

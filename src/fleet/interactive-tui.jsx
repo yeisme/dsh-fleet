@@ -868,7 +868,7 @@ export function InteractiveTui({
             </span>
           )}
 
-          {effectiveWritable && usesHerdrStream && (
+          {(effectiveWritable || activeTabId !== 'main') && (
             <button
               type="button"
               className={`dsh-fleet-ghost-btn ${effectiveKeysOpen ? 'dsh-fleet-ghost-btn--active' : ''}`}
@@ -907,7 +907,7 @@ export function InteractiveTui({
 
       {/* Primary Terminal Viewport */}
       <div className="dsh-fleet-tui-viewport">
-        <div style={{ display: activeTabId === 'main' ? 'block' : 'none', height: '100%' }}>
+        <div style={{ display: activeTabId === 'main' ? 'flex' : 'none', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, height: '100%' }}>
           {termMode === 'herdr' && (
             <XtermTerminal
               key={`herdr:${paneId}:${reconnectTick}`}
@@ -943,7 +943,7 @@ export function InteractiveTui({
           )}
         </div>
         {[...shellTabs].map((tab) => (
-          <div key={tab.id} style={{ display: activeTabId === tab.id ? 'block' : 'none', height: '100%' }}>
+          <div key={tab.id} style={{ display: activeTabId === tab.id ? 'flex' : 'none', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, height: '100%' }}>
             <XtermTerminal mode="pty" pane={pane} transport={transport} baseUrl={baseUrl} ptyConfig={tab.ptyConfig}
               writable={true} readOnlyReason={null} onStatusChange={setPtyState} onPtyMeta={setPtyMeta} onOpenFile={onOpenFile} visible={activeTabId === tab.id}
               externalInput={activeTabId === tab.id ? quickInput : null} />
@@ -1056,14 +1056,14 @@ export function InteractiveTui({
         )}
       </div>
 
-      {/* Standalone Collapsible Quick-Key Bar (when parent Stage does not own the keybar) */}
-      {effectiveWritable && effectiveKeysOpen && (
+      {/* Standalone Collapsible Quick-Key Bar (Ovis physical keycaps in PTY & Herdr modes) */}
+      {(effectiveWritable || activeTabId !== 'main') && effectiveKeysOpen && (
         <div className="dsh-fleet-ovis-keybar" aria-label="终端快捷按键条">
           {QUICK_KEYS.map(({ key, label }) => (
             <button
               key={key}
               type="button"
-              className="dsh-fleet-btn dsh-fleet-btn--sm"
+              className="dsh-fleet-ovis-key"
               onClick={() => {
                 handleQuickKeyClick(key)
               }}
