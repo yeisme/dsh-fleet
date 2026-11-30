@@ -33,7 +33,7 @@ import { FleetPluginBadge, FleetPluginConfig } from './fleet/plugin-config.jsx'
 import { getSharedFleetStore } from './fleet/store-client.js'
 import { FleetNativeComposer, FleetNativeSessionView, FleetNewChatEnginePicker } from './bridge/native-chat-bridge.jsx'
 import { FleetSidebarSessionHover, FleetSidebarSessionLeading, FleetSidebarSessionMenuItem, FleetSidebarSessionTrailing, FleetWorkspaceFilterAction } from './bridge/sidebar-workspace-slots.jsx'
-import { getBindingForSession } from './bridge/fleet-bridge-store.js'
+import { getBindingForSession, hideBridgedSession, hideBridgedWorkspace } from './bridge/fleet-bridge-store.js'
 
 /* global createLegacyPlugin -- defined by the classic prelude that scripts/build.mjs inlines
    (src/legacy/threads-btw.classic.js + glue), not imported. */
@@ -385,6 +385,21 @@ function registerFleet(ctx) {
     const openBridgeInFleet = (binding) => openMainFleet(scope, binding?.paneId || binding?.sessionId)
     const openBridgeTerminal = (binding) => openOfficialTerminal(scope, binding)
     const openSyncHub = () => openMainFleet(scope)
+    const activateFleetView = (sessionId) => {
+      try {
+        const uiConv = scope.uiConversation ?? ctx.uiConversation
+        uiConv?.binding?.(sessionId)?.activate?.('fleet-session')
+      } catch { /* host uiConversation is optional */ }
+    }
+    const resolveSessionCwd = (sessionId) => {
+      try {
+        const sessSvc = scope.sessions ?? ctx.sessions
+        const snap = sessSvc?.binding?.(sessionId)?.session?.getSnapshot?.()
+        return snap?.cwd || snap?.header?.cwd || ''
+      } catch {
+        return ''
+      }
+    }
 
     bridgeEffect('fleet: register workspace leading bridge slot', 'sidebar.session.row.leading', {
       name: 'sidebar.session.row.leading', id: 'fleet-bridge-leading', order: 10,
@@ -407,6 +422,7 @@ function registerFleet(ctx) {
     }, () => React.createElement(FleetWorkspaceFilterAction, { onOpenSyncHub: openSyncHub }))
     bridgeEffect('fleet: register native bridge session view', 'conversation.view', {
       name: 'conversation.view', id: 'fleet-session', order: -10, label: () => 'Herdr / ACP',
+      inject: (sessionId) => ({ sessionId }),
     }, (props) => React.createElement(FleetNativeSessionView, {
       ...props,
       onOpenInFleet: openBridgeInFleet,
@@ -420,9 +436,11 @@ function registerFleet(ctx) {
       ...props,
       sessionId: props.sessionId,
       onOpenOfficialTerminal: openBridgeTerminal,
+      onActivateFleetView: activateFleetView,
     }))
     bridgeEffect('fleet: register new chat engine picker', 'conversation.input.left', {
       name: 'conversation.input.left', id: 'fleet-new-chat-engine', order: 55,
+      inject: (sessionId) => ({ sessionId, cwd: resolveSessionCwd(sessionId) }),
     }, (props) => React.createElement(FleetNewChatEnginePicker, {
       ...props,
       cwd: props.cwd || props.workspacePath || props.path || '',
@@ -430,27 +448,59 @@ function registerFleet(ctx) {
         try {
           conversationService?.open?.(sessionId)
           sessionsService?.open?.(sessionId)
+          activateFleetView(sessionId)
         } catch { /* host navigation is optional */ }
-        openMainFleet(scope, sessionId)
       },
     }))
   })
 
   const registerWorkspaceContextMenu = (contextMenus, scope) => {
     try {
-      contextMenus?.register?.({
-          id: 'fleet-bridge-workspace-menu',
-          target: 'workspace',
-          order: 20,
-          resolve: ({ workspaceId, path, displayTitle }) => [{
-            id: 'fleet-bridge-sync-workspace',
+      const disposeWs = contextMenus?.register?.({
+        id: 'fleet-bridge-workspace-menu',
+        target: 'workspace',
+        order: 20,
+        resolve: ({ path }) => [
+          {
+            id: 'fleet-bridge-locate-workspace',
             label: '在 Agent 舰队中定位',
-            workspaceId,
-            path,
-            displayTitle,
-            onSelect: () => openMainFleet(scope),
-          }],
-        })
+            run: () => openMainFleet(scope),
+          },
+          ...(path ? [{
+            id: 'fleet-bridge-hide-workspace',
+            label: '在工作区中隐藏（不杀进程）',
+            run: () => hideBridgedWorkspace(path),
+          }] : []),
+        ],
+      })
+      if (typeof disposeWs === 'function') scope.effect?.(() => disposeWs, 'fleet: workspace context menu')
+      const disposeSess = contextMenus?.register?.({
+        id: 'fleet-bridge-session-menu',
+        target: 'session',
+        order: 20,
+        resolve: ({ sessionId }) => {
+          const binding = getBindingForSession(sessionId)
+          if (!binding) return []
+          return [
+            {
+              id: 'fleet-bridge-session-terminal',
+              label: '打开真终端',
+              run: () => openOfficialTerminal(scope, binding),
+            },
+            {
+              id: 'fleet-bridge-session-hide',
+              label: '在工作区中隐藏（不杀进程）',
+              run: () => hideBridgedSession(sessionId),
+            },
+            {
+              id: 'fleet-bridge-session-locate',
+              label: '在 Agent 舰队中定位',
+              run: () => openMainFleet(scope, binding.paneId || binding.sessionId),
+            },
+          ]
+        },
+      })
+      if (typeof disposeSess === 'function') scope.effect?.(() => disposeSess, 'fleet: session context menu')
     } catch (error) {
       console.warn('[dsh-fleet] optional workspace context menu unavailable:', error)
     }
