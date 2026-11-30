@@ -17,7 +17,7 @@
  *   - Double-click on a node OR clicking `进入工作台对话` inside `NodeDetailSheet`
  *     calls `onSelectPane?.(pane.id)` to enter Workbench.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
   formatElapsed,
   isUnread,
@@ -205,8 +205,18 @@ export function TopologyView({
 }) {
   const viewportRef = useRef(null)
   const stageRef = useRef(null)
+  const canvasLayerRef = useRef(null)
   const nodeRefs = useRef(new Map())
   const panStateRef = useRef({ active: false, pointerId: null, startX: 0, startY: 0, origX: 0, origY: 0, moved: false })
+  const transformRef = useRef(createCanvasTransform({ x: 0, y: 0, scale: 1 }))
+  const transformFrameRef = useRef(0)
+  const transformSyncTimerRef = useRef(0)
+  const transitionTimerRef = useRef(0)
+  const measureFrameRef = useRef(0)
+  const lastMeasureSizeRef = useRef({ width: 0, height: 0 })
+  const zoomReadoutRef = useRef(null)
+  const graphNowRef = useRef(now)
+  graphNowRef.current = now
 
   const [lens, setLens] = useState(() => (
     initialLens && VALID_LENSES.has(initialLens) ? initialLens : loadStoredLens('graph')
@@ -217,6 +227,7 @@ export function TopologyView({
   const [flyOpen, setFlyOpen] = useState(false)
   const [isPanning, setIsPanning] = useState(false)
   const [transform, setTransform] = useState(() => createCanvasTransform({ x: 0, y: 0, scale: 1 }))
+  const [focusActiveOverride, setFocusActiveOverride] = useState(null)
   const [measured, setMeasured] = useState({ width: 0, height: 0, edges: [] })
 
   // Unified two-stage click state machine across ALL 5 lenses
@@ -243,6 +254,9 @@ export function TopologyView({
     () => new Map(allPanes.map((p) => [p.id, p])),
     [allPanes],
   )
+
+  const agentPaneCount = allPanes.filter((pane) => pane && pane.agent !== null).length
+  const focusActive = focusActiveOverride ?? agentPaneCount > 24
 
   const inspectedPaneId = inspectState.inspectedPaneId
   const inspectedPane = inspectedPaneId ? (paneById.get(inspectedPaneId) || null) : null
@@ -273,10 +287,18 @@ export function TopologyView({
   }, [])
 
   const graph = useMemo(() => {
-    const agentPanes = sortByAttention(
+    const allAgentPanes = sortByAttention(
       allPanes.filter((p) => p && p.agent !== null),
-      { now, seen },
+      { now: graphNowRef.current, seen },
     )
+    const focusCutoff = graphNowRef.current - 30 * 60 * 1000
+    const agentPanes = focusActive
+      ? allAgentPanes.filter((pane) => {
+        const status = classifyNodeTone(pane, graphNowRef.current).status
+        const recent = [pane.outputAt, pane.stateSince].some((value) => typeof value === 'number' && value >= focusCutoff)
+        return status === 'working' || status === 'blocked' || isUnread(pane, seen) || recent || pane.id === selectedId || pane.id === inspectedPaneId
+      })
+      : allAgentPanes
 
     const machineMap = new Map()
     for (const pane of agentPanes) {
@@ -321,7 +343,7 @@ export function TopologyView({
       }
       const ws = wsMap.get(wsKey)
       ws.panes.push(pane)
-      const st = classifyNodeTone(pane, now).status
+      const st = classifyNodeTone(pane, graphNowRef.current).status
       if (st === 'working') ws.working += 1
       else if (st === 'blocked') ws.blocked += 1
       else if (st === 'done') ws.done += 1
@@ -406,7 +428,7 @@ export function TopologyView({
     const edges = []
     for (const ws of workspaces) {
       for (const pane of ws.panes) {
-        const st = classifyNodeTone(pane, now).status
+        const st = classifyNodeTone(pane, graphNowRef.current).status
         const targetId = `node:${pane.id}`
         edges.push({
           id: `${ws.id}->${targetId}`,
@@ -435,6 +457,7 @@ export function TopologyView({
 
     return {
       agentPanes,
+      totalAgentPanes: allAgentPanes.length,
       machines: machineList,
       hasRemoteMachines,
       workspaces,
@@ -443,7 +466,7 @@ export function TopologyView({
       tier3Items,
       edges,
     }
-  }, [allPanes, state?.machine?.label, now, seen, selectedId, inspectedPaneId])
+  }, [allPanes, state?.machine?.label, seen, selectedId, inspectedPaneId, focusActive])
 
   const focusChainNodeId = hoveredNodeId || (inspectedPaneId ? `node:${inspectedPaneId}` : null)
   const relatedChain = useMemo(
@@ -451,13 +474,17 @@ export function TopologyView({
     [graph.edges, focusChainNodeId],
   )
   const hasChainFocus = Boolean(focusChainNodeId && relatedChain.nodeIds.size > 0)
+  const topologyKey = useMemo(
+    () => `${lens}|${activeWorkspace || ''}|${activeMachine || ''}|${graph.edges.map((edge) => edge.id).join(',')}`,
+    [lens, activeWorkspace, activeMachine, graph.edges],
+  )
 
   const registerNode = useCallback((id) => (el) => {
     if (el) nodeRefs.current.set(id, el)
     else nodeRefs.current.delete(id)
   }, [])
 
-  const measureEdges = useCallback(() => {
+  const measureEdgesNow = useCallback(() => {
     const stage = stageRef.current
     if (!stage) return
     const stageRect = stage.getBoundingClientRect()
@@ -491,49 +518,91 @@ export function TopologyView({
     })
   }, [graph.edges])
 
+  const measureEdges = useCallback(() => {
+    if (measureFrameRef.current) return
+    measureFrameRef.current = requestAnimationFrame(() => {
+      measureFrameRef.current = 0
+      measureEdgesNow()
+    })
+  }, [measureEdgesNow])
+
   useLayoutEffect(() => {
     if (lens !== 'graph') return
     measureEdges()
-  }, [lens, graph, activeWorkspace, activeMachine, selectedId, inspectedPaneId, measureEdges])
+    return () => {
+      if (measureFrameRef.current) cancelAnimationFrame(measureFrameRef.current)
+      measureFrameRef.current = 0
+    }
+  }, [lens, topologyKey, measureEdges])
 
   useEffect(() => {
     if (lens !== 'graph') return undefined
     const stage = stageRef.current
     if (!stage || typeof ResizeObserver === 'undefined') return undefined
-    const ro = new ResizeObserver(() => measureEdges())
+    const ro = new ResizeObserver(() => {
+      const width = stage.offsetWidth
+      const height = stage.offsetHeight
+      const previous = lastMeasureSizeRef.current
+      if (width === previous.width && height === previous.height) return
+      lastMeasureSizeRef.current = { width, height }
+      measureEdges()
+    })
     ro.observe(stage)
     return () => ro.disconnect()
   }, [lens, measureEdges])
 
   // Infinite 2D Canvas pan & zoom controls
+  const applyTransformDirect = useCallback((next) => {
+    transformRef.current = next
+    if (transformFrameRef.current) return
+    transformFrameRef.current = requestAnimationFrame(() => {
+      transformFrameRef.current = 0
+      const layer = canvasLayerRef.current
+      if (layer) layer.style.transform = `translate3d(${transformRef.current.x}px, ${transformRef.current.y}px, 0) scale(${transformRef.current.scale})`
+      if (zoomReadoutRef.current) zoomReadoutRef.current.textContent = `${Math.round(transformRef.current.scale * 100)}%`
+    })
+  }, [])
+
+  const syncTransformState = useCallback((next, delay = 0) => {
+    applyTransformDirect(next)
+    if (transformSyncTimerRef.current) clearTimeout(transformSyncTimerRef.current)
+    transformSyncTimerRef.current = setTimeout(() => {
+      transformSyncTimerRef.current = 0
+      setTransform(transformRef.current)
+    }, delay)
+  }, [applyTransformDirect])
+
+  useEffect(() => () => {
+    if (transformFrameRef.current) cancelAnimationFrame(transformFrameRef.current)
+    if (transformSyncTimerRef.current) clearTimeout(transformSyncTimerRef.current)
+    if (measureFrameRef.current) cancelAnimationFrame(measureFrameRef.current)
+    if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current)
+  }, [])
+
   const zoomAtCenter = useCallback((nextScale) => {
     const vp = viewportRef.current
     const cx = vp ? vp.clientWidth / 2 : 420
     const cy = vp ? vp.clientHeight / 2 : 260
-    setTransform((cur) => zoomAroundPoint(cur, nextScale, cx, cy))
-  }, [])
+    syncTransformState(zoomAroundPoint(transformRef.current, nextScale, cx, cy))
+  }, [syncTransformState])
 
   const handleZoomIn = useCallback(() => {
-    setTransform((cur) => {
-      const vp = viewportRef.current
-      const cx = vp ? vp.clientWidth / 2 : 420
-      const cy = vp ? vp.clientHeight / 2 : 260
-      return zoomAroundPoint(cur, cur.scale + ZOOM_STEP, cx, cy)
-    })
-  }, [])
+    const vp = viewportRef.current
+    const cx = vp ? vp.clientWidth / 2 : 420
+    const cy = vp ? vp.clientHeight / 2 : 260
+    syncTransformState(zoomAroundPoint(transformRef.current, transformRef.current.scale + ZOOM_STEP, cx, cy))
+  }, [syncTransformState])
 
   const handleZoomOut = useCallback(() => {
-    setTransform((cur) => {
-      const vp = viewportRef.current
-      const cx = vp ? vp.clientWidth / 2 : 420
-      const cy = vp ? vp.clientHeight / 2 : 260
-      return zoomAroundPoint(cur, cur.scale - ZOOM_STEP, cx, cy)
-    })
-  }, [])
+    const vp = viewportRef.current
+    const cx = vp ? vp.clientWidth / 2 : 420
+    const cy = vp ? vp.clientHeight / 2 : 260
+    syncTransformState(zoomAroundPoint(transformRef.current, transformRef.current.scale - ZOOM_STEP, cx, cy))
+  }, [syncTransformState])
 
   const handleResetView = useCallback(() => {
-    setTransform(createCanvasTransform({ x: 0, y: 0, scale: 1 }))
-  }, [])
+    syncTransformState(createCanvasTransform({ x: 0, y: 0, scale: 1 }))
+  }, [syncTransformState])
 
   const handleFitCanvas = useCallback(() => {
     const vp = viewportRef.current
@@ -547,8 +616,17 @@ export function TopologyView({
       { width: vp.clientWidth, height: vp.clientHeight },
       22,
     )
-    setTransform(fitted)
-  }, [handleResetView])
+    const layer = canvasLayerRef.current
+    if (layer) {
+      layer.style.transition = 'transform 220ms cubic-bezier(0.22, 0.61, 0.36, 1)'
+      if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current)
+      transitionTimerRef.current = setTimeout(() => {
+        transitionTimerRef.current = 0
+        if (canvasLayerRef.current) canvasLayerRef.current.style.transition = ''
+      }, 240)
+    }
+    syncTransformState(fitted)
+  }, [handleResetView, syncTransformState])
 
   const handleViewportPointerDown = useCallback((e) => {
     if (e.button !== 0) return
@@ -558,13 +636,13 @@ export function TopologyView({
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
-      origX: transform.x,
-      origY: transform.y,
+      origX: transformRef.current.x,
+      origY: transformRef.current.y,
       moved: false,
     }
     setIsPanning(true)
     try { e.currentTarget.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
-  }, [transform.x, transform.y])
+  }, [])
 
   const handleViewportPointerMove = useCallback((e) => {
     const ps = panStateRef.current
@@ -572,12 +650,12 @@ export function TopologyView({
     const dx = e.clientX - ps.startX
     const dy = e.clientY - ps.startY
     if (Math.abs(dx) > 3 || Math.abs(dy) > 3) ps.moved = true
-    setTransform((cur) => createCanvasTransform({
+    applyTransformDirect(createCanvasTransform({
       x: ps.origX + dx,
       y: ps.origY + dy,
-      scale: cur.scale,
+      scale: transformRef.current.scale,
     }))
-  }, [])
+  }, [applyTransformDirect])
 
   const handleViewportPointerUp = useCallback((e) => {
     const ps = panStateRef.current
@@ -585,30 +663,43 @@ export function TopologyView({
     const didMove = ps.moved
     panStateRef.current.active = false
     setIsPanning(false)
+    syncTransformState(transformRef.current, 0)
     try { e.currentTarget.releasePointerCapture?.(e.pointerId) } catch { /* ignore */ }
-    if (!didMove) {
-      // Clicking clean empty canvas dismisses the detail sheet
-      if (inspectedPaneId) closeDetail()
-    }
-  }, [inspectedPaneId, closeDetail])
+    if (!didMove && inspectedPaneId) closeDetail()
+  }, [closeDetail, inspectedPaneId, syncTransformState])
+
+  const handleViewportDoubleClick = useCallback((e) => {
+    if (e.target?.closest?.('[data-topology-interactive="true"], button, input, aside')) return
+    handleFitCanvas()
+  }, [handleFitCanvas])
 
   const handleViewportWheel = useCallback((e) => {
     const vp = viewportRef.current
     if (!vp) return
-    if (e.ctrlKey || e.metaKey || e.altKey) {
-      e.preventDefault()
+    e.preventDefault()
+    if (e.ctrlKey || e.metaKey) {
       const rect = vp.getBoundingClientRect()
       const cx = e.clientX - rect.left
       const cy = e.clientY - rect.top
-      const factor = e.deltaY < 0 ? 1.09 : 0.91
-      setTransform((cur) => zoomAroundPoint(cur, cur.scale * factor, cx, cy))
+      const factor = Math.exp(-e.deltaY * 0.006)
+      applyTransformDirect(zoomAroundPoint(transformRef.current, transformRef.current.scale * factor, cx, cy))
       return
     }
-    if (e.shiftKey) {
-      e.preventDefault()
-      setTransform((cur) => panTransform(cur, -e.deltaY, -e.deltaX))
-    }
-  }, [])
+    applyTransformDirect(panTransform(transformRef.current, -e.deltaX, -e.deltaY))
+    if (transformSyncTimerRef.current) clearTimeout(transformSyncTimerRef.current)
+    transformSyncTimerRef.current = setTimeout(() => {
+      transformSyncTimerRef.current = 0
+      setTransform(transformRef.current)
+    }, 120)
+  }, [applyTransformDirect])
+
+  useEffect(() => {
+    if (lens !== 'graph') return undefined
+    const vp = viewportRef.current
+    if (!vp) return undefined
+    vp.addEventListener('wheel', handleViewportWheel, { passive: false })
+    return () => vp.removeEventListener('wheel', handleViewportWheel)
+  }, [lens, handleViewportWheel])
 
   const fallbackSvg = useMemo(() => {
     const width = 940
@@ -762,6 +853,18 @@ export function TopologyView({
           <span className="dsh-fleet-pill dsh-fleet-num" style={{ fontSize: 11 }}>
             {graph.machines.length || 1} 主机 · {graph.workspaces.length} 工作区 · {allPanes.length} 面板
           </span>
+          {agentPaneCount > 24 && (
+            <button
+              type="button"
+              className={"dsh-fleet-source-pill" + (focusActive ? " dsh-fleet-source-pill--active" : "")}
+              onClick={() => setFocusActiveOverride((current) => !(current ?? focusActive))}
+              aria-pressed={focusActive}
+              title={focusActive ? "显示全部拓扑节点" : "只显示活跃拓扑节点"}
+            >
+              <IconActivity size={11} />
+              <span>{focusActive ? "聚焦活跃 (" + graph.agentPanes.length + ")" : "全部节点 (" + graph.totalAgentPanes + ")"}</span>
+            </button>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--fleet-text-3)' }}>
@@ -908,7 +1011,7 @@ export function TopologyView({
               onPointerMove={handleViewportPointerMove}
               onPointerUp={handleViewportPointerUp}
               onPointerCancel={handleViewportPointerUp}
-              onWheel={handleViewportWheel}
+              onDoubleClick={handleViewportDoubleClick}
               style={{
                 position: 'relative',
                 height: 'clamp(560px, calc(100vh - 220px), 780px)',
@@ -917,8 +1020,8 @@ export function TopologyView({
                 border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
                 backgroundColor: 'var(--fleet-bg-elev)',
                 backgroundImage: 'radial-gradient(color-mix(in srgb, var(--fleet-text-3) 26%, transparent) 1px, transparent 1px)',
-                backgroundSize: `${Math.round(22 * transform.scale)}px ${Math.round(22 * transform.scale)}px`,
-                backgroundPosition: `${Math.round(transform.x)}px ${Math.round(transform.y)}px`,
+                backgroundSize: '22px 22px',
+                backgroundPosition: '0 0',
                 overflow: 'hidden',
                 contain: 'layout paint',
                 cursor: isPanning ? 'grabbing' : 'grab',
@@ -943,9 +1046,7 @@ export function TopologyView({
                   padding: '4px 6px',
                   borderRadius: 11,
                   border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border-strong))',
-                  background: 'color-mix(in srgb, var(--fleet-bg) 82%, transparent)',
-                  backdropFilter: 'blur(18px) saturate(165%)',
-                  WebkitBackdropFilter: 'blur(18px) saturate(165%)',
+                  background: 'var(--fl-bg-popover-solid, var(--fleet-bg))',
                   boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 20px rgba(0, 0, 0, 0.12)',
                 }}
               >
@@ -967,7 +1068,7 @@ export function TopologyView({
                   title="重置为 100%"
                   style={{ minWidth: 48, justifyContent: 'center', fontSize: 11, fontWeight: 580, padding: '3px 6px' }}
                 >
-                  {zoomPercent}%
+                  <span ref={zoomReadoutRef}>{zoomPercent}%</span>
                 </button>
                 <button
                   type="button"
@@ -1028,7 +1129,10 @@ export function TopologyView({
 
               {/* Pan & Zoom Transformed 3-Tier Graph Stage */}
               <div
-                ref={stageRef}
+                ref={(el) => {
+                  stageRef.current = el
+                  canvasLayerRef.current = el
+                }}
                 className="dsh-fleet-topology-canvas dsh-fleet-topology-stage"
                 style={{
                   position: 'relative',
@@ -1043,7 +1147,7 @@ export function TopologyView({
                   minHeight: 540,
                   transform: `translate3d(${transform.x}px, ${transform.y}px, 0) scale(${transform.scale})`,
                   transformOrigin: '0 0',
-                  willChange: isPanning ? 'transform' : 'auto',
+                  willChange: 'transform',
                 }}
               >
                 {/* Hairline + Animated Flow Bézier Connector Overlay */}
@@ -1442,7 +1546,7 @@ export function TopologyView({
   )
 }
 
-function AgentTopologyCard({
+const AgentTopologyCard = memo(function AgentTopologyCard({
   refCb,
   pane,
   now,
@@ -1651,7 +1755,7 @@ function AgentTopologyCard({
       </div>
     </WithTaskHover>
   )
-}
+})
 
 const tierHeaderStyle = {
   fontSize: 11,
