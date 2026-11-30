@@ -77,6 +77,52 @@ import {
 } from './topology-helpers.js'
 
 const VALID_LENSES = new Set(TOPOLOGY_LENSES.filter((k) => k !== '3d'))
+export const TOPOLOGY_CULL_THRESHOLD = 30
+
+/**
+ * Check whether a stage-local node rectangle intersects the transformed viewport
+ * expanded by `margin` pixels. Unmeasured rects/viewports default to visible.
+ */
+export function isRectInViewport(rect, viewport, transform, margin = 160) {
+  if (!rect || !viewport || !(viewport.width > 0) || !(viewport.height > 0)) return true
+  const scale = Math.max(0.05, Number(transform?.scale) || 1)
+  const tx = Number(transform?.x) || 0
+  const ty = Number(transform?.y) || 0
+  const left = (-tx - margin) / scale
+  const top = (-ty - margin) / scale
+  const right = (viewport.width - tx + margin) / scale
+  const bottom = (viewport.height - ty + margin) / scale
+  return (
+    rect.x + rect.width >= left
+    && rect.x <= right
+    && rect.y + rect.height >= top
+    && rect.y <= bottom
+  )
+}
+
+/**
+ * Compute off-viewport node IDs to cull on large graphs (> 30 nodes) during pan/zoom.
+ * Never culls when total node count <= threshold or for pinned (selected/inspected/hovered) nodes.
+ */
+export function computeViewportCulledNodes(
+  nodeRects,
+  viewport,
+  transform,
+  { threshold = TOPOLOGY_CULL_THRESHOLD, margin = 160, pinnedIds = null } = {},
+) {
+  const culled = new Set()
+  if (!nodeRects || !viewport || !(viewport.width > 0) || !(viewport.height > 0)) return culled
+  const entries = nodeRects instanceof Map ? [...nodeRects.entries()] : Object.entries(nodeRects)
+  if (entries.length <= threshold) return culled
+  const pinned = pinnedIds instanceof Set ? pinnedIds : new Set(Array.isArray(pinnedIds) ? pinnedIds : [])
+  for (const [id, rect] of entries) {
+    if (pinned.has(id)) continue
+    if (!isRectInViewport(rect, viewport, transform, margin)) {
+      culled.add(id)
+    }
+  }
+  return culled
+}
 
 const LENS_TABS = [
   { key: 'graph', label: '2D 语义画布', icon: 'graph' },
@@ -207,6 +253,7 @@ export function TopologyView({
   const stageRef = useRef(null)
   const canvasLayerRef = useRef(null)
   const nodeRefs = useRef(new Map())
+  const nodeRefCallbacks = useRef(new Map())
   const panStateRef = useRef({ active: false, pointerId: null, startX: 0, startY: 0, origX: 0, origY: 0, moved: false })
   const transformRef = useRef(createCanvasTransform({ x: 0, y: 0, scale: 1 }))
   const transformFrameRef = useRef(0)
@@ -228,7 +275,7 @@ export function TopologyView({
   const [isPanning, setIsPanning] = useState(false)
   const [transform, setTransform] = useState(() => createCanvasTransform({ x: 0, y: 0, scale: 1 }))
   const [focusActiveOverride, setFocusActiveOverride] = useState(null)
-  const [measured, setMeasured] = useState({ width: 0, height: 0, edges: [] })
+  const [measured, setMeasured] = useState({ width: 0, height: 0, edges: [], rects: new Map(), viewport: { width: 0, height: 0 } })
 
   // Unified two-stage click state machine across ALL 5 lenses
   const [inspectState, dispatchInspect] = useReducer(
@@ -479,9 +526,28 @@ export function TopologyView({
     [lens, activeWorkspace, activeMachine, graph.edges],
   )
 
-  const registerNode = useCallback((id) => (el) => {
-    if (el) nodeRefs.current.set(id, el)
-    else nodeRefs.current.delete(id)
+  const registerNode = useCallback((id) => {
+    let cb = nodeRefCallbacks.current.get(id)
+    if (!cb) {
+      cb = (el) => {
+        if (el) nodeRefs.current.set(id, el)
+        else nodeRefs.current.delete(id)
+      }
+      nodeRefCallbacks.current.set(id, cb)
+    }
+    return cb
+  }, [])
+
+  const handleToggleWorkspace = useCallback((wsId) => {
+    setActiveWorkspace((cur) => (cur === wsId ? null : wsId))
+  }, [])
+
+  const handleHoverStart = useCallback((id) => {
+    setHoveredNodeId(id)
+  }, [])
+
+  const handleHoverEnd = useCallback((id) => {
+    setHoveredNodeId((cur) => (cur === id ? null : cur))
   }, [])
 
   const measureEdgesNow = useCallback(() => {
@@ -498,23 +564,39 @@ export function TopologyView({
     const sx = scaleX > 0.01 ? scaleX : 1
     const sy = scaleY > 0.01 ? scaleY : 1
 
+    const nextRects = new Map()
+    for (const [id, el] of nodeRefs.current.entries()) {
+      if (!el) continue
+      const r = el.getBoundingClientRect()
+      nextRects.set(id, {
+        x: (r.left - stageRect.left) / sx,
+        y: (r.top - stageRect.top) / sy,
+        width: r.width / sx,
+        height: r.height / sy,
+      })
+    }
+
     const nextEdges = []
     for (const edge of graph.edges) {
-      const fromEl = nodeRefs.current.get(edge.from)
-      const toEl = nodeRefs.current.get(edge.to)
-      if (!fromEl || !toEl) continue
-      const fr = fromEl.getBoundingClientRect()
-      const tr = toEl.getBoundingClientRect()
-      const x1 = (fr.right - stageRect.left) / sx
-      const y1 = (fr.top - stageRect.top + fr.height / 2) / sy
-      const x2 = (tr.left - stageRect.left) / sx
-      const y2 = (tr.top - stageRect.top + tr.height / 2) / sy
+      const fr = nextRects.get(edge.from)
+      const tr = nextRects.get(edge.to)
+      if (!fr || !tr) continue
+      const x1 = fr.x + fr.width
+      const y1 = fr.y + fr.height / 2
+      const x2 = tr.x
+      const y2 = tr.y + tr.height / 2
       nextEdges.push({ ...edge, x1, y1, x2, y2 })
     }
+    const vp = viewportRef.current
     setMeasured({
       width: naturalW,
       height: naturalH,
       edges: nextEdges,
+      rects: nextRects,
+      viewport: {
+        width: vp?.clientWidth || 0,
+        height: vp?.clientHeight || 0,
+      },
     })
   }, [graph.edges])
 
@@ -548,6 +630,7 @@ export function TopologyView({
       measureEdges()
     })
     ro.observe(stage)
+    if (viewportRef.current) ro.observe(viewportRef.current)
     return () => ro.disconnect()
   }, [lens, measureEdges])
 
@@ -742,6 +825,21 @@ export function TopologyView({
   }, [graph])
 
   const svgModel = measured.width > 0 && measured.edges.length > 0 ? measured : fallbackSvg
+
+  const totalCanvasNodes = graph.workspaces.length + graph.codingAgents.length + graph.tier3Items.length
+  const culledNodeIds = useMemo(() => {
+    if (totalCanvasNodes <= TOPOLOGY_CULL_THRESHOLD) return new Set()
+    const pinned = new Set()
+    if (selectedId) pinned.add(`node:${selectedId}`)
+    if (inspectedPaneId) pinned.add(`node:${inspectedPaneId}`)
+    if (activeWorkspace) pinned.add(activeWorkspace)
+    if (hoveredNodeId) pinned.add(hoveredNodeId)
+    return computeViewportCulledNodes(measured.rects, measured.viewport, transform, {
+      threshold: TOPOLOGY_CULL_THRESHOLD,
+      margin: 160,
+      pinnedIds: pinned,
+    })
+  }, [totalCanvasNodes, measured.rects, measured.viewport, transform, selectedId, inspectedPaneId, activeWorkspace, hoveredNodeId])
 
   const isDimmedByFilter = (wsId, machine, nodeId = null) => {
     if (activeWorkspace && wsId !== activeWorkspace) return true
@@ -1165,6 +1263,9 @@ export function TopologyView({
                   }}
                 >
                   {svgModel.edges.map((edge) => {
+                    if (culledNodeIds.size > 0 && culledNodeIds.has(edge.from) && culledNodeIds.has(edge.to)) {
+                      return null
+                    }
                     const filterDimmed = (activeWorkspace && edge.wsId !== activeWorkspace)
                       || (activeMachine && edge.machine !== activeMachine)
                     const chainHit = hasChainFocus && relatedChain.edgeIds.has(edge.id)
@@ -1214,92 +1315,20 @@ export function TopologyView({
                 {/* Tier 1: Workspaces / Projects */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 11, position: 'relative', zIndex: 1 }}>
                   <div style={tierHeaderStyle}>工作区 / 项目</div>
-                  {graph.workspaces.map((ws) => {
-                    const isSelectedWs = activeWorkspace === ws.id
-                    const dimmed = isDimmedByFilter(ws.id, ws.machine, ws.id)
-                    const hasBlocked = ws.blocked > 0
-                    return (
-                      <button
-                        key={ws.id}
-                        ref={registerNode(ws.id)}
-                        type="button"
-                        data-topology-interactive="true"
-                        className={`dsh-fleet-topology-ws dsh-fleet-glass-card${isSelectedWs ? ' dsh-fleet-topology-ws--active' : ''}`}
-                        onClick={() => setActiveWorkspace((cur) => (cur === ws.id ? null : ws.id))}
-                        onMouseEnter={() => setHoveredNodeId(ws.id)}
-                        onMouseLeave={() => setHoveredNodeId((cur) => (cur === ws.id ? null : cur))}
-                        data-topology-workspace={ws.label}
-                        data-topology-machine={ws.machine}
-                        style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 7,
-                          width: '100%',
-                          padding: '11px 12px',
-                          borderRadius: 12,
-                          border: `0.5px solid ${
-                            isSelectedWs
-                              ? 'var(--fleet-border-selected)'
-                              : hasBlocked
-                                ? `color-mix(in srgb, ${STATUS_COLORS.blocked} 48%, transparent)`
-                                : 'var(--dsw-alias-border-l2, var(--fleet-border-strong))'
-                          }`,
-                          background: isSelectedWs
-                            ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 10%, var(--fleet-bg))'
-                            : 'color-mix(in srgb, var(--fleet-bg) 96%, var(--fleet-bg-elev))',
-                          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 10px rgba(0, 0, 0, 0.05)',
-                          color: 'var(--fleet-text)',
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                          opacity: dimmed ? 0.28 : 1,
-                          transition: 'opacity 150ms ease, border-color 150ms ease, transform 150ms ease',
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                          <IconTile tone={ws.isRemote ? 'indigo' : 'blue'} size={24}>
-                            <IconFolderOpen size={13} />
-                          </IconTile>
-                          <strong
-                            title={ws.label}
-                            style={{
-                              flex: '1 1 auto',
-                              minWidth: 0,
-                              fontSize: 13,
-                              fontWeight: 620,
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {ws.label}
-                          </strong>
-                          <span className="dsh-fleet-pill dsh-fleet-num" style={{ flexShrink: 0 }}>
-                            {ws.panes.length}
-                          </span>
-                        </div>
-                        {ws.isRemote && (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                            <span className="dsh-fleet-pill dsh-fleet-topology-host-pill" style={{ fontSize: 10.5, padding: '0 6px' }}>
-                              <IconServer size={10} />
-                              <span>{ws.machine}</span>
-                            </span>
-                          </div>
-                        )}
-                        <div
-                          className="dsh-fleet-num"
-                          style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, color: 'var(--fleet-text-2)' }}
-                        >
-                          {ws.working > 0 && <span style={{ color: STATUS_COLORS.working }}>运行 {ws.working}</span>}
-                          {ws.blocked > 0 && <span style={{ color: STATUS_COLORS.blocked }}>待审 {ws.blocked}</span>}
-                          {ws.done > 0 && <span style={{ color: STATUS_COLORS.done }}>完成 {ws.done}</span>}
-                          {ws.stalled > 0 && <span style={{ color: STATUS_COLORS.stalled }}>停滞 {ws.stalled}</span>}
-                          {ws.working === 0 && ws.blocked === 0 && ws.done === 0 && ws.stalled === 0 && (
-                            <span style={{ color: 'var(--fleet-text-3)' }}>空闲</span>
-                          )}
-                        </div>
-                      </button>
-                    )
-                  })}
+                  {graph.workspaces.map((ws) => (
+                    <WorkspaceTopologyCard
+                      key={ws.id}
+                      refCb={registerNode(ws.id)}
+                      ws={ws}
+                      selected={activeWorkspace === ws.id}
+                      dimmed={isDimmedByFilter(ws.id, ws.machine, ws.id)}
+                      culled={culledNodeIds.has(ws.id)}
+                      culledHeight={measured.rects?.get?.(ws.id)?.height || 78}
+                      onToggle={handleToggleWorkspace}
+                      onHoverStart={handleHoverStart}
+                      onHoverEnd={handleHoverEnd}
+                    />
+                  ))}
                 </div>
 
                 {/* Tier 2: Coding Agents & Worktrees */}
@@ -1357,18 +1386,21 @@ export function TopologyView({
                               <AgentTopologyCard
                                 key={pane.id}
                                 refCb={registerNode(nodeId)}
+                                nodeId={nodeId}
                                 pane={pane}
                                 now={now}
                                 seen={seen}
                                 inspected={pane.id === inspectedPaneId}
                                 selected={pane.id === selectedId}
                                 dimmed={isDimmedByFilter(workspaceIdFor(pane), paneMachineKey(pane), nodeId)}
-                                onInspect={() => openDetail(pane)}
-                                onEnter={() => enterWorkbench(pane.id)}
+                                culled={culledNodeIds.has(nodeId)}
+                                culledHeight={measured.rects?.get?.(nodeId)?.height || 96}
+                                onInspect={openDetail}
+                                onEnter={enterWorkbench}
                                 onPinRight={effectivePin}
                                 onOpenTerminal={onOpenTerminal}
-                                onHoverStart={() => setHoveredNodeId(nodeId)}
-                                onHoverEnd={() => setHoveredNodeId((cur) => (cur === nodeId ? null : cur))}
+                                onHoverStart={handleHoverStart}
+                                onHoverEnd={handleHoverEnd}
                               />
                             )
                           })}
@@ -1382,18 +1414,21 @@ export function TopologyView({
                         <AgentTopologyCard
                           key={pane.id}
                           refCb={registerNode(nodeId)}
+                          nodeId={nodeId}
                           pane={pane}
                           now={now}
                           seen={seen}
                           inspected={pane.id === inspectedPaneId}
                           selected={pane.id === selectedId}
                           dimmed={isDimmedByFilter(workspaceIdFor(pane), paneMachineKey(pane), nodeId)}
-                          onInspect={() => openDetail(pane)}
-                          onEnter={() => enterWorkbench(pane.id)}
+                          culled={culledNodeIds.has(nodeId)}
+                          culledHeight={measured.rects?.get?.(nodeId)?.height || 96}
+                          onInspect={openDetail}
+                          onEnter={enterWorkbench}
                           onPinRight={effectivePin}
                           onOpenTerminal={onOpenTerminal}
-                          onHoverStart={() => setHoveredNodeId(nodeId)}
-                          onHoverEnd={() => setHoveredNodeId((cur) => (cur === nodeId ? null : cur))}
+                          onHoverStart={handleHoverStart}
+                          onHoverEnd={handleHoverEnd}
                         />
                       )
                     })
@@ -1410,110 +1445,41 @@ export function TopologyView({
                           <AgentTopologyCard
                             key={item.id}
                             refCb={registerNode(item.id)}
+                            nodeId={item.id}
                             pane={item.pane}
                             now={now}
                             seen={seen}
                             inspected={item.pane.id === inspectedPaneId}
                             selected={item.pane.id === selectedId}
                             dimmed={isDimmedByFilter(workspaceIdFor(item.pane), item.machine, item.id)}
-                            onInspect={() => openDetail(item.pane)}
-                            onEnter={() => enterWorkbench(item.pane.id)}
+                            culled={culledNodeIds.has(item.id)}
+                            culledHeight={measured.rects?.get?.(item.id)?.height || 96}
+                            onInspect={openDetail}
+                            onEnter={enterWorkbench}
                             onPinRight={effectivePin}
                             onOpenTerminal={onOpenTerminal}
-                            onHoverStart={() => setHoveredNodeId(item.id)}
-                            onHoverEnd={() => setHoveredNodeId((cur) => (cur === item.id ? null : cur))}
+                            onHoverStart={handleHoverStart}
+                            onHoverEnd={handleHoverEnd}
                           />
                         )
                       }
-                      const swColor = STATUS_COLORS[item.mappedStatus] || STATUS_COLORS.idle
-                      const swTone = item.mappedStatus === 'working'
-                        ? 'blue'
-                        : item.mappedStatus === 'done'
-                          ? 'emerald'
-                          : item.mappedStatus === 'blocked'
-                            ? 'amber'
-                            : 'slate'
-                      const dimmed = isDimmedByFilter(workspaceIdFor(item.pane), item.machine, item.id)
-                      const isParentInspected = item.pane.id === inspectedPaneId
                       return (
-                        <WithTaskHover
+                        <SwarmWorkerTopologyCard
                           key={item.id}
-                          pane={item.pane}
+                          refCb={registerNode(item.id)}
+                          item={item}
                           now={now}
-                          disabled={isParentInspected}
-                          onSelect={enterWorkbench}
+                          inspected={item.pane.id === inspectedPaneId}
+                          dimmed={isDimmedByFilter(workspaceIdFor(item.pane), item.machine, item.id)}
+                          culled={culledNodeIds.has(item.id)}
+                          culledHeight={measured.rects?.get?.(item.id)?.height || 86}
+                          onInspect={openDetail}
+                          onEnter={enterWorkbench}
                           onPinRight={effectivePin}
                           onOpenTerminal={onOpenTerminal}
-                          placement="left"
-                        >
-                          <button
-                            ref={registerNode(item.id)}
-                            type="button"
-                            data-topology-interactive="true"
-                            className={`dsh-fleet-topology-swarm-node dsh-fleet-glass-card${isParentInspected ? ' dsh-fleet-topology-node--inspected' : ''}`}
-                            onClick={() => openDetail(item.pane)}
-                            onDoubleClick={(e) => {
-                              e.stopPropagation()
-                              enterWorkbench(item.pane.id)
-                            }}
-                            onMouseEnter={() => setHoveredNodeId(item.id)}
-                            onMouseLeave={() => setHoveredNodeId((cur) => (cur === item.id ? null : cur))}
-                            style={{
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 5,
-                              width: '100%',
-                              padding: '10px 11px',
-                              borderRadius: 12,
-                              border: isParentInspected
-                                ? '1px solid var(--fleet-border-selected)'
-                                : `0.5px solid color-mix(in srgb, ${swColor} 42%, var(--fleet-border))`,
-                              borderLeft: `3px solid ${swColor}`,
-                              background: 'color-mix(in srgb, var(--fleet-bg) 96%, var(--fleet-bg-elev))',
-                              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 10px rgba(0, 0, 0, 0.05)',
-                              color: 'var(--fleet-text)',
-                              textAlign: 'left',
-                              cursor: 'pointer',
-                              opacity: dimmed ? 0.28 : 1,
-                              transition: 'opacity 150ms ease, border-color 150ms ease',
-                            }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: swColor, fontWeight: 580 }}>
-                                <IconTile tone={swTone} size={20}>
-                                  <IconWorkflow size={11} />
-                                </IconTile>
-                                <IconActivity size={11} />
-                                <span>{SWARM_STATE_LABELS[item.state] || item.state}</span>
-                              </span>
-                              <span className="dsh-fleet-pill" style={{ fontSize: 10 }}>
-                                Swarm
-                              </span>
-                            </div>
-                            <div
-                              style={{
-                                fontSize: 12.5,
-                                fontWeight: 600,
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
-                            >
-                              {item.workerName}
-                            </div>
-                            <div
-                              style={{
-                                fontSize: 11,
-                                color: 'var(--fleet-text-2)',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
-                            >
-                              {item.summary}
-                            </div>
-                          </button>
-                        </WithTaskHover>
+                          onHoverStart={handleHoverStart}
+                          onHoverEnd={handleHoverEnd}
+                        />
                       )
                     })}
                   </div>
@@ -1545,14 +1511,280 @@ export function TopologyView({
   )
 }
 
+const WorkspaceTopologyCard = memo(function WorkspaceTopologyCard({
+  refCb,
+  ws,
+  selected,
+  dimmed,
+  culled = false,
+  culledHeight = 78,
+  onToggle,
+  onHoverStart,
+  onHoverEnd,
+}) {
+  const hasBlocked = ws.blocked > 0
+  if (culled) {
+    return (
+      <div
+        ref={refCb}
+        data-topology-workspace={ws.label}
+        data-topology-machine={ws.machine}
+        data-culled="true"
+        style={{
+          width: '100%',
+          minHeight: culledHeight,
+          borderRadius: 12,
+          border: '0.5px solid var(--fleet-border)',
+          background: 'var(--fleet-bg)',
+          opacity: dimmed ? 0.28 : 0.72,
+        }}
+      />
+    )
+  }
+  return (
+    <button
+      ref={refCb}
+      type="button"
+      data-topology-interactive="true"
+      className={`dsh-fleet-topology-ws dsh-fleet-glass-card${selected ? ' dsh-fleet-topology-ws--active' : ''}`}
+      onClick={() => onToggle?.(ws.id)}
+      onMouseEnter={() => onHoverStart?.(ws.id)}
+      onMouseLeave={() => onHoverEnd?.(ws.id)}
+      data-topology-workspace={ws.label}
+      data-topology-machine={ws.machine}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 7,
+        width: '100%',
+        padding: '11px 12px',
+        borderRadius: 12,
+        border: `0.5px solid ${
+          selected
+            ? 'var(--fleet-border-selected)'
+            : hasBlocked
+              ? `color-mix(in srgb, ${STATUS_COLORS.blocked} 48%, transparent)`
+              : 'var(--dsw-alias-border-l2, var(--fleet-border-strong))'
+        }`,
+        background: selected
+          ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 10%, var(--fleet-bg))'
+          : 'color-mix(in srgb, var(--fleet-bg) 96%, var(--fleet-bg-elev))',
+        boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 10px rgba(0, 0, 0, 0.05)',
+        color: 'var(--fleet-text)',
+        textAlign: 'left',
+        cursor: 'pointer',
+        opacity: dimmed ? 0.28 : 1,
+        transition: 'opacity 150ms ease, border-color 150ms ease, transform 150ms ease',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <IconTile tone={ws.isRemote ? 'indigo' : 'blue'} size={24}>
+          <IconFolderOpen size={13} />
+        </IconTile>
+        <strong
+          title={ws.label}
+          style={{
+            flex: '1 1 auto',
+            minWidth: 0,
+            fontSize: 13,
+            fontWeight: 620,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {ws.label}
+        </strong>
+        <span className="dsh-fleet-pill dsh-fleet-num" style={{ flexShrink: 0 }}>
+          {ws.panes.length}
+        </span>
+      </div>
+      {ws.isRemote && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <span className="dsh-fleet-pill dsh-fleet-topology-host-pill" style={{ fontSize: 10.5, padding: '0 6px' }}>
+            <IconServer size={10} />
+            <span>{ws.machine}</span>
+          </span>
+        </div>
+      )}
+      <div
+        className="dsh-fleet-num"
+        style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, color: 'var(--fleet-text-2)' }}
+      >
+        {ws.working > 0 && <span style={{ color: STATUS_COLORS.working }}>运行 {ws.working}</span>}
+        {ws.blocked > 0 && <span style={{ color: STATUS_COLORS.blocked }}>待审 {ws.blocked}</span>}
+        {ws.done > 0 && <span style={{ color: STATUS_COLORS.done }}>完成 {ws.done}</span>}
+        {ws.stalled > 0 && <span style={{ color: STATUS_COLORS.stalled }}>停滞 {ws.stalled}</span>}
+        {ws.working === 0 && ws.blocked === 0 && ws.done === 0 && ws.stalled === 0 && (
+          <span style={{ color: 'var(--fleet-text-3)' }}>空闲</span>
+        )}
+      </div>
+    </button>
+  )
+})
+
+const SwarmWorkerTopologyCard = memo(function SwarmWorkerTopologyCard({
+  refCb,
+  item,
+  now,
+  inspected,
+  dimmed,
+  culled = false,
+  culledHeight = 86,
+  onInspect,
+  onEnter,
+  onPinRight,
+  onOpenTerminal,
+  onHoverStart,
+  onHoverEnd,
+}) {
+  const swColor = STATUS_COLORS[item.mappedStatus] || STATUS_COLORS.idle
+  if (culled) {
+    return (
+      <div
+        ref={refCb}
+        data-culled="true"
+        style={{
+          width: '100%',
+          minHeight: culledHeight,
+          borderRadius: 12,
+          border: '0.5px solid var(--fleet-border)',
+          borderLeft: `3px solid ${swColor}`,
+          background: 'var(--fleet-bg)',
+          opacity: dimmed ? 0.28 : 0.72,
+        }}
+      />
+    )
+  }
+  const swTone = item.mappedStatus === 'working'
+    ? 'blue'
+    : item.mappedStatus === 'done'
+      ? 'emerald'
+      : item.mappedStatus === 'blocked'
+        ? 'amber'
+        : 'slate'
+  return (
+    <WithTaskHover
+      pane={item.pane}
+      now={now}
+      disabled={inspected}
+      onSelect={onEnter}
+      onPinRight={onPinRight}
+      onOpenTerminal={onOpenTerminal}
+      placement="left"
+    >
+      <button
+        ref={refCb}
+        type="button"
+        data-topology-interactive="true"
+        className={`dsh-fleet-topology-swarm-node dsh-fleet-glass-card${inspected ? ' dsh-fleet-topology-node--inspected' : ''}`}
+        onClick={() => onInspect?.(item.pane)}
+        onDoubleClick={(e) => {
+          e.stopPropagation()
+          onEnter?.(item.pane.id)
+        }}
+        onMouseEnter={() => onHoverStart?.(item.id)}
+        onMouseLeave={() => onHoverEnd?.(item.id)}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+          width: '100%',
+          padding: '10px 11px',
+          borderRadius: 12,
+          border: inspected
+            ? '1px solid var(--fleet-border-selected)'
+            : `0.5px solid color-mix(in srgb, ${swColor} 42%, var(--fleet-border))`,
+          borderLeft: `3px solid ${swColor}`,
+          background: 'color-mix(in srgb, var(--fleet-bg) 96%, var(--fleet-bg-elev))',
+          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 10px rgba(0, 0, 0, 0.05)',
+          color: 'var(--fleet-text)',
+          textAlign: 'left',
+          cursor: 'pointer',
+          opacity: dimmed ? 0.28 : 1,
+          transition: 'opacity 150ms ease, border-color 150ms ease',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: swColor, fontWeight: 580 }}>
+            <IconTile tone={swTone} size={20}>
+              <IconWorkflow size={11} />
+            </IconTile>
+            <IconActivity size={11} />
+            <span>{SWARM_STATE_LABELS[item.state] || item.state}</span>
+          </span>
+          <span className="dsh-fleet-pill" style={{ fontSize: 10 }}>
+            Swarm
+          </span>
+        </div>
+        <div
+          style={{
+            fontSize: 12.5,
+            fontWeight: 600,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {item.workerName}
+        </div>
+        <div
+          style={{
+            fontSize: 11,
+            color: 'var(--fleet-text-2)',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {item.summary}
+        </div>
+      </button>
+    </WithTaskHover>
+  )
+})
+
+function areAgentTopologyCardPropsEqual(prev, next) {
+  if (prev.inspected !== next.inspected) return false
+  if (prev.selected !== next.selected) return false
+  if (prev.dimmed !== next.dimmed) return false
+  if (prev.culled !== next.culled) return false
+  if (prev.culled && next.culled && prev.culledHeight === next.culledHeight) return true
+  const p = prev.pane
+  const n = next.pane
+  if (p !== n) {
+    if (!p || !n) return false
+    if (p.id !== n.id) return false
+    if (p.status !== n.status) return false
+    if (p.revision !== n.revision) return false
+    if (p.title !== n.title) return false
+    if (p.sessionTitle !== n.sessionTitle) return false
+    if (p.taskBrief !== n.taskBrief) return false
+    if (p.summary !== n.summary) return false
+    if (p.stalled !== n.stalled) return false
+    if (p.branch !== n.branch) return false
+    if (p.worktree !== n.worktree) return false
+    if (p.dirtyCount !== n.dirtyCount) return false
+    if (p.writable !== n.writable) return false
+    if (p.stateSince !== n.stateSince) return false
+    if (p.completionSeq !== n.completionSeq) return false
+  }
+  if (isUnread(p, prev.seen) !== isUnread(n, next.seen)) return false
+  if (formatElapsed(prev.now - (p?.stateSince ?? prev.now)) !== formatElapsed(next.now - (n?.stateSince ?? next.now))) return false
+  return true
+}
+
 const AgentTopologyCard = memo(function AgentTopologyCard({
   refCb,
+  nodeId = null,
   pane,
   now,
   seen,
   inspected,
   selected,
   dimmed,
+  culled = false,
+  culledHeight = 96,
   onInspect,
   onEnter,
   onPinRight,
@@ -1562,6 +1794,29 @@ const AgentTopologyCard = memo(function AgentTopologyCard({
 }) {
   const toneInfo = classifyNodeTone(pane, now)
   const borderAccent = toneInfo.color
+  const machine = paneMachineKey(pane)
+  const effectiveNodeId = nodeId || `node:${pane.id}`
+
+  if (culled) {
+    return (
+      <div
+        ref={refCb}
+        data-topology-pane-id={pane.id}
+        data-topology-machine={machine}
+        data-node-tone={toneInfo.tone}
+        data-culled="true"
+        style={{
+          minHeight: culledHeight,
+          borderRadius: 12,
+          border: '0.5px solid var(--fleet-border)',
+          borderLeft: `3px solid ${borderAccent}`,
+          background: 'var(--fleet-bg)',
+          opacity: dimmed ? 0.28 : 0.72,
+        }}
+      />
+    )
+  }
+
   const title = paneDisplayTitle(pane)
   const brief = paneWorkBrief(pane)
   const elapsed = formatElapsed(now - (pane.stateSince ?? now))
@@ -1570,7 +1825,6 @@ const AgentTopologyCard = memo(function AgentTopologyCard({
   const bot = isBotPane(pane)
   const acp = isAcpPane(pane)
   const remote = isRemotePane(pane)
-  const machine = paneMachineKey(pane)
   const wt = worktreeLabelFor(pane)
   const branch = typeof pane.branch === 'string' && pane.branch.trim() ? pane.branch.trim() : null
   const dirtyCount = typeof pane.dirtyCount === 'number' && pane.dirtyCount > 0 ? pane.dirtyCount : 0
@@ -1597,22 +1851,22 @@ const AgentTopologyCard = memo(function AgentTopologyCard({
         className={`dsh-fleet-topology-node dsh-fleet-glass-card${inspected ? ' dsh-fleet-topology-node--inspected' : ''}${selected ? ' dsh-fleet-topology-node--selected' : ''}${remote ? ' dsh-fleet-topology-node--remote' : ''}`}
         onClick={(e) => {
           e.stopPropagation()
-          onInspect?.()
+          onInspect?.(pane)
         }}
         onDoubleClick={(e) => {
           e.stopPropagation()
-          onEnter?.()
+          onEnter?.(pane.id)
         }}
-        onMouseEnter={onHoverStart}
-        onMouseLeave={onHoverEnd}
+        onMouseEnter={() => onHoverStart?.(effectiveNodeId)}
+        onMouseLeave={() => onHoverEnd?.(effectiveNodeId)}
         onKeyDown={(e) => {
           if (e.key === ' ') {
             e.preventDefault()
-            onInspect?.()
+            onInspect?.(pane)
           } else if (e.key === 'Enter') {
             e.preventDefault()
-            if (inspected) onEnter?.()
-            else onInspect?.()
+            if (inspected) onEnter?.(pane.id)
+            else onInspect?.(pane)
           }
         }}
         data-topology-pane-id={pane.id}
@@ -1754,7 +2008,7 @@ const AgentTopologyCard = memo(function AgentTopologyCard({
       </div>
     </WithTaskHover>
   )
-})
+}, areAgentTopologyCardPropsEqual)
 
 const tierHeaderStyle = {
   fontSize: 11,

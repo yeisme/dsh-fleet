@@ -1,4 +1,6 @@
 /** HTTP adapter. This is the only SDK module that touches fetch, EventSource, or Fleet route literals. */
+import { ClientRequestCache, cacheResponse, makeClientCacheKey } from '../cache.js'
+
 export function resolveFleetBase(input = undefined) {
   const raw = input ?? globalThis?.location?.origin ?? ''
   const value = String(raw || '').replace(/\/+$/, '')
@@ -11,8 +13,35 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+function readHeader(headers, name) {
+  if (!headers) return null
+  if (typeof headers.get === 'function') {
+    return headers.get(name) ?? headers.get(name.toLowerCase()) ?? null
+  }
+  const lower = name.toLowerCase()
+  for (const [k, v] of Object.entries(headers)) {
+    if (String(k).toLowerCase() === lower) return v
+  }
+  return null
+}
+
+const READ_CACHE_TTLS = Object.freeze({
+  telemetry: { ttlMs: 3000, swrMs: 12000 },
+  diagnostics: { ttlMs: 2500, swrMs: 8000 },
+  gitDiff: { ttlMs: 4000, swrMs: 15000 },
+  frames: { ttlMs: 1500, swrMs: 5000 },
+  screen: { ttlMs: 1200, swrMs: 4000 },
+  filePreview: { ttlMs: 8000, swrMs: 30000 },
+})
+
 export class HttpAdapter {
-  constructor({ baseUrl = resolveFleetBase(), fetchImpl = globalThis.fetch?.bind(globalThis), EventSourceImpl = globalThis.EventSource } = {}) {
+  constructor({
+    baseUrl = resolveFleetBase(),
+    fetchImpl = globalThis.fetch?.bind(globalThis),
+    EventSourceImpl = globalThis.EventSource,
+    cache = null,
+    cacheOptions = undefined,
+  } = {}) {
     this.kind = 'live'
     this.baseUrl = resolveFleetBase(baseUrl)
     this._fetch = fetchImpl
@@ -20,6 +49,19 @@ export class HttpAdapter {
     this._listeners = new Set()
     this._stream = null
     this._state = null
+    this.cache = cache instanceof ClientRequestCache ? cache : new ClientRequestCache(cacheOptions)
+  }
+
+  cancelScope(scope) {
+    return this.cache.cancelScope(scope)
+  }
+
+  clearClientCache(namespace = undefined) {
+    return this.cache.clear(namespace)
+  }
+
+  getCacheStats() {
+    return this.cache.stats()
   }
 
   openStream() {
@@ -34,13 +76,37 @@ export class HttpAdapter {
     }
   }
 
+  _invalidatePaneReadCache(paneId) {
+    if (!paneId) return
+    this.cache.invalidate({ tag: `pane:${paneId}` })
+  }
+
+  _invalidateChangedPanes(prevState, nextState) {
+    if (!prevState?.panes || !Array.isArray(nextState?.panes)) return
+    const prevById = new Map(prevState.panes.map((p) => [String(p.id), p]))
+    for (const pane of nextState.panes) {
+      const id = String(pane.id)
+      const prev = prevById.get(id)
+      if (!prev || prev.revision !== pane.revision || prev.status !== pane.status) {
+        this._invalidatePaneReadCache(id)
+      }
+      prevById.delete(id)
+    }
+    for (const removedId of prevById.keys()) {
+      this._invalidatePaneReadCache(removedId)
+    }
+  }
+
   _openStream() {
     if (this._stream || typeof this._EventSource !== 'function') return
     const es = this.openStream()
     es.addEventListener('state', (event) => {
       try {
         const parsed = JSON.parse(event.data)
-        if (parsed && parsed.ok === true) this._notify(parsed)
+        if (parsed && parsed.ok === true) {
+          this._invalidateChangedPanes(this._state, parsed)
+          this._notify(parsed)
+        }
       } catch { /* ignore malformed SSE payload */ }
     })
     es.addEventListener?.('delta', (event) => {
@@ -58,8 +124,15 @@ export class HttpAdapter {
           return
         }
         const panes = new Map((this._state.panes || []).map((pane) => [String(pane.id), pane]))
-        for (const pane of delta.upsertPanes || []) panes.set(String(pane.id), pane)
-        for (const id of delta.removePaneIds || []) panes.delete(String(id))
+        for (const pane of delta.upsertPanes || []) {
+          const id = String(pane.id)
+          panes.set(id, pane)
+          this._invalidatePaneReadCache(id)
+        }
+        for (const id of delta.removePaneIds || []) {
+          panes.delete(String(id))
+          this._invalidatePaneReadCache(String(id))
+        }
         this._notify({ ...this._state, ...delta, panes: [...panes.values()], ok: true })
       } catch { /* ignore malformed SSE payload */ }
     })
@@ -163,12 +236,127 @@ export class HttpAdapter {
     }
   }
 
+  async _jsonConditional(url, init, { etag = null, cachedValue = undefined, signal = null } = {}) {
+    if (typeof this._fetch !== 'function') {
+      return cacheResponse({ ok: false, status: 503, reason: 'herdr-offline', message: 'fetch 不可用' })
+    }
+    const headers = { ...(init?.headers || {}) }
+    if (etag) headers['if-none-match'] = etag
+    const effectiveSignal = signal ?? init?.signal ?? undefined
+    const attempt = async () => {
+      const response = await this._fetch(url, {
+        credentials: 'same-origin',
+        ...init,
+        headers,
+        ...(effectiveSignal ? { signal: effectiveSignal } : {}),
+      })
+      const responseEtag = readHeader(response?.headers, 'etag')
+      if (response.status === 304) {
+        return cacheResponse(cachedValue, { etag: responseEtag ?? etag, notModified: true })
+      }
+      let payload
+      try {
+        payload = await response.json()
+      } catch {
+        payload = { ok: false, reason: 'internal', message: `HTTP ${response.status}` }
+      }
+      const merged = payload && typeof payload === 'object'
+        ? { status: response.status, ...payload }
+        : { ok: false, status: response.status, reason: 'internal', message: '响应格式错误' }
+      const effectiveEtag = responseEtag || (typeof merged.etag === 'string' && merged.etag.length > 0 ? merged.etag : null)
+      return cacheResponse(merged, { etag: effectiveEtag })
+    }
+    try {
+      return await attempt()
+    } catch (error) {
+      if (error?.name === 'AbortError' || effectiveSignal?.aborted) throw error
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      if (effectiveSignal?.aborted) {
+        const abortErr = new Error('Request aborted')
+        abortErr.name = 'AbortError'
+        throw abortErr
+      }
+      try {
+        return await attempt()
+      } catch (retryError) {
+        if (retryError?.name === 'AbortError' || effectiveSignal?.aborted) throw retryError
+        const raw = String(retryError?.message ?? retryError)
+        const friendly = /failed to fetch|load failed|networkerror/i.test(raw)
+          ? '网络请求暂时中断，正在自动重连…'
+          : raw
+        return cacheResponse({ ok: false, status: 503, reason: 'herdr-offline', message: friendly })
+      }
+    }
+  }
+
+  async _cachedJson(key, url, { ttlMs, swrMs, ns, tags, scope, force = false, signal = null, init = undefined } = {}) {
+    try {
+      return await this.cache.get(
+        key,
+        ({ signal: reqSignal, etag, cachedValue }) => this._jsonConditional(url, init, {
+          etag,
+          cachedValue,
+          signal: reqSignal,
+        }),
+        { ttlMs, swrMs, ns, tags, scope, force, signal },
+      )
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        return { ok: false, status: 0, aborted: true, reason: 'aborted', message: '请求已取消' }
+      }
+      const raw = String(error?.message ?? error)
+      return { ok: false, status: 503, reason: 'herdr-offline', message: raw }
+    }
+  }
+
   async getState() {
     return await this._json(`${this.baseUrl}/state`)
   }
 
-  async getTelemetry() {
-    return await this._json(`${this.baseUrl}/telemetry`)
+  async getTelemetry(options = {}) {
+    const opts = typeof options === 'string' ? { section: options } : (isPlainObject(options) ? options : {})
+    const section = typeof opts.section === 'string' && opts.section.trim() ? opts.section.trim() : null
+    const qs = section ? `?${new URLSearchParams({ section }).toString()}` : ''
+    const key = makeClientCacheKey('telemetry', section || 'all')
+    return await this._cachedJson(key, `${this.baseUrl}/telemetry${qs}`, {
+      ...READ_CACHE_TTLS.telemetry,
+      ns: 'telemetry',
+      tags: ['telemetry'],
+      scope: opts.scope ?? 'route:monitor',
+      force: Boolean(opts.force),
+      signal: opts.signal ?? null,
+    })
+  }
+
+  async getDiagnostics(options = {}) {
+    const opts = isPlainObject(options) ? options : {}
+    return await this._cachedJson('diagnostics:snapshot', `${this.baseUrl}/diagnostics`, {
+      ...READ_CACHE_TTLS.diagnostics,
+      ns: 'diagnostics',
+      tags: ['diagnostics'],
+      scope: opts.scope ?? 'route:monitor',
+      force: Boolean(opts.force),
+      signal: opts.signal ?? null,
+    })
+  }
+
+  async clearCache(namespace = undefined) {
+    const ns = typeof namespace === 'string'
+      ? namespace.trim()
+      : (isPlainObject(namespace) && typeof namespace.namespace === 'string' ? namespace.namespace.trim() : '')
+    if (ns) {
+      this.cache.clear(ns)
+      this.cache.invalidate({ ns: 'diagnostics' })
+      this.cache.invalidate({ ns: 'telemetry' })
+    } else {
+      this.cache.clear()
+    }
+    const payload = ns ? { namespace: ns } : {}
+    return await this._json(`${this.baseUrl}/diagnostics/cache-clear`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
   }
 
   async getMetrics(paneId) {
@@ -333,11 +521,19 @@ export class HttpAdapter {
     })
   }
 
-  async getGitDiff(paneId, { base, ignoreWhitespace } = {}) {
+  async getGitDiff(paneId, { base, ignoreWhitespace, force = false, signal = null, scope = undefined } = {}) {
     const params = new URLSearchParams({ pane: paneId })
     if (base && base !== 'working') params.set('base', base)
     if (ignoreWhitespace) params.set('ignoreWhitespace', '1')
-    return await this._json(`${this.baseUrl}/git?${params.toString()}`)
+    const key = makeClientCacheKey('git', 'diff', paneId, base || 'working', ignoreWhitespace ? 1 : 0)
+    return await this._cachedJson(key, `${this.baseUrl}/git?${params.toString()}`, {
+      ...READ_CACHE_TTLS.gitDiff,
+      ns: 'git',
+      tags: ['git', `pane:${paneId}`],
+      scope: scope ?? `pane:${paneId}`,
+      force: Boolean(force),
+      signal,
+    })
   }
 
   async gitGraph(paneId, { limit = 40, branch = null } = {}) {
@@ -360,11 +556,15 @@ export class HttpAdapter {
   }
 
   async gitWorkstationAction(paneId, payload = {}) {
-    return await this._json(this.baseUrl + '/git/workstation-action', {
+    const res = await this._json(this.baseUrl + '/git/workstation-action', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ paneId, ...payload }),
     })
+    this.cache.invalidate({ ns: 'git' })
+    this.cache.invalidate({ ns: 'preview' })
+    this._invalidatePaneReadCache(paneId)
+    return res
   }
 
   async getGitBlame(paneId, file) {
@@ -389,7 +589,7 @@ export class HttpAdapter {
   }
 
   async gitAction(paneId, { action, file, confirm = false } = {}) {
-    return await this._json(`${this.baseUrl}/git/action`, {
+    const res = await this._json(`${this.baseUrl}/git/action`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -399,14 +599,20 @@ export class HttpAdapter {
         ...(confirm ? { confirm: true } : {}),
       }),
     })
+    this.cache.invalidate({ ns: 'git' })
+    this.cache.invalidate({ ns: 'preview' })
+    this._invalidatePaneReadCache(paneId)
+    return res
   }
 
   async renamePane(paneId, title) {
-    return await this._json(`${this.baseUrl}/pane/rename`, {
+    const res = await this._json(`${this.baseUrl}/pane/rename`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ pane: paneId, title }),
     })
+    this._invalidatePaneReadCache(paneId)
+    return res
   }
 
 
@@ -441,13 +647,21 @@ export class HttpAdapter {
     return await this._json(`${this.baseUrl}/file/resolve?${params.toString()}`)
   }
 
-  async getFilePreview(paneId, filePath, { start = null, end = null, rev = null, reveal = false } = {}) {
+  async getFilePreview(paneId, filePath, { start = null, end = null, rev = null, reveal = false, force = false, signal = null, scope = undefined } = {}) {
     const params = new URLSearchParams({ pane: paneId, path: String(filePath ?? '') })
     if (Number.isInteger(start) && start >= 1) params.set('start', String(start))
     if (Number.isInteger(end) && end >= 1) params.set('end', String(end))
     if (rev === 'HEAD') params.set('rev', 'HEAD')
     if (reveal) params.set('reveal', '1')
-    return await this._json(`${this.baseUrl}/file/preview?${params.toString()}`)
+    const key = makeClientCacheKey('preview', paneId, String(filePath ?? ''), start ?? '', end ?? '', rev ?? '', reveal ? 1 : 0)
+    return await this._cachedJson(key, `${this.baseUrl}/file/preview?${params.toString()}`, {
+      ...READ_CACHE_TTLS.filePreview,
+      ns: 'preview',
+      tags: ['preview', `pane:${paneId}`],
+      scope: scope ?? `pane:${paneId}`,
+      force: Boolean(force),
+      signal,
+    })
   }
 
   getFileRawUrl(paneId, filePath, { download = false } = {}) {
@@ -497,24 +711,28 @@ export class HttpAdapter {
   }
 
   async terminalInput(paneId, payload = {}) {
-    return await this._json(`${this.baseUrl}/terminal/input`, {
+    const res = await this._json(`${this.baseUrl}/terminal/input`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ pane: paneId, ...payload }),
     })
+    this.cache.delete(makeClientCacheKey('screen', paneId))
+    return res
   }
 
   async terminalResize(paneId, { cols, rows } = {}) {
-    return await this._json(`${this.baseUrl}/terminal/resize`, {
+    const res = await this._json(`${this.baseUrl}/terminal/resize`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ pane: paneId, cols, rows }),
     })
+    this.cache.delete(makeClientCacheKey('screen', paneId))
+    return res
   }
 
   async terminalScroll(paneId, body = {}) {
     const payload = isPlainObject(body) ? body : { lines: body }
-    return await this._json(`${this.baseUrl}/terminal/scroll`, {
+    const res = await this._json(`${this.baseUrl}/terminal/scroll`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -525,6 +743,8 @@ export class HttpAdapter {
         ...(payload.offsetFromBottom !== undefined ? { offsetFromBottom: payload.offsetFromBottom } : {}),
       }),
     })
+    this.cache.delete(makeClientCacheKey('screen', paneId))
+    return res
   }
 
   async terminalLayout(paneId, body = {}) {
@@ -536,49 +756,74 @@ export class HttpAdapter {
     })
   }
 
-  async getFrames(paneId, { after, before, limit } = {}) {
+  async getFrames(paneId, { after, before, limit, force = false, signal = null, scope = undefined } = {}) {
     const params = new URLSearchParams({ pane: paneId })
     if (after !== undefined && after !== null) params.set('after', String(after))
     if (before !== undefined && before !== null) params.set('before', String(before))
     if (limit !== undefined && limit !== null) params.set('limit', String(limit))
-    return await this._json(`${this.baseUrl}/frames?${params.toString()}`)
+    const key = makeClientCacheKey('frames', paneId, after ?? '', before ?? '', limit ?? '')
+    return await this._cachedJson(key, `${this.baseUrl}/frames?${params.toString()}`, {
+      ...READ_CACHE_TTLS.frames,
+      ns: 'frames',
+      tags: ['frames', `pane:${paneId}`],
+      scope: scope ?? `pane:${paneId}`,
+      force: Boolean(force),
+      signal,
+    })
   }
 
-  async getScreen(paneId) {
+  async getScreen(paneId, { force = false, signal = null, scope = undefined } = {}) {
     const params = new URLSearchParams({ pane: paneId })
-    return await this._json(`${this.baseUrl}/screen?${params.toString()}`)
+    const key = makeClientCacheKey('screen', paneId)
+    return await this._cachedJson(key, `${this.baseUrl}/screen?${params.toString()}`, {
+      ...READ_CACHE_TTLS.screen,
+      ns: 'screen',
+      tags: ['screen', `pane:${paneId}`],
+      scope: scope ?? `pane:${paneId}`,
+      force: Boolean(force),
+      signal,
+    })
   }
 
   async act(request) {
-    return await this._json(`${this.baseUrl}/act`, {
+    const res = await this._json(`${this.baseUrl}/act`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(request),
     })
+    if (request?.pane) this._invalidatePaneReadCache(request.pane)
+    this.cache.invalidate({ ns: 'telemetry' })
+    return res
   }
 
   async setPolicy(write) {
-    return await this._json(`${this.baseUrl}/policy`, {
+    const res = await this._json(`${this.baseUrl}/policy`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ write }),
     })
+    this.cache.invalidate({ ns: 'telemetry' })
+    return res
   }
 
   async registerBot(bot) {
-    return await this._json(`${this.baseUrl}/bots/register`, {
+    const res = await this._json(`${this.baseUrl}/bots/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(bot),
     })
+    this.cache.invalidate({ ns: 'telemetry' })
+    return res
   }
 
   async spawn(spec) {
-    return await this._json(`${this.baseUrl}/spawn`, {
+    const res = await this._json(`${this.baseUrl}/spawn`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(spec),
     })
+    this.cache.invalidate({ ns: 'telemetry' })
+    return res
   }
 
   async spawnAgent(spec) {
@@ -604,5 +849,6 @@ export class HttpAdapter {
   close() {
     this._listeners.clear()
     this._closeStream()
+    this.cache.cancelAll()
   }
 }
