@@ -31,6 +31,9 @@ import {
 } from './fleet/pane-view.jsx'
 import { FleetPluginBadge, FleetPluginConfig } from './fleet/plugin-config.jsx'
 import { getSharedFleetStore } from './fleet/store-client.js'
+import { FleetNativeComposer, FleetNativeSessionView, FleetNewChatEnginePicker } from './bridge/native-chat-bridge.jsx'
+import { FleetSidebarSessionHover, FleetSidebarSessionLeading, FleetSidebarSessionMenuItem, FleetSidebarSessionTrailing, FleetWorkspaceFilterAction } from './bridge/sidebar-workspace-slots.jsx'
+import { getBindingForSession } from './bridge/fleet-bridge-store.js'
 
 /* global createLegacyPlugin -- defined by the classic prelude that scripts/build.mjs inlines
    (src/legacy/threads-btw.classic.js + glue), not imported. */
@@ -364,7 +367,100 @@ function registerFleet(ctx) {
       order: 20,
       label: () => 'Agent 舰队状态',
     }, PluginDetailBadgeEntry)), 'fleet: register plugins detail badge')
+
+    /* Wave 3 native workspace/chat bridge. Every optional host slot is isolated so a
+       missing slot or renderer contract cannot affect the existing Fleet UI. */
+    const bridgeEffect = (label, slotName, definition, component) => {
+      try {
+        scope.effect(() => {
+          try { return scope.slots.inject(slotName, () => scope.slots.register(definition, component)) } catch (error) {
+            console.warn('[dsh-fleet] optional bridge slot registration failed:', slotName, error)
+            return undefined
+          }
+        }, label)
+      } catch (error) {
+        console.warn('[dsh-fleet] optional bridge slot unavailable:', slotName, error)
+      }
+    }
+    const openBridgeInFleet = (binding) => openMainFleet(scope, binding?.paneId || binding?.sessionId)
+    const openBridgeTerminal = (binding) => openOfficialTerminal(scope, binding)
+    const openSyncHub = () => openMainFleet(scope)
+
+    bridgeEffect('fleet: register workspace leading bridge slot', 'sidebar.session.row.leading', {
+      name: 'sidebar.session.row.leading', id: 'fleet-bridge-leading', order: 10,
+    }, FleetSidebarSessionLeading)
+    bridgeEffect('fleet: register workspace trailing bridge slot', 'sidebar.session.row.trailing', {
+      name: 'sidebar.session.row.trailing', id: 'fleet-bridge-trailing', order: 10,
+    }, FleetSidebarSessionTrailing)
+    bridgeEffect('fleet: register workspace hover bridge slot', 'sidebar.session.row.hover', {
+      name: 'sidebar.session.row.hover', id: 'fleet-bridge-hover', order: 10,
+    }, FleetSidebarSessionHover)
+    bridgeEffect('fleet: register workspace menu bridge slot', 'sidebar.workspaces.session.menu.item', {
+      name: 'sidebar.workspaces.session.menu.item', id: 'fleet-bridge-menu', order: 10,
+    }, (props) => React.createElement(FleetSidebarSessionMenuItem, {
+      ...props,
+      onOpenInFleet: openBridgeInFleet,
+      onOpenTerminal: openBridgeTerminal,
+    }))
+    bridgeEffect('fleet: register workspace filter action', 'sidebar.panellist.actions', {
+      name: 'sidebar.panellist.actions', id: 'fleet-bridge-filter', order: 20,
+    }, () => React.createElement(FleetWorkspaceFilterAction, { onOpenSyncHub: openSyncHub }))
+    bridgeEffect('fleet: register native bridge session view', 'conversation.view', {
+      name: 'conversation.view', id: 'fleet-session', order: -10, label: () => 'Herdr / ACP',
+    }, (props) => React.createElement(FleetNativeSessionView, {
+      ...props,
+      onOpenInFleet: openBridgeInFleet,
+      onOpenOfficialTerminal: openBridgeTerminal,
+      onOpenFile: (file) => openDshFile(scope, file?.target || file?.path || file),
+    }))
+    bridgeEffect('fleet: register native bridge composer', 'conversation.composer', {
+      name: 'conversation.composer', id: 'fleet-bridge-composer', order: -10, priority: 100,
+      select: ({ sessionId }) => getBindingForSession(sessionId) ?? null,
+    }, (props) => React.createElement(FleetNativeComposer, {
+      ...props,
+      sessionId: props.sessionId,
+      onOpenOfficialTerminal: openBridgeTerminal,
+    }))
+    bridgeEffect('fleet: register new chat engine picker', 'conversation.input.left', {
+      name: 'conversation.input.left', id: 'fleet-new-chat-engine', order: 55,
+    }, (props) => React.createElement(FleetNewChatEnginePicker, {
+      ...props,
+      cwd: props.cwd || props.workspacePath || props.path || '',
+      onOpenedSession: (sessionId) => {
+        try {
+          conversationService?.open?.(sessionId)
+          sessionsService?.open?.(sessionId)
+        } catch { /* host navigation is optional */ }
+        openMainFleet(scope, sessionId)
+      },
+    }))
   })
+
+  const registerWorkspaceContextMenu = (contextMenus, scope) => {
+    try {
+      contextMenus?.register?.({
+          id: 'fleet-bridge-workspace-menu',
+          target: 'workspace',
+          order: 20,
+          resolve: ({ workspaceId, path, displayTitle }) => [{
+            id: 'fleet-bridge-sync-workspace',
+            label: '在 Agent 舰队中定位',
+            workspaceId,
+            path,
+            displayTitle,
+            onSelect: () => openMainFleet(scope),
+          }],
+        })
+    } catch (error) {
+      console.warn('[dsh-fleet] optional workspace context menu unavailable:', error)
+    }
+  }
+  try {
+    if (typeof ctx.contextMenus?.register === 'function') registerWorkspaceContextMenu(ctx.contextMenus, ctx)
+    else ctx.inject(['contextMenus'], (scope) => registerWorkspaceContextMenu(scope.contextMenus, scope))
+  } catch (error) {
+    console.warn('[dsh-fleet] optional context menu service unavailable:', error)
+  }
 
   /* 3. Right Sidebar Resource Protocol (`dsh-resource://fleet/pane/<id>`) */
   ctx.inject(['resources'], (scope) => {
