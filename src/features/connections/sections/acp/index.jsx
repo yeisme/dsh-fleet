@@ -1,13 +1,13 @@
 import React, { useState } from 'react'
 import { IconLink, IconRadio, IconShield, IconTile } from '../../../../ui/primitives/icons.jsx'
 
-export function AcpSection({ enabled = false, sessions = [], presets = [], onToggle, onConnect }) {
+export function AcpSection({ enabled = true, sessions = [], presets = [], available = [], onToggle, onConnect }) {
   const [argv, setArgv] = useState('')
   const [cwd, setCwd] = useState('~')
   const [env, setEnv] = useState('')
   function submit(event) {
     event.preventDefault()
-    if (!enabled || !argv.trim()) return
+    if (!argv.trim()) return
     const args = argv.trim().split(/\s+/)
     onConnect?.({ argv: args, cwd: cwd.trim() || '~', env: env.trim() ? { [env.trim().split('=')[0]]: env.trim().split('=').slice(1).join('=') } : {}, confirm: true })
   }
@@ -17,24 +17,27 @@ export function AcpSection({ enabled = false, sessions = [], presets = [], onTog
         <div className="connections-head-copy">
           <IconTile icon={IconRadio} tone="violet" size={32} />
           <div>
-            <p className="connections-eyebrow">SECTION 3</p>
-            <h2 id="connections-acp-title">ACP 原生协议面板</h2>
-            <p className="connections-muted">ACP 默认关闭。启用后只展示 initialize 协商返回的能力。</p>
+            <p className="connections-eyebrow">SECTION 2</p>
+            <h2 id="connections-acp-title">ACP Agent 引擎</h2>
+            <p className="connections-muted">ACP 默认启用，自动探测本机 CLI。命令以宿主用户权限启动。</p>
           </div>
         </div>
         <label className="connections-toggle">
           <input type="checkbox" checked={Boolean(enabled)} onChange={(event) => onToggle?.(event.target.checked)} />
-          <span>显式启用 ACP</span>
+          <span>启用 ACP</span>
         </label>
       </header>
       {!enabled ? (
         <div className="connections-callout">
           <IconShield size={14} />
-          <span>当前策略未启用 ACP。开启后连接会以宿主用户权限启动，并在确认框中展示完整 argv 与 cwd。</span>
+          <span>ACP 启动前会展示完整 argv、cwd 和环境变量，并要求 confirm: true。</span>
         </div>
       ) : (
         <>
-          <div className="connections-list">
+          <div className="connections-list"><h3 className="connections-subheading">自动探测到的本机 CLI</h3>
+            {available.map((item) => <article key={item.id || item.command || item.name} className="connections-row"><strong>{item.name || item.command || item.id}</strong><span className="connections-chip">available</span><button type="button" className="connections-link" onClick={() => onConnect?.({ argv: item.argv || [item.command || item.name], cwd: item.cwd || '~', env: item.env || {}, confirm: true })}>一键启动</button></article>)}
+          </div>
+          <div className="connections-list"><h3 className="connections-subheading">历史会话</h3>
             {sessions.length === 0 ? (
               <p className="connections-empty">暂无 ACP 会话</p>
             ) : sessions.map((session) => (
@@ -42,6 +45,7 @@ export function AcpSection({ enabled = false, sessions = [], presets = [], onTog
                 <strong>{session.name || session.id}</strong>
                 <span>{session.status || 'disconnected'}</span>
                 <code>{JSON.stringify(session.capabilities || session.initialize || {})}</code>
+                <button type="button" className="connections-link" onClick={() => onConnect?.({ sessionId: session.id, resume: true, confirm: true })}>一键续聊</button>
               </article>
             ))}
           </div>
@@ -54,7 +58,7 @@ export function AcpSection({ enabled = false, sessions = [], presets = [], onTog
               <span>连接 ACP Agent</span>
             </button>
           </form>
-          <p className="connections-muted">预设：{presets.length ? presets.map((preset) => preset.name || preset.id).join('、') : '仅使用用户预设'}</p>
+          <p className="connections-muted">自定义 ACP 命令需要 argv、cwd、env，并固定携带 confirm: true。预设：{presets.length ? presets.map((preset) => preset.name || preset.id).join('、') : '暂无预设'}</p>
         </>
       )}
     </section>

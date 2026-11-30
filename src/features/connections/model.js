@@ -1,9 +1,9 @@
 export const CONNECTION_SECTIONS = Object.freeze([
-  { id: 'herdr', label: '本机 Herdr 多 Session', shortLabel: 'Herdr Session' },
-  { id: 'ssh', label: '远程 SSH 集群 2.0', shortLabel: 'SSH 集群' },
-  { id: 'acp', label: 'ACP 原生协议面板', shortLabel: 'ACP' },
-  { id: 'bots', label: 'External Bots 与离屏通知', shortLabel: 'Bots / 通知' },
-  { id: 'toolchain', label: '工具链体检与编队蓝图库', shortLabel: '工具链 / 蓝图' },
+  { id: 'workspace-sync', label: '工作区同步与隐藏', shortLabel: '工作区同步' },
+  { id: 'acp', label: 'ACP Agent 引擎', shortLabel: 'ACP Agent' },
+  { id: 'herdr', label: 'Herdr 守护进程', shortLabel: 'Herdr' },
+  { id: 'bots', label: 'External Bots 与通知', shortLabel: 'Bots / 通知' },
+  { id: 'toolchain', label: '工具链与编队蓝图', shortLabel: '工具链 / 蓝图' },
 ])
 
 export const PARITY_ITEMS = Object.freeze([
