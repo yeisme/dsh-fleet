@@ -11,9 +11,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import { formatElapsed } from '../../shared/fleet/attention.js'
-import { parseAnsi, spanToReactStyle, stripAnsi } from './ansi.js'
-import { RichMarkdown } from './rich-render.jsx'
+import { stripAnsi } from './ansi.js'
 import { cleanScreenExcerpt, sanitizeWorkBrief } from './topology-helpers.js'
+import { collectDetailQuickFiles, DetailCwdBar, DetailQuickFilesBar, DetailRichExcerpt, DetailRichText } from './detail-render.jsx'
 import { formatTokensCompact } from './composer-helpers.js'
 import {
   extractRuntimeBadge,
@@ -59,23 +59,6 @@ const STATUS_META = {
 
 export function extractScreenPreviewLines(screenText, maxLines = 6) {
   return cleanScreenExcerpt(screenText, { maxLines }).map((line) => stripAnsi(line))
-}
-
-function isMarkdownExcerpt(text) {
-  return /```|^\s{0,3}#{1,6}\s|^\s*[-*+]\s+|^\s*\d+[.)]\s+|\[[^\]]+\]\([^)]*\)/m.test(text)
-}
-
-function InspectorScreenExcerpt({ rawText, mode = 'rendered', onOpenFile = null }) {
-  const lines = cleanScreenExcerpt(rawText || '', { maxLines: 18 })
-  if (lines.length === 0) return null
-  const text = lines.join('\n')
-  if (mode === 'raw') return <pre className="dsh-fleet-screen-raw">{text}</pre>
-  const plain = stripAnsi(lines.join('\n'))
-  if (!/\x1b\[/.test(text) || isMarkdownExcerpt(plain)) {
-    return <RichMarkdown text={plain} onOpenFile={onOpenFile} />
-  }
-  const parsed = parseAnsi(text)
-  return <pre className="dsh-fleet-screen-ansi">{parsed.map((line, lineIndex) => <span key={lineIndex}>{line.map((span, spanIndex) => <span key={`${lineIndex}-${spanIndex}`} style={spanToReactStyle(span.style)}>{span.text}</span>)}{lineIndex < parsed.length - 1 ? '\n' : null}</span>)}</pre>
 }
 
 function resolveMetricsSummary(pane, metricsProp) {
@@ -154,6 +137,7 @@ export function Inspector({
   now,
   metrics = null,
   screenData = null,
+  transport = null,
   screenLoading = false,
   sessionAssets = [],
   onRefreshScreen = null,
@@ -221,6 +205,13 @@ export function Inspector({
 
   const title = paneDisplayTitle(pane)
   const brief = sanitizeWorkBrief(paneWorkBrief(pane))
+  const quickFiles = collectDetailQuickFiles({
+    brief,
+    screenText: screenData?.text || '',
+    gitFiles: dirtyAssets,
+    recentActions: pane.recentActions || [],
+  })
+  const resolveRawUrl = (filePath, opts = {}) => (typeof transport?.getFileRawUrl === 'function' && pane?.id ? transport.getFileRawUrl(pane.id, filePath, opts) : '')
   const machine = paneMachineKey(pane)
   const isRemote = Boolean(pane.isRemote || machine !== 'local')
   const isBot = isBotPane(pane)
@@ -379,7 +370,9 @@ export function Inspector({
             </div>
           </div>
         </div>
-        {brief && <div className="dsh-fleet-ins-brief">{brief}</div>}
+        {brief && <div className="dsh-fleet-ins-brief"><DetailRichText text={brief} onOpenFile={onOpenFile} resolveRawUrl={resolveRawUrl} fallbackText={brief} /></div>}
+        <DetailCwdBar cwd={pane.cwd} onOpenFile={onOpenFile} onCopy={handleCopyCwd} copied={copiedCwd} />
+        <DetailQuickFilesBar files={quickFiles} onOpenFile={onOpenFile} onOpenDiff={onOpenDiff} />
 
         {editingTitle && (
           <form onSubmit={handleRename} className="dsh-fleet-ins-rename">
@@ -564,7 +557,7 @@ export function Inspector({
               {screenLoading && peekLines.length === 0
                 ? <div className="dsh-fleet-screen-empty">正在读取终端输出…</div>
                 : peekLines.length > 0
-                  ? <InspectorScreenExcerpt rawText={screenData?.text} mode={peekMode} onOpenFile={onOpenFile} />
+                  ? <DetailRichExcerpt rawText={screenData?.text} mode={peekMode} maxLines={18} onOpenFile={onOpenFile} resolveRawUrl={resolveRawUrl} />
                   : <div className="dsh-fleet-screen-empty">{screenData?.text ? '当前仅检测到终端状态栏，暂无正文输出。' : '暂无终端输出样本'}</div>}
             </div>
           )}

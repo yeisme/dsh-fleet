@@ -47,9 +47,8 @@ import {
   IconWorktree,
 } from './icons.jsx'
 import { extractRuntimeFooter, mergeRuntimeInfo } from './screen-digest.js'
-import { parseAnsi, spanToReactStyle, stripAnsi } from './ansi.js'
-import { RichMarkdown } from './rich-render.jsx'
 import { classifyNodeTone, cleanScreenExcerpt, sanitizeWorkBrief } from './topology-helpers.js'
+import { collectDetailQuickFiles, DetailActionRow, DetailCwdBar, DetailQuickFilesBar, DetailRichExcerpt, DetailRichText } from './detail-render.jsx'
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v)
 const RING_R = 5.5
@@ -118,36 +117,6 @@ function ActionIcon({ kind }) {
     default:
       return <IconHistory size={11} />
   }
-}
-
-function isMarkdownExcerpt(text) {
-  return /```|^\s{0,3}#{1,6}\s|^\s*[-*+]\s+|^\s*\d+[.)]\s+|\[[^\]]+\]\([^)]*\)/m.test(text)
-}
-
-function ScreenExcerpt({ rawText, maxLines = 18, mode = 'rendered', onOpenFile = null }) {
-  const lines = cleanScreenExcerpt(rawText || '', { maxLines })
-  if (lines.length === 0) return null
-  const text = lines.join('\n')
-  if (mode === 'raw') {
-    return <pre className="dsh-fleet-screen-raw">{text}</pre>
-  }
-  const plain = stripAnsi(lines.join('\n'))
-  if (!/\x1b\[/.test(text) || isMarkdownExcerpt(plain)) {
-    return <RichMarkdown text={plain} onOpenFile={onOpenFile} />
-  }
-  const parsed = parseAnsi(text)
-  return (
-    <pre className="dsh-fleet-screen-ansi">
-      {parsed.map((line, lineIndex) => (
-        <span key={lineIndex}>
-          {line.map((span, spanIndex) => (
-            <span key={`${lineIndex}-${spanIndex}`} style={spanToReactStyle(span.style)}>{span.text}</span>
-          ))}
-          {lineIndex < parsed.length - 1 ? '\n' : null}
-        </span>
-      ))}
-    </pre>
-  )
 }
 
 function resolveMetricsSummary(pane, metrics, footerRuntime) {
@@ -397,6 +366,14 @@ export function NodeDetailSheet({
   const recentActions = Array.isArray(pane.recentActions) && pane.recentActions.length > 0
     ? pane.recentActions.slice(0, 4)
     : (Array.isArray(effectiveMetrics?.recentActions) ? effectiveMetrics.recentActions.slice(0, 4) : [])
+  const quickFiles = collectDetailQuickFiles({
+    brief,
+    screenText: liveScreenText || '',
+    gitFiles: pane.gitFiles || pane.files || [],
+    recentActions,
+  })
+  const openDetailFile = useCallback((request) => onOpenFile?.(request, pane), [onOpenFile, pane])
+  const resolveRawUrl = (filePath, opts = {}) => (typeof transport?.getFileRawUrl === 'function' && pane?.id ? transport.getFileRawUrl(pane.id, filePath, opts) : '')
 
   const headerTileTone = isShell ? 'slate' : (bot ? 'violet' : toneInfo.iconTone)
 
@@ -632,19 +609,11 @@ export function NodeDetailSheet({
           <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--fleet-text-3)', marginBottom: 4 }}>
             任务摘要
           </div>
-          <div
-            className="dsh-fleet-node-sheet-brief"
-            style={{
-              fontSize: 12.5,
-              lineHeight: 1.56,
-              color: brief ? 'var(--fleet-text)' : 'var(--fleet-text-3)',
-              whiteSpace: 'pre-wrap',
-              wordBreak: 'break-word',
-            }}
-          >
-            {brief || (isShell ? '交互式终端 Shell 面板，随时可切入终端执行命令。' : '当前会话暂无详细工作摘要，可查看下方实时屏幕动态或进入工作台对话。')}
+          <div className="dsh-fleet-node-sheet-brief" style={{ fontSize: 12.5, lineHeight: 1.56, color: brief ? 'var(--fleet-text)' : 'var(--fleet-text-3)', wordBreak: 'break-word' }}>
+            <DetailRichText text={brief} onOpenFile={openDetailFile} resolveRawUrl={resolveRawUrl} fallbackText={isShell ? '交互式终端 Shell 面板，随时可切入终端执行命令。' : '当前会话暂无详细工作摘要，可查看下方实时屏幕动态或进入工作台对话。'} />
           </div>
         </section>
+        <DetailQuickFilesBar files={quickFiles} onOpenFile={openDetailFile} onOpenDiff={onOpenDiff ? (target) => onOpenDiff(pane.id, target) : null} />
 
         {/* Runtime Badges (Model / Effort / Branch / Context Ring / Warnings) */}
         {(mergedRuntime || branch || metricsSummary.contextPercent !== null || warningCount > 0) && (
@@ -879,46 +848,7 @@ export function NodeDetailSheet({
             </div>
           </div>
 
-          {cwd && (
-            <div
-              className="dsh-fleet-node-sheet-cwd"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                paddingTop: 7,
-                borderTop: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-                minWidth: 0,
-              }}
-            >
-              <IconCodeFile size={12} style={{ color: 'var(--fleet-text-3)', flexShrink: 0 }} />
-              <span
-                title={cwd}
-                style={{
-                  flex: '1 1 auto',
-                  minWidth: 0,
-                  fontSize: 11,
-                  fontFamily: 'var(--fleet-mono)',
-                  color: 'var(--fleet-text-2)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {cwd}
-              </span>
-              <button
-                type="button"
-                className="dsh-fleet-btn dsh-fleet-btn--sm"
-                onClick={handleCopyCwd}
-                title="复制工作目录路径"
-                style={{ flexShrink: 0, padding: '2px 7px', fontSize: 10.5 }}
-              >
-                {copiedCwd ? <IconCheck size={11} /> : <IconCopy size={11} />}
-                <span>{copiedCwd ? '已复制' : '复制'}</span>
-              </button>
-            </div>
-          )}
+          <DetailCwdBar cwd={cwd} onOpenFile={openDetailFile} onCopy={handleCopyCwd} copied={copiedCwd} />
         </section>
 
         {/* Swarm Status Card */}
@@ -994,35 +924,7 @@ export function NodeDetailSheet({
               最近动作
             </div>
             {recentActions.map((act, idx) => (
-              <div
-                key={`${act.kind || 'act'}-${idx}`}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  fontSize: 11.5,
-                  color: 'var(--fleet-text-2)',
-                  padding: '4px 8px',
-                  borderRadius: 7,
-                  background: 'color-mix(in srgb, var(--fleet-bg-elev) 62%, transparent)',
-                  minWidth: 0,
-                }}
-              >
-                <span style={{ color: 'var(--fleet-text-3)', display: 'inline-flex', flexShrink: 0 }}>
-                  <ActionIcon kind={act.kind} />
-                </span>
-                <span
-                  title={act.label}
-                  style={{ flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                >
-                  {act.label || act.kind}
-                </span>
-                {finite(act.at) && (
-                  <span className="dsh-fleet-num" style={{ fontSize: 10, color: 'var(--fleet-text-3)', flexShrink: 0 }}>
-                    {formatElapsed(Math.max(0, now - act.at))}前
-                  </span>
-                )}
-              </div>
+              <DetailActionRow key={`${act.kind || 'act'}-${idx}`} action={act} now={now} onOpenFile={openDetailFile} />
             ))}
           </section>
         )}
@@ -1065,7 +967,7 @@ export function NodeDetailSheet({
             {loadingPreview
               ? <div className="dsh-fleet-screen-empty">正在读取实时终端画面…</div>
               : previewLines.length > 0
-                ? <ScreenExcerpt rawText={liveScreenText} mode={previewMode} maxLines={18} />
+                ? <DetailRichExcerpt rawText={liveScreenText} mode={previewMode} maxLines={18} onOpenFile={openDetailFile} resolveRawUrl={resolveRawUrl} />
                 : <div className="dsh-fleet-screen-empty">{previewUnavailable && liveScreenText ? '当前仅检测到终端状态栏，暂无正文输出。' : '屏幕当前为空白。'}</div>}
           </div>
         </section>
