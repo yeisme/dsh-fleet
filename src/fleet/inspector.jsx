@@ -528,9 +528,9 @@ export function Inspector({
             >
               {peekOpen ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
               <IconTerminal size={11} />
-              <span>实时终端微屏</span>
+              <span>终端摘录</span>
             </button>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
               <div className="dsh-fleet-screen-toggle" role="group" aria-label="摘录显示模式">
                 <button type="button" className={peekMode === 'rendered' ? 'is-active' : ''} onClick={() => setPeekMode('rendered')}>渲染</button>
                 <button type="button" className={peekMode === 'raw' ? 'is-active' : ''} onClick={() => setPeekMode('raw')}>原文</button>
@@ -554,7 +554,7 @@ export function Inspector({
                   onClick={() => onOpenTerminal(pane)}
                   title="切换到完整交互终端"
                 >
-                  打开终端
+                  终端
                 </button>
               )}
             </div>
