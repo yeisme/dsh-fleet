@@ -6,6 +6,7 @@
  */
 import { useId, useMemo, useState } from 'react'
 import { formatElapsed, isStalled } from '../../shared/fleet/attention.js'
+import { TRACE_SPAN_KINDS, normalizeTraceWaterfall } from './chart-options.js'
 import { WithTaskHover, paneDisplayTitle, paneMachineKey, paneWorkBrief } from './hover-card.jsx'
 import { AgentGlyph, IconLock, IconServer } from './icons.jsx'
 import { AppleSelect } from '../ui/primitives/apple-select.jsx'
@@ -3633,6 +3634,445 @@ export function ContextPressureMatrix({
             <div style={{ fontSize: 10.5, color: CHART_COLORS.working, marginTop: 3 }}>
               点击气泡直达该会话
             </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* ============================================================================
+ * V13. AgentTraceWaterfall (OpenTelemetry / Apple Instruments Turn Waterfall)
+ * ============================================================================ */
+
+const TRACE_KIND_COLORS = Object.freeze({
+  llm: 'var(--fleet-c-indigo, #5856D6)',
+  read: 'var(--fleet-c-teal, #30B0C7)',
+  edit: 'var(--fleet-c-success, #34C759)',
+  bash: 'var(--fleet-c-amber, #FF9500)',
+  mcp: 'var(--fleet-c-violet, #AF52DE)',
+  approval: 'var(--fleet-c-error, #FF3B30)',
+  idle: 'var(--fleet-c-idle, #8E8E93)',
+})
+
+function formatSpanDuration(ms) {
+  if (!finite(ms) || ms < 0) return '—'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(2)}s`
+  const mins = Math.floor(ms / 60_000)
+  const secs = Math.round((ms % 60_000) / 1000)
+  return `${mins}m ${secs}s`
+}
+
+export function AgentTraceWaterfall({
+  traceSpans = null,
+  panes = [],
+  selectedPaneId = null,
+  onSelectPane = null,
+  onSelectSpan = null,
+  maxRows = 16,
+  className = '',
+}) {
+  const [hoveredId, setHoveredId] = useState(null)
+  const [inspectedId, setInspectedId] = useState(null)
+
+  const resolvedSpans = useMemo(() => {
+    const direct = normalizeTraceWaterfall(traceSpans)
+    if (!direct.empty) return direct
+
+    const paneList = Array.isArray(panes) ? panes : []
+    const scoped = selectedPaneId
+      ? paneList.filter((p) => p && p.id === selectedPaneId)
+      : paneList
+    const collected = []
+    for (const p of scoped) {
+      const spList = p?.metrics?.traceSpans || p?.traceSpans
+      if (!Array.isArray(spList)) continue
+      const pLabel = paneDisplayTitle(p)
+      for (const sp of spList) {
+        if (sp && typeof sp === 'object') {
+          collected.push({ paneId: p.id, paneLabel: pLabel, ...sp })
+        }
+      }
+    }
+    return normalizeTraceWaterfall(collected)
+  }, [traceSpans, panes, selectedPaneId])
+
+  const visibleSpans = useMemo(
+    () => resolvedSpans.spans.slice(0, Math.max(1, maxRows)),
+    [resolvedSpans.spans, maxRows],
+  )
+
+  const hoveredSpan = hoveredId ? visibleSpans.find((s) => s.id === hoveredId) : null
+  const inspectedSpan = inspectedId ? visibleSpans.find((s) => s.id === inspectedId) : null
+
+  if (resolvedSpans.empty) {
+    return (
+      <div
+        className={`dsh-fleet-chart-empty dsh-fleet-trace-empty ${className}`.trim()}
+        role="status"
+        style={{
+          padding: '28px 14px',
+          textAlign: 'center',
+          fontSize: 12,
+          color: CHART_COLORS.textTertiary,
+          background: 'var(--fl-bg-panel, var(--fleet-card, #ffffff))',
+          borderRadius: 10,
+          border: '1px solid var(--fl-edge, var(--fleet-border, #e5e5ea))',
+        }}
+      >
+        暂无 Agent Turn 追踪 Span 数据，执行模型推理或工具调用后自动采集
+      </div>
+    )
+  }
+
+  const activeKinds = Object.keys(TRACE_SPAN_KINDS).filter((k) => resolvedSpans.byKind[k]?.count > 0)
+
+  const handleInspect = (span) => {
+    setInspectedId((prev) => (prev === span.id ? null : span.id))
+    onSelectSpan?.(span)
+  }
+
+  return (
+    <div
+      className={`dsh-fleet-trace-waterfall ${className}`.trim()}
+      style={{
+        position: 'relative',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+        padding: '10px 12px',
+        borderRadius: 10,
+        background: 'var(--fl-bg-panel, var(--fleet-card, #ffffff))',
+        border: '1px solid var(--fl-edge, var(--fleet-border, #e5e5ea))',
+        color: CHART_COLORS.textPrimary,
+      }}
+    >
+      {/* Top Breakdown Legend + Summary */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+          flexWrap: 'wrap',
+          fontSize: 11,
+        }}
+      >
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {activeKinds.map((kindKey) => {
+            const meta = TRACE_SPAN_KINDS[kindKey]
+            const stat = resolvedSpans.byKind[kindKey]
+            return (
+              <span
+                key={kindKey}
+                className="dsh-fleet-num"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '2px 7px',
+                  borderRadius: 6,
+                  background: 'var(--fl-bg-sheet, var(--fleet-bg-subtle, #f8f9fb))',
+                  border: '1px solid var(--fl-edge, var(--fleet-border, #e5e5ea))',
+                  color: CHART_COLORS.textSecondary,
+                }}
+              >
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: 2,
+                    background: TRACE_KIND_COLORS[kindKey] || TRACE_KIND_COLORS.idle,
+                    flexShrink: 0,
+                  }}
+                />
+                <span>{meta.label}</span>
+                <strong style={{ color: CHART_COLORS.textPrimary }}>{stat.percent.toFixed(0)}%</strong>
+              </span>
+            )
+          })}
+        </div>
+
+        <div className="dsh-fleet-num" style={{ display: 'inline-flex', alignItems: 'center', gap: 10, color: CHART_COLORS.textTertiary }}>
+          <span>总耗时 <strong style={{ color: CHART_COLORS.textPrimary }}>{formatSpanDuration(resolvedSpans.totalDurationMs)}</strong></span>
+          <span>Spans <strong style={{ color: CHART_COLORS.textPrimary }}>{resolvedSpans.spanCount}</strong></span>
+          {resolvedSpans.bottleneckSpan && (
+            <span>
+              热点 <strong style={{ color: TRACE_KIND_COLORS[resolvedSpans.bottleneckSpan.kind] }}>{resolvedSpans.bottleneckSpan.name}</strong>
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Time Axis Header */}
+      <div
+        className="dsh-fleet-num"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'minmax(120px, 168px) 1fr 64px',
+          alignItems: 'center',
+          gap: 10,
+          fontSize: 10,
+          color: CHART_COLORS.textTertiary,
+          paddingBottom: 2,
+          borderBottom: '1px solid var(--fl-edge, var(--fleet-border, #e5e5ea))',
+        }}
+      >
+        <span>Span / 阶段</span>
+        <div style={{ position: 'relative', height: 14 }}>
+          {resolvedSpans.ticks.map((tick) => (
+            <span
+              key={tick.pct}
+              style={{
+                position: 'absolute',
+                left: `${tick.pct}%`,
+                transform: tick.pct === 0 ? 'none' : tick.pct === 100 ? 'translateX(-100%)' : 'translateX(-50%)',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {tick.label}
+            </span>
+          ))}
+        </div>
+        <span style={{ textAlign: 'right' }}>耗时</span>
+      </div>
+
+      {/* Waterfall Span Rows */}
+      <div
+        role="list"
+        aria-label="OpenTelemetry Agent Turn 耗时瀑布流"
+        style={{ display: 'flex', flexDirection: 'column', gap: 3 }}
+        onMouseLeave={() => setHoveredId(null)}
+      >
+        {visibleSpans.map((span) => {
+          const fill = TRACE_KIND_COLORS[span.kind] || TRACE_KIND_COLORS.idle
+          const isHovered = hoveredId === span.id
+          const isInspected = inspectedId === span.id
+          const isAlert = span.status === 'error' || span.kind === 'approval'
+          return (
+            <div
+              key={span.id}
+              role="button"
+              tabIndex={0}
+              aria-pressed={isInspected}
+              aria-label={`${span.name} (${span.kindLabel}) ${formatSpanDuration(span.durationMs)}`}
+              onMouseEnter={() => setHoveredId(span.id)}
+              onFocus={() => setHoveredId(span.id)}
+              onBlur={() => setHoveredId(null)}
+              onClick={() => handleInspect(span)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  handleInspect(span)
+                }
+              }}
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'minmax(120px, 168px) 1fr 64px',
+                alignItems: 'center',
+                gap: 10,
+                padding: '4px 6px',
+                borderRadius: 6,
+                cursor: 'pointer',
+                background: isInspected || isHovered
+                  ? 'var(--fl-bg-sheet, var(--fleet-bg-subtle, #f2f2f7))'
+                  : 'transparent',
+                border: isInspected
+                  ? `1px solid ${fill}`
+                  : '1px solid transparent',
+                outline: 'none',
+              }}
+            >
+              {/* Span Label */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <span
+                  style={{
+                    width: 7,
+                    height: 7,
+                    borderRadius: 2,
+                    background: fill,
+                    flexShrink: 0,
+                  }}
+                />
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: isInspected ? 600 : 500,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    color: CHART_COLORS.textPrimary,
+                  }}
+                  title={span.name}
+                >
+                  {span.name}
+                </span>
+                {span.turnIndex !== null && (
+                  <span
+                    className="dsh-fleet-num"
+                    style={{
+                      fontSize: 9.5,
+                      color: CHART_COLORS.textTertiary,
+                      flexShrink: 0,
+                    }}
+                  >
+                    T{span.turnIndex}
+                  </span>
+                )}
+              </div>
+
+              {/* SVG Timeline Bar Track */}
+              <svg
+                viewBox="0 0 100 16"
+                preserveAspectRatio="none"
+                width="100%"
+                height="16"
+                aria-hidden="true"
+                style={{ display: 'block', overflow: 'visible' }}
+              >
+                <rect
+                  x="0"
+                  y="3"
+                  width="100"
+                  height="10"
+                  rx="2.5"
+                  fill="var(--fl-bg-sheet, var(--fleet-bg-subtle, #f2f2f7))"
+                />
+                {[25, 50, 75].map((tickPct) => (
+                  <line
+                    key={tickPct}
+                    x1={tickPct}
+                    y1="0"
+                    x2={tickPct}
+                    y2="16"
+                    stroke="var(--fl-edge, var(--fleet-border, #e5e5ea))"
+                    strokeWidth="0.4"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ))}
+                <rect
+                  x={span.offsetPct}
+                  y="2.5"
+                  width={Math.max(1.2, span.widthPct)}
+                  height="11"
+                  rx="2.5"
+                  fill={fill}
+                  stroke={isAlert ? CHART_COLORS.stalled : 'none'}
+                  strokeWidth={isAlert ? '0.8' : '0'}
+                  vectorEffect="non-scaling-stroke"
+                />
+              </svg>
+
+              {/* Duration */}
+              <span
+                className="dsh-fleet-num"
+                style={{
+                  textAlign: 'right',
+                  fontSize: 11,
+                  fontWeight: 560,
+                  color: isAlert ? CHART_COLORS.stalled : CHART_COLORS.textSecondary,
+                }}
+              >
+                {formatSpanDuration(span.durationMs)}
+              </span>
+            </div>
+          )
+        })}
+      </div>
+
+      {/* 100% Opaque Solid Hover Tooltip */}
+      {hoveredSpan && (
+        <div
+          className="dsh-fleet-chart-tooltip dsh-fleet-num"
+          role="status"
+          style={{
+            ...tooltipBoxStyle,
+            top: 8,
+            right: 12,
+            maxWidth: 290,
+            whiteSpace: 'normal',
+            background: 'var(--fl-bg-popover, var(--fleet-menu-bg, var(--fleet-card, #ffffff)))',
+            border: '1px solid var(--fl-edge-strong, var(--fleet-border, #d1d1d6))',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 620, marginBottom: 3 }}>
+            <span style={{ width: 8, height: 8, borderRadius: 2, background: TRACE_KIND_COLORS[hoveredSpan.kind] }} />
+            <span>{hoveredSpan.name}</span>
+          </div>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', color: CHART_COLORS.textSecondary }}>
+            <span>类型 <strong style={{ color: CHART_COLORS.textPrimary }}>{hoveredSpan.kindLabel}</strong></span>
+            <span>起点 <strong style={{ color: CHART_COLORS.textPrimary }}>+{formatSpanDuration(hoveredSpan.offsetMs)}</strong></span>
+            <span>耗时 <strong style={{ color: CHART_COLORS.textPrimary }}>{formatSpanDuration(hoveredSpan.durationMs)}</strong></span>
+            {hoveredSpan.tokens !== null && (
+              <span>Token <strong style={{ color: CHART_COLORS.textPrimary }}>{formatCompactTokens(hoveredSpan.tokens)}</strong></span>
+            )}
+          </div>
+          {hoveredSpan.detail && (
+            <div style={{ marginTop: 3, fontSize: 10.5, color: CHART_COLORS.textTertiary }}>
+              {hoveredSpan.detail.slice(0, 96)}{hoveredSpan.detail.length > 96 ? '…' : ''}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Click-to-Inspect Solid Opaque Drawer */}
+      {inspectedSpan && (
+        <div
+          className="dsh-fleet-trace-inspector dsh-fleet-num"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+            padding: '8px 10px',
+            borderRadius: 8,
+            background: 'var(--fl-bg-sheet, var(--fleet-bg-subtle, #f8f9fb))',
+            border: '1px solid var(--fl-edge-strong, var(--fleet-border, #d1d1d6))',
+            fontSize: 11.5,
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ width: 8, height: 8, borderRadius: 2, background: TRACE_KIND_COLORS[inspectedSpan.kind] }} />
+              <strong>{inspectedSpan.name}</strong>
+              <span style={{ color: CHART_COLORS.textTertiary }}>({inspectedSpan.kindLabel})</span>
+              {inspectedSpan.paneLabel && (
+                <span style={{ color: CHART_COLORS.textSecondary }}>· {inspectedSpan.paneLabel}</span>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', color: CHART_COLORS.textSecondary, fontSize: 11 }}>
+              <span>偏移 +{formatSpanDuration(inspectedSpan.offsetMs)}</span>
+              <span>持续 {formatSpanDuration(inspectedSpan.durationMs)}</span>
+              <span>状态 {inspectedSpan.status}</span>
+              {inspectedSpan.tokens !== null && <span>Token {formatExactTokens(inspectedSpan.tokens)}</span>}
+            </div>
+            {inspectedSpan.detail && (
+              <div style={{ fontSize: 11, color: CHART_COLORS.textTertiary, wordBreak: 'break-all' }}>
+                {inspectedSpan.detail}
+              </div>
+            )}
+          </div>
+          {inspectedSpan.paneId && typeof onSelectPane === 'function' && (
+            <button
+              type="button"
+              className="dsh-fleet-btn dsh-fleet-btn--sm"
+              onClick={() => onSelectPane(inspectedSpan.paneId)}
+              style={{
+                padding: '4px 10px',
+                borderRadius: 6,
+                border: '1px solid var(--fl-edge-strong, var(--fleet-border, #d1d1d6))',
+                background: 'var(--fl-bg-panel, var(--fleet-card, #ffffff))',
+                color: CHART_COLORS.working,
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              定位到会话
+            </button>
           )}
         </div>
       )}

@@ -1,12 +1,13 @@
 /**
- * Tree-Shaken ECharts 5 Dashboard & Inline Chat Visualization Suite (V8).
+ * Tree-Shaken ECharts 5 Dashboard & Inline Chat Visualization Suite (V13).
  *
- * - Lazily requires `echarts/core` + ONLY the 9 charts, 6 components, and CanvasRenderer
- *   inside browser-only `loadECharts()` (matching `loadXtermModules()` in `xterm-terminal.jsx`)
- *   so Node SSR / `loader-sim` NEVER crashes!
- * - Auto-observes `document.documentElement` theme mutations (Light <-> Quartz Dark),
- *   `ResizeObserver` container resizing, and `prefers-reduced-motion`.
- * - Exports `EChartBox` + all 12 curated macOS Sequoia chart wrappers.
+ * - Lazily requires `echarts/core` + ONLY the exact subpath installers for the 10 charts,
+ *   6 components, and CanvasRenderer inside browser-only `loadECharts()` so Bun.build
+ *   drops unused ECharts modules AND Node SSR / `loader-sim` NEVER crashes!
+ * - `EChartBox` gates `chart.setOption(...)` via `IntersectionObserver` (pauses offscreen
+ *   updates and immediately flushes latest queued option on re-entry) and debounces
+ *   `ResizeObserver` callbacks onto `requestAnimationFrame` with unmount cancellation.
+ * - 100% opaque solid Apple Light & Quartz Dark surfaces (ZERO translucent washes or blur filters).
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { isStalled } from '../../shared/fleet/attention.js'
@@ -14,11 +15,18 @@ import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import {
   buildActivityAreaOption,
   buildAgentRadarOption,
+  buildBulkheadSaturationOption,
+  buildCacheEfficiencyOption,
+  buildCodeChurnOption,
   buildContextScatterOption,
+  buildCostWaterfallOption,
   buildHeatmap24hOption,
   buildInlineTableChartOption,
   buildLatencyHistogramOption,
   buildMermaidXyOrPieOption,
+  buildPercentileBandOption,
+  buildProviderBenchmarkOption,
+  buildReliabilityFunnelOption,
   buildSparklineOption,
   buildStatusDonutOption,
   buildTokenCacheBarOption,
@@ -35,8 +43,8 @@ let echartsRegistered = false
 
 /**
  * Browser-only lazy tree-shaken ECharts loader.
- * Bun.build statically bundles these subpaths into `client.js` with ZERO external host requires,
- * while deferring browser Canvas/DOM inspection until an `EChartBox` actually mounts.
+ * Direct subpath requires allow Bun.build to omit unused charts/components/renderers
+ * while still deferring Canvas/DOM evaluation until an `EChartBox` mounts in the browser.
  */
 export function loadECharts() {
   if (cachedEchartsCore) return cachedEchartsCore
@@ -45,24 +53,50 @@ export function loadECharts() {
     // eslint-disable-next-line no-undef
     const core = require('echarts/core')
     // eslint-disable-next-line no-undef
-    const charts = require('echarts/charts')
+    const { install: CanvasRenderer } = require('echarts/lib/renderer/installCanvasRenderer.js')
     // eslint-disable-next-line no-undef
-    const components = require('echarts/components')
+    const { install: PieChart } = require('echarts/lib/chart/pie/install.js')
     // eslint-disable-next-line no-undef
-    const renderers = require('echarts/renderers')
+    const { install: LineChart } = require('echarts/lib/chart/line/install.js')
+    // eslint-disable-next-line no-undef
+    const { install: BarChart } = require('echarts/lib/chart/bar/install.js')
+    // eslint-disable-next-line no-undef
+    const { install: RadarChart } = require('echarts/lib/chart/radar/install.js')
+    // eslint-disable-next-line no-undef
+    const { install: SankeyChart } = require('echarts/lib/chart/sankey/install.js')
+    // eslint-disable-next-line no-undef
+    const { install: TreemapChart } = require('echarts/lib/chart/treemap/install.js')
+    // eslint-disable-next-line no-undef
+    const { install: HeatmapChart } = require('echarts/lib/chart/heatmap/install.js')
+    // eslint-disable-next-line no-undef
+    const { install: ScatterChart } = require('echarts/lib/chart/scatter/install.js')
+    // eslint-disable-next-line no-undef
+    const { install: GaugeChart } = require('echarts/lib/chart/gauge/install.js')
+    // eslint-disable-next-line no-undef
+    const { install: FunnelChart } = require('echarts/lib/chart/funnel/install.js')
+    // eslint-disable-next-line no-undef
+    const components = {
+      TooltipComponent: require('echarts/lib/component/tooltip/install.js').install,
+      GridComponent: require('echarts/lib/component/grid/install.js').install,
+      LegendComponent: require('echarts/lib/component/legend/install.js').install,
+      MarkLineComponent: require('echarts/lib/component/marker/installMarkLine.js').install,
+      TitleComponent: require('echarts/lib/component/title/install.js').install,
+      VisualMapComponent: require('echarts/lib/component/visualMap/installVisualMapPiecewise.js').install,
+    }
 
     if (!echartsRegistered && typeof core?.use === 'function') {
       core.use([
-        renderers.CanvasRenderer,
-        charts.PieChart,
-        charts.LineChart,
-        charts.BarChart,
-        charts.RadarChart,
-        charts.SankeyChart,
-        charts.TreemapChart,
-        charts.HeatmapChart,
-        charts.ScatterChart,
-        charts.GaugeChart,
+        CanvasRenderer,
+        PieChart,
+        LineChart,
+        BarChart,
+        RadarChart,
+        SankeyChart,
+        TreemapChart,
+        HeatmapChart,
+        ScatterChart,
+        GaugeChart,
+        FunnelChart,
         components.TooltipComponent,
         components.GridComponent,
         components.LegendComponent,
@@ -147,8 +181,15 @@ function usePrefersReducedMotion() {
 const finite = (v) => typeof v === 'number' && Number.isFinite(v)
 
 /* ============================================================================
- * Core EChartBox Component
+ * Core EChartBox Component (IntersectionObserver Gated + rAF-Debounced Resize)
  * ============================================================================ */
+
+function applyChartOption(chart, option, reducedMotion) {
+  const finalOption = reducedMotion
+    ? { ...option, animation: false, animationDuration: 0 }
+    : { animation: true, animationEasing: 'cubicOut', ...option }
+  chart.setOption(finalOption, { notMerge: true, lazyUpdate: true })
+}
 
 export function EChartBox({
   option,
@@ -162,6 +203,12 @@ export function EChartBox({
   const chartRef = useRef(null)
   const onEventRef = useRef(onEvent)
   onEventRef.current = onEvent
+
+  // Visibility gating: pause chart.setOption() while scrolled offscreen and
+  // immediately apply the latest queued option when scrolling back into view.
+  const isVisibleRef = useRef(true)
+  const pendingOptionRef = useRef(null)
+  const pendingResizeRef = useRef(false)
 
   const reducedMotion = usePrefersReducedMotion()
   const [unavailable, setUnavailable] = useState(false)
@@ -177,23 +224,52 @@ export function EChartBox({
     }
     setUnavailable(false)
 
+    isVisibleRef.current = true
+    pendingOptionRef.current = null
+    pendingResizeRef.current = false
+
     const chart = echarts.init(node, null, { renderer: 'canvas' })
     chartRef.current = chart
 
     let rafId = null
+    let rafUsesTimeout = false
+    const cancelScheduledResize = () => {
+      if (rafId === null) return
+      if (rafUsesTimeout) {
+        clearTimeout(rafId)
+      } else if (typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(rafId)
+      }
+      rafId = null
+      rafUsesTimeout = false
+    }
+
     const scheduleResize = () => {
+      if (!isVisibleRef.current) {
+        pendingResizeRef.current = true
+        return
+      }
       if (rafId !== null) return
-      const raf = typeof globalThis.requestAnimationFrame === 'function'
-        ? globalThis.requestAnimationFrame
-        : (cb) => setTimeout(cb, 16)
-      rafId = raf(() => {
+      const runResize = () => {
         rafId = null
+        rafUsesTimeout = false
+        if (!isVisibleRef.current) {
+          pendingResizeRef.current = true
+          return
+        }
         try {
           if (chartRef.current && !chartRef.current.isDisposed?.()) {
             chartRef.current.resize()
           }
         } catch { /* ignore resize errors */ }
-      })
+      }
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        rafUsesTimeout = false
+        rafId = globalThis.requestAnimationFrame(runResize)
+      } else {
+        rafUsesTimeout = true
+        rafId = setTimeout(runResize, 16)
+      }
     }
 
     let ro = null
@@ -202,6 +278,36 @@ export function EChartBox({
       ro.observe(node)
     }
     globalThis.window?.addEventListener?.('resize', scheduleResize)
+
+    let io = null
+    if (typeof globalThis.IntersectionObserver === 'function') {
+      io = new globalThis.IntersectionObserver(
+        (entries) => {
+          const entry = entries[entries.length - 1]
+          if (!entry) return
+          const visible = Boolean(entry.isIntersecting || entry.intersectionRatio > 0)
+          const wasVisible = isVisibleRef.current
+          isVisibleRef.current = visible
+          if (visible && !wasVisible) {
+            const activeChart = chartRef.current
+            if (!activeChart || activeChart.isDisposed?.()) return
+            if (pendingResizeRef.current) {
+              pendingResizeRef.current = false
+              scheduleResize()
+            }
+            if (pendingOptionRef.current) {
+              const queued = pendingOptionRef.current
+              pendingOptionRef.current = null
+              try {
+                applyChartOption(activeChart, queued.option, queued.reducedMotion)
+              } catch { /* ignore option update failure */ }
+            }
+          }
+        },
+        { rootMargin: '80px 0px', threshold: 0 },
+      )
+      io.observe(node)
+    }
 
     const clickHandler = (params) => {
       const handler = onEventRef.current
@@ -216,11 +322,13 @@ export function EChartBox({
     chart.on('mouseover', hoverHandler)
 
     return () => {
-      if (rafId !== null && typeof globalThis.cancelAnimationFrame === 'function') {
-        globalThis.cancelAnimationFrame(rafId)
-      }
+      cancelScheduledResize()
       ro?.disconnect()
+      io?.disconnect()
       globalThis.window?.removeEventListener?.('resize', scheduleResize)
+      pendingOptionRef.current = null
+      pendingResizeRef.current = false
+      isVisibleRef.current = true
       try {
         chart.off('click', clickHandler)
         chart.off('mouseover', hoverHandler)
@@ -233,11 +341,13 @@ export function EChartBox({
   useEffect(() => {
     const chart = chartRef.current
     if (!chart || !option || chart.isDisposed?.()) return
+    if (!isVisibleRef.current) {
+      pendingOptionRef.current = { option, reducedMotion }
+      return
+    }
+    pendingOptionRef.current = null
     try {
-      const finalOption = reducedMotion
-        ? { ...option, animation: false, animationDuration: 0 }
-        : { animation: true, animationEasing: 'cubicOut', ...option }
-      chart.setOption(finalOption, { notMerge: true, lazyUpdate: true })
+      applyChartOption(chart, option, reducedMotion)
     } catch { /* ignore option update failure */ }
   }, [option, reducedMotion])
 
@@ -266,7 +376,7 @@ export function EChartBox({
 }
 
 /* ============================================================================
- * 1. KpiSparkCard (macOS Sequoia Glass KPI Metric + Embedded ECharts Sparkline)
+ * 1. KpiSparkCard (Solid Opaque KPI Metric + Embedded ECharts Sparkline)
  * ============================================================================ */
 
 export function KpiSparkCard({
@@ -314,8 +424,8 @@ export function KpiSparkCard({
             className="dsh-fleet-kpi-delta dsh-fleet-num"
             style={{
               color: accentColor,
-              borderColor: `color-mix(in srgb, ${accentColor} 32%, transparent)`,
-              background: `color-mix(in srgb, ${accentColor} 10%, transparent)`,
+              borderColor: `color-mix(in srgb, ${accentColor} 32%, ${palette.surfaceSolid})`,
+              background: `color-mix(in srgb, ${accentColor} 12%, ${palette.surfaceSolid})`,
             }}
           >
             {delta}
@@ -945,4 +1055,372 @@ export function MonitorScopeChart({ rows = [], selection = null, optionBuilder, 
   const scopedRows = useMemo(() => sliceMonitorRows(rows, selection), [rows, selection])
   const option = useMemo(() => (typeof optionBuilder === 'function' ? optionBuilder(scopedRows, isDark) : null), [optionBuilder, scopedRows, isDark])
   return <EChartBox option={option} height={height} className={className} ariaLabel={ariaLabel} emptyText="当前范围暂无遥测数据" />
+}
+
+/* ============================================================================
+ * V13 Observability, FinOps & Delivery ECharts Components (7 New Charts)
+ * ============================================================================ */
+
+function fmtBytesMb(bytes) {
+  if (!finite(bytes) || bytes <= 0) return '0.0 MB'
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function solidPillStyle(palette, color) {
+  return {
+    color,
+    background: palette.surfaceSolid,
+    border: `1px solid ${palette.border}`,
+  }
+}
+
+/* 13. EChartsCacheEfficiencyChart */
+export function EChartsCacheEfficiencyChart({
+  cacheStats = null,
+  height = 240,
+  className = '',
+}) {
+  const isDark = useIsDarkTheme()
+  const palette = getMacPalette(isDark)
+  const option = useMemo(
+    () => buildCacheEfficiencyOption(cacheStats, isDark),
+    [cacheStats, isDark],
+  )
+
+  const summary = useMemo(() => {
+    if (!option || !cacheStats || typeof cacheStats !== 'object' || Array.isArray(cacheStats)) return null
+    const hits = finite(cacheStats.hits) ? cacheStats.hits : 0
+    const stale = finite(cacheStats.staleHits) ? cacheStats.staleHits : 0
+    const coalesced = finite(cacheStats.coalesced) ? cacheStats.coalesced : 0
+    const misses = finite(cacheStats.misses) ? cacheStats.misses : 0
+    const total = hits + stale + coalesced + misses
+    const saved = finite(cacheStats.savedLoads) ? cacheStats.savedLoads : (hits + stale + coalesced)
+    const hitPct = finite(cacheStats.hitRate)
+      ? Math.round((cacheStats.hitRate <= 1 ? cacheStats.hitRate * 100 : cacheStats.hitRate) * 10) / 10
+      : total > 0
+        ? Math.round(((hits + stale + coalesced) / total) * 1000) / 10
+        : null
+    const totalBytes = finite(cacheStats.totalBytes) ? cacheStats.totalBytes : null
+    const maxBytes = finite(cacheStats.maxTotalBytes) ? cacheStats.maxTotalBytes : 24 * 1024 * 1024
+    return { saved, hitPct, totalBytes, maxBytes }
+  }, [option, cacheStats])
+
+  return (
+    <div className={`dsh-fleet-echart-cache-wrap ${className}`.trim()}>
+      {summary && (
+        <div className="dsh-fleet-echart-subtoolbar dsh-fleet-num">
+          <div className="dsh-fleet-echart-pills">
+            {summary.hitPct !== null && (
+              <span className="dsh-fleet-pill" style={solidPillStyle(palette, palette.emerald)}>
+                命中率 {summary.hitPct.toFixed(1)}%
+              </span>
+            )}
+            <span className="dsh-fleet-pill" style={solidPillStyle(palette, palette.blue)}>
+              节省加载 {Math.round(summary.saved)} 次
+            </span>
+          </div>
+          {summary.totalBytes !== null && (
+            <span className="dsh-fleet-echart-meta">
+              {fmtBytesMb(summary.totalBytes)} / {fmtBytesMb(summary.maxBytes)}
+            </span>
+          )}
+        </div>
+      )}
+      <EChartBox
+        option={option}
+        height={summary ? Math.max(170, height - 28) : height}
+        ariaLabel="多级缓存命中与请求合并效率图"
+        emptyText="暂无多级缓存采样数据，产生本地读写或遥测请求后自动统计"
+      />
+    </div>
+  )
+}
+
+/* 14. EChartsPercentileBandChart */
+export function EChartsPercentileBandChart({
+  latencySeries = null,
+  sloMs = null,
+  height = 250,
+  className = '',
+}) {
+  const isDark = useIsDarkTheme()
+  const palette = getMacPalette(isDark)
+
+  const resolvedInput = useMemo(() => {
+    if (!latencySeries) return null
+    if (sloMs === null || sloMs === undefined) return latencySeries
+    if (Array.isArray(latencySeries)) return { points: latencySeries, sloMs }
+    return { ...latencySeries, sloMs }
+  }, [latencySeries, sloMs])
+
+  const option = useMemo(
+    () => buildPercentileBandOption(resolvedInput, isDark),
+    [resolvedInput, isDark],
+  )
+
+  const latest = useMemo(() => {
+    if (!option || !resolvedInput) return null
+    const pts = Array.isArray(resolvedInput)
+      ? resolvedInput
+      : (resolvedInput.points || resolvedInput.series || resolvedInput.buckets || [])
+    if (!Array.isArray(pts) || pts.length === 0) return null
+    const tail = pts[pts.length - 1]
+    if (!tail || typeof tail !== 'object') return null
+    return {
+      p50: tail.p50Ms ?? tail.p50 ?? null,
+      p90: tail.p90Ms ?? tail.p90 ?? null,
+      p99: tail.p99Ms ?? tail.p99 ?? null,
+    }
+  }, [option, resolvedInput])
+
+  return (
+    <div className={`dsh-fleet-echart-percentile-wrap ${className}`.trim()}>
+      {latest && (
+        <div className="dsh-fleet-echart-subtoolbar dsh-fleet-num">
+          <div className="dsh-fleet-echart-pills">
+            {finite(latest.p50) && (
+              <span className="dsh-fleet-pill" style={solidPillStyle(palette, palette.blue)}>
+                P50 {fmtMs(latest.p50)}
+              </span>
+            )}
+            {finite(latest.p90) && (
+              <span className="dsh-fleet-pill" style={solidPillStyle(palette, palette.amber)}>
+                P90 {fmtMs(latest.p90)}
+              </span>
+            )}
+            {finite(latest.p99) && (
+              <span className="dsh-fleet-pill" style={solidPillStyle(palette, palette.coral)}>
+                P99 {fmtMs(latest.p99)}
+              </span>
+            )}
+          </div>
+          {finite(sloMs) && sloMs > 0 && (
+            <span className="dsh-fleet-echart-meta">SLO {fmtMs(sloMs)}</span>
+          )}
+        </div>
+      )}
+      <EChartBox
+        option={option}
+        height={latest ? Math.max(170, height - 28) : height}
+        ariaLabel="P50/P90/P99 分位延迟带与并发叠加图"
+        emptyText="暂无分位延迟时序样本，产生请求后自动绘制 P50/P90/P99 延迟带"
+      />
+    </div>
+  )
+}
+
+/* 15. EChartsBulkheadSaturation */
+export function EChartsBulkheadSaturation({
+  schedulerStats = null,
+  height = 220,
+  className = '',
+}) {
+  const isDark = useIsDarkTheme()
+  const palette = getMacPalette(isDark)
+  const option = useMemo(
+    () => buildBulkheadSaturationOption(schedulerStats, isDark),
+    [schedulerStats, isDark],
+  )
+  const openCircuits = Array.isArray(schedulerStats?.openCircuits) ? schedulerStats.openCircuits : []
+
+  return (
+    <div className={`dsh-fleet-echart-bulkhead-wrap ${className}`.trim()}>
+      {option && (
+        <div className="dsh-fleet-echart-subtoolbar dsh-fleet-num">
+          <div className="dsh-fleet-echart-pills">
+            <span
+              className="dsh-fleet-pill"
+              style={solidPillStyle(palette, openCircuits.length > 0 ? palette.coral : palette.emerald)}
+            >
+              {openCircuits.length > 0 ? `熔断保护 ${openCircuits.length} 项` : '全部熔断器闭合'}
+            </span>
+          </div>
+          <span className="dsh-fleet-echart-meta">4 隔离车道</span>
+        </div>
+      )}
+      <EChartBox
+        option={option}
+        height={option ? Math.max(160, height - 28) : height}
+        ariaLabel="并发舱壁车道饱和度与熔断状态图"
+        emptyText="暂无并发舱壁调度遥测数据"
+      />
+    </div>
+  )
+}
+
+/* 16. EChartsCostWaterfall */
+function deriveRealCostWaterfall(usageLeaders, panes) {
+  let cacheReadTokens = 0
+  let uncachedInputTokens = 0
+  let cacheWriteTokens = 0
+  let outputTokens = 0
+
+  const rows = Array.isArray(usageLeaders) && usageLeaders.length > 0
+    ? usageLeaders
+    : (Array.isArray(panes) ? panes : []).filter((p) => p && p.agent !== null)
+
+  for (const row of rows) {
+    const u = row?.usage || row?.metrics?.usage || row
+    if (!u || typeof u !== 'object') continue
+    if (finite(u.cacheReadTokens) && u.cacheReadTokens > 0) cacheReadTokens += u.cacheReadTokens
+    if (finite(u.uncachedInputTokens) && u.uncachedInputTokens > 0) uncachedInputTokens += u.uncachedInputTokens
+    if (finite(u.cacheWriteTokens) && u.cacheWriteTokens > 0) cacheWriteTokens += u.cacheWriteTokens
+    if (finite(u.outputTokens) && u.outputTokens > 0) outputTokens += u.outputTokens
+  }
+
+  const grossInputTokens = cacheReadTokens + uncachedInputTokens + cacheWriteTokens
+  if (grossInputTokens + outputTokens <= 0) return null
+  return { grossInputTokens, cacheReadTokens, cacheWriteTokens, uncachedInputTokens, outputTokens }
+}
+
+export function EChartsCostWaterfall({
+  costWaterfall = null,
+  usageLeaders = [],
+  panes = [],
+  height = 250,
+  className = '',
+}) {
+  const isDark = useIsDarkTheme()
+  const palette = getMacPalette(isDark)
+
+  const resolved = useMemo(() => {
+    if (costWaterfall && typeof costWaterfall === 'object') {
+      const optCheck = buildCostWaterfallOption(costWaterfall, isDark)
+      if (optCheck) return costWaterfall
+    }
+    return deriveRealCostWaterfall(usageLeaders, panes)
+  }, [costWaterfall, usageLeaders, panes, isDark])
+
+  const option = useMemo(
+    () => buildCostWaterfallOption(resolved, isDark),
+    [resolved, isDark],
+  )
+
+  const readout = useMemo(() => {
+    if (!option) return null
+    const saveItem = option.series?.[2]?.data?.[1]
+    const netItem = option.series?.[1]?.data?.[3]
+    const savingsPct = finite(saveItem?.savingsPct) ? saveItem.savingsPct : null
+    const netUsd = finite(netItem?.value) ? netItem.value : null
+    return { savingsPct, netUsd }
+  }, [option])
+
+  return (
+    <div className={`dsh-fleet-echart-waterfall-wrap ${className}`.trim()}>
+      {readout && (
+        <div className="dsh-fleet-echart-subtoolbar dsh-fleet-num">
+          <div className="dsh-fleet-echart-pills">
+            {readout.savingsPct !== null && (
+              <span className="dsh-fleet-pill" style={solidPillStyle(palette, palette.emerald)}>
+                缓存省费 {readout.savingsPct.toFixed(1)}%
+              </span>
+            )}
+            {readout.netUsd !== null && (
+              <span className="dsh-fleet-pill" style={solidPillStyle(palette, palette.indigo)}>
+                参考净额 ${readout.netUsd < 1 ? readout.netUsd.toFixed(3) : readout.netUsd.toFixed(2)}
+              </span>
+            )}
+          </div>
+          <span className="dsh-fleet-echart-meta">估算参考口径</span>
+        </div>
+      )}
+      <EChartBox
+        option={option}
+        height={readout ? Math.max(170, height - 28) : height}
+        ariaLabel="FinOps Token 成本与 Prompt Cache 省费瀑布图"
+        emptyText="暂无 Token 消耗数据，会话产生 Token 后自动生成 FinOps 成本瀑布"
+      />
+    </div>
+  )
+}
+
+/* 17. EChartsProviderBenchmark */
+export function EChartsProviderBenchmark({
+  providerBenchmark = null,
+  height = 250,
+  className = '',
+}) {
+  const isDark = useIsDarkTheme()
+  const option = useMemo(
+    () => buildProviderBenchmarkOption(providerBenchmark, isDark),
+    [providerBenchmark, isDark],
+  )
+
+  return (
+    <EChartBox
+      option={option}
+      height={height}
+      className={`dsh-fleet-echart-provider-bench ${className}`.trim()}
+      ariaLabel="多引擎效能对比图（解码速率、缓存命中与轮次耗时）"
+      emptyText="暂无多引擎效能对比样本，运行不同模型会话后自动统计"
+    />
+  )
+}
+
+/* 18. EChartsCodeChurnChart */
+export function EChartsCodeChurnChart({
+  codeChurn = null,
+  onSelectPane = null,
+  onSelectWorktree = null,
+  height = 240,
+  className = '',
+}) {
+  const isDark = useIsDarkTheme()
+  const option = useMemo(
+    () => buildCodeChurnOption(codeChurn, isDark),
+    [codeChurn, isDark],
+  )
+
+  return (
+    <EChartBox
+      option={option}
+      height={height}
+      className={`dsh-fleet-echart-code-churn ${className}`.trim()}
+      ariaLabel="多 Worktree 代码增删变动双向柱状图"
+      emptyText="当前工作区暂无代码增删变更记录"
+      onEvent={(params) => {
+        const d = params?.data
+        if (!d || typeof d !== 'object') return
+        if (typeof onSelectWorktree === 'function') onSelectWorktree(d)
+        if (d.paneId && typeof onSelectPane === 'function') onSelectPane(d.paneId)
+      }}
+    />
+  )
+}
+
+/* 19. EChartsReliabilityFunnel */
+export function EChartsReliabilityFunnel({
+  reliabilityFunnel = null,
+  height = 250,
+  className = '',
+}) {
+  const isDark = useIsDarkTheme()
+  const palette = getMacPalette(isDark)
+  const option = useMemo(
+    () => buildReliabilityFunnelOption(reliabilityFunnel, isDark),
+    [reliabilityFunnel, isDark],
+  )
+
+  const waitMs = finite(reliabilityFunnel?.avgApprovalWaitMs) ? reliabilityFunnel.avgApprovalWaitMs : null
+
+  return (
+    <div className={`dsh-fleet-echart-funnel-wrap ${className}`.trim()}>
+      {option && waitMs !== null && (
+        <div className="dsh-fleet-echart-subtoolbar dsh-fleet-num">
+          <div className="dsh-fleet-echart-pills">
+            <span className="dsh-fleet-pill" style={solidPillStyle(palette, palette.amber)}>
+              平均审批等待 {fmtMs(waitMs)}
+            </span>
+          </div>
+          <span className="dsh-fleet-echart-meta">生命周期转化</span>
+        </div>
+      )}
+      <EChartBox
+        option={option}
+        height={option && waitMs !== null ? Math.max(170, height - 28) : height}
+        ariaLabel="任务生命周期与审批流转漏斗图"
+        emptyText="暂无任务流转与审批漏斗样本"
+      />
+    </div>
+  )
 }
