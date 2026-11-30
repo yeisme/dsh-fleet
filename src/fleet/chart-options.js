@@ -1,13 +1,14 @@
 /**
- * Pure ECharts 5 Option Builders & 3D Fleet Spatial Graph Layout (V8).
+ * Pure ECharts 5 Option Builders, V13 Observability/FinOps Charts & 3D Fleet Spatial Graph Layout.
  *
  * STRICTLY PURE JS — ZERO React, DOM, echarts, or three imports so `node --test`
  * can import and verify every visualization builder directly without a browser.
  *
  * Curated Apple macOS Sequoia Light & Quartz Dark palettes (`MAC_PALETTE`),
- * frosted macOS HTML tooltips, anti-collision padding for Radar / Sankey / Latency,
- * inline Markdown table-to-chart builders, Mermaid xychart/pie builders, and
- * deterministic 3D orbital coordinates for `ThreeFleetScene`.
+ * 100% opaque solid HTML tooltips (zero blur or translucent panel washes), anti-collision padding for
+ * Radar / Sankey / Latency, V13 observability & FinOps builders, inline Markdown
+ * table-to-chart builders, Mermaid xychart/pie builders, and deterministic 3D orbital
+ * coordinates for `ThreeFleetScene`.
  */
 
 const FONT_SANS = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif'
@@ -25,20 +26,20 @@ export const MAC_PALETTE = Object.freeze({
     slate: '#8E8E93',
     cyan: '#32ADE6',
     pink: '#FF2D55',
-    surface: 'rgba(255, 255, 255, 0.86)',
+    surface: '#FFFFFF',
     surfaceSolid: '#FFFFFF',
-    surfaceSubtle: 'rgba(118, 118, 128, 0.08)',
-    border: 'rgba(60, 60, 67, 0.14)',
-    gridLine: 'rgba(60, 60, 67, 0.09)',
-    axisLine: 'rgba(60, 60, 67, 0.16)',
+    surfaceSubtle: '#F2F2F7',
+    border: '#E5E5EA',
+    gridLine: '#ECECF0',
+    axisLine: '#D1D1D6',
     textPrimary: '#1D1D1F',
     textSecondary: '#48484A',
     textTertiary: '#8E8E93',
-    tooltipBg: 'rgba(255, 255, 255, 0.92)',
-    tooltipBorder: 'rgba(60, 60, 67, 0.14)',
-    tooltipShadow: '0 10px 30px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06)',
+    tooltipBg: '#FFFFFF',
+    tooltipBorder: '#D1D1D6',
+    tooltipShadow: '0 10px 28px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06)',
     emptyCell: '#F2F2F7',
-    emptyCellBorder: 'rgba(60, 60, 67, 0.08)',
+    emptyCellBorder: '#E5E5EA',
     heatScale: Object.freeze(['#F2F2F7', '#CCE5FF', '#80BDFF', '#3395FF', '#007AFF']),
     spaceBg: '#F4F7FC',
     spaceBgEdge: '#E8EEF7',
@@ -58,21 +59,21 @@ export const MAC_PALETTE = Object.freeze({
     slate: '#98989D',
     cyan: '#64D2FF',
     pink: '#FF375F',
-    surface: 'rgba(34, 34, 38, 0.88)',
+    surface: '#1A1B20',
     surfaceSolid: '#1C1C1E',
-    surfaceSubtle: 'rgba(255, 255, 255, 0.06)',
-    border: 'rgba(255, 255, 255, 0.12)',
-    gridLine: 'rgba(255, 255, 255, 0.08)',
-    axisLine: 'rgba(255, 255, 255, 0.15)',
+    surfaceSubtle: '#24252B',
+    border: '#2E2F36',
+    gridLine: '#2A2B32',
+    axisLine: '#3A3A3F',
     textPrimary: '#F5F5F7',
     textSecondary: '#AEAEB2',
     textTertiary: '#8E8E93',
-    tooltipBg: 'rgba(28, 28, 32, 0.92)',
-    tooltipBorder: 'rgba(255, 255, 255, 0.15)',
-    tooltipShadow: '0 14px 38px rgba(0, 0, 0, 0.55), 0 1px 4px rgba(0, 0, 0, 0.32)',
-    emptyCell: 'rgba(255, 255, 255, 0.055)',
-    emptyCellBorder: 'rgba(255, 255, 255, 0.08)',
-    heatScale: Object.freeze(['rgba(255, 255, 255, 0.055)', '#113A66', '#0D5AA8', '#0A70DB', '#0A84FF']),
+    tooltipBg: '#1C1C1E',
+    tooltipBorder: '#38383D',
+    tooltipShadow: '0 14px 36px rgba(0, 0, 0, 0.55), 0 1px 4px rgba(0, 0, 0, 0.32)',
+    emptyCell: '#24252B',
+    emptyCellBorder: '#2E2F36',
+    heatScale: Object.freeze(['#24252B', '#113A66', '#0D5AA8', '#0A70DB', '#0A84FF']),
     spaceBg: '#111319',
     spaceBgEdge: '#181C28',
     ringColor: '#3E4861',
@@ -2149,5 +2150,1596 @@ export function build3DFleetGraphData({
       doneCount: nodes.filter((n) => n.status === 'done').length,
       edgeCount: edges.length,
     },
+  }
+}
+
+/* ============================================================================
+ * V13 Helpers (Formatting & FinOps Reference Pricing)
+ * ============================================================================ */
+
+function formatBytesCompact(bytes) {
+  const v = Math.max(0, safeNum(bytes, 0))
+  if (v >= 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(1)} MB`
+  if (v >= 1024) return `${(v / 1024).toFixed(1)} KB`
+  return `${Math.round(v)} B`
+}
+
+function formatUsd(usd) {
+  const v = safeNum(usd, 0)
+  const sign = v < 0 ? '-' : ''
+  const abs = Math.abs(v)
+  if (abs === 0) return '$0.00'
+  if (abs < 0.01) return `${sign}$${abs.toFixed(4)}`
+  if (abs < 1) return `${sign}$${abs.toFixed(3)}`
+  if (abs < 100) return `${sign}$${abs.toFixed(2)}`
+  return `${sign}$${abs.toFixed(1)}`
+}
+
+const REFERENCE_PRICING_PER_1M = Object.freeze({
+  claude: Object.freeze({ input: 3.0, cacheRead: 0.3, output: 15.0 }),
+  codex: Object.freeze({ input: 2.5, cacheRead: 0.25, output: 10.0 }),
+  openai: Object.freeze({ input: 2.5, cacheRead: 0.25, output: 10.0 }),
+  gemini: Object.freeze({ input: 1.25, cacheRead: 0.125, output: 10.0 }),
+  deepseek: Object.freeze({ input: 0.55, cacheRead: 0.07, output: 2.19 }),
+  dsh: Object.freeze({ input: 0.55, cacheRead: 0.07, output: 2.19 }),
+  default: Object.freeze({ input: 3.0, cacheRead: 0.3, output: 15.0 }),
+})
+
+function resolveReferencePricing(providerOrModel) {
+  const key = String(providerOrModel || '').toLowerCase()
+  if (key.includes('claude') || key.includes('sonnet') || key.includes('opus')) return REFERENCE_PRICING_PER_1M.claude
+  if (key.includes('codex') || key.includes('gpt') || key.includes('openai')) return REFERENCE_PRICING_PER_1M.codex
+  if (key.includes('gemini')) return REFERENCE_PRICING_PER_1M.gemini
+  if (key.includes('deepseek') || key.includes('dsh')) return REFERENCE_PRICING_PER_1M.deepseek
+  return REFERENCE_PRICING_PER_1M.default
+}
+
+/* ============================================================================
+ * 14. buildCacheEfficiencyOption (V13 Multi-Tier Cache Efficiency Stacked Bar)
+ * ============================================================================ */
+
+const CACHE_NS_LABELS = Object.freeze({
+  'git:status': 'Git 状态',
+  'git:diff': 'Git Diff',
+  'git:history': 'Git 历史',
+  'git:blame': 'Git Blame',
+  'fs:preview': '文件预览',
+  'telemetry:snap': '遥测快照',
+  'acp:catalog': 'ACP 目录',
+  'sync:reconcile': '空间同步',
+  git: 'Git 域',
+  preview: '文件预览',
+  brief: '会话摘要',
+  metrics: '指标引擎',
+  telemetry: '遥测域',
+  sync: '空间同步',
+})
+
+export function buildCacheEfficiencyOption(cacheStats = null, isDark = false) {
+  const p = getMacPalette(isDark)
+  if (!cacheStats || typeof cacheStats !== 'object') return null
+
+  const rawRows = []
+  if (Array.isArray(cacheStats)) {
+    for (const item of cacheStats) {
+      if (!item || typeof item !== 'object') continue
+      rawRows.push({ ns: String(item.ns || item.namespace || item.name || item.key || 'default'), data: item })
+    }
+  } else if (Array.isArray(cacheStats.namespaces) && cacheStats.namespaces.length > 0) {
+    for (const item of cacheStats.namespaces) {
+      if (!item || typeof item !== 'object') continue
+      rawRows.push({ ns: String(item.ns || item.namespace || item.name || item.key || 'default'), data: item })
+    }
+  } else if (cacheStats.byNs && typeof cacheStats.byNs === 'object' && !Array.isArray(cacheStats.byNs)) {
+    for (const [ns, data] of Object.entries(cacheStats.byNs)) {
+      if (data && typeof data === 'object') rawRows.push({ ns, data })
+    }
+  } else if (cacheStats.namespaces && typeof cacheStats.namespaces === 'object' && !Array.isArray(cacheStats.namespaces)) {
+    for (const [ns, data] of Object.entries(cacheStats.namespaces)) {
+      if (data && typeof data === 'object') rawRows.push({ ns, data })
+    }
+  }
+
+  if (rawRows.length === 0 && !Array.isArray(cacheStats)) {
+    const hits = Math.max(0, safeNum(cacheStats.hits ?? cacheStats.l1Hits, 0))
+    const swr = Math.max(0, safeNum(cacheStats.staleHits ?? cacheStats.swrHits, 0))
+    const coalesced = Math.max(0, safeNum(cacheStats.coalesced, 0))
+    const misses = Math.max(0, safeNum(cacheStats.misses, 0))
+    if (hits + swr + coalesced + misses > 0) {
+      rawRows.push({ ns: 'global', data: cacheStats })
+    }
+  }
+
+  const rows = rawRows
+    .map(({ ns, data }) => {
+      const l1 = Math.max(0, safeNum(data.hits ?? data.l1Hits, 0))
+      const swr = Math.max(0, safeNum(data.staleHits ?? data.swrHits, 0))
+      const coalesced = Math.max(0, safeNum(data.coalesced, 0))
+      const misses = Math.max(0, safeNum(data.misses, 0))
+      const total = l1 + swr + coalesced + misses
+      if (total <= 0) return null
+      const savedSpawns = finite(data.savedLoads)
+        ? Math.max(0, data.savedLoads)
+        : finite(data.savedSpawns)
+          ? Math.max(0, data.savedSpawns)
+          : l1 + swr + coalesced
+      const hitPct = Math.round(((l1 + swr + coalesced) / total) * 1000) / 10
+      const bytes = Math.max(0, safeNum(data.bytes ?? data.totalBytes, 0))
+      const errors = Math.max(0, safeNum(data.errors, 0))
+      const label = data.label || CACHE_NS_LABELS[ns] || (ns === 'global' ? '全局缓存' : ns)
+      return { ns, label, l1, swr, coalesced, misses, total, savedSpawns, hitPct, bytes, errors }
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 10)
+    .reverse()
+
+  if (rows.length === 0) return null
+
+  return {
+    animationDuration: 420,
+    color: [p.emerald, p.blue, p.indigo, p.slate],
+    tooltip: macTooltip(p, {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow', shadowStyle: { color: hexToRgba(p.slate, isDark ? 0.14 : 0.1) } },
+      formatter: (params) => {
+        const list = Array.isArray(params) ? params : [params]
+        if (!list.length) return ''
+        const row = rows[list[0].dataIndex]
+        if (!row) return ''
+        const bytesMeta = row.bytes > 0 ? ` · 占用 ${formatBytesCompact(row.bytes)}` : ''
+        const lines = list
+          .map((r) => `<div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px">
+            <span style="display:inline-flex;align-items:center;gap:6px;color:${p.textSecondary}">
+              <span style="width:7px;height:7px;border-radius:2px;background:${r.color};display:inline-block"></span>
+              ${escapeHtml(r.seriesName)}
+            </span>
+            <strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${formatExactNum(r.value)}</strong>
+          </div>`)
+          .join('')
+        return `<div style="font-weight:600;margin-bottom:3px">${escapeHtml(row.label)} <span style="font-family:${FONT_MONO};font-size:11px;color:${p.textTertiary}">(${escapeHtml(row.ns)})</span></div>
+          <div style="font-size:11px;font-family:${FONT_MONO};color:${p.emerald};margin-bottom:4px">命中率 ${row.hitPct.toFixed(1)}% · 节省加载 ${formatExactNum(row.savedSpawns)} 次${bytesMeta}</div>${lines}`
+      },
+    }),
+    legend: {
+      top: 0,
+      right: 6,
+      itemWidth: 9,
+      itemHeight: 9,
+      itemGap: 12,
+      icon: 'roundRect',
+      textStyle: { color: p.textSecondary, fontSize: 11, fontFamily: FONT_SANS },
+      data: ['L1 命中', 'SWR 命中', '请求合并', '未命中'],
+    },
+    grid: {
+      left: 102,
+      right: 22,
+      top: 32,
+      bottom: 22,
+      containLabel: false,
+    },
+    xAxis: {
+      type: 'value',
+      minInterval: 1,
+      axisLine: { show: false },
+      axisTick: { show: false },
+      splitLine: { lineStyle: { color: p.gridLine, type: 'dashed' } },
+      axisLabel: {
+        color: p.textTertiary,
+        fontSize: 10.5,
+        fontFamily: FONT_MONO,
+        formatter: (val) => formatCompactTokens(val),
+      },
+    },
+    yAxis: {
+      type: 'category',
+      data: rows.map((r) => truncateLabel(r.label, 14)),
+      axisLine: { lineStyle: { color: p.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: p.textPrimary, fontSize: 11.5, fontFamily: FONT_SANS },
+    },
+    series: [
+      {
+        name: 'L1 命中',
+        type: 'bar',
+        stack: 'cache',
+        barMaxWidth: 16,
+        itemStyle: { color: p.emerald, borderRadius: [4, 0, 0, 4] },
+        data: rows.map((r) => ({ value: r.l1, ns: r.ns, savedSpawns: r.savedSpawns, hitPct: r.hitPct })),
+      },
+      {
+        name: 'SWR 命中',
+        type: 'bar',
+        stack: 'cache',
+        barMaxWidth: 16,
+        itemStyle: { color: p.blue },
+        data: rows.map((r) => ({ value: r.swr, ns: r.ns, savedSpawns: r.savedSpawns, hitPct: r.hitPct })),
+      },
+      {
+        name: '请求合并',
+        type: 'bar',
+        stack: 'cache',
+        barMaxWidth: 16,
+        itemStyle: { color: p.indigo },
+        data: rows.map((r) => ({ value: r.coalesced, ns: r.ns, savedSpawns: r.savedSpawns, hitPct: r.hitPct })),
+      },
+      {
+        name: '未命中',
+        type: 'bar',
+        stack: 'cache',
+        barMaxWidth: 16,
+        itemStyle: { color: p.slate, borderRadius: [0, 4, 4, 0] },
+        data: rows.map((r) => ({ value: r.misses, ns: r.ns, savedSpawns: r.savedSpawns, hitPct: r.hitPct })),
+      },
+    ],
+  }
+}
+
+/* ============================================================================
+ * 15. buildPercentileBandOption (V13 APM P50/P90/P99 Band + Concurrency + SLO)
+ * ============================================================================ */
+
+export function buildPercentileBandOption(latencySeries = null, isDark = false) {
+  const p = getMacPalette(isDark)
+  if (!latencySeries) return null
+
+  const rawPoints = Array.isArray(latencySeries)
+    ? latencySeries
+    : Array.isArray(latencySeries.points)
+      ? latencySeries.points
+      : Array.isArray(latencySeries.series)
+        ? latencySeries.series
+        : Array.isArray(latencySeries.buckets)
+          ? latencySeries.buckets
+          : []
+
+  if (rawPoints.length === 0) return null
+
+  const points = rawPoints
+    .map((pt, idx) => {
+      if (!pt || typeof pt !== 'object') return null
+      const p50Raw = pt.p50Ms ?? pt.p50
+      const p90Raw = pt.p90Ms ?? pt.p90
+      const p99Raw = pt.p99Ms ?? pt.p99
+      if (!finite(p50Raw) && !finite(p90Raw) && !finite(p99Raw)) return null
+      const p50 = Math.max(0, safeNum(p50Raw ?? p90Raw ?? p99Raw, 0))
+      const p90 = Math.max(p50, safeNum(p90Raw ?? p50, p50))
+      const p99 = Math.max(p90, safeNum(p99Raw ?? p90, p90))
+      const concurrency = Math.max(0, safeNum(pt.concurrency ?? pt.inflight ?? pt.active ?? pt.count, 0))
+      const at = finite(pt.at) ? pt.at : (finite(pt.ts) ? pt.ts : null)
+      const label = pt.label || (finite(at) ? formatClock(at) : `#${idx + 1}`)
+      return { idx, at, label, p50, p90, p99, concurrency }
+    })
+    .filter(Boolean)
+
+  if (points.length === 0) return null
+
+  const sloInput = Array.isArray(latencySeries) ? undefined : (latencySeries.sloMs ?? latencySeries.sloTargetMs)
+  const sloMs = sloInput === false || sloInput === 0
+    ? null
+    : finite(sloInput) && sloInput > 0
+      ? sloInput
+      : 2000
+
+  const maxConcurrency = Math.max(1, ...points.map((pt) => pt.concurrency))
+  const maxLatency = Math.max(100, ...points.map((pt) => pt.p99), sloMs || 0)
+  const yMaxLatency = Math.ceil((maxLatency * 1.15) / 100) * 100
+
+  return {
+    animationDuration: 420,
+    color: [p.blue, p.amber, p.coral, p.teal],
+    tooltip: macTooltip(p, {
+      trigger: 'axis',
+      axisPointer: { type: 'cross', lineStyle: { color: p.textTertiary, width: 1, type: 'dashed' } },
+      formatter: (params) => {
+        const list = Array.isArray(params) ? params : [params]
+        if (!list.length) return ''
+        const pt = points[list[0].dataIndex]
+        if (!pt) return ''
+        const sloBreach = sloMs !== null && pt.p99 > sloMs
+        const sloHtml = sloMs !== null
+          ? `<div style="margin-top:4px;font-size:11px;font-family:${FONT_MONO};color:${sloBreach ? p.coral : p.emerald}">SLO ${formatLatencyMs(sloMs)} · ${sloBreach ? '超出阈值' : '达标'}</div>`
+          : ''
+        return `<div style="font-weight:600;margin-bottom:4px;font-family:${FONT_MONO}">${escapeHtml(pt.label)}</div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.blue}">P50</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${formatLatencyMs(pt.p50)}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.amber}">P90</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${formatLatencyMs(pt.p90)}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.coral}">P99</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${formatLatencyMs(pt.p99)}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.teal}">并发</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${formatExactNum(pt.concurrency)}</strong></div>${sloHtml}`
+      },
+    }),
+    legend: {
+      top: 0,
+      right: 8,
+      itemWidth: 10,
+      itemHeight: 6,
+      itemGap: 12,
+      icon: 'roundRect',
+      textStyle: { color: p.textSecondary, fontSize: 11, fontFamily: FONT_SANS },
+      data: ['P50', 'P90', 'P99', '并发'],
+    },
+    grid: {
+      left: 52,
+      right: 40,
+      top: 34,
+      bottom: 24,
+      containLabel: false,
+    },
+    xAxis: {
+      type: 'category',
+      boundaryGap: true,
+      data: points.map((pt) => pt.label),
+      axisLine: { lineStyle: { color: p.axisLine } },
+      axisTick: { show: false },
+      axisLabel: {
+        color: p.textTertiary,
+        fontSize: 10.5,
+        fontFamily: FONT_MONO,
+        interval: Math.max(0, Math.floor(points.length / 6) - 1),
+      },
+    },
+    yAxis: [
+      {
+        type: 'value',
+        min: 0,
+        max: yMaxLatency,
+        splitNumber: 4,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        splitLine: { lineStyle: { color: p.gridLine, type: 'dashed' } },
+        axisLabel: {
+          color: p.textTertiary,
+          fontSize: 10.5,
+          fontFamily: FONT_MONO,
+          formatter: (val) => formatLatencyMs(val),
+        },
+      },
+      {
+        type: 'value',
+        name: '并发',
+        nameTextStyle: { color: p.textTertiary, fontSize: 10, fontFamily: FONT_SANS },
+        min: 0,
+        max: Math.max(4, Math.ceil(maxConcurrency * 2.6)),
+        minInterval: 1,
+        splitNumber: 3,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        splitLine: { show: false },
+        axisLabel: { color: p.textTertiary, fontSize: 10, fontFamily: FONT_MONO },
+      },
+    ],
+    series: [
+      {
+        name: '并发',
+        type: 'bar',
+        yAxisIndex: 1,
+        barMaxWidth: 14,
+        z: 1,
+        itemStyle: {
+          color: hexToRgba(p.teal, isDark ? 0.34 : 0.28),
+          borderRadius: [3, 3, 0, 0],
+        },
+        data: points.map((pt) => pt.concurrency),
+      },
+      {
+        name: '_p50BandBase',
+        type: 'line',
+        stack: 'percentileBand',
+        yAxisIndex: 0,
+        symbol: 'none',
+        silent: true,
+        z: 2,
+        lineStyle: { opacity: 0, width: 0 },
+        areaStyle: { opacity: 0 },
+        tooltip: { show: false },
+        data: points.map((pt) => pt.p50),
+      },
+      {
+        name: '_p90Band',
+        type: 'line',
+        stack: 'percentileBand',
+        yAxisIndex: 0,
+        symbol: 'none',
+        silent: true,
+        z: 2,
+        lineStyle: { opacity: 0, width: 0 },
+        areaStyle: { color: hexToRgba(p.amber, isDark ? 0.2 : 0.16) },
+        tooltip: { show: false },
+        data: points.map((pt) => Math.max(0, pt.p90 - pt.p50)),
+      },
+      {
+        name: '_p99Band',
+        type: 'line',
+        stack: 'percentileBand',
+        yAxisIndex: 0,
+        symbol: 'none',
+        silent: true,
+        z: 2,
+        lineStyle: { opacity: 0, width: 0 },
+        areaStyle: { color: hexToRgba(p.coral, isDark ? 0.16 : 0.12) },
+        tooltip: { show: false },
+        data: points.map((pt) => Math.max(0, pt.p99 - pt.p90)),
+      },
+      {
+        name: 'P50',
+        type: 'line',
+        yAxisIndex: 0,
+        z: 5,
+        showSymbol: points.length <= 2,
+        symbol: 'circle',
+        symbolSize: 5,
+        lineStyle: { width: 2.2, color: p.blue },
+        itemStyle: { color: p.blue, borderColor: p.surfaceSolid, borderWidth: 1.5 },
+        data: points.map((pt) => pt.p50),
+      },
+      {
+        name: 'P90',
+        type: 'line',
+        yAxisIndex: 0,
+        z: 4,
+        showSymbol: false,
+        symbol: 'circle',
+        symbolSize: 4,
+        lineStyle: { width: 1.5, color: p.amber, type: 'dashed' },
+        itemStyle: { color: p.amber, borderColor: p.surfaceSolid, borderWidth: 1.5 },
+        data: points.map((pt) => pt.p90),
+      },
+      {
+        name: 'P99',
+        type: 'line',
+        yAxisIndex: 0,
+        z: 4,
+        showSymbol: false,
+        symbol: 'circle',
+        symbolSize: 4,
+        lineStyle: { width: 1.4, color: p.coral, type: 'dotted' },
+        itemStyle: { color: p.coral, borderColor: p.surfaceSolid, borderWidth: 1.5 },
+        data: points.map((pt) => pt.p99),
+        ...(sloMs !== null
+          ? {
+              markLine: {
+                silent: true,
+                symbol: ['none', 'none'],
+                lineStyle: { color: p.coral, width: 1.4, type: 'dashed' },
+                label: {
+                  show: true,
+                  position: 'insideEndTop',
+                  formatter: `SLO ${formatLatencyMs(sloMs)}`,
+                  color: p.coral,
+                  fontSize: 10,
+                  fontWeight: 620,
+                  fontFamily: FONT_MONO,
+                  backgroundColor: p.tooltipBg,
+                  borderColor: p.coral,
+                  borderWidth: 1,
+                  borderRadius: 4,
+                  padding: [1, 5],
+                },
+                data: [{ yAxis: sloMs }],
+              },
+            }
+          : {}),
+      },
+    ],
+  }
+}
+
+/* ============================================================================
+ * 16. buildBulkheadSaturationOption (V13 4-Lane Bulkhead Bullet + Circuit)
+ * ============================================================================ */
+
+const BULKHEAD_LANE_ORDER = Object.freeze(['git-read', 'git-write', 'fs-io', 'probe'])
+const BULKHEAD_LANE_META = Object.freeze({
+  'git-read': 'Git 只读',
+  'git-write': 'Git 互斥写',
+  'fs-io': '文件 I/O',
+  probe: '探测心跳',
+})
+
+function resolveLaneCircuitState(laneName, laneData, openCircuits) {
+  const explicit = String(laneData?.circuitState || laneData?.circuit || '').toLowerCase()
+  if (explicit === 'open' || explicit === 'half-open' || explicit === 'closed') return explicit
+  if (!Array.isArray(openCircuits) || openCircuits.length === 0) return 'closed'
+  for (const c of openCircuits) {
+    if (typeof c === 'string') {
+      const lc = c.toLowerCase()
+      if (lc.includes(laneName) || ((laneName === 'git-read' || laneName === 'git-write') && lc.startsWith('repo:'))) {
+        return 'open'
+      }
+      continue
+    }
+    if (!c || typeof c !== 'object') continue
+    const cLane = String(c.lane || '').toLowerCase()
+    const cKey = String(c.key || '').toLowerCase()
+    const cState = String(c.state || 'open').toLowerCase()
+    if (cLane === laneName || cKey.includes(laneName) || ((laneName === 'git-read' || laneName === 'git-write') && cKey.startsWith('repo:')) || (laneName === 'probe' && cKey.startsWith('host:'))) {
+      return cState === 'half-open' ? 'half-open' : 'open'
+    }
+  }
+  return 'closed'
+}
+
+export function buildBulkheadSaturationOption(schedulerStats = null, isDark = false) {
+  const p = getMacPalette(isDark)
+  if (!schedulerStats || typeof schedulerStats !== 'object') return null
+
+  const openCircuits = Array.isArray(schedulerStats.openCircuits) ? schedulerStats.openCircuits : []
+  const rawEntries = []
+  if (Array.isArray(schedulerStats)) {
+    for (const item of schedulerStats) {
+      if (item && typeof item === 'object') {
+        rawEntries.push([String(item.name || item.lane || 'lane'), item])
+      }
+    }
+  } else if (schedulerStats.lanes && typeof schedulerStats.lanes === 'object') {
+    if (Array.isArray(schedulerStats.lanes)) {
+      for (const item of schedulerStats.lanes) {
+        if (item && typeof item === 'object') {
+          rawEntries.push([String(item.name || item.lane || 'lane'), item])
+        }
+      }
+    } else {
+      for (const [name, data] of Object.entries(schedulerStats.lanes)) {
+        if (data && typeof data === 'object') rawEntries.push([name, data])
+      }
+    }
+  }
+
+  if (rawEntries.length === 0) return null
+
+  const lanes = rawEntries
+    .map(([name, data]) => {
+      const active = Math.max(0, safeNum(data.active, 0))
+      const queued = Math.max(0, safeNum(data.queued, 0))
+      const capacity = Math.max(0, safeNum(data.maxConcurrency ?? data.capacity, 0))
+      const maxQueue = Math.max(0, safeNum(data.maxQueue, 0))
+      const completed = Math.max(0, safeNum(data.completed, 0))
+      const rejected = Math.max(0, safeNum(data.rejected, 0))
+      const failed = Math.max(0, safeNum(data.failed, 0))
+      if (capacity <= 0 && active === 0 && queued === 0 && completed === 0) return null
+      const effectiveCap = Math.max(1, capacity, active)
+      const utilizationPct = Math.round((active / effectiveCap) * 100)
+      const circuitState = resolveLaneCircuitState(name, data, openCircuits)
+      const waitP50Ms = finite(data.waitP50Ms) ? data.waitP50Ms : null
+      const waitP99Ms = finite(data.waitP99Ms) ? data.waitP99Ms : null
+      const runP50Ms = finite(data.runP50Ms) ? data.runP50Ms : null
+      const runP99Ms = finite(data.runP99Ms) ? data.runP99Ms : null
+      const activeColor = circuitState === 'open'
+        ? p.coral
+        : circuitState === 'half-open'
+          ? p.amber
+          : (utilizationPct >= 85 || rejected > 0)
+            ? p.coral
+            : (utilizationPct >= 60 || queued > 0)
+              ? p.amber
+              : p.emerald
+      return {
+        name,
+        label: data.label || BULKHEAD_LANE_META[name] || name,
+        active,
+        queued,
+        capacity: effectiveCap,
+        maxQueue,
+        completed,
+        rejected,
+        failed,
+        utilizationPct,
+        circuitState,
+        activeColor,
+        waitP50Ms,
+        waitP99Ms,
+        runP50Ms,
+        runP99Ms,
+      }
+    })
+    .filter(Boolean)
+    .sort((a, b) => {
+      const ia = BULKHEAD_LANE_ORDER.indexOf(a.name)
+      const ib = BULKHEAD_LANE_ORDER.indexOf(b.name)
+      if (ia !== -1 && ib !== -1) return ia - ib
+      if (ia !== -1) return -1
+      if (ib !== -1) return 1
+      return a.name.localeCompare(b.name)
+    })
+    .reverse()
+
+  if (lanes.length === 0) return null
+
+  const maxAxis = Math.max(4, ...lanes.map((l) => Math.max(l.capacity, l.active + l.queued)))
+  const circuitBadge = (state) => (
+    state === 'open'
+      ? { text: '熔断 OPEN', color: p.coral }
+      : state === 'half-open'
+        ? { text: '半开 HALF-OPEN', color: p.amber }
+        : { text: '正常 CLOSED', color: p.emerald }
+  )
+
+  return {
+    animationDuration: 380,
+    tooltip: macTooltip(p, {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow', shadowStyle: { color: hexToRgba(p.slate, isDark ? 0.14 : 0.1) } },
+      formatter: (params) => {
+        const list = Array.isArray(params) ? params : [params]
+        if (!list.length) return ''
+        const lane = lanes[list[0].dataIndex]
+        if (!lane) return ''
+        const badge = circuitBadge(lane.circuitState)
+        const latencyRow = (lane.runP50Ms !== null || lane.waitP50Ms !== null)
+          ? `<div style="margin-top:4px;font-size:11px;font-family:${FONT_MONO};color:${p.textTertiary}">排队 P50/P99: ${formatLatencyMs(lane.waitP50Ms)} / ${formatLatencyMs(lane.waitP99Ms)} · 执行: ${formatLatencyMs(lane.runP50Ms)} / ${formatLatencyMs(lane.runP99Ms)}</div>`
+          : ''
+        return `<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:4px">
+            <strong>${escapeHtml(lane.label)} <span style="font-family:${FONT_MONO};font-weight:500;color:${p.textTertiary}">(${escapeHtml(lane.name)})</span></strong>
+            <span style="font-size:10.5px;font-family:${FONT_MONO};font-weight:600;color:${badge.color}">${badge.text}</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">活跃槽位 / 容量</span><strong style="font-family:${FONT_MONO};color:${lane.activeColor}">${lane.active} / ${lane.capacity} (${lane.utilizationPct}%)</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">排队深度</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${lane.queued}${lane.maxQueue > 0 ? ` / ${lane.maxQueue}` : ''}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">完成 / 拒绝 / 失败</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${lane.completed} / ${lane.rejected} / ${lane.failed}</strong></div>${latencyRow}`
+      },
+    }),
+    legend: {
+      top: 0,
+      right: 8,
+      itemWidth: 9,
+      itemHeight: 9,
+      itemGap: 12,
+      icon: 'roundRect',
+      textStyle: { color: p.textSecondary, fontSize: 11, fontFamily: FONT_SANS },
+      data: ['总容量', '运行中', '排队中'],
+    },
+    grid: {
+      left: 96,
+      right: 26,
+      top: 30,
+      bottom: 22,
+      containLabel: false,
+    },
+    xAxis: {
+      type: 'value',
+      min: 0,
+      max: maxAxis,
+      minInterval: 1,
+      axisLine: { show: false },
+      axisTick: { show: false },
+      splitLine: { lineStyle: { color: p.gridLine, type: 'dashed' } },
+      axisLabel: { color: p.textTertiary, fontSize: 10.5, fontFamily: FONT_MONO },
+    },
+    yAxis: {
+      type: 'category',
+      data: lanes.map((l) => l.name),
+      axisLine: { lineStyle: { color: p.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: p.textPrimary, fontSize: 11.5, fontFamily: FONT_MONO },
+    },
+    series: [
+      {
+        name: '总容量',
+        type: 'bar',
+        barGap: '-100%',
+        barMaxWidth: 22,
+        z: 1,
+        silent: false,
+        itemStyle: {
+          color: p.surfaceSubtle,
+          borderColor: p.border,
+          borderWidth: 1,
+          borderRadius: 5,
+        },
+        data: lanes.map((l) => ({ value: l.capacity, lane: l.name, circuitState: l.circuitState })),
+      },
+      {
+        name: '运行中',
+        type: 'bar',
+        stack: 'bulkheadLoad',
+        barMaxWidth: 14,
+        z: 3,
+        itemStyle: { borderRadius: [4, 4, 4, 4] },
+        data: lanes.map((l) => ({
+          value: l.active,
+          lane: l.name,
+          circuitState: l.circuitState,
+          itemStyle: { color: l.activeColor, borderRadius: l.queued > 0 ? [4, 0, 0, 4] : [4, 4, 4, 4] },
+        })),
+      },
+      {
+        name: '排队中',
+        type: 'bar',
+        stack: 'bulkheadLoad',
+        barMaxWidth: 14,
+        z: 3,
+        itemStyle: { color: p.amber, borderRadius: [0, 4, 4, 0] },
+        data: lanes.map((l) => ({
+          value: l.queued,
+          lane: l.name,
+          circuitState: l.circuitState,
+          itemStyle: { color: l.circuitState === 'open' ? p.coral : p.amber, borderRadius: [0, 4, 4, 0] },
+        })),
+      },
+    ],
+  }
+}
+
+/* ============================================================================
+ * 17. buildCostWaterfallOption (V13 FinOps Prompt Cache Savings Waterfall)
+ * ============================================================================ */
+
+export function buildCostWaterfallOption(costWaterfall = null, isDark = false) {
+  const p = getMacPalette(isDark)
+  if (!costWaterfall || typeof costWaterfall !== 'object') return null
+
+  const src = costWaterfall.usage && typeof costWaterfall.usage === 'object'
+    ? { ...costWaterfall.usage, ...costWaterfall }
+    : costWaterfall
+
+  const cacheReadTokens = Math.max(0, safeNum(src.cacheReadTokens ?? src.cacheRead ?? src.cacheSavedTokens, 0))
+  const uncachedInputTokens = Math.max(0, safeNum(src.uncachedInputTokens ?? src.uncachedInput, 0))
+  const cacheWriteTokens = Math.max(0, safeNum(src.cacheWriteTokens ?? src.cacheWrite, 0))
+  const grossInputTokens = finite(src.grossInputTokens ?? src.grossInput ?? src.inputTokens)
+    ? Math.max(0, safeNum(src.grossInputTokens ?? src.grossInput ?? src.inputTokens, 0))
+    : uncachedInputTokens + cacheReadTokens + cacheWriteTokens
+  const outputTokens = Math.max(0, safeNum(src.outputTokens ?? src.output, 0))
+
+  const pricing = resolveReferencePricing(src.model || src.provider)
+  const grossInputUsd = finite(src.grossInputUsd)
+    ? Math.max(0, src.grossInputUsd)
+    : (grossInputTokens / 1_000_000) * pricing.input
+  const cacheSavingsUsd = finite(src.cacheSavingsUsd ?? src.cacheReadSavingsUsd)
+    ? Math.max(0, Math.min(grossInputUsd, safeNum(src.cacheSavingsUsd ?? src.cacheReadSavingsUsd, 0)))
+    : Math.min(grossInputUsd, (cacheReadTokens / 1_000_000) * Math.max(0, pricing.input - pricing.cacheRead))
+  const outputUsd = finite(src.outputUsd)
+    ? Math.max(0, src.outputUsd)
+    : (outputTokens / 1_000_000) * pricing.output
+
+  const totalTokens = grossInputTokens + outputTokens + cacheReadTokens
+  if (totalTokens <= 0 && grossInputUsd <= 0 && outputUsd <= 0) return null
+
+  const afterCacheUsd = Math.max(0, grossInputUsd - cacheSavingsUsd)
+  const netEffectiveUsd = finite(src.netEffectiveUsd)
+    ? Math.max(0, src.netEffectiveUsd)
+    : afterCacheUsd + outputUsd
+  const netEffectiveTokens = finite(src.netEffectiveTokens)
+    ? Math.max(0, src.netEffectiveTokens)
+    : Math.max(0, grossInputTokens - cacheReadTokens) + outputTokens
+  const grossTotalUsd = grossInputUsd + outputUsd
+  const savingsPct = finite(src.savingsPercent)
+    ? clamp(src.savingsPercent, 0, 100)
+    : grossTotalUsd > 0
+      ? Math.round((cacheSavingsUsd / grossTotalUsd) * 1000) / 10
+      : 0
+
+  const steps = [
+    {
+      key: 'grossInput',
+      label: '原始输入',
+      tokens: grossInputTokens,
+      usd: Number(grossInputUsd.toFixed(6)),
+      sign: '',
+      color: p.blue,
+      kind: 'add',
+    },
+    {
+      key: 'cacheSavings',
+      label: '缓存减免',
+      tokens: cacheReadTokens,
+      usd: Number(cacheSavingsUsd.toFixed(6)),
+      sign: '-',
+      color: p.emerald,
+      kind: 'drop',
+    },
+    {
+      key: 'output',
+      label: '输出生成',
+      tokens: outputTokens,
+      usd: Number(outputUsd.toFixed(6)),
+      sign: '+',
+      color: p.violet,
+      kind: 'add',
+    },
+    {
+      key: 'netEffective',
+      label: '净有效成本',
+      tokens: netEffectiveTokens,
+      usd: Number(netEffectiveUsd.toFixed(6)),
+      sign: '=',
+      color: p.indigo,
+      kind: 'total',
+    },
+  ]
+
+  const baseOffsets = [0, Number(afterCacheUsd.toFixed(6)), Number(afterCacheUsd.toFixed(6)), 0]
+
+  return {
+    animationDuration: 460,
+    tooltip: macTooltip(p, {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow', shadowStyle: { color: hexToRgba(p.slate, isDark ? 0.14 : 0.1) } },
+      formatter: (params) => {
+        const list = Array.isArray(params) ? params : [params]
+        if (!list.length) return ''
+        const step = steps[list[0].dataIndex]
+        if (!step) return ''
+        const usdStr = `${step.sign === '-' ? '-' : step.sign === '+' ? '+' : ''}${formatUsd(step.usd)}`
+        const tokLabel = step.key === 'cacheSavings' ? '命中缓存 Token' : '对应 Token'
+        const saveLine = step.key === 'cacheSavings' || step.key === 'netEffective'
+          ? `<div style="margin-top:4px;font-size:11px;font-family:${FONT_MONO};color:${p.emerald}">Prompt Cache 省费率 ${savingsPct.toFixed(1)}%</div>`
+          : ''
+        return `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(step.label)}</div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">参考金额（估算）</span><strong style="font-family:${FONT_MONO};color:${step.color}">${usdStr}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">${tokLabel}</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${formatExactNum(step.tokens)} (${formatCompactTokens(step.tokens)})</strong></div>${saveLine}`
+      },
+    }),
+    legend: {
+      top: 0,
+      right: 8,
+      itemWidth: 9,
+      itemHeight: 9,
+      itemGap: 12,
+      icon: 'roundRect',
+      textStyle: { color: p.textSecondary, fontSize: 11, fontFamily: FONT_SANS },
+      data: ['输入/输出/净额', '缓存省费减免'],
+    },
+    grid: {
+      left: 56,
+      right: 18,
+      top: 34,
+      bottom: 26,
+      containLabel: false,
+    },
+    xAxis: {
+      type: 'category',
+      data: steps.map((s) => s.label),
+      axisLine: { lineStyle: { color: p.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: p.textPrimary, fontSize: 11.5, fontFamily: FONT_SANS },
+    },
+    yAxis: {
+      type: 'value',
+      min: 0,
+      splitNumber: 4,
+      axisLine: { show: false },
+      axisTick: { show: false },
+      splitLine: { lineStyle: { color: p.gridLine, type: 'dashed' } },
+      axisLabel: {
+        color: p.textTertiary,
+        fontSize: 10.5,
+        fontFamily: FONT_MONO,
+        formatter: (val) => formatUsd(val),
+      },
+    },
+    series: [
+      {
+        name: '_waterfallBase',
+        type: 'bar',
+        stack: 'finopsWaterfall',
+        silent: true,
+        barMaxWidth: 38,
+        itemStyle: { color: 'transparent', borderColor: 'transparent' },
+        emphasis: { itemStyle: { color: 'transparent', borderColor: 'transparent' } },
+        tooltip: { show: false },
+        data: baseOffsets,
+      },
+      {
+        name: '输入/输出/净额',
+        type: 'bar',
+        stack: 'finopsWaterfall',
+        barMaxWidth: 38,
+        label: {
+          show: true,
+          position: 'top',
+          fontSize: 10.5,
+          fontWeight: 600,
+          fontFamily: FONT_MONO,
+          color: p.textPrimary,
+          formatter: (params) => {
+            const st = steps[params.dataIndex]
+            if (!st || st.kind === 'drop') return ''
+            return `${st.sign === '+' ? '+' : ''}${formatUsd(st.usd)}`
+          },
+        },
+        data: [
+          { value: steps[0].usd, tokens: steps[0].tokens, stepKey: 'grossInput', itemStyle: { color: p.blue, borderRadius: [6, 6, 2, 2] } },
+          '-',
+          { value: steps[2].usd, tokens: steps[2].tokens, stepKey: 'output', itemStyle: { color: p.violet, borderRadius: [6, 6, 2, 2] } },
+          { value: steps[3].usd, tokens: steps[3].tokens, stepKey: 'netEffective', itemStyle: { color: p.indigo, borderRadius: [6, 6, 2, 2] } },
+        ],
+      },
+      {
+        name: '缓存省费减免',
+        type: 'bar',
+        stack: 'finopsWaterfall',
+        barMaxWidth: 38,
+        itemStyle: { color: p.emerald, borderRadius: [4, 4, 6, 6] },
+        label: {
+          show: true,
+          position: 'bottom',
+          fontSize: 10.5,
+          fontWeight: 620,
+          fontFamily: FONT_MONO,
+          color: p.emerald,
+          formatter: () => (cacheSavingsUsd > 0 ? `-${formatUsd(cacheSavingsUsd)}` : '$0.00'),
+        },
+        data: [
+          '-',
+          { value: steps[1].usd, tokens: steps[1].tokens, stepKey: 'cacheSavings', savingsPct, itemStyle: { color: p.emerald, borderRadius: [4, 4, 6, 6] } },
+          '-',
+          '-',
+        ],
+      },
+    ],
+  }
+}
+
+/* ============================================================================
+ * 18. buildProviderBenchmarkOption (V13 Multi-Engine Efficiency Comparison)
+ * ============================================================================ */
+
+const PROVIDER_DISPLAY_LABELS = Object.freeze({
+  claude: 'Claude',
+  codex: 'Codex',
+  gemini: 'Gemini',
+  opencode: 'OpenCode',
+  pi: 'Pi',
+  dsh: 'DSH',
+  deepseek: 'DSH',
+  agy: 'AGY',
+  acp: 'ACP',
+  cursor: 'Cursor',
+})
+
+export function buildProviderBenchmarkOption(providerBenchmark = null, isDark = false) {
+  const p = getMacPalette(isDark)
+  if (!providerBenchmark) return null
+
+  const rawList = Array.isArray(providerBenchmark)
+    ? providerBenchmark
+    : Array.isArray(providerBenchmark.providers)
+      ? providerBenchmark.providers
+      : Array.isArray(providerBenchmark.engines)
+        ? providerBenchmark.engines
+        : Array.isArray(providerBenchmark.items)
+          ? providerBenchmark.items
+          : typeof providerBenchmark === 'object'
+            ? Object.entries(providerBenchmark).map(([k, v]) => (v && typeof v === 'object' ? { provider: k, ...v } : null)).filter(Boolean)
+            : []
+
+  if (rawList.length === 0) return null
+
+  const rows = rawList
+    .map((item, idx) => {
+      if (!item || typeof item !== 'object') return null
+      const key = String(item.provider || item.engine || item.kind || item.id || item.name || `engine-${idx}`).toLowerCase()
+      const label = item.label || PROVIDER_DISPLAY_LABELS[key] || item.name || key
+      const decodeTokPerSec = Math.max(0, safeNum(item.decodeTokPerSec ?? item.tokPerSec ?? item.tokensPerSec ?? item.decodeSpeed, 0))
+      let cacheHitPct = 0
+      if (finite(item.cacheHitPercent)) {
+        cacheHitPct = clamp(item.cacheHitPercent, 0, 100)
+      } else if (finite(item.cacheHitRate)) {
+        cacheHitPct = clamp(item.cacheHitRate <= 1 ? item.cacheHitRate * 100 : item.cacheHitRate, 0, 100)
+      }
+      const avgTurnLatencyMs = Math.max(0, safeNum(item.avgTurnLatencyMs ?? item.avgLatencyMs ?? item.latencyMs ?? item.p50Ms, 0))
+      const toolSuccessPct = finite(item.toolSuccessPercent) ? clamp(item.toolSuccessPercent, 0, 100) : null
+      const samples = Math.max(0, safeNum(item.samples ?? item.turns ?? item.sessions ?? item.panes, 0))
+      if (decodeTokPerSec <= 0 && cacheHitPct <= 0 && avgTurnLatencyMs <= 0) return null
+      return {
+        key,
+        label: truncateLabel(label, 12),
+        decodeTokPerSec: Number(decodeTokPerSec.toFixed(1)),
+        cacheHitPct: Number(cacheHitPct.toFixed(1)),
+        avgTurnLatencyMs: Math.round(avgTurnLatencyMs),
+        avgTurnLatencySec: Number((avgTurnLatencyMs / 1000).toFixed(2)),
+        toolSuccessPct,
+        samples,
+      }
+    })
+    .filter(Boolean)
+
+  if (rows.length === 0) return null
+
+  const maxSpeed = Math.max(20, Math.ceil((Math.max(...rows.map((r) => r.decodeTokPerSec)) * 1.2) / 10) * 10)
+  const maxLatSec = Math.max(1, Math.ceil(Math.max(...rows.map((r) => r.avgTurnLatencySec)) * 1.25))
+
+  return {
+    animationDuration: 460,
+    color: [p.blue, p.emerald, p.amber],
+    tooltip: macTooltip(p, {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow', shadowStyle: { color: hexToRgba(p.slate, isDark ? 0.14 : 0.1) } },
+      formatter: (params) => {
+        const list = Array.isArray(params) ? params : [params]
+        if (!list.length) return ''
+        const row = rows[list[0].dataIndex]
+        if (!row) return ''
+        const toolLine = row.toolSuccessPct !== null
+          ? `<div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">工具成功率</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${row.toolSuccessPct.toFixed(1)}%</strong></div>`
+          : ''
+        const sampleMeta = row.samples > 0 ? ` <span style="font-family:${FONT_MONO};font-size:11px;color:${p.textTertiary}">(${row.samples} 样本)</span>` : ''
+        return `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(row.label)}${sampleMeta}</div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.blue}">解码速率</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${row.decodeTokPerSec} tok/s</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.emerald}">缓存命中率</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${row.cacheHitPct}%</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.amber}">平均轮次耗时</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${formatLatencyMs(row.avgTurnLatencyMs)}</strong></div>${toolLine}`
+      },
+    }),
+    legend: {
+      top: 0,
+      right: 8,
+      itemWidth: 10,
+      itemHeight: 6,
+      itemGap: 12,
+      icon: 'roundRect',
+      textStyle: { color: p.textSecondary, fontSize: 11, fontFamily: FONT_SANS },
+      data: ['解码速率 (tok/s)', '缓存命中 (%)', '平均轮次耗时 (s)'],
+    },
+    grid: {
+      left: 48,
+      right: 44,
+      top: 34,
+      bottom: 26,
+      containLabel: false,
+    },
+    xAxis: {
+      type: 'category',
+      data: rows.map((r) => r.label),
+      axisLine: { lineStyle: { color: p.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: p.textPrimary, fontSize: 11.5, fontFamily: FONT_SANS },
+    },
+    yAxis: [
+      {
+        type: 'value',
+        name: 'tok/s',
+        nameTextStyle: { color: p.textTertiary, fontSize: 10, fontFamily: FONT_MONO },
+        min: 0,
+        max: maxSpeed,
+        splitNumber: 4,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        splitLine: { lineStyle: { color: p.gridLine, type: 'dashed' } },
+        axisLabel: { color: p.textTertiary, fontSize: 10.5, fontFamily: FONT_MONO },
+      },
+      {
+        type: 'value',
+        name: '命中%',
+        nameTextStyle: { color: p.textTertiary, fontSize: 10, fontFamily: FONT_SANS },
+        min: 0,
+        max: 100,
+        splitNumber: 4,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        splitLine: { show: false },
+        axisLabel: { color: p.textTertiary, fontSize: 10.5, fontFamily: FONT_MONO, formatter: '{value}%' },
+      },
+      {
+        type: 'value',
+        show: false,
+        min: 0,
+        max: maxLatSec,
+      },
+    ],
+    series: [
+      {
+        name: '解码速率 (tok/s)',
+        type: 'bar',
+        yAxisIndex: 0,
+        barMaxWidth: 20,
+        barGap: '18%',
+        itemStyle: { color: p.blue, borderRadius: [5, 5, 2, 2] },
+        data: rows.map((r) => ({ value: r.decodeTokPerSec, provider: r.key })),
+      },
+      {
+        name: '缓存命中 (%)',
+        type: 'bar',
+        yAxisIndex: 1,
+        barMaxWidth: 20,
+        itemStyle: { color: p.emerald, borderRadius: [5, 5, 2, 2] },
+        data: rows.map((r) => ({ value: r.cacheHitPct, provider: r.key })),
+      },
+      {
+        name: '平均轮次耗时 (s)',
+        type: 'line',
+        yAxisIndex: 2,
+        smooth: 0.25,
+        symbol: 'circle',
+        symbolSize: 7,
+        lineStyle: { width: 2.2, color: p.amber },
+        itemStyle: { color: p.amber, borderColor: p.surfaceSolid, borderWidth: 1.5 },
+        label: {
+          show: true,
+          position: 'top',
+          fontSize: 10,
+          fontFamily: FONT_MONO,
+          color: p.amber,
+          formatter: (params) => formatLatencyMs(rows[params.dataIndex]?.avgTurnLatencyMs),
+        },
+        data: rows.map((r) => ({ value: r.avgTurnLatencySec, provider: r.key })),
+      },
+    ],
+  }
+}
+
+/* ============================================================================
+ * 19. buildCodeChurnOption (V13 Diverging +Additions / -Deletions + Files Line)
+ * ============================================================================ */
+
+export function buildCodeChurnOption(codeChurn = null, isDark = false) {
+  const p = getMacPalette(isDark)
+  if (!codeChurn) return null
+
+  const rawList = Array.isArray(codeChurn)
+    ? codeChurn
+    : Array.isArray(codeChurn.items)
+      ? codeChurn.items
+      : Array.isArray(codeChurn.worktrees)
+        ? codeChurn.worktrees
+        : Array.isArray(codeChurn.repos)
+          ? codeChurn.repos
+          : Array.isArray(codeChurn.rows)
+            ? codeChurn.rows
+            : []
+
+  if (rawList.length === 0) return null
+
+  const rows = rawList
+    .map((item, idx) => {
+      if (!item || typeof item !== 'object') return null
+      const additions = Math.max(0, safeNum(item.additions ?? item.added ?? item.insertions ?? item.linesAdded, 0))
+      const deletions = Math.abs(safeNum(item.deletions ?? item.deleted ?? item.removed ?? item.linesDeleted, 0))
+      const filesChanged = Math.max(0, safeNum(item.filesChanged ?? item.files ?? item.changedFiles, 0))
+      if (additions === 0 && deletions === 0 && filesChanged === 0) return null
+      const label = item.label || item.worktree || item.branch || item.project || item.name || `wt-${idx + 1}`
+      return {
+        id: item.id || item.paneId || item.repoRoot || `churn-${idx}`,
+        paneId: item.paneId || null,
+        repoRoot: item.repoRoot || null,
+        worktree: item.worktree || item.branch || label,
+        label,
+        additions,
+        deletions,
+        filesChanged,
+        net: additions - deletions,
+      }
+    })
+    .filter(Boolean)
+    .sort((a, b) => (b.additions + b.deletions) - (a.additions + a.deletions))
+    .slice(0, 12)
+
+  if (rows.length === 0) return null
+
+  const maxLines = Math.max(10, ...rows.map((r) => Math.max(r.additions, r.deletions)))
+  const bound = Math.ceil((maxLines * 1.15) / 10) * 10
+  const maxFiles = Math.max(2, Math.ceil(Math.max(...rows.map((r) => r.filesChanged)) * 1.35))
+
+  return {
+    animationDuration: 460,
+    color: [p.emerald, p.coral, p.indigo],
+    tooltip: macTooltip(p, {
+      trigger: 'axis',
+      axisPointer: { type: 'shadow', shadowStyle: { color: hexToRgba(p.slate, isDark ? 0.14 : 0.1) } },
+      formatter: (params) => {
+        const list = Array.isArray(params) ? params : [params]
+        if (!list.length) return ''
+        const row = rows[list[0].dataIndex]
+        if (!row) return ''
+        const netStr = row.net >= 0 ? `+${formatExactNum(row.net)}` : `-${formatExactNum(Math.abs(row.net))}`
+        return `<div style="font-weight:600;margin-bottom:4px">${escapeHtml(row.label)}</div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.emerald}">+ 新增行</span><strong style="font-family:${FONT_MONO};color:${p.emerald}">+${formatExactNum(row.additions)}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.coral}">- 删除行</span><strong style="font-family:${FONT_MONO};color:${p.coral}">-${formatExactNum(row.deletions)}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">净变动</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${netStr}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.indigo}">修改文件</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${formatExactNum(row.filesChanged)} 个</strong></div>`
+      },
+    }),
+    legend: {
+      top: 0,
+      right: 8,
+      itemWidth: 10,
+      itemHeight: 6,
+      itemGap: 12,
+      icon: 'roundRect',
+      textStyle: { color: p.textSecondary, fontSize: 11, fontFamily: FONT_SANS },
+      data: ['+新增行', '-删除行', '修改文件数'],
+    },
+    grid: {
+      left: 50,
+      right: 40,
+      top: 34,
+      bottom: 28,
+      containLabel: false,
+    },
+    xAxis: {
+      type: 'category',
+      data: rows.map((r) => truncateLabel(r.label, 14)),
+      axisLine: { lineStyle: { color: p.axisLine } },
+      axisTick: { show: false },
+      axisLabel: { color: p.textSecondary, fontSize: 11, fontFamily: FONT_SANS },
+    },
+    yAxis: [
+      {
+        type: 'value',
+        min: -bound,
+        max: bound,
+        splitNumber: 4,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        splitLine: { lineStyle: { color: p.gridLine, type: 'dashed' } },
+        axisLabel: {
+          color: p.textTertiary,
+          fontSize: 10.5,
+          fontFamily: FONT_MONO,
+          formatter: (val) => (val > 0 ? `+${formatCompactTokens(val)}` : val < 0 ? `-${formatCompactTokens(Math.abs(val))}` : '0'),
+        },
+      },
+      {
+        type: 'value',
+        name: '文件',
+        nameTextStyle: { color: p.textTertiary, fontSize: 10, fontFamily: FONT_SANS },
+        min: 0,
+        max: maxFiles,
+        minInterval: 1,
+        splitNumber: 3,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        splitLine: { show: false },
+        axisLabel: { color: p.textTertiary, fontSize: 10, fontFamily: FONT_MONO },
+      },
+    ],
+    series: [
+      {
+        name: '+新增行',
+        type: 'bar',
+        stack: 'codeChurn',
+        yAxisIndex: 0,
+        barMaxWidth: 26,
+        itemStyle: { color: p.emerald, borderRadius: [5, 5, 0, 0] },
+        data: rows.map((r) => ({ value: r.additions, paneId: r.paneId, repoRoot: r.repoRoot, worktree: r.worktree })),
+      },
+      {
+        name: '-删除行',
+        type: 'bar',
+        stack: 'codeChurn',
+        yAxisIndex: 0,
+        barMaxWidth: 26,
+        itemStyle: { color: p.coral, borderRadius: [0, 0, 5, 5] },
+        data: rows.map((r) => ({ value: -r.deletions, paneId: r.paneId, repoRoot: r.repoRoot, worktree: r.worktree })),
+      },
+      {
+        name: '修改文件数',
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: 0.25,
+        symbol: 'circle',
+        symbolSize: 6,
+        lineStyle: { width: 2, color: p.indigo },
+        itemStyle: { color: p.indigo, borderColor: p.surfaceSolid, borderWidth: 1.5 },
+        data: rows.map((r) => ({ value: r.filesChanged, paneId: r.paneId, repoRoot: r.repoRoot, worktree: r.worktree })),
+      },
+    ],
+  }
+}
+
+/* ============================================================================
+ * 20. buildReliabilityFunnelOption (V13 Task Lifecycle & Approval Funnel)
+ * ============================================================================ */
+
+export function buildReliabilityFunnelOption(reliabilityFunnel = null, isDark = false) {
+  const p = getMacPalette(isDark)
+  if (!reliabilityFunnel || typeof reliabilityFunnel !== 'object') return null
+
+  const avgApprovalWaitMs = finite(reliabilityFunnel.avgApprovalWaitMs)
+    ? Math.max(0, reliabilityFunnel.avgApprovalWaitMs)
+    : null
+
+  let stages = []
+  if (Array.isArray(reliabilityFunnel) || Array.isArray(reliabilityFunnel.stages)) {
+    const rawStages = Array.isArray(reliabilityFunnel) ? reliabilityFunnel : reliabilityFunnel.stages
+    stages = rawStages
+      .map((s, idx) => {
+        if (!s || typeof s !== 'object') return null
+        const value = Math.max(0, safeNum(s.count ?? s.value, 0))
+        if (value <= 0) return null
+        const key = String(s.key || s.id || `stage-${idx}`)
+        const color = s.tone ? resolveToneColor(s.tone, p) : p.series[idx % p.series.length]
+        return {
+          key,
+          name: String(s.name || s.label || key),
+          value,
+          color,
+          meta: s.meta || null,
+        }
+      })
+      .filter(Boolean)
+  } else {
+    const dispatched = Math.max(0, safeNum(reliabilityFunnel.dispatched ?? reliabilityFunnel.totalTasks ?? reliabilityFunnel.tasks, 0))
+    const toolCalls = Math.max(0, safeNum(reliabilityFunnel.toolCalls ?? reliabilityFunnel.toolInvoked ?? reliabilityFunnel.withTools, 0))
+    const approvals = Math.max(0, safeNum(reliabilityFunnel.approvals ?? reliabilityFunnel.approvalTriggered, 0))
+    const completed = Math.max(0, safeNum(reliabilityFunnel.completed ?? reliabilityFunnel.done ?? reliabilityFunnel.succeeded, 0))
+    const errors = Math.max(0, safeNum(reliabilityFunnel.errors ?? reliabilityFunnel.failed, 0))
+    const interrupted = Math.max(0, safeNum(reliabilityFunnel.interrupted ?? reliabilityFunnel.aborted, 0))
+    const failedTotal = errors + interrupted
+
+    const candidates = [
+      { key: 'dispatched', name: '派发任务', value: dispatched, color: p.blue },
+      { key: 'toolCalls', name: '工具调用', value: toolCalls, color: p.indigo },
+      { key: 'approvals', name: '触发审批', value: approvals, color: p.amber },
+      { key: 'completed', name: '顺利完成', value: completed, color: p.emerald },
+      { key: 'failed', name: '错误 / 中断', value: failedTotal, color: p.coral, meta: { errors, interrupted } },
+    ]
+    stages = candidates.filter((s) => s.value > 0)
+  }
+
+  if (stages.length === 0) return null
+
+  const baseTotal = Math.max(1, stages[0].value)
+  const enriched = stages.map((st, idx) => {
+    const prevVal = idx === 0 ? st.value : Math.max(1, stages[idx - 1].value)
+    const overallPct = Math.round((st.value / baseTotal) * 1000) / 10
+    const stepPct = idx === 0 ? 100 : Math.round((st.value / prevVal) * 1000) / 10
+    return {
+      ...st,
+      overallPct,
+      stepPct,
+      itemStyle: {
+        color: st.color,
+        borderColor: p.surfaceSolid,
+        borderWidth: 1.5,
+      },
+    }
+  })
+
+  return {
+    animationDuration: 460,
+    tooltip: macTooltip(p, {
+      trigger: 'item',
+      formatter: (params) => {
+        const d = params?.data
+        if (!d) return ''
+        const failDetail = d.meta && (d.meta.errors > 0 || d.meta.interrupted > 0)
+          ? `<div style="margin-top:3px;font-size:11px;font-family:${FONT_MONO};color:${p.textTertiary}">错误 ${d.meta.errors} · 中断 ${d.meta.interrupted}</div>`
+          : ''
+        const waitDetail = d.key === 'approvals' && avgApprovalWaitMs !== null
+          ? `<div style="margin-top:3px;font-size:11px;font-family:${FONT_MONO};color:${p.amber}">平均审批等待 ${formatLatencyMs(avgApprovalWaitMs)}</div>`
+          : ''
+        return `<div style="display:flex;align-items:center;gap:6px;font-weight:600;margin-bottom:4px">
+            <span style="width:8px;height:8px;border-radius:2px;background:${d.color};display:inline-block"></span>
+            <span>${escapeHtml(d.name)}</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">数量</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${formatExactNum(d.value)}</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">总转化率</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${d.overallPct.toFixed(1)}%</strong></div>
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">环比转化</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${d.stepPct.toFixed(1)}%</strong></div>${failDetail}${waitDetail}`
+      },
+    }),
+    series: [
+      {
+        name: '任务流转漏斗',
+        type: 'funnel',
+        left: '8%',
+        right: '28%',
+        top: 14,
+        bottom: 14,
+        minSize: '18%',
+        maxSize: '100%',
+        sort: 'none',
+        gap: 4,
+        label: {
+          show: true,
+          position: 'right',
+          color: p.textPrimary,
+          fontSize: 11.5,
+          fontFamily: FONT_SANS,
+          formatter: (params) => {
+            const d = params?.data
+            if (!d) return ''
+            return `${d.name}  ${formatExactNum(d.value)} (${d.overallPct.toFixed(0)}%)`
+          },
+        },
+        labelLine: {
+          length: 12,
+          lineStyle: { width: 1, color: p.axisLine },
+        },
+        emphasis: {
+          label: { fontWeight: 620 },
+        },
+        data: enriched,
+      },
+    ],
+  }
+}
+
+/* ============================================================================
+ * 21. normalizeTraceWaterfall (V13 OpenTelemetry / Apple Instruments Spans)
+ * ============================================================================ */
+
+export const TRACE_SPAN_KINDS = Object.freeze({
+  llm: Object.freeze({ key: 'llm', label: 'LLM 推理', tone: 'indigo' }),
+  read: Object.freeze({ key: 'read', label: '代码读取', tone: 'teal' }),
+  edit: Object.freeze({ key: 'edit', label: '代码编辑', tone: 'emerald' }),
+  bash: Object.freeze({ key: 'bash', label: '命令执行', tone: 'amber' }),
+  mcp: Object.freeze({ key: 'mcp', label: 'MCP 工具', tone: 'violet' }),
+  approval: Object.freeze({ key: 'approval', label: '等待审批', tone: 'coral' }),
+  idle: Object.freeze({ key: 'idle', label: '空闲等待', tone: 'slate' }),
+})
+
+function normalizeTraceSpanKind(raw) {
+  const s = String(raw || '').toLowerCase().trim()
+  if (s === 'llm' || s.includes('model') || s.includes('infer') || s.includes('think') || s.includes('reason') || s.includes('gen')) return 'llm'
+  if (s === 'read' || s.includes('search') || s.includes('grep') || s.includes('glob') || s.includes('list') || s.includes('view') || s.includes('inspect')) return 'read'
+  if (s === 'edit' || s.includes('write') || s.includes('patch') || s.includes('replace') || s.includes('modify') || s.includes('diff')) return 'edit'
+  if (s === 'bash' || s.includes('run') || s.includes('exec') || s.includes('shell') || s.includes('cmd') || s.includes('command') || s.includes('test') || s.includes('build')) return 'bash'
+  if (s === 'mcp' || s.includes('tool') || s.includes('http') || s.includes('web') || s.includes('external')) return 'mcp'
+  if (s === 'approval' || s.includes('block') || s.includes('perm') || s.includes('confirm')) return 'approval'
+  return 'idle'
+}
+
+export function normalizeTraceWaterfall(traceSpans = null) {
+  const emptyByKind = Object.fromEntries(
+    Object.keys(TRACE_SPAN_KINDS).map((k) => [k, { count: 0, durationMs: 0, percent: 0 }]),
+  )
+  const emptyResult = {
+    spans: [],
+    startMs: 0,
+    endMs: 0,
+    totalDurationMs: 0,
+    spanCount: 0,
+    errorCount: 0,
+    approvalCount: 0,
+    bottleneckSpan: null,
+    byKind: emptyByKind,
+    ticks: [],
+    empty: true,
+  }
+
+  if (!traceSpans) return emptyResult
+
+  let rawSpans = []
+  let defaultPaneId = null
+  let defaultPaneLabel = null
+
+  if (Array.isArray(traceSpans)) {
+    rawSpans = traceSpans
+  } else if (typeof traceSpans === 'object') {
+    defaultPaneId = traceSpans.paneId || null
+    defaultPaneLabel = traceSpans.paneLabel || traceSpans.label || null
+    if (Array.isArray(traceSpans.spans)) {
+      rawSpans = traceSpans.spans
+    } else if (Array.isArray(traceSpans.turns)) {
+      for (let tIdx = 0; tIdx < traceSpans.turns.length; tIdx += 1) {
+        const turn = traceSpans.turns[tIdx]
+        if (!turn || !Array.isArray(turn.spans)) continue
+        for (const sp of turn.spans) {
+          if (sp && typeof sp === 'object') {
+            rawSpans.push({ turnIndex: turn.turn ?? turn.index ?? tIdx + 1, ...sp })
+          }
+        }
+      }
+    }
+  }
+
+  if (rawSpans.length === 0) return emptyResult
+
+  let seqCursor = 0
+  const parsed = []
+  for (let i = 0; i < rawSpans.length; i += 1) {
+    const sp = rawSpans[i]
+    if (!sp || typeof sp !== 'object') continue
+    const rawStart = sp.startMs ?? sp.startAt ?? sp.start ?? sp.from ?? sp.ts
+    const rawEnd = sp.endMs ?? sp.endAt ?? sp.end ?? sp.to
+    const rawDur = sp.durationMs ?? sp.duration ?? sp.elapsedMs
+
+    let startMs
+    let endMs
+    let durationMs
+
+    if (finite(rawStart) && finite(rawEnd)) {
+      startMs = rawStart
+      endMs = Math.max(rawStart, rawEnd)
+      durationMs = endMs - startMs
+    } else if (finite(rawStart) && finite(rawDur)) {
+      startMs = rawStart
+      durationMs = Math.max(0, rawDur)
+      endMs = startMs + durationMs
+    } else if (finite(rawDur)) {
+      durationMs = Math.max(0, rawDur)
+      startMs = seqCursor
+      endMs = startMs + durationMs
+      seqCursor = endMs
+    } else {
+      continue
+    }
+
+    const kind = normalizeTraceSpanKind(sp.kind ?? sp.type ?? sp.category ?? sp.tool)
+    const meta = TRACE_SPAN_KINDS[kind]
+    const statusRaw = String(sp.status || (kind === 'approval' ? 'blocked' : 'ok')).toLowerCase()
+    const status = statusRaw === 'error' || statusRaw === 'failed'
+      ? 'error'
+      : statusRaw === 'blocked' || statusRaw === 'waiting'
+        ? 'blocked'
+        : statusRaw === 'running' || statusRaw === 'working'
+          ? 'running'
+          : 'ok'
+
+    parsed.push({
+      id: String(sp.id || sp.spanId || `span-${i}`),
+      parentId: sp.parentId ? String(sp.parentId) : null,
+      paneId: sp.paneId || defaultPaneId || null,
+      paneLabel: sp.paneLabel || defaultPaneLabel || null,
+      turnIndex: finite(sp.turnIndex ?? sp.turn) ? Math.max(0, Math.floor(sp.turnIndex ?? sp.turn)) : null,
+      kind,
+      kindLabel: meta.label,
+      tone: meta.tone,
+      name: String(sp.name || sp.label || sp.title || sp.toolName || meta.label).trim(),
+      status,
+      startMs,
+      endMs,
+      durationMs,
+      tokens: finite(sp.tokens) && sp.tokens > 0 ? Math.round(sp.tokens) : null,
+      detail: typeof (sp.detail ?? sp.summary ?? sp.command ?? sp.file) === 'string'
+        ? String(sp.detail ?? sp.summary ?? sp.command ?? sp.file).trim()
+        : '',
+    })
+  }
+
+  if (parsed.length === 0) return emptyResult
+
+  parsed.sort((a, b) => (a.startMs !== b.startMs ? a.startMs - b.startMs : b.durationMs - a.durationMs))
+
+  const minStart = parsed.reduce((m, s) => Math.min(m, s.startMs), parsed[0].startMs)
+  const maxEnd = parsed.reduce((m, s) => Math.max(m, s.endMs), parsed[0].endMs)
+  const totalDurationMs = Math.max(0, maxEnd - minStart)
+  const spanDenominator = totalDurationMs > 0 ? totalDurationMs : 1
+
+  const byKind = Object.fromEntries(
+    Object.keys(TRACE_SPAN_KINDS).map((k) => [k, { count: 0, durationMs: 0, percent: 0 }]),
+  )
+
+  let sumKindDuration = 0
+  let errorCount = 0
+  let approvalCount = 0
+  let bottleneckSpan = null
+
+  const spans = parsed.map((sp) => {
+    const offsetMs = Math.max(0, sp.startMs - minStart)
+    const offsetPct = totalDurationMs > 0
+      ? Number(clamp((offsetMs / spanDenominator) * 100, 0, 99.2).toFixed(2))
+      : 0
+    const rawWidthPct = totalDurationMs > 0 ? (sp.durationMs / spanDenominator) * 100 : 100
+    const widthPct = Number(clamp(rawWidthPct, 0.8, Math.max(0.8, 100 - offsetPct)).toFixed(2))
+
+    byKind[sp.kind].count += 1
+    byKind[sp.kind].durationMs += sp.durationMs
+    sumKindDuration += sp.durationMs
+    if (sp.status === 'error') errorCount += 1
+    if (sp.kind === 'approval') approvalCount += 1
+
+    const normalized = { ...sp, offsetMs, offsetPct, widthPct }
+    if (!bottleneckSpan || normalized.durationMs > bottleneckSpan.durationMs) {
+      bottleneckSpan = normalized
+    }
+    return normalized
+  })
+
+  if (sumKindDuration > 0) {
+    for (const k of Object.keys(byKind)) {
+      byKind[k].percent = Math.round((byKind[k].durationMs / sumKindDuration) * 1000) / 10
+    }
+  }
+
+  const ticks = [0, 25, 50, 75, 100].map((pct) => {
+    const offsetMs = Math.round((pct / 100) * totalDurationMs)
+    return {
+      pct,
+      offsetMs,
+      label: offsetMs === 0 ? '0ms' : formatLatencyMs(offsetMs),
+    }
+  })
+
+  return {
+    spans,
+    startMs: minStart,
+    endMs: maxEnd,
+    totalDurationMs,
+    spanCount: spans.length,
+    errorCount,
+    approvalCount,
+    bottleneckSpan,
+    byKind,
+    ticks,
+    empty: false,
   }
 }
