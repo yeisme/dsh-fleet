@@ -410,12 +410,6 @@ export function SmartComposer({
     }
   }, [mentionOpen, mentionQuery, paneId, baseUrl])
 
-  const mentionItems = useMemo(() => {
-    if (!mentionOpen) return []
-    return groupMentionItems(mentionCrumbView.items)
-      .flatMap(({ items }) => rankByNameSafe(items, mentionQuery))
-  }, [mentionOpen, mentionCrumbView.items, mentionQuery])
-
   // Load worktrees and recent commits once per `@` menu open
   useEffect(() => {
     if (!mentionOpen || !paneId) return undefined
@@ -475,6 +469,12 @@ export function SmartComposer({
     if (!mentionOpen) return { crumbs: [], items: [], activeNode: null }
     return resolveMentionCrumbView(mentionRoot, mentionCrumbs, mentionQuery)
   }, [mentionOpen, mentionRoot, mentionCrumbs, mentionQuery])
+
+  const mentionItems = useMemo(() => {
+    if (!mentionOpen) return []
+    return groupMentionItems(mentionCrumbView.items)
+      .flatMap(({ items }) => rankByNameSafe(items, mentionQuery))
+  }, [mentionOpen, mentionCrumbView.items, mentionQuery])
 
   const activeFlatItems = slashOpen ? slashFlatItems : mentionItems
 
