@@ -585,6 +585,19 @@ export class HttpAdapter {
     return await this.spawn(spec)
   }
 
+  async getAcp() { return await this._json(this.baseUrl + '/acp/sessions') }
+  async listAcp() { return await this.getAcp() }
+  async connectAcp(body = {}) { return await this._json(this.baseUrl + '/acp/sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) }) }
+  async disconnectAcp(id) { return await this._json(this.baseUrl + '/acp/sessions/' + encodeURIComponent(id), { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }) }) }
+  async getAcpPresets() { return await this._json(this.baseUrl + '/acp/presets') }
+  async getAcpCatalog() { return await this._json(this.baseUrl + '/acp/catalog') }
+  async saveAcpProfile(profile) { return await this._json(this.baseUrl + '/acp/profiles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...profile, confirm: true }) }) }
+  async resumeAcpSession(id, body = {}) { return await this._json(this.baseUrl + '/acp/sessions/' + encodeURIComponent(id) + '/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) }) }
+  async getWorkspaceSyncPrefs() { return await this._json(this.baseUrl + '/workspace-sync/prefs') }
+  async saveWorkspaceSyncPrefs(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/prefs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }
+  async hideWorkspaceSyncItem(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/hide', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }
+  async unhideWorkspaceSyncItem(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/unhide', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }
+
   close() {
     this._listeners.clear()
     this._closeStream()
