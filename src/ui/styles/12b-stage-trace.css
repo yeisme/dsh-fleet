@@ -1,5 +1,5 @@
 .dsh-git-graph-panel,.dsh-git-commit-box{background:var(--fleet-card);color:var(--fleet-text)}
-.dsh-git-graph svg{display:block;min-width:100%;font-family:var(--fleet-font,system-ui,sans-serif)}
+.dsh-git-graph svg{display:block;flex-shrink:0;font-family:var(--fleet-font,system-ui,sans-serif)}
 .dsh-git-empty{padding:24px;text-align:center;color:var(--fleet-text-3)}
 .dsh-git-commit-box input,.dsh-git-commit-box textarea{border:1px solid var(--fleet-border);border-radius:6px;background:var(--fleet-bg);color:var(--fleet-text);font:inherit;font-size:12px;padding:6px 8px;min-width:0}
 .dsh-git-commit-box textarea{resize:vertical}
