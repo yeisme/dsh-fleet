@@ -8,7 +8,7 @@
  *  - Upgraded row iconography (`IconStar`, `IconEdit`, `IconPin`, `IconTerminal`, `IconServer`, `IconGitBranch`).
  *  - Inline double-click / F2 / hover-button rename, persisted Pin/Favorite, and full ARIA keyboard tree nav.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ATTENTION_GROUPS,
   attentionGroup,
@@ -262,7 +262,141 @@ function TreeStatusRollup({ rollup }) {
   )
 }
 
-function PaneRow({
+export const ROSTER_WINDOW_THRESHOLD = 48
+const ROSTER_ROW_ESTIMATE_HEIGHT = 54
+const ROSTER_HEADER_ESTIMATE_HEIGHT = 28
+
+/**
+ * Shallow comparator for memoized RosterRow.
+ * Compares key pane state fields plus derived stalled/unread/elapsed display state
+ * so unrelated updates and 5s clock ticks skip re-rendering untouched rows.
+ */
+export function areRosterRowPropsEqual(prev, next) {
+  if (prev.selected !== next.selected) return false
+  if (prev.pinned !== next.pinned) return false
+  if (prev.editing !== next.editing) return false
+  if (prev.titleOverride !== next.titleOverride) return false
+  if (prev.inTree !== next.inTree) return false
+  if (prev.treeNodeId !== next.treeNodeId) return false
+  if (prev.treeFocused !== next.treeFocused) return false
+
+  const p = prev.pane
+  const n = next.pane
+  if (p !== n) {
+    if (!p || !n) return false
+    if (p.id !== n.id) return false
+    if (p.status !== n.status) return false
+    if (p.revision !== n.revision) return false
+    if (p.title !== n.title) return false
+    if (p.sessionTitle !== n.sessionTitle) return false
+    if (p.taskBrief !== n.taskBrief) return false
+    if (p.summary !== n.summary) return false
+    if (p.branch !== n.branch) return false
+    if (p.worktree !== n.worktree) return false
+    if (p.writable !== n.writable) return false
+    if (p.stateSince !== n.stateSince) return false
+    if (p.completionSeq !== n.completionSeq) return false
+    if (p.agent?.kind !== n.agent?.kind) return false
+    if (p.agent?.name !== n.agent?.name) return false
+  }
+
+  const prevStalled = Boolean(p?.stalled || isStalled(p, prev.now))
+  const nextStalled = Boolean(n?.stalled || isStalled(n, next.now))
+  if (prevStalled !== nextStalled) return false
+
+  const prevUnread = isUnread(p, prev.seen)
+  const nextUnread = isUnread(n, next.seen)
+  if (prevUnread !== nextUnread) return false
+
+  const prevElapsed = p?.stateSince != null ? formatElapsed(prev.now - p.stateSince) : ''
+  const nextElapsed = n?.stateSince != null ? formatElapsed(next.now - n.stateSince) : ''
+  if (prevElapsed !== nextElapsed) return false
+
+  return true
+}
+
+/**
+ * Lightweight scroll windowing calculation for large rosters (> 48 visible rows).
+ * Keeps <= threshold rows unwindowed (zero DOM overhead) and slices > threshold
+ * with top/bottom spacer heights so 100+ panes stay 60fps.
+ */
+export function computeRosterWindow(
+  items = [],
+  {
+    scrollTop = 0,
+    viewportHeight = 640,
+    overscan = 6,
+    threshold = ROSTER_WINDOW_THRESHOLD,
+  } = {},
+) {
+  const list = Array.isArray(items) ? items : []
+  let paneCount = 0
+  let totalHeight = 0
+  const offsets = new Array(list.length + 1)
+  offsets[0] = 0
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i]
+    const isHeader = item && typeof item === 'object' && (item.kind === 'header' || item.kind === 'toggle')
+    if (!isHeader) paneCount += 1
+    const h = (item && typeof item === 'object' && Number.isFinite(item.height) && item.height > 0)
+      ? item.height
+      : (isHeader ? ROSTER_HEADER_ESTIMATE_HEIGHT : ROSTER_ROW_ESTIMATE_HEIGHT)
+    totalHeight += h
+    offsets[i + 1] = totalHeight
+  }
+
+  if (paneCount <= threshold) {
+    return {
+      windowed: false,
+      startIndex: 0,
+      endIndex: list.length,
+      topPad: 0,
+      bottomPad: 0,
+      totalHeight,
+      visibleItems: list,
+      paneCount,
+    }
+  }
+
+  const safeTop = Math.max(0, Number(scrollTop) || 0)
+  const safeHeight = Math.max(120, Number(viewportHeight) || 640)
+  const safeBottom = safeTop + safeHeight
+
+  // Binary search first item with bottom > safeTop
+  let lo = 0
+  let hi = list.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (offsets[mid + 1] <= safeTop) lo = mid + 1
+    else hi = mid
+  }
+  const startIndex = Math.max(0, lo - overscan)
+
+  // Binary search first item with top >= safeBottom
+  lo = startIndex
+  hi = list.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (offsets[mid] < safeBottom) lo = mid + 1
+    else hi = mid
+  }
+  const endIndex = Math.min(list.length, lo + overscan)
+
+  const topPad = offsets[startIndex] || 0
+  const bottomPad = Math.max(0, totalHeight - (offsets[endIndex] || totalHeight))
+  return {
+    windowed: true,
+    startIndex,
+    endIndex,
+    topPad,
+    bottomPad,
+    totalHeight,
+    visibleItems: list.slice(startIndex, endIndex),
+    paneCount,
+  }
+}
+
+export const RosterRow = memo(function RosterRow({
   pane,
   selected,
   pinned = false,
@@ -526,7 +660,9 @@ function PaneRow({
       </div>
     </WithTaskHover>
   )
-}
+}, areRosterRowPropsEqual)
+
+const PaneRow = RosterRow
 
 export function Roster({
   state,
@@ -573,6 +709,15 @@ export function Roster({
 
   const treeNodeRefs = useRef(new Map())
   const lastRenameSeqRef = useRef(0)
+  const listRef = useRef(null)
+  const scrollFrameRef = useRef(0)
+  const [scrollMetrics, setScrollMetrics] = useState({ top: 0, height: 640 })
+
+  const handleCancelRename = useCallback(() => setEditingPaneId(null), [])
+
+  useEffect(() => () => {
+    if (scrollFrameRef.current) cancelAnimationFrame(scrollFrameRef.current)
+  }, [])
 
   // Allow external trigger (e.g., Command Palette「重命名当前会话」) to open inline rename
   useEffect(() => {
@@ -938,6 +1083,75 @@ export function Roster({
   const rawShellCount = panes.filter(isShellPane).length
   const showNeedsMeToggle = needsMeCount > 0 || onlyNeedsMe
 
+  // Flatten attention rows so > 48 visible rows switch seamlessly to lightweight scroll windowing.
+  const attentionFlatItems = useMemo(() => {
+    const flat = []
+    if (pinnedPanes.length > 0) {
+      flat.push({ kind: 'header', key: 'hdr:pinned', label: '已置顶', count: pinnedPanes.length, pinnedHeader: true, height: ROSTER_HEADER_ESTIMATE_HEIGHT })
+      for (const pane of pinnedPanes) {
+        flat.push({ kind: 'pane', key: `pane:pin:${pane.id}`, pane, pinned: true, height: ROSTER_ROW_ESTIMATE_HEIGHT })
+      }
+    }
+    for (const group of groups) {
+      if (group.items.length === 0) continue
+      if (group.collapsible) {
+        flat.push({ kind: 'toggle', key: `tog:${group.key}`, groupKey: group.key, label: group.label, count: group.items.length, expanded: showIdle, height: ROSTER_HEADER_ESTIMATE_HEIGHT })
+        if (showIdle) {
+          for (const pane of group.items) {
+            flat.push({ kind: 'pane', key: `pane:${group.key}:${pane.id}`, pane, pinned: pinnedIds.has(pane.id), height: ROSTER_ROW_ESTIMATE_HEIGHT })
+          }
+        }
+      } else {
+        flat.push({ kind: 'header', key: `hdr:${group.key}`, label: group.label, count: group.items.length, pinnedHeader: false, height: ROSTER_HEADER_ESTIMATE_HEIGHT })
+        for (const pane of group.items) {
+          flat.push({ kind: 'pane', key: `pane:${group.key}:${pane.id}`, pane, pinned: pinnedIds.has(pane.id), height: ROSTER_ROW_ESTIMATE_HEIGHT })
+        }
+      }
+    }
+    return flat
+  }, [pinnedPanes, groups, showIdle, pinnedIds])
+
+  const attentionWindow = useMemo(
+    () => computeRosterWindow(attentionFlatItems, {
+      scrollTop: scrollMetrics.top,
+      viewportHeight: scrollMetrics.height,
+      overscan: 6,
+      threshold: ROSTER_WINDOW_THRESHOLD,
+    }),
+    [attentionFlatItems, scrollMetrics.top, scrollMetrics.height],
+  )
+
+  const handleListScroll = useCallback((event) => {
+    if (!attentionWindow.windowed) return
+    const target = event.currentTarget
+    if (scrollFrameRef.current) return
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      scrollFrameRef.current = 0
+      const top = target.scrollTop
+      const height = target.clientHeight || 640
+      setScrollMetrics((prev) => (
+        Math.abs(prev.top - top) < 8 && prev.height === height
+          ? prev
+          : { top, height }
+      ))
+    })
+  }, [attentionWindow.windowed])
+
+  useEffect(() => {
+    if (!attentionWindow.windowed) return undefined
+    const el = listRef.current
+    if (!el) return undefined
+    const syncSize = () => {
+      const height = el.clientHeight || 640
+      setScrollMetrics((prev) => (prev.height === height ? prev : { ...prev, height }))
+    }
+    syncSize()
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const ro = new ResizeObserver(syncSize)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [attentionWindow.windowed])
+
   return (
     <aside className="dsh-fleet-roster dsh-fleet-roster--compact" aria-label="Agent 名册">
       {/* Compact 2-Row macOS Sequoia Sidebar Header */}
@@ -1035,7 +1249,13 @@ export function Roster({
         </div>
       </div>
 
-      <div className="dsh-fleet-roster-list">
+      <div
+        ref={listRef}
+        className="dsh-fleet-roster-list"
+        onScroll={handleListScroll}
+        data-roster-windowed={viewMode === 'attention' && attentionWindow.windowed ? 'true' : undefined}
+        data-roster-visible-count={viewMode === 'attention' ? attentionWindow.paneCount : visibleTreeItems.length}
+      >
         {viewMode === 'tree' ? (
           treeHosts.length === 0 ? (
             <div className="dsh-fleet-empty">
@@ -1203,7 +1423,7 @@ export function Roster({
                                                   onTogglePin={togglePinPane}
                                                   onStartRename={setEditingPaneId}
                                                   onCommitRename={handleCommitRename}
-                                                  onCancelRename={() => setEditingPaneId(null)}
+                                                  onCancelRename={handleCancelRename}
                                                   onPinRight={onPinRight}
                                                   onOpenTerminal={onOpenTerminal}
                                                   onContextMenu={onContextMenu}
@@ -1227,6 +1447,70 @@ export function Roster({
               })}
             </div>
           )
+        ) : attentionWindow.windowed ? (
+          <div className="dsh-fleet-roster-window" data-window-total={attentionWindow.paneCount}>
+            {attentionWindow.topPad > 0 && (
+              <div style={{ height: attentionWindow.topPad, flexShrink: 0 }} aria-hidden="true" />
+            )}
+            {attentionWindow.visibleItems.map((item) => {
+              if (item.kind === 'header') {
+                return (
+                  <div className="dsh-fleet-group-header" key={item.key}>
+                    {item.pinnedHeader ? (
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <IconStar filled size={10} />
+                        <span>{item.label}</span>
+                      </span>
+                    ) : (
+                      <span>{item.label}</span>
+                    )}
+                    <span className="dsh-fleet-num">{item.count}</span>
+                  </div>
+                )
+              }
+              if (item.kind === 'toggle') {
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className="dsh-fleet-group-toggle"
+                    onClick={() => setIdleExpanded((v) => !v)}
+                    aria-expanded={item.expanded}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {item.expanded ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
+                      <span>{item.label}</span>
+                    </span>
+                    <span className="dsh-fleet-num">{item.count}</span>
+                  </button>
+                )
+              }
+              const pane = item.pane
+              return (
+                <RosterRow
+                  key={item.key}
+                  pane={pane}
+                  selected={pane.id === selectedId}
+                  pinned={item.pinned}
+                  editing={editingPaneId === pane.id}
+                  titleOverride={localTitleOverrides[pane.id] || null}
+                  now={now}
+                  seen={seen}
+                  onSelect={onSelect}
+                  onTogglePin={togglePinPane}
+                  onStartRename={setEditingPaneId}
+                  onCommitRename={handleCommitRename}
+                  onCancelRename={handleCancelRename}
+                  onPinRight={onPinRight}
+                  onOpenTerminal={onOpenTerminal}
+                  onContextMenu={onContextMenu}
+                />
+              )
+            })}
+            {attentionWindow.bottomPad > 0 && (
+              <div style={{ height: attentionWindow.bottomPad, flexShrink: 0 }} aria-hidden="true" />
+            )}
+          </div>
         ) : (
           <>
             {/* Top Pinned / Favorite Section */}
@@ -1240,7 +1524,7 @@ export function Roster({
                   <span className="dsh-fleet-num">{pinnedPanes.length}</span>
                 </div>
                 {pinnedPanes.map((pane) => (
-                  <PaneRow
+                  <RosterRow
                     key={pane.id}
                     pane={pane}
                     selected={pane.id === selectedId}
@@ -1253,7 +1537,7 @@ export function Roster({
                     onTogglePin={togglePinPane}
                     onStartRename={setEditingPaneId}
                     onCommitRename={handleCommitRename}
-                    onCancelRename={() => setEditingPaneId(null)}
+                    onCancelRename={handleCancelRename}
                     onPinRight={onPinRight}
                     onOpenTerminal={onOpenTerminal}
                     onContextMenu={onContextMenu}
@@ -1280,7 +1564,7 @@ export function Roster({
                       <span className="dsh-fleet-num">{group.items.length}</span>
                     </button>
                     {showIdle && group.items.map((pane) => (
-                      <PaneRow
+                      <RosterRow
                         key={pane.id}
                         pane={pane}
                         selected={pane.id === selectedId}
@@ -1293,7 +1577,7 @@ export function Roster({
                         onTogglePin={togglePinPane}
                         onStartRename={setEditingPaneId}
                         onCommitRename={handleCommitRename}
-                        onCancelRename={() => setEditingPaneId(null)}
+                        onCancelRename={handleCancelRename}
                         onPinRight={onPinRight}
                         onOpenTerminal={onOpenTerminal}
                         onContextMenu={onContextMenu}
@@ -1309,7 +1593,7 @@ export function Roster({
                     <span className="dsh-fleet-num">{group.items.length}</span>
                   </div>
                   {group.items.map((pane) => (
-                    <PaneRow
+                    <RosterRow
                       key={pane.id}
                       pane={pane}
                       selected={pane.id === selectedId}
@@ -1322,7 +1606,7 @@ export function Roster({
                       onTogglePin={togglePinPane}
                       onStartRename={setEditingPaneId}
                       onCommitRename={handleCommitRename}
-                      onCancelRename={() => setEditingPaneId(null)}
+                      onCancelRename={handleCancelRename}
                       onPinRight={onPinRight}
                       onOpenTerminal={onOpenTerminal}
                       onContextMenu={onContextMenu}
@@ -1357,7 +1641,7 @@ export function Roster({
             <span className="dsh-fleet-num">{shells.length}</span>
           </button>
           {shellsExpanded && shells.map((pane) => (
-            <PaneRow
+            <RosterRow
               key={pane.id}
               pane={pane}
               selected={pane.id === selectedId}
@@ -1370,7 +1654,7 @@ export function Roster({
               onTogglePin={togglePinPane}
               onStartRename={setEditingPaneId}
               onCommitRename={handleCommitRename}
-              onCancelRename={() => setEditingPaneId(null)}
+              onCancelRename={handleCancelRename}
               onPinRight={onPinRight}
               onOpenTerminal={onOpenTerminal}
               onContextMenu={onContextMenu}

@@ -50,6 +50,7 @@ import { TopologyView } from '../fleet/topology-view.jsx'
 import { ContextDock } from '../ui/context-dock/index.jsx'
 import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import { createEntityStore } from '../state/entity-store.js'
+import { useAdaptiveInterval } from '../state/selectors.js'
 import { FixtureTransport, LiveTransport, SCENARIO_NAMES } from '../fleet/transport.js'
 
 const POLICY_LABEL_MAP = Object.fromEntries(POLICY_OPTIONS.map((o) => [o.value, o.label]))
@@ -405,7 +406,9 @@ export function FleetView({
 }) {
   const [mode, setMode] = useState(externalTransport ? 'custom' : initialMode)
   const [pageView, setPageView] = useState('monitor') // 'monitor' | 'topology' | 'workspace' | 'connections'
+  const [monitorPerspective, setMonitorPerspective] = useState('overview') // 'overview' | 'perf' | 'finops' | 'delivery'
   const [telemetry, setTelemetry] = useState(null)
+  const [diagnostics, setDiagnostics] = useState(null)
   const [state, setState] = useState(null)
   const [selectedId, setSelectedId] = useState(initialSelectedId)
   const [activeTab, setActiveTab] = useState('transcript')
@@ -451,6 +454,7 @@ export function FleetView({
   const toastTimerRef = useRef(null)
   const dragCleanupRef = useRef(null)
   const entityStoreRef = useRef(null)
+  const prevSelectedIdRef = useRef(initialSelectedId)
 
   const showToast = useCallback((nextToast, durationMs = 5000) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
@@ -549,11 +553,21 @@ export function FleetView({
     }
   }, [transport, externalTransport])
 
-  // Periodic clock tick so elapsed timers & stalled indicators update live.
+  // Visibility-aware clock tick: pauses completely when tab is hidden.
+  useAdaptiveInterval(() => setClockTick(Date.now()), 5000, {
+    enabled: true,
+    pauseWhenHidden: true,
+    immediateOnVisible: true,
+  })
+
+  // Cancel stale in-flight pane requests immediately when user switches panes.
   useEffect(() => {
-    const timer = setInterval(() => setClockTick(Date.now()), 5000)
-    return () => clearInterval(timer)
-  }, [])
+    const prevId = prevSelectedIdRef.current
+    if (prevId && prevId !== selectedId) {
+      transport?.cancelScope?.(`pane:${prevId}`)
+    }
+    prevSelectedIdRef.current = selectedId
+  }, [transport, selectedId])
 
   const clockOffset = state ? state.now - clockTick : 0
   const now = clockTick + (Math.abs(clockOffset) > 60_000 ? clockOffset : 0)
@@ -1118,11 +1132,11 @@ export function FleetView({
     void refreshMachines()
   }, [refreshMachines])
 
-  useEffect(() => {
-    if (!machinesDrawerOpen) return undefined
-    const timer = setInterval(() => { void refreshMachines() }, 15_000)
-    return () => clearInterval(timer)
-  }, [machinesDrawerOpen, refreshMachines])
+  useAdaptiveInterval(() => { void refreshMachines() }, 15_000, {
+    enabled: machinesDrawerOpen || pageView === 'connections',
+    pauseWhenHidden: true,
+    immediateOnVisible: true,
+  })
 
   const handleToggleMachine = useCallback(async (label, patch) => {
     if (typeof transport?.toggleMachine !== 'function') {
@@ -1207,26 +1221,92 @@ export function FleetView({
     return res
   }, [transport, refreshMachines, showToast])
 
-  const refreshTelemetry = useCallback(async () => {
-    if (mode !== 'live' && mode !== 'custom') {
+  const isLiveLikeMode = mode === 'live' || mode === 'custom'
+
+  const refreshTelemetry = useCallback(async (opts = undefined) => {
+    if (!isLiveLikeMode) {
       setTelemetry(null)
-      return
+      return null
     }
+    const section = typeof opts === 'string'
+      ? opts
+      : (typeof opts?.section === 'string' ? opts.section : monitorPerspective)
+    const force = Boolean(opts && typeof opts === 'object' && opts.force === true)
     try {
       if (typeof transport?.getTelemetry === 'function') {
-        const data = await transport.getTelemetry()
+        const data = await transport.getTelemetry({ section, force, scope: 'route:monitor' })
         if (data?.ok) setTelemetry(data)
-        return
+        return data
       }
     } catch { /* fallback telemetry derived from state */ }
-  }, [mode, transport, originBase])
+    return null
+  }, [isLiveLikeMode, transport, monitorPerspective])
 
+  const refreshDiagnostics = useCallback(async (opts = undefined) => {
+    if (!isLiveLikeMode) {
+      setDiagnostics(null)
+      return null
+    }
+    if (typeof transport?.getDiagnostics !== 'function') return null
+    const force = Boolean(opts && typeof opts === 'object' && opts.force === true)
+    try {
+      const data = await transport.getDiagnostics({ force, scope: 'route:monitor' })
+      if (data?.ok) {
+        setDiagnostics(data)
+        return data
+      }
+    } catch { /* ignore when diagnostics route unavailable */ }
+    return null
+  }, [isLiveLikeMode, transport])
+
+  const handleClearCache = useCallback(async (namespace = undefined) => {
+    const ns = typeof namespace === 'string' && namespace.trim() ? namespace.trim() : undefined
+    transport?.clearClientCache?.(ns)
+    let res = null
+    if (typeof transport?.clearCache === 'function') {
+      try {
+        res = await transport.clearCache(ns)
+      } catch { res = null }
+    }
+    await Promise.all([
+      refreshDiagnostics({ force: true }),
+      refreshTelemetry({ force: true }),
+    ])
+    showToast({
+      kind: res?.ok === false ? 'error' : 'success',
+      text: res?.ok === false
+        ? (res?.message || '清空缓存失败')
+        : (ns ? `已清空 ${ns} 缓存` : '已清空运行缓存并刷新诊断'),
+    })
+    return res
+  }, [transport, refreshDiagnostics, refreshTelemetry, showToast])
+
+  // Fetch telemetry & diagnostics strictly on the monitor route; cancel stale in-flight requests on leave/switch.
   useEffect(() => {
-    if (pageView !== 'monitor' && pageView !== 'topology') return undefined
+    if (pageView !== 'monitor') {
+      transport?.cancelScope?.('route:monitor')
+      return undefined
+    }
     void refreshTelemetry()
-    const timer = setInterval(() => { void refreshTelemetry() }, 5000)
-    return () => clearInterval(timer)
-  }, [pageView, refreshTelemetry])
+    if (monitorPerspective === 'perf' || monitorPerspective === 'overview') {
+      void refreshDiagnostics()
+    }
+    return () => {
+      transport?.cancelScope?.('route:monitor')
+    }
+  }, [pageView, monitorPerspective, transport, refreshTelemetry, refreshDiagnostics])
+
+  useAdaptiveInterval(() => { void refreshTelemetry() }, 5000, {
+    enabled: pageView === 'monitor' && isLiveLikeMode,
+    pauseWhenHidden: true,
+    immediateOnVisible: true,
+  })
+
+  useAdaptiveInterval(() => { void refreshDiagnostics() }, 5000, {
+    enabled: pageView === 'monitor' && monitorPerspective === 'perf' && isLiveLikeMode,
+    pauseWhenHidden: true,
+    immediateOnVisible: true,
+  })
 
   const connectedRemoteCount = useMemo(
     () => machines.filter((m) => m.fleetEnabled && m.status === 'connected').length,
@@ -1672,6 +1752,11 @@ export function FleetView({
                 onSplitCompare={(pane) => handleToggleSplitCompare(pane)}
             onRenamePane={handleRenamePane}
             onRefreshTelemetry={refreshTelemetry}
+            perspective={monitorPerspective}
+            onPerspectiveChange={setMonitorPerspective}
+            diagnostics={diagnostics}
+            onClearCache={handleClearCache}
+            onRefreshDiagnostics={refreshDiagnostics}
           />
         </div>
       ) : pageView === 'topology' ? (
