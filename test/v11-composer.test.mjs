@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { buildMentionDrillRoot, detectMentionTrigger, getPromptHistory, groupMentionItems, rememberPrompt, splitMentionMatch, getSlashCommands } from '../src/fleet/composer-helpers.js'
+
+const composerCss = fs.readFileSync(new URL('../src/ui/styles/12d-composer.css', import.meta.url), 'utf8')
 
 test('mention trigger opens immediately at a boundary', () => {
   assert.deepEqual(detectMentionTrigger('@com', 4), { start: 0, end: 4, query: 'com' })
@@ -35,4 +38,10 @@ test('slash registry includes Fleet controls and agent-specific commands', () =>
   assert.ok(codex.fleet.some((item) => item.cmd === 'review'))
   assert.ok(codex.fleet.some((item) => item.cmd === 'handoff'))
   assert.ok(codex.native.some((item) => item.cmd === 'model'))
+})
+
+test('composer polish keeps overlays full width and textarea borderless', () => {
+  assert.match(composerCss, /left:0;right:0;width:100%;max-width:none/)
+  assert.match(composerCss, /dsh-fleet-composer-textarea:focus[^}]*outline:none!important/)
+  assert.ok(Buffer.byteLength(composerCss) <= 4100, '12d-composer.css exceeds 4,100 B')
 })
