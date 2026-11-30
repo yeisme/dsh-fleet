@@ -597,6 +597,9 @@ export class HttpAdapter {
   async saveWorkspaceSyncPrefs(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/prefs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }
   async hideWorkspaceSyncItem(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/hide', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }
   async unhideWorkspaceSyncItem(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/unhide', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }
+  async getWorkspaceSyncBindings() { return await this._json(this.baseUrl + '/workspace-sync/bindings') }
+  async reconcileWorkspaceSync() { return await this._json(this.baseUrl + '/workspace-sync/reconcile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) }) }
+  async spawnWorkspaceSession(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/spawn', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) }) }
 
   close() {
     this._listeners.clear()
