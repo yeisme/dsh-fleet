@@ -19,15 +19,34 @@ function asFileRef(value) {
   return parseFileRefString(String(value))
 }
 
+function isNoiseRefPath(pathValue) {
+  if (!pathValue || pathValue.includes('*')) return true
+  const base = pathValue.split('/').pop() || pathValue
+  // Filter glob fragments like ".test.mjs", ".spec.ts", ".d.ts" while keeping real dotfiles like ".gitignore" / ".env"
+  if (/^\.[^/]+\.[a-z0-9]+$/i.test(base)) return true
+  return false
+}
+
 function addRef(map, ref, source, gitStatus = null) {
-  if (!ref?.path || ref.isDirectory) return
+  if (!ref?.path || ref.isDirectory || isNoiseRefPath(ref.path)) return
   const key = ref.path
+  const base = key.split('/').pop() || key
   const nextRank = SOURCE_RANK[source] || 0
-  const existing = map.get(key)
+  let existing = map.get(key)
+  if (!existing && !key.includes('/')) {
+    for (const item of map.values()) {
+      if (item.label === base) { existing = item; break }
+    }
+  } else if (!existing && key.includes('/') && map.has(base)) {
+    existing = map.get(base)
+    map.delete(base)
+    existing.target = key
+    map.set(key, existing)
+  }
   if (!existing) {
     map.set(key, {
-      target: ref.path,
-      label: ref.path.split('/').pop() || ref.path,
+      target: key,
+      label: base,
       line: ref.line ?? null,
       endLine: ref.endLine ?? null,
       gitStatus: gitStatus || null,

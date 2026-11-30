@@ -9,6 +9,7 @@ const detailRender = fs.readFileSync(new URL('../src/fleet/detail-render.jsx', i
 
 test('V11 shared detail renderer exposes ranked quick-file collection and rich interactions', () => {
   assert.match(detailRender, /export function collectDetailQuickFiles/)
+  assert.match(detailRender, /function isNoiseRefPath/)
   assert.match(detailRender, /extractFileReferences\(stripAnsi\(String\(action\?\.label/)
   assert.match(detailRender, /stripAnsi\(cleanScreenExcerpt\(String\(screenText/)
   assert.match(detailRender, /SOURCE_RANK = { git: 3, action: 2, mention: 1 }/)
