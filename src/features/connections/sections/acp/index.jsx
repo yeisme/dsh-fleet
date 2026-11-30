@@ -11,6 +11,9 @@ export function AcpSection({ enabled = true, sessions = [], presets = [], availa
     const args = argv.trim().split(/\s+/)
     onConnect?.({ argv: args, cwd: cwd.trim() || '~', env: env.trim() ? { [env.trim().split('=')[0]]: env.trim().split('=').slice(1).join('=') } : {}, confirm: true })
   }
+  const detected = available.length ? available : presets
+  const launchable = detected.filter((item) => item?.available !== false)
+  const templates = detected.filter((item) => item?.available === false)
   return (
     <section className="connections-section" aria-labelledby="connections-acp-title">
       <header className="connections-section-head">
@@ -35,7 +38,21 @@ export function AcpSection({ enabled = true, sessions = [], presets = [], availa
       ) : (
         <>
           <div className="connections-list"><h3 className="connections-subheading">自动探测到的本机 CLI</h3>
-            {available.map((item) => <article key={item.id || item.command || item.name} className="connections-row"><strong>{item.name || item.command || item.id}</strong><span className="connections-chip">available</span><button type="button" className="connections-link" onClick={() => onConnect?.({ argv: item.argv || [item.command || item.name], cwd: item.cwd || '~', env: item.env || {}, confirm: true })}>一键启动</button></article>)}
+            {launchable.length === 0 ? <p className="connections-empty">未在本机 PATH 检出内置 ACP CLI，可使用下方自定义命令接入。</p> : launchable.map((item) => (
+              <article key={item.id || item.command || item.name} className="connections-row">
+                <strong>{item.name || item.command || item.id}</strong>
+                <code>{Array.isArray(item.argv) ? item.argv.join(' ') : (item.command || '')}</code>
+                <span className="connections-chip">已安装</span>
+                <button type="button" className="connections-link" onClick={() => onConnect?.({ presetId: item.id, argv: item.argv || [item.command || item.name], cwd: item.cwd || '~', env: item.env || {}, confirm: true })}>一键启动</button>
+              </article>
+            ))}
+            {templates.map((item) => (
+              <article key={item.id || item.name} className="connections-row" style={{ opacity: 0.72 }}>
+                <strong>{item.name || item.id}</strong>
+                <code>{Array.isArray(item.argv) ? item.argv.join(' ') : ''}</code>
+                <span className="connections-chip">未安装</span>
+              </article>
+            ))}
           </div>
           <div className="connections-list"><h3 className="connections-subheading">历史会话</h3>
             {sessions.length === 0 ? (
