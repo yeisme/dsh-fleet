@@ -1092,13 +1092,13 @@ export async function runLiveTasteGate({
         }
       }
 
-      // Check prefers-reduced-motion: reduce
+      // Check prefers-reduced-motion: reduce (scoped to Fleet DOM & portals so host shell transitions don't false-fail)
       ab(['set', 'media', 'light', 'reduced-motion'])
-      ab(['wait', '150'])
+      ab(['wait', '250'])
       const rmRes = ab([
         'eval',
         '--json',
-        '(() => typeof document.getAnimations === "function" ? document.getAnimations().filter((a) => a.playState === "running").length : 0)()',
+        '(() => typeof document.getAnimations === "function" ? document.getAnimations().filter((a) => { if (a.playState !== "running") return false; const t = a.effect && a.effect.target; return !!(t && typeof t.closest === "function" && t.closest(".dsh-fleet-root,[data-fl-portal]")); }).length : 0)()',
       ])
       const rmCount = parseAgentBrowserEval(rmRes.stdout)
       if (typeof rmCount === 'number') reducedMotionRunning = rmCount

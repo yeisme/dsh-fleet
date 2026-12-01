@@ -524,8 +524,11 @@ function registerFleet(ctx) {
     }
   }
   try {
-    if (typeof ctx.contextMenus?.register === 'function') registerWorkspaceContextMenu(ctx.contextMenus, ctx)
-    else ctx.inject(['contextMenus'], (scope) => registerWorkspaceContextMenu(scope.contextMenus, scope))
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['contextMenus'], (scope) => registerWorkspaceContextMenu(scope.contextMenus, scope))
+    } else if (typeof ctx.contextMenus?.register === 'function') {
+      registerWorkspaceContextMenu(ctx.contextMenus, ctx)
+    }
   } catch (error) {
     console.warn('[dsh-fleet] optional context menu service unavailable:', error)
   }
