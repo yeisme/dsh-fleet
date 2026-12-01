@@ -364,6 +364,22 @@ function LiveScreenDigest({ blocks, onSwitchToScreen, onOpenFile = null, resolve
   )
 }
 
+/* ------------------------------------------------------------------- Stage header branch/worktree dedup */
+
+export function deduplicateBranchWorktree(branch, worktree) {
+  const b = typeof branch === 'string' ? branch.trim() : ''
+  const w = typeof worktree === 'string' ? worktree.trim() : ''
+  if (!b && !w) return { branch: null, worktree: null, combined: false }
+  if (b && !w) return { branch: b, worktree: null, combined: false }
+  if (!b && w) return { branch: null, worktree: w, combined: false }
+  const bNorm = b.toLowerCase()
+  const wNorm = w.toLowerCase()
+  if (wNorm === bNorm || wNorm.includes(bNorm)) {
+    return { branch: b, worktree: null, combined: true, rawWorktree: w }
+  }
+  return { branch: b, worktree: w, combined: false }
+}
+
 /* ------------------------------------------------------------------- Stage component */
 
 export function Stage({
@@ -932,6 +948,7 @@ export function Stage({
 
   const displayTitle = paneDisplayTitle(pane)
   const displayBrief = paneWorkBrief(pane)
+  const gitMeta = deduplicateBranchWorktree(pane.branch, pane.worktree)
   const showComposer = activeTab !== 'screen' && canWritePane && pane.status !== 'blocked'
   const showReadonlyBar = activeTab !== 'screen' && !canWritePane
   const showHandoffDrawer = Boolean(pane.agent && canWritePane && handoffOpen)
@@ -983,16 +1000,23 @@ export function Stage({
                     <span>{machineKey}</span>
                   </span>
                 )}
-                {pane.branch && (
-                  <span className="dsh-fleet-pill" title={`Git 分支 ${pane.branch}`}>
+                {gitMeta.branch && (
+                  <span
+                    className="dsh-fleet-pill dsh-fleet-stage-git-pill"
+                    title={gitMeta.combined
+                      ? (gitMeta.rawWorktree && gitMeta.rawWorktree !== gitMeta.branch
+                        ? `Git 分支 ${gitMeta.branch} · Worktree ${gitMeta.rawWorktree}`
+                        : `Git 分支 / Worktree ${gitMeta.branch}`)
+                      : `Git 分支 ${gitMeta.branch}`}
+                  >
                     <IconGitBranch size={10} />
-                    <span>{pane.branch}</span>
+                    <span>{gitMeta.branch}</span>
                   </span>
                 )}
-                {pane.worktree && (
-                  <span className="dsh-fleet-pill" title={`Git Worktree ${pane.worktree}`}>
+                {gitMeta.worktree && (
+                  <span className="dsh-fleet-pill dsh-fleet-stage-git-pill" title={`Git Worktree ${gitMeta.worktree}`}>
                     <IconWorktree size={10} />
-                    <span>{pane.worktree}</span>
+                    <span>{gitMeta.worktree}</span>
                   </span>
                 )}
                 <span className="dsh-fleet-row-time dsh-fleet-num">{formatElapsed(now - pane.stateSince)}</span>
@@ -1132,8 +1156,8 @@ export function Stage({
             <button
               type="button"
               className="dsh-fleet-ghost-btn"
-              title="在全屏指挥部打开"
-              aria-label="在全屏指挥部打开"
+              title="在全屏工作台打开"
+              aria-label="在全屏工作台打开"
               onClick={() => onOpenMain(pane.id)}
             >
               <IconExpand size={13} />

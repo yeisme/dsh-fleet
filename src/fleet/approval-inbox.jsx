@@ -598,7 +598,7 @@ export function ApprovalInboxModal({
         >
           <div
             role="tablist"
-            aria-label="指挥中心标签页"
+            aria-label="审批与冲突标签页"
             style={{
               display: 'inline-flex',
               alignItems: 'center',

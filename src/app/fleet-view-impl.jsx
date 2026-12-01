@@ -21,6 +21,7 @@ import {
   IconGitConflict,
   IconLock,
   IconMessage,
+  IconMore,
   IconNetwork,
   IconPanelRight,
   IconPlay,
@@ -162,9 +163,9 @@ function SpawnAgentDrawer({ defaultCwd, machines = [], onClose, onSpawn }) {
   }
 
   return (
-    <section className="dsh-fleet-spawn-drawer" aria-label="派发 Agent (Spawn Agent)">
+    <section className="dsh-fleet-spawn-drawer" aria-label="新建 Agent">
       <div className="dsh-fleet-bot-drawer-head">
-        <strong>+ 派活 (Spawn Agent)</strong>
+        <strong>新建 Agent</strong>
         <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={onClose}>
           关闭
         </button>
@@ -356,7 +357,7 @@ function PaneContextMenu({
       {typeof onPinRight === 'function' && (
         <button type="button" role="menuitem" className="dsh-fleet-context-menu-item" onClick={() => { onClose(); onPinRight(pane.id) }}>
           <IconExternal size={13} />
-          <span>钉到右栏</span>
+          <span>固定到右栏</span>
         </button>
       )}
       <button type="button" role="menuitem" className="dsh-fleet-context-menu-item" onClick={() => { onClose(); onSplitCompare(pane) }}>
@@ -433,6 +434,8 @@ export function FleetView({
   const [botDrawerOpen, setBotDrawerOpen] = useState(false)
   const [spawnDrawerOpen, setSpawnDrawerOpen] = useState(false)
   const [machinesDrawerOpen, setMachinesDrawerOpen] = useState(false)
+  const [topbarMoreOpen, setTopbarMoreOpen] = useState(false)
+  const topbarMoreRef = useRef(null)
   const [machines, setMachines] = useState([])
   const [machinesLoading, setMachinesLoading] = useState(false)
   const [rosterWidth, setRosterWidth] = useState(() => loadStoredWidth(ROSTER_W_KEY, ROSTER_W_DEFAULT, ROSTER_W_MIN, ROSTER_W_MAX))
@@ -480,6 +483,26 @@ export function FleetView({
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
     dragCleanupRef.current?.()
   }, [])
+
+  useEffect(() => {
+    if (!topbarMoreOpen) return undefined
+    const doc = globalThis.document
+    if (!doc) return undefined
+    const onPointerDown = (e) => {
+      if (topbarMoreRef.current?.contains(e.target)) return
+      if (e.target?.closest?.('[data-fl-portal]')) return
+      setTopbarMoreOpen(false)
+    }
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setTopbarMoreOpen(false)
+    }
+    doc.addEventListener('pointerdown', onPointerDown)
+    doc.addEventListener('keydown', onKeyDown)
+    return () => {
+      doc.removeEventListener('pointerdown', onPointerDown)
+      doc.removeEventListener('keydown', onKeyDown)
+    }
+  }, [topbarMoreOpen])
 
   const startSplitDrag = useCallback((side, event) => {
     if (event.button !== undefined && event.button !== 0) return
@@ -1695,28 +1718,40 @@ export function FleetView({
               )}
             </button>
           </nav>
-          {state?.machine?.label && (
-            <span className="dsh-fleet-pill">{state.machine.label}</span>
-          )}
-          {counts && (
-            <div className="dsh-fleet-stat-strip dsh-fleet-num">
-              {counts.blocked > 0 && (
-                <span className="dsh-fleet-stat-item">
-                  <span className="dsh-fleet-dot dsh-fleet-dot--blocked" /> {counts.blocked} 等你
-                </span>
+          {(state?.machine?.label || counts) && (
+            <div className="dsh-fleet-stat-strip dsh-fleet-topbar-status dsh-fleet-num" aria-label="实时运行状态">
+              {state?.machine?.label && (
+                <span className="dsh-fleet-topbar-host">{state.machine.label}</span>
               )}
-              {counts.working > 0 && (
-                <span className="dsh-fleet-stat-item">
-                  <span className="dsh-fleet-dot dsh-fleet-dot--working" /> {counts.working} 运行
-                </span>
+              {counts && counts.blocked > 0 && (
+                <>
+                  {state?.machine?.label && <span className="dsh-fleet-topbar-sep" aria-hidden="true">·</span>}
+                  <span className="dsh-fleet-stat-item">
+                    <span className="dsh-fleet-dot dsh-fleet-dot--blocked" /> {counts.blocked} 待审批
+                  </span>
+                </>
               )}
-              {counts.done > 0 && (
-                <span className="dsh-fleet-stat-item">
-                  <span className="dsh-fleet-dot dsh-fleet-dot--done" /> {counts.done} 完成
-                </span>
+              {counts && counts.working > 0 && (
+                <>
+                  {(state?.machine?.label || counts.blocked > 0) && <span className="dsh-fleet-topbar-sep" aria-hidden="true">·</span>}
+                  <span className="dsh-fleet-stat-item">
+                    <span className="dsh-fleet-dot dsh-fleet-dot--working" /> {counts.working} 运行
+                  </span>
+                </>
+              )}
+              {counts && counts.done > 0 && counts.blocked === 0 && counts.working === 0 && (
+                <>
+                  {state?.machine?.label && <span className="dsh-fleet-topbar-sep" aria-hidden="true">·</span>}
+                  <span className="dsh-fleet-stat-item">
+                    <span className="dsh-fleet-dot dsh-fleet-dot--done" /> {counts.done} 已完成
+                  </span>
+                </>
               )}
               {isCalm && (
-                <span className="dsh-fleet-pill dsh-fleet-pill--passed">全部处理完毕</span>
+                <>
+                  {state?.machine?.label && <span className="dsh-fleet-topbar-sep" aria-hidden="true">·</span>}
+                  <span className="dsh-fleet-stat-item">空闲</span>
+                </>
               )}
             </div>
           )}
@@ -1749,9 +1784,15 @@ export function FleetView({
                 <span>{conflictCount}</span>
               </span>
             )}
-            {blockedCount === 0 && conflictCount === 0 && (
-              <span className="dsh-fleet-num" style={{ fontSize: 10.5, color: 'var(--fleet-text-3)' }}>⌘⇧A</span>
-            )}
+          </button>
+          <button
+            type="button"
+            className={`dsh-fleet-btn dsh-fleet-btn--sm${blockedCount > 0 ? ' dsh-fleet-btn--primary' : ''}`}
+            onClick={jumpNextAttention}
+            title="跳到下一个待处理的 Agent (⌘⌥A)"
+          >
+            <IconZap size={12} />
+            <span>下一个待处理</span>
           </button>
           <button
             type="button"
@@ -1763,58 +1804,82 @@ export function FleetView({
             <IconCommand size={12} />
             <span>⌘K</span>
           </button>
-          {pageView === 'workspace' && (state?.panes?.length ?? 0) >= 2 && (
+          <div className="dsh-fleet-topbar-more-wrap" ref={topbarMoreRef}>
             <button
               type="button"
-              className={`dsh-fleet-btn dsh-fleet-btn--sm ${splitPaneId ? 'dsh-fleet-btn--active' : ''}`}
-              onClick={() => handleToggleSplitCompare()}
-              aria-pressed={Boolean(splitPaneId)}
-              title="双屏并排对比两个 Agent 工作台"
+              className={`dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-topbar-more-btn${topbarMoreOpen ? ' dsh-fleet-btn--active' : ''}`}
+              data-fleet-topbar-more=""
+              aria-expanded={topbarMoreOpen}
+              aria-haspopup="menu"
+              aria-label="更多视图工具"
+              title="更多视图工具"
+              onClick={() => setTopbarMoreOpen((v) => !v)}
             >
-              <IconSplit size={12} />
-              <span>{splitPaneId ? '退出对比' : '双屏对比'}</span>
+              <IconMore size={14} />
             </button>
-          )}
-          <button
-            type="button"
-            className={`dsh-fleet-btn dsh-fleet-btn--sm ${machinesDrawerOpen ? 'dsh-fleet-btn--active' : ''}`}
-            onClick={() => {
-              setBotDrawerOpen(false)
-              setSpawnDrawerOpen(false)
-              setMachinesDrawerOpen((v) => !v)
-            }}
-            aria-expanded={machinesDrawerOpen}
-            title="管理与接入远程 Herdr 主机"
-          >
-            <IconServer size={12} />
-            <span>远程主机</span>
-            {connectedRemoteCount > 0 && (
-              <span className="dsh-fleet-pill dsh-fleet-pill--passed dsh-fleet-num">{connectedRemoteCount}</span>
+            {topbarMoreOpen && (
+              <div className="dsh-fleet-topbar-overflow" role="menu" aria-label="视图工具菜单">
+                {pageView === 'workspace' && (state?.panes?.length ?? 0) >= 2 && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`dsh-fleet-topbar-overflow-item${splitPaneId ? ' is-active' : ''}`}
+                    onClick={() => {
+                      setTopbarMoreOpen(false)
+                      handleToggleSplitCompare()
+                    }}
+                  >
+                    <IconSplit size={13} />
+                    <span>{splitPaneId ? '退出对比' : '双屏对比'}</span>
+                  </button>
+                )}
+                {selectedPane && typeof onPinToRightPane === 'function' && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dsh-fleet-topbar-overflow-item"
+                    onClick={() => {
+                      setTopbarMoreOpen(false)
+                      onPinToRightPane(selectedPane.id)
+                    }}
+                  >
+                    <IconPanelRight size={13} />
+                    <span>固定到右栏</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`dsh-fleet-topbar-overflow-item${machinesDrawerOpen ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setTopbarMoreOpen(false)
+                    setBotDrawerOpen(false)
+                    setSpawnDrawerOpen(false)
+                    setMachinesDrawerOpen((v) => !v)
+                  }}
+                >
+                  <IconServer size={13} />
+                  <span>远程主机 ({connectedRemoteCount})</span>
+                </button>
+                {!externalTransport && (
+                  <div className="dsh-fleet-topbar-overflow-field">
+                    <span className="dsh-fleet-topbar-overflow-label">数据源</span>
+                    <AppleSelect
+                      className="dsh-fleet-select"
+                      value={mode}
+                      onChange={(nextMode) => {
+                        setMode(nextMode)
+                        setTopbarMoreOpen(false)
+                      }}
+                      ariaLabel="数据源切换"
+                      title="切换实时连接或 Fixture 场景"
+                      options={[{ value: 'live', label: 'Live' }, ...SCENARIO_NAMES.map((name) => ({ value: name, label: 'Fixture: ' + name }))]}
+                    />
+                  </div>
+                )}
+              </div>
             )}
-          </button>
-          {selectedPane && typeof onPinToRightPane === 'function' && (
-            <button
-              type="button"
-              className="dsh-fleet-btn dsh-fleet-btn--sm"
-              onClick={() => onPinToRightPane(selectedPane.id)}
-              title="将当前选中的 Agent 钉到右栏 Pane，方便切回主对话对照查看"
-            >
-              <IconPanelRight size={12} />
-              <span>钉到右栏 Pane</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="dsh-fleet-btn dsh-fleet-btn--sm"
-            onClick={jumpNextAttention}
-            title="跳到下一个需要你处理的 Agent (⌘⌥A)"
-          >
-            <IconZap size={12} />
-            <span>下一个待处理 ⌘⌥A</span>
-          </button>
-          {!externalTransport && (
-            <AppleSelect className="dsh-fleet-select" value={mode} onChange={setMode} ariaLabel="数据源切换" title="切换实时连接或 Fixture 场景" options={[{ value: 'live', label: 'Live' }, ...SCENARIO_NAMES.map((name) => ({ value: name, label: 'Fixture: ' + name }))]} />
-          )}
+          </div>
         </div>
       </header>
 
@@ -1898,7 +1963,7 @@ export function FleetView({
                 setSpawnDrawerOpen(true)
               }}
             >
-              + 派活 (Spawn Agent)
+              新建 Agent
             </button>
             <button
               type="button"
