@@ -17,6 +17,7 @@ const FONT_MONO = 'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, mon
 export const MAC_PALETTE = Object.freeze({
   light: Object.freeze({
     blue: '#007AFF',
+    cobalt: '#007AFF',
     indigo: '#5856D6',
     teal: '#30B0C7',
     emerald: '#34C759',
@@ -24,7 +25,9 @@ export const MAC_PALETTE = Object.freeze({
     coral: '#FF3B30',
     violet: '#AF52DE',
     slate: '#8E8E93',
-    cyan: '#32ADE6',
+    steel: '#475569',
+    slateDark: '#334155',
+    cyan: '#0891B2',
     pink: '#FF2D55',
     surface: '#FFFFFF',
     surfaceSolid: '#FFFFFF',
@@ -47,9 +50,11 @@ export const MAC_PALETTE = Object.freeze({
     ringGlow: '#007AFF',
     starColor: '#7A8CA8',
     series: Object.freeze(['#007AFF', '#5856D6', '#30B0C7', '#34C759', '#FF9500', '#AF52DE', '#FF3B30']),
+    signalSeries: Object.freeze(['#007AFF', '#0891B2', '#475569', '#16A34A', '#D97706', '#DC2626', '#64748B']),
   }),
   dark: Object.freeze({
     blue: '#0A84FF',
+    cobalt: '#0A84FF',
     indigo: '#5E5CE6',
     teal: '#40C8E0',
     emerald: '#30D158',
@@ -57,7 +62,9 @@ export const MAC_PALETTE = Object.freeze({
     coral: '#FF453A',
     violet: '#BF5AF2',
     slate: '#98989D',
-    cyan: '#64D2FF',
+    steel: '#94A3B8',
+    slateDark: '#CBD5E1',
+    cyan: '#38BDF8',
     pink: '#FF375F',
     surface: '#1A1B20',
     surfaceSolid: '#1C1C1E',
@@ -80,6 +87,7 @@ export const MAC_PALETTE = Object.freeze({
     ringGlow: '#0A84FF',
     starColor: '#8CA3C7',
     series: Object.freeze(['#0A84FF', '#5E5CE6', '#40C8E0', '#30D158', '#FF9F0A', '#BF5AF2', '#FF453A']),
+    signalSeries: Object.freeze(['#0A84FF', '#38BDF8', '#94A3B8', '#30D158', '#FF9F0A', '#FF453A', '#64748B']),
   }),
 })
 
@@ -586,18 +594,18 @@ export function buildTokenSankeyOption(sankeyFlows = null, isDark = false) {
   const bucketColors = {
     cacheRead: p.emerald,
     uncachedInput: p.blue,
-    output: p.violet,
+    output: p.cyan,
     cacheWrite: p.teal,
   }
   const agentColors = {
-    agy: p.indigo,
+    agy: p.blue,
     claude: p.amber,
     codex: p.emerald,
     pi: p.teal,
-    opencode: p.violet,
-    bot: p.blue,
+    opencode: p.steel,
+    bot: p.cyan,
   }
-  const hostColors = [p.blue, p.teal, p.indigo, p.violet]
+  const hostColors = [p.blue, p.teal, p.steel, p.cyan]
 
   const nodeMap = new Map()
   const addNode = (id, displayName, depth, color, rawKey) => {
@@ -636,7 +644,7 @@ export function buildTokenSankeyOption(sankeyFlows = null, isDark = false) {
     const raw = typeof item === 'string' ? item : (item?.id || item?.key || item?.label || `agent-${idx}`)
     const clean = String(raw).replace(/^agent:/, '')
     const label = (typeof item === 'object' && item?.label) || clean
-    const color = agentColors[clean.toLowerCase()] || p.series[(idx + 1) % p.series.length]
+    const color = agentColors[clean.toLowerCase()] || p.signalSeries[(idx + 1) % p.signalSeries.length]
     addNode(agentIdOf(clean), label, 1, color, clean)
   })
 
@@ -644,7 +652,7 @@ export function buildTokenSankeyOption(sankeyFlows = null, isDark = false) {
     const raw = typeof item === 'string' ? item : (item?.id || item?.key || item?.label || `bucket-${idx}`)
     const clean = String(raw).replace(/^bucket:/, '')
     const label = (typeof item === 'object' && item?.label) || SANKEY_BUCKET_LABELS[clean] || clean
-    const color = bucketColors[clean] || p.series[(idx + 3) % p.series.length]
+    const color = bucketColors[clean] || p.signalSeries[(idx + 3) % p.signalSeries.length]
     addNode(bucketIdOf(clean), label, 2, color, clean)
   })
 
@@ -667,13 +675,13 @@ export function buildTokenSankeyOption(sankeyFlows = null, isDark = false) {
       sourceId = hostIdOf(hClean)
       targetId = agentIdOf(aClean)
       addNode(sourceId, hClean === 'local' ? '本机' : hClean, 0, hostColors[nodeMap.size % hostColors.length], hClean)
-      addNode(targetId, aClean, 1, agentColors[aClean.toLowerCase()] || p.indigo, aClean)
+      addNode(targetId, aClean, 1, agentColors[aClean.toLowerCase()] || p.steel, aClean)
     } else if (lk.kind === 'agent-token' || rawTo.startsWith('bucket:') || SANKEY_BUCKET_LABELS[rawTo.replace(/^bucket:/, '')] || nodeMap.has(bucketIdOf(rawTo))) {
       const aClean = rawFrom.replace(/^agent:/, '')
       const bClean = rawTo.replace(/^bucket:/, '')
       sourceId = agentIdOf(aClean)
       targetId = bucketIdOf(bClean)
-      addNode(sourceId, aClean, 1, agentColors[aClean.toLowerCase()] || p.indigo, aClean)
+      addNode(sourceId, aClean, 1, agentColors[aClean.toLowerCase()] || p.steel, aClean)
       addNode(targetId, SANKEY_BUCKET_LABELS[bClean] || bClean, 2, bucketColors[bClean] || p.teal, bClean)
     } else {
       // Generic fallback DAG mapping
@@ -821,7 +829,7 @@ export function buildAgentRadarOption(radarSeries = null, selectedPaneId = null,
       lineStyle: { color: p.blue, width: 2.2 },
       itemStyle: { color: p.blue, borderColor: p.surfaceSolid, borderWidth: 1.5 },
       areaStyle: {
-        color: verticalGradient(hexToRgba(p.blue, isDark ? 0.34 : 0.26), hexToRgba(p.indigo, isDark ? 0.12 : 0.08)),
+        color: verticalGradient(hexToRgba(p.blue, isDark ? 0.34 : 0.26), hexToRgba(p.teal, isDark ? 0.12 : 0.08)),
       },
     })
   }
@@ -925,7 +933,7 @@ export function buildTokenCacheBarOption(usageLeaders = [], isDark = false) {
 
   return {
     animationDuration: 460,
-    color: [p.emerald, p.blue, p.violet],
+    color: [p.emerald, p.blue, p.teal],
     tooltip: macTooltip(p, {
       trigger: 'axis',
       axisPointer: { type: 'shadow', shadowStyle: { color: p.surfaceSubtle } },
@@ -1008,7 +1016,7 @@ export function buildTokenCacheBarOption(usageLeaders = [], isDark = false) {
         type: 'bar',
         stack: 'tokens',
         barMaxWidth: 16,
-        itemStyle: { color: horizontalGradient(hexToRgba(p.violet, 0.85), p.violet), borderRadius: [0, 5, 5, 0] },
+        itemStyle: { color: horizontalGradient(hexToRgba(p.teal, 0.85), p.teal), borderRadius: [0, 5, 5, 0] },
         data: normalized.map((r) => ({ value: r.output, paneId: r.paneId })),
       },
     ],
@@ -1041,7 +1049,7 @@ export function buildContextScatterOption(contextMatrix = [], isDark = false) {
   const maxTurns = Math.max(10, Math.ceil(Math.max(...points.map((pt) => pt.turns), 1) / 5) * 5)
 
   const colorForCache = (pct) => {
-    if (pct === null) return p.indigo
+    if (pct === null) return p.steel
     if (pct >= 70) return p.emerald
     if (pct >= 35) return p.blue
     return p.amber
@@ -1164,7 +1172,7 @@ export function buildToolTreemapOption(toolMix = null, isDark = false) {
     { key: 'edit', name: 'Edit 编辑', color: p.emerald },
     { key: 'bash', name: 'Bash 执行', color: p.amber },
     { key: 'search', name: 'Search 检索', color: p.teal },
-    { key: 'mcp', name: 'MCP 集成', color: p.violet },
+    { key: 'mcp', name: 'MCP 集成', color: p.cyan },
     { key: 'other', name: 'Other 其它', color: p.slate },
   ]
 
@@ -1351,7 +1359,7 @@ export function buildLatencyHistogramOption(latencyStats = null, isDark = false)
         barMaxWidth: 30,
         itemStyle: {
           borderRadius: [6, 6, 2, 2],
-          color: verticalGradient(p.blue, hexToRgba(p.indigo, isDark ? 0.65 : 0.72)),
+          color: verticalGradient(p.blue, hexToRgba(p.teal, isDark ? 0.65 : 0.72)),
         },
         emphasis: {
           itemStyle: { color: verticalGradient(p.cyan, p.blue) },
@@ -1577,7 +1585,7 @@ export function buildInlineTableChartOption({ headers = [], rows = [], chartType
       .map((name, idx) => ({
         name,
         value: Math.max(0, safeNum(primary.values[idx], 0)),
-        itemStyle: { color: p.series[idx % p.series.length], borderRadius: 6, borderColor: p.surfaceSolid, borderWidth: 1.5 },
+        itemStyle: { color: p.signalSeries[idx % p.signalSeries.length], borderRadius: 6, borderColor: p.surfaceSolid, borderWidth: 1.5 },
       }))
       .filter((d) => d.value > 0)
     if (pieData.length === 0) return null
@@ -1617,7 +1625,7 @@ export function buildInlineTableChartOption({ headers = [], rows = [], chartType
 
   return {
     animationDuration: 420,
-    color: p.series,
+    color: p.signalSeries,
     tooltip: macTooltip(p, {
       trigger: 'axis',
       axisPointer: { type: isLine ? 'line' : 'shadow', shadowStyle: { color: p.surfaceSubtle } },
@@ -1659,7 +1667,7 @@ export function buildInlineTableChartOption({ headers = [], rows = [], chartType
       },
     },
     series: activeCols.map((col, idx) => {
-      const baseColor = p.series[idx % p.series.length]
+      const baseColor = p.signalSeries[idx % p.signalSeries.length]
       if (isLine) {
         return {
           name: col.name,
@@ -1712,7 +1720,7 @@ export function buildMermaidXyOrPieOption(spec = null, isDark = false) {
         name: String(s?.name ?? s?.label ?? `项 ${idx + 1}`).trim(),
         value: Math.max(0, safeNum(s?.value, 0)),
         itemStyle: {
-          color: p.series[idx % p.series.length],
+          color: p.signalSeries[idx % p.signalSeries.length],
           borderRadius: 6,
           borderColor: p.surfaceSolid,
           borderWidth: 1.5,
@@ -1790,7 +1798,7 @@ export function buildMermaidXyOrPieOption(spec = null, isDark = false) {
 
     const series = rawSeries.map((s, idx) => {
       const sType = String(s?.type || 'bar').toLowerCase() === 'line' ? 'line' : 'bar'
-      const baseColor = p.series[idx % p.series.length]
+      const baseColor = p.signalSeries[idx % p.signalSeries.length]
       const data = (Array.isArray(s?.data) ? s.data : []).map((v) => safeNum(v, 0))
       const name = s?.name || (sType === 'line' ? `折线 ${idx + 1}` : `柱状 ${idx + 1}`)
       if (sType === 'line') {
@@ -1819,7 +1827,7 @@ export function buildMermaidXyOrPieOption(spec = null, isDark = false) {
 
     return {
       animationDuration: 460,
-      color: p.series,
+      color: p.signalSeries,
       ...(spec.title
         ? {
             title: {
@@ -2046,8 +2054,8 @@ export function build3DFleetGraphData({
         z: Number(wz.toFixed(3)),
         angle: Number(baseAngle.toFixed(4)),
         paneCount: ws.panes.length,
-        colorLight: MAC_PALETTE.light.indigo,
-        colorDark: MAC_PALETTE.dark.indigo,
+        colorLight: MAC_PALETTE.light.teal,
+        colorDark: MAC_PALETTE.dark.teal,
       })
 
       edges.push({
@@ -2287,7 +2295,7 @@ export function buildCacheEfficiencyOption(cacheStats = null, isDark = false) {
 
   return {
     animationDuration: 420,
-    color: [p.emerald, p.blue, p.indigo, p.slate],
+    color: [p.emerald, p.blue, p.teal, p.slate],
     tooltip: macTooltip(p, {
       trigger: 'axis',
       axisPointer: { type: 'shadow', shadowStyle: { color: hexToRgba(p.slate, isDark ? 0.14 : 0.1) } },
@@ -2370,7 +2378,7 @@ export function buildCacheEfficiencyOption(cacheStats = null, isDark = false) {
         type: 'bar',
         stack: 'cache',
         barMaxWidth: 16,
-        itemStyle: { color: p.indigo },
+        itemStyle: { color: p.teal },
         data: rows.map((r) => ({ value: r.coalesced, ns: r.ns, savedSpawns: r.savedSpawns, hitPct: r.hitPct })),
       },
       {
@@ -2945,7 +2953,7 @@ export function buildCostWaterfallOption(costWaterfall = null, isDark = false) {
       tokens: outputTokens,
       usd: Number(outputUsd.toFixed(6)),
       sign: '+',
-      color: p.violet,
+      color: p.teal,
       kind: 'add',
     },
     {
@@ -2954,7 +2962,7 @@ export function buildCostWaterfallOption(costWaterfall = null, isDark = false) {
       tokens: netEffectiveTokens,
       usd: Number(netEffectiveUsd.toFixed(6)),
       sign: '=',
-      color: p.indigo,
+      color: p.steel,
       kind: 'total',
     },
   ]
@@ -3053,8 +3061,8 @@ export function buildCostWaterfallOption(costWaterfall = null, isDark = false) {
         data: [
           { value: steps[0].usd, tokens: steps[0].tokens, stepKey: 'grossInput', itemStyle: { color: p.blue, borderRadius: [6, 6, 2, 2] } },
           '-',
-          { value: steps[2].usd, tokens: steps[2].tokens, stepKey: 'output', itemStyle: { color: p.violet, borderRadius: [6, 6, 2, 2] } },
-          { value: steps[3].usd, tokens: steps[3].tokens, stepKey: 'netEffective', itemStyle: { color: p.indigo, borderRadius: [6, 6, 2, 2] } },
+          { value: steps[2].usd, tokens: steps[2].tokens, stepKey: 'output', itemStyle: { color: p.teal, borderRadius: [6, 6, 2, 2] } },
+          { value: steps[3].usd, tokens: steps[3].tokens, stepKey: 'netEffective', itemStyle: { color: p.steel, borderRadius: [6, 6, 2, 2] } },
         ],
       },
       {
@@ -3329,7 +3337,7 @@ export function buildCodeChurnOption(codeChurn = null, isDark = false) {
 
   return {
     animationDuration: 460,
-    color: [p.emerald, p.coral, p.indigo],
+    color: [p.emerald, p.coral, p.blue],
     tooltip: macTooltip(p, {
       trigger: 'axis',
       axisPointer: { type: 'shadow', shadowStyle: { color: hexToRgba(p.slate, isDark ? 0.14 : 0.1) } },
@@ -3343,7 +3351,7 @@ export function buildCodeChurnOption(codeChurn = null, isDark = false) {
           <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.emerald}">+ 新增行</span><strong style="font-family:${FONT_MONO};color:${p.emerald}">+${formatExactNum(row.additions)}</strong></div>
           <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.coral}">- 删除行</span><strong style="font-family:${FONT_MONO};color:${p.coral}">-${formatExactNum(row.deletions)}</strong></div>
           <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">净变动</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${netStr}</strong></div>
-          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.indigo}">修改文件</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${formatExactNum(row.filesChanged)} 个</strong></div>`
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.blue}">修改文件</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${formatExactNum(row.filesChanged)} 个</strong></div>`
       },
     }),
     legend: {
@@ -3429,8 +3437,8 @@ export function buildCodeChurnOption(codeChurn = null, isDark = false) {
         smooth: 0.25,
         symbol: 'circle',
         symbolSize: 6,
-        lineStyle: { width: 2, color: p.indigo },
-        itemStyle: { color: p.indigo, borderColor: p.surfaceSolid, borderWidth: 1.5 },
+        lineStyle: { width: 2, color: p.blue },
+        itemStyle: { color: p.blue, borderColor: p.surfaceSolid, borderWidth: 1.5 },
         data: rows.map((r) => ({ value: r.filesChanged, paneId: r.paneId, repoRoot: r.repoRoot, worktree: r.worktree })),
       },
     ],
@@ -3466,12 +3474,14 @@ export function buildReliabilityFunnelOption(reliabilityFunnel = null, isDark = 
   if (Array.isArray(reliabilityFunnel) || Array.isArray(reliabilityFunnel.stages)) {
     enforceMonotone = true
     const rawStages = Array.isArray(reliabilityFunnel) ? reliabilityFunnel : reliabilityFunnel.stages
+    const funnelScale = [p.blue, p.teal, p.steel, p.emerald]
     const parsed = rawStages
       .map((s, idx) => {
         if (!s || typeof s !== 'object') return null
         const value = Math.max(0, safeNum(s.count ?? s.value, 0))
         const key = String(s.key || s.id || `stage-${idx}`)
-        const color = s.tone ? resolveToneColor(s.tone, p) : p.series[idx % p.series.length]
+        const tone = s.tone === 'indigo' ? 'teal' : s.tone === 'violet' ? 'steel' : s.tone
+        const color = tone ? resolveToneColor(tone, p) : funnelScale[idx % funnelScale.length]
         return {
           key,
           name: String(s.name || s.label || key),
@@ -3502,7 +3512,7 @@ export function buildReliabilityFunnelOption(reliabilityFunnel = null, isDark = 
 
     const candidates = [
       { key: 'dispatched', name: '派发任务', value: dispatched, color: p.blue },
-      { key: 'toolCalls', name: '工具调用', value: toolCalls, color: p.indigo },
+      { key: 'toolCalls', name: '工具调用', value: toolCalls, color: p.teal },
       { key: 'approvals', name: '触发审批', value: approvals, color: p.amber },
       { key: 'completed', name: '顺利完成', value: completed, color: p.emerald },
       { key: 'failed', name: '错误 / 中断', value: failedTotal, color: p.coral, meta: { errors, interrupted } },
@@ -3600,11 +3610,11 @@ export function buildReliabilityFunnelOption(reliabilityFunnel = null, isDark = 
  * ============================================================================ */
 
 export const TRACE_SPAN_KINDS = Object.freeze({
-  llm: Object.freeze({ key: 'llm', label: 'LLM 推理', tone: 'indigo' }),
+  llm: Object.freeze({ key: 'llm', label: 'LLM 推理', tone: 'blue' }),
   read: Object.freeze({ key: 'read', label: '代码读取', tone: 'teal' }),
   edit: Object.freeze({ key: 'edit', label: '代码编辑', tone: 'emerald' }),
   bash: Object.freeze({ key: 'bash', label: '命令执行', tone: 'amber' }),
-  mcp: Object.freeze({ key: 'mcp', label: 'MCP 工具', tone: 'violet' }),
+  mcp: Object.freeze({ key: 'mcp', label: 'MCP 工具', tone: 'cyan' }),
   approval: Object.freeze({ key: 'approval', label: '等待审批', tone: 'coral' }),
   idle: Object.freeze({ key: 'idle', label: '空闲等待', tone: 'slate' }),
 })

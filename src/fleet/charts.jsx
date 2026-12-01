@@ -1084,7 +1084,7 @@ export function MachineLoadChart({
   }
 
   return (
-    <div className="dsh-fleet-chart-machines" style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <div className="dsh-fleet-chart-machines" style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 0, borderTop: '1px solid var(--fl-edge, var(--fleet-border))' }}>
       {items.map((m) => {
         const isSelected = activeMachineFilter === m.key
         const isHovered = hoveredKey === m.key
@@ -1111,20 +1111,20 @@ export function MachineLoadChart({
               flexDirection: 'column',
               gap: 5,
               width: '100%',
-              padding: '7px 9px',
-              borderRadius: 8,
-              border: isSelected
-                ? '0.5px solid var(--fleet-border-selected, #3964fe)'
-                : '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+              padding: '8px 6px',
+              borderRadius: 0,
+              border: 'none',
+              borderBottom: '1px solid var(--fl-edge, var(--fleet-border))',
+              boxShadow: isSelected ? 'inset 2px 0 0 var(--fl-accent, #007AFF)' : 'none',
               background: isSelected
-                ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 8%, var(--fleet-bg))'
+                ? 'color-mix(in srgb, var(--fl-accent, #007AFF) 8%, transparent)'
                 : isHovered
                   ? 'var(--fleet-bg-hover, rgba(0, 0, 0, 0.04))'
-                  : 'var(--fleet-bg-elev, transparent)',
+                  : 'transparent',
               color: CHART_COLORS.textPrimary,
               textAlign: 'left',
               cursor: clickable ? 'pointer' : 'default',
-              transition: 'background 120ms ease, border-color 120ms ease',
+              transition: 'background 120ms ease',
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, width: '100%', minWidth: 0 }}>
@@ -1864,19 +1864,19 @@ const SANKEY_BUCKET_META = {
 }
 
 const SANKEY_AGENT_COLORS = {
-  agy: 'var(--dsw-alias-state-business-primary, #3964fe)',
+  agy: 'var(--fleet-c-blue, #007AFF)',
   claude: '#d97757',
-  codex: 'var(--dsw-alias-state-success-primary, #10a37f)',
-  pi: 'var(--dsw-alias-chart-messages, #0ea5e9)',
-  opencode: 'var(--dsw-alias-chart-system, #6366f1)',
-  bot: 'var(--dsw-alias-chart-tools, #8b5cf6)',
+  codex: 'var(--fleet-c-success, #16A34A)',
+  pi: 'var(--fleet-c-teal, #0891B2)',
+  opencode: 'var(--fleet-c-slate, #475569)',
+  bot: 'var(--fleet-c-teal, #0891B2)',
 }
 
 const SANKEY_HOST_PALETTE = [
-  'var(--dsw-alias-state-business-primary, #3964fe)',
-  'var(--dsw-alias-chart-tools, #0ea5e9)',
-  'var(--dsw-alias-chart-messages, #8b5cf6)',
-  'var(--dsw-alias-chart-system, #6366f1)',
+  'var(--fleet-c-blue, #007AFF)',
+  'var(--fleet-c-teal, #0891B2)',
+  'var(--fleet-c-slate, #475569)',
+  'var(--fleet-c-success, #16A34A)',
 ]
 
 function normalizeSankeyModel(sankeyFlows, panes, usageLeaders) {
@@ -2846,7 +2846,7 @@ const TOOL_CATEGORY_META = [
   { key: 'edit', label: 'Edit 编辑', short: 'Edit', color: 'var(--dsw-alias-state-success-primary, #30d158)' },
   { key: 'bash', label: 'Bash 执行', short: 'Bash', color: 'var(--dsw-alias-state-warning-primary, #ff9f0a)' },
   { key: 'search', label: 'Search 检索', short: 'Search', color: 'var(--dsw-alias-chart-messages, #0ea5e9)' },
-  { key: 'mcp', label: 'MCP 集成', short: 'MCP', color: 'var(--dsw-alias-chart-tools, #8b5cf6)' },
+  { key: 'mcp', label: 'MCP 集成', short: 'MCP', color: 'var(--fleet-c-teal, #0891B2)' },
   { key: 'other', label: 'Other 其它', short: 'Other', color: 'var(--fleet-c-idle, #8e8e93)' },
 ]
 
@@ -3646,11 +3646,11 @@ export function ContextPressureMatrix({
  * ============================================================================ */
 
 const TRACE_KIND_COLORS = Object.freeze({
-  llm: 'var(--fleet-c-indigo, #5856D6)',
-  read: 'var(--fleet-c-teal, #30B0C7)',
+  llm: 'var(--fleet-c-blue, #007AFF)',
+  read: 'var(--fleet-c-teal, #0891B2)',
   edit: 'var(--fleet-c-success, #34C759)',
   bash: 'var(--fleet-c-amber, #FF9500)',
-  mcp: 'var(--fleet-c-violet, #AF52DE)',
+  mcp: 'var(--fleet-c-teal, #0891B2)',
   approval: 'var(--fleet-c-error, #FF3B30)',
   idle: 'var(--fleet-c-idle, #8E8E93)',
 })
