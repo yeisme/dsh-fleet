@@ -12,6 +12,7 @@ export function createAcpDomain(adapter) {
     'saveAcpProfile',
     'getAcpFrames',
     'respondAcpPermission',
+    'setAcpConfig',
     'resumeAcpSession',
   ])
 }
