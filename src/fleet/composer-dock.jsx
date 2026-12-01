@@ -270,9 +270,9 @@ export function ComposerDock({
               <IconGauge size={12} />
               <span className="dsh-fleet-num">
                 {activity.turns ?? 0} 轮 {activity.steps ?? 0} 步
-                {!compact && Number.isFinite(activity.decodeTokPerSec) && activity.decodeTokPerSec > 0
-                  ? ` · ${Math.round(activity.decodeTokPerSec)} tok/s`
-                  : ''}
+                {!compact && Number.isFinite(activity.decodeTokPerSec) && activity.decodeTokPerSec > 0 && (
+                  <span className="dsh-fleet-dock-verbose"> · {Math.round(activity.decodeTokPerSec)} tok/s</span>
+                )}
               </span>
             </button>
 
@@ -323,9 +323,9 @@ export function ComposerDock({
               <IconDatabase size={12} />
               <span className="dsh-fleet-num">
                 {formatTokensCompact(usage.totalTokens)} tok
-                {!compact && usage.cacheHitPercent !== null && usage.cacheHitPercent !== undefined
-                  ? ` · 缓存命中 ${Math.round(usage.cacheHitPercent)}%`
-                  : ''}
+                {!compact && usage.cacheHitPercent !== null && usage.cacheHitPercent !== undefined && (
+                  <span className="dsh-fleet-dock-verbose"> · 缓存命中 {Math.round(usage.cacheHitPercent)}%</span>
+                )}
               </span>
             </button>
 
@@ -398,7 +398,7 @@ export function ComposerDock({
                         className="dsh-fleet-context-seg"
                         style={{
                           width: `${contextSegments.systemPct}%`,
-                          background: 'var(--dsw-alias-chart-system, #5856d6)',
+                          background: 'var(--fleet-chart-sys, #475569)',
                         }}
                         title={`系统 ${contextSegments.systemPct}%`}
                       />
@@ -422,7 +422,7 @@ export function ComposerDock({
 
                     <div className="dsh-fleet-context-legend">
                       <span className="dsh-fleet-context-legend-item">
-                        <span className="dsh-fleet-context-swatch" style={{ background: 'var(--dsw-alias-chart-system, #5856d6)' }} />
+                        <span className="dsh-fleet-context-swatch" style={{ background: 'var(--fleet-chart-sys, #475569)' }} />
                         <span>系统</span>
                       </span>
                       <span className="dsh-fleet-context-legend-item">
@@ -480,7 +480,7 @@ export function ComposerDock({
 
         {/* Compact Git Branch Chip */}
         {activeBranch && !compact && (
-          <div className="dsh-fleet-dock-item">
+          <div className="dsh-fleet-dock-item dsh-fleet-dock-item--branch">
             <span
               className="dsh-fleet-dock-pill dsh-fleet-dock-pill--branch"
               title={`Git 分支: ${activeBranch}${mergedRuntime?.workspaceSlug ? ` · ${mergedRuntime.workspaceSlug}` : ''}`}
@@ -589,7 +589,7 @@ export function ComposerDock({
               {hasRuntime ? (
                 <>
                   {mergedRuntime.mode && (
-                    <span className={`dsh-fleet-runtime-seg dsh-fleet-runtime-mode dsh-fleet-runtime-mode--${mergedRuntime.modeTone}`}>
+                    <span className={`dsh-fleet-runtime-seg dsh-fleet-runtime-mode dsh-fleet-runtime-mode--${mergedRuntime.modeTone} dsh-fleet-runtime-verbose`}>
                       <span className={`dsh-fleet-runtime-dot dsh-fleet-runtime-dot--${mergedRuntime.modeTone}`} />
                       <span>{mergedRuntime.mode}</span>
                     </span>
@@ -597,8 +597,8 @@ export function ComposerDock({
 
                   {!compact && mergedRuntime.profile && (
                     <>
-                      {mergedRuntime.mode && <span className="dsh-fleet-runtime-sep" aria-hidden="true">·</span>}
-                      <span className="dsh-fleet-runtime-seg dsh-fleet-runtime-profile">
+                      {mergedRuntime.mode && <span className="dsh-fleet-runtime-sep dsh-fleet-runtime-verbose" aria-hidden="true">·</span>}
+                      <span className="dsh-fleet-runtime-seg dsh-fleet-runtime-profile dsh-fleet-runtime-verbose">
                         {mergedRuntime.profile}
                       </span>
                     </>
@@ -607,7 +607,7 @@ export function ComposerDock({
                   {mergedRuntime.model && (
                     <>
                       {(mergedRuntime.mode || (!compact && mergedRuntime.profile)) && (
-                        <span className="dsh-fleet-runtime-sep" aria-hidden="true">·</span>
+                        <span className="dsh-fleet-runtime-sep dsh-fleet-runtime-verbose" aria-hidden="true">·</span>
                       )}
                       <span className="dsh-fleet-runtime-seg dsh-fleet-runtime-model">
                         {mergedRuntime.model}
