@@ -546,18 +546,18 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
     assert.equal(gemini.modeOptions.length, 3)
   })
 
-  it('FleetNativeComposer preserves draft & displays inline error on send failure, and renders unified BridgeRuntimeSelector', async () => {
+  it('FleetModelEngineOptions renders inline ACP runtime config (modes, searchable grouped models, errors) and DSH 原生 switch', async () => {
     const harness = createHookHarness()
-    const { plugin } = loadBundle(bridgeBundleCode, harness.seeds, {
-      fileName: 'v17-composer-runtime.js',
+    const { plugin } = loadBundle(modelSlotBundleCode, harness.seeds, {
+      fileName: 'v17-v18-model-runtime.js',
       document: createFakeDoc(),
     })
-    const { FleetNativeComposer } = plugin
+    const { FleetModelEngineOptions } = plugin
 
-    const sendCalls = []
     const configCalls = []
     const nativeDshStarts = []
-    let nextSendResult = { ok: false, reason: 'pane-offline', message: '底层 ACP 进程已断开' }
+    const dismissed = []
+    let nextConfigResult = { ok: true }
 
     const manyModels = Array.from({ length: 10 }, (_, idx) => ({
       value: `model-${idx + 1}`,
@@ -598,93 +598,61 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
 
     const baseProps = {
       sessionId: 'custom-live-acp-1',
+      cwd: '/workspace/dsh-fleet',
       matched: liveBinding,
-      onSendPrompt: async (sid, text) => {
-        sendCalls.push({ sid, text })
-        return nextSendResult
-      },
+      dismiss: () => dismissed.push(true),
       onSetAcpConfig: async (sid, payload) => {
         configCalls.push({ sid, payload })
-        return { ok: true }
+        return nextConfigResult
       },
-      onStartNativeDsh: (cwd) => nativeDshStarts.push(cwd),
+      onSelectNativeDsh: (cwd) => nativeDshStarts.push(cwd),
       apiClient: { acp: { listAcp: async () => ({ ok: true, presets: [] }) } },
     }
 
-    // 1. Type draft and fail send -> draft MUST stay intact & inline error alert MUST appear
-    const tree1 = harness.render(FleetNativeComposer, baseProps)
-    const textarea1 = collectNodes(tree1, (n) => n.type === 'textarea')[0]
-    textarea1.props.onChange({ target: { value: '请帮我检查 bug', selectionStart: 9 } })
-
-    const tree2 = harness.render(FleetNativeComposer, baseProps)
-    const sendBtn = collectNodes(tree2, (n) => n.type === 'button' && extractText(n).includes('发送'))[0]
-    assert.ok(sendBtn)
-    sendBtn.props.onClick()
-    await flushMicrotasks()
-
-    const treeAfterFail = harness.render(FleetNativeComposer, baseProps)
-    const textareaAfterFail = collectNodes(treeAfterFail, (n) => n.type === 'textarea')[0]
-    assert.equal(textareaAfterFail.props.value, '请帮我检查 bug', 'draft must be preserved on send failure')
-    const errorBar = collectNodes(treeAfterFail, (n) => n.props?.['data-fleet-send-error'] === 'true')[0]
-    assert.ok(errorBar, 'inline send error alert must render on failure')
-    assert.equal(errorBar.props.role, 'alert')
-    assert.ok(extractText(errorBar).includes('底层 ACP 进程已断开'))
-
-    // 2. Retry and succeed -> draft clears & error disappears
-    nextSendResult = { ok: true }
-    const retrySendBtn = collectNodes(treeAfterFail, (n) => n.type === 'button' && extractText(n).includes('发送'))[0]
-    retrySendBtn.props.onClick()
-    await flushMicrotasks()
-
-    const treeAfterOk = harness.render(FleetNativeComposer, baseProps)
-    assert.equal(collectNodes(treeAfterOk, (n) => n.type === 'textarea')[0].props.value, '')
-    assert.equal(collectNodes(treeAfterOk, (n) => n.props?.['data-fleet-send-error'] === 'true').length, 0)
-    assert.equal(sendCalls.length, 2)
-
-    // 3. Open BridgeRuntimeSelector trigger -> shows current model + mode badge + menu
-    const trigger = collectNodes(treeAfterOk, (n) => n.type === 'button' && n.props?.['data-fleet-runtime-trigger'] === 'true')[0]
-    assert.ok(trigger, 'BridgeRuntimeSelector trigger must render in bottom toolbar')
-    assert.match(trigger.props.className, /dsh-fleet-bridge-runtime-btn/)
-    assert.ok(extractText(trigger).includes('Alpha Free'))
-    assert.ok(extractText(trigger).includes('Build'))
-
-    trigger.props.onClick()
-    const treeMenu = harness.render(FleetNativeComposer, baseProps)
-    const menu = collectNodes(treeMenu, (n) => n.props?.['data-fleet-runtime-menu'] === 'true')[0]
-    assert.ok(menu, 'runtime menu popover must open on trigger click')
-    assert.match(menu.props.className, /dsh-fleet-bridge-runtime-menu/)
+    const tree = harness.render(FleetModelEngineOptions, baseProps)
+    const acpSection = collectNodes(tree, (n) => n.props?.['data-fleet-acp-runtime-section'] === 'true')[0]
+    assert.ok(acpSection, '当前 ACP 运行配置 section must render for active ACP session')
+    assert.ok(extractText(acpSection).includes('当前 ACP 运行配置'))
 
     // Mode pill click -> calls setAcpConfig with { configId: 'mode', value: 'plan' }
-    const planPill = collectNodes(menu, (n) => n.type === 'button' && n.props?.['data-fleet-acp-mode'] === 'plan')[0]
+    const planPill = collectNodes(acpSection, (n) => n.type === 'button' && n.props?.['data-fleet-acp-mode'] === 'plan')[0]
     assert.ok(planPill)
     planPill.props.onClick()
     await flushMicrotasks()
     assert.deepEqual(plain(configCalls[0]), { sid: 'custom-live-acp-1', payload: { configId: 'mode', value: 'plan' } })
 
-    // > 8 models shows filter input & grouped headers
-    const searchInput = collectNodes(menu, (n) => n.type === 'input' && n.props?.placeholder === '筛选模型…')[0]
-    assert.ok(searchInput, 'filter input must render when modelOptions.length > 8')
-    assert.ok(extractText(menu).includes('Fast'))
-    assert.ok(extractText(menu).includes('Pro'))
+    // > 6 models shows filter input & grouped headers
+    const searchInput = collectNodes(acpSection, (n) => n.type === 'input' && n.props?.placeholder === '筛选模型…')[0]
+    assert.ok(searchInput, 'filter input must render when modelOptions.length > 6')
+    assert.ok(extractText(acpSection).includes('Fast'))
+    assert.ok(extractText(acpSection).includes('Pro'))
 
     // Filter to Model 9
     searchInput.props.onChange({ target: { value: 'Model 9' } })
-    const treeFiltered = harness.render(FleetNativeComposer, baseProps)
+    const treeFiltered = harness.render(FleetModelEngineOptions, baseProps)
     const modelButtons = collectNodes(treeFiltered, (n) => n.type === 'button' && Boolean(n.props?.['data-fleet-acp-model']))
     assert.equal(modelButtons.length, 1)
     assert.equal(modelButtons[0].props['data-fleet-acp-model'], 'model-9')
 
-    // Click model -> calls setAcpConfig with { configId: 'model', value: 'model-9' }
+    // Click model -> calls setAcpConfig with { configId: 'model', value: 'model-9' } and dismisses menu
     modelButtons[0].props.onClick()
     await flushMicrotasks()
     assert.deepEqual(plain(configCalls[1]), { sid: 'custom-live-acp-1', payload: { configId: 'model', value: 'model-9' } })
+    assert.equal(dismissed.length, 1)
 
-    // Re-open menu and click embedded DSH 原生 -> invokes onStartNativeDsh with cwd!
-    const treeReopen = harness.render(FleetNativeComposer, baseProps)
-    collectNodes(treeReopen, (n) => n.props?.['data-fleet-runtime-trigger'] === 'true')[0].props.onClick()
-    const treeMenu2 = harness.render(FleetNativeComposer, baseProps)
-    const dshRow = collectNodes(treeMenu2, (n) => n.type === 'button' && n.props?.['data-fleet-engine'] === 'dsh')[0]
-    assert.ok(dshRow, 'embedded FleetModelEngineOptions must include DSH 原生')
+    // Config switch failure renders inline error alert
+    nextConfigResult = { ok: false, reason: 'acp-rejected', message: '模型切换被拒绝' }
+    const treeBeforeErr = harness.render(FleetModelEngineOptions, baseProps)
+    collectNodes(treeBeforeErr, (n) => n.type === 'button' && n.props?.['data-fleet-acp-mode'] === 'build')[0].props.onClick()
+    await flushMicrotasks()
+    const treeErr = harness.render(FleetModelEngineOptions, baseProps)
+    const errAlert = collectNodes(treeErr, (n) => n.props?.['data-fleet-acp-config-error'] === 'true')[0]
+    assert.ok(errAlert, 'inline error alert must render when ACP config update fails')
+    assert.ok(extractText(errAlert).includes('模型切换被拒绝'))
+
+    // Click DSH 原生 -> invokes onSelectNativeDsh with cwd
+    const dshRow = collectNodes(treeErr, (n) => n.type === 'button' && n.props?.['data-fleet-engine'] === 'dsh')[0]
+    assert.ok(dshRow)
     dshRow.props.onClick()
     assert.deepEqual(plain(nativeDshStarts), ['/workspace/dsh-fleet'])
 
@@ -1057,11 +1025,11 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
     harness.unmount()
   })
 
-  it('enforces SSE coalesced streaming, CSS 13-file <= 198,000 B budget, and all V17 hard rules', () => {
+  it('enforces zero bridge polling, CSS 13-file <= 198,000 B budget, and all hard rules', () => {
     const bridgeSrc = readSource('src/bridge/native-chat-bridge.jsx')
-    assert.match(bridgeSrc, /queuedForceRef/u, 'useBridgeData must coalesce SSE revision bumps with queuedForceRef')
-    assert.match(bridgeSrc, /binding\?\.engine !== 'acp'/u, 'useBridgeData must skip getBridgeScreen for ACP')
-    assert.match(bridgeSrc, /\?\s*2500\s*:\s*6000\b/u, 'fallback poll intervals must be 2500ms / 6000ms')
+    assert.doesNotMatch(bridgeSrc, /useBridgeData|FleetNativeComposer|setInterval/u, 'V18 native-chat-bridge must have zero polling and zero duplicate composer')
+    assert.match(bridgeSrc, /FleetBridgeInputDock/u)
+    assert.match(bridgeSrc, /FleetHerdrTerminalView/u)
 
     const stylesDir = path.join(ROOT, 'src/ui/styles')
     const cssFiles = readdirSync(stylesDir).filter((f) => f.endsWith('.css')).sort()

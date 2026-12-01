@@ -1,8 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createFleetApiClient } from '../sdk/fleet-api-client.js'
 import { AgentGlyph, IconCheck, IconSpinner } from '../ui/primitives/icons.jsx'
 import { ensureFleetStyles } from '../ui/styles/index.js'
-import { getBindingForSession, spawnBridgedSession, useBridgePane, useBridgeSessionDescriptor, useFleetBinding } from './fleet-bridge-store.js'
+import {
+  extractRuntimeOptions,
+  fetchBridgedAcpRuntime,
+  getBindingForSession,
+  spawnBridgedSession,
+  useBridgePane,
+  useBridgeSessionDescriptor,
+  useFleetBinding,
+} from './fleet-bridge-store.js'
+import { setBridgedAcpConfig } from './fleet-bridge-store.js'
 
 const KNOWN_PRESET_GLYPHS = new Set([
   'dsh',
@@ -102,6 +111,18 @@ const TAG_STYLE = {
   flexShrink: 0,
 }
 
+const ERROR_BOX_STYLE = {
+  margin: '4px 6px 2px',
+  padding: '6px 8px',
+  borderRadius: 6,
+  border: '1px solid color-mix(in srgb, var(--fl-tone-blocked, #c62828) 38%, transparent)',
+  background: 'color-mix(in srgb, var(--fl-tone-blocked, #c62828) 10%, var(--fl-bg-popover-solid, #fff))',
+  color: 'var(--fl-tone-blocked, #c62828)',
+  fontSize: 11,
+  lineHeight: '15px',
+  wordBreak: 'break-word',
+}
+
 export function resolvePresetGlyphKind(preset) {
   if (!preset || typeof preset !== 'object') return 'acp'
   const candidates = [preset.kind, preset.binary, preset.id, preset.name]
@@ -152,6 +173,30 @@ export function normalizeInstalledAcpPresets(payload) {
     })
   }
   return installed.length > 0 ? installed : [FALLBACK_ACP_PRESET]
+}
+
+function groupModelOptions(options, query) {
+  const q = String(query ?? '').trim().toLowerCase()
+  const filtered = q
+    ? options.filter((opt) => (
+      opt.label.toLowerCase().includes(q)
+      || opt.value.toLowerCase().includes(q)
+      || String(opt.group || '').toLowerCase().includes(q)
+    ))
+    : options
+  const groups = []
+  const byName = new Map()
+  for (const opt of filtered) {
+    const key = String(opt.group || '')
+    let bucket = byName.get(key)
+    if (!bucket) {
+      bucket = { group: key, items: [] }
+      byName.set(key, bucket)
+      groups.push(bucket)
+    }
+    bucket.items.push(opt)
+  }
+  return { filteredCount: filtered.length, groups }
 }
 
 function EngineMenuRow({
@@ -246,20 +291,40 @@ export function FleetModelEngineOptions({
   sessionId = '',
   cwd = '',
   isBridged = false,
+  matched = null,
   onOpenedSession,
   onSelectNativeDsh,
+  onSetAcpConfig,
   apiClient,
   spawnSession = spawnBridgedSession,
 }) {
   const visibleBinding = useFleetBinding(sessionId)
   const bridgePane = useBridgePane(sessionId)
   const bridgeDescriptor = useBridgeSessionDescriptor(sessionId)
-  const activeBinding = visibleBinding ?? (sessionId ? getBindingForSession(sessionId) : null) ?? bridgeDescriptor
+  const activeBinding = matched ?? visibleBinding ?? (sessionId ? getBindingForSession(sessionId) : null) ?? bridgeDescriptor
   const isNativeDsh = !isBridged && !activeBinding && !bridgePane
+  const isActiveAcp = Boolean(
+    activeBinding
+    && activeBinding.engine === 'acp'
+    && activeBinding.bridgeState !== 'offline',
+  )
+  const rawRuntime = activeBinding?.pane?.runtime ?? bridgePane?.runtime ?? null
+  const runtimeOpts = useMemo(
+    () => (isActiveAcp ? extractRuntimeOptions(rawRuntime) : null),
+    [isActiveAcp, rawRuntime],
+  )
+  const showAcpRuntimeSection = Boolean(
+    isActiveAcp
+    && runtimeOpts
+    && (runtimeOpts.modelOptions.length > 0 || runtimeOpts.modeOptions.length > 0),
+  )
 
   const [acpPresets, setAcpPresets] = useState([FALLBACK_ACP_PRESET])
   const [busyKey, setBusyKey] = useState(null)
   const [launchError, setLaunchError] = useState('')
+  const [configBusyKey, setConfigBusyKey] = useState('')
+  const [configError, setConfigError] = useState('')
+  const [modelQuery, setModelQuery] = useState('')
   const [highlightedKey, setHighlightedKey] = useState(null)
   const [selectedHerdrAgent, setSelectedHerdrAgent] = useState(() => readStoredHerdrAgent())
   const mountedRef = useRef(true)
@@ -296,8 +361,21 @@ export function FleetModelEngineOptions({
     }
   }, [apiClient])
 
-  const busy = busyKey !== null
+  useEffect(() => {
+    setConfigError('')
+    setModelQuery('')
+    if (!isActiveAcp || !sessionId || showAcpRuntimeSection) return
+    const client = apiClient ?? createFleetApiClient()
+    void fetchBridgedAcpRuntime(sessionId, { client })
+  }, [isActiveAcp, sessionId, showAcpRuntimeSection, apiClient])
+
+  const busy = busyKey !== null || configBusyKey !== ''
   const disabled = Boolean(locked || busy)
+
+  const groupedModels = useMemo(
+    () => (runtimeOpts ? groupModelOptions(runtimeOpts.modelOptions, modelQuery) : { filteredCount: 0, groups: [] }),
+    [runtimeOpts, modelQuery],
+  )
 
   const handleSelectDsh = () => {
     if (disabled) return
@@ -315,6 +393,37 @@ export function FleetModelEngineOptions({
     setSelectedHerdrAgent(kind)
     writeStoredHerdrAgent(kind)
     void handleSpawn(`herdr:${kind}`, { engine: 'herdr', agentKind: kind, cwd })
+  }
+
+  const handleAcpConfigChange = async (kind, value) => {
+    if (disabled || !sessionId || !value) return
+    const key = `${kind}:${value}`
+    setConfigBusyKey(key)
+    setConfigError('')
+    const payload = kind === 'mode'
+      ? (runtimeOpts?.modeConfigId ? { configId: runtimeOpts.modeConfigId, value } : { modeId: value })
+      : (runtimeOpts?.modelConfigId ? { configId: runtimeOpts.modelConfigId, value } : { modelId: value })
+    try {
+      const client = apiClient ?? createFleetApiClient()
+      const res = typeof onSetAcpConfig === 'function'
+        ? await onSetAcpConfig(sessionId, payload)
+        : await setBridgedAcpConfig(sessionId, payload, { client })
+      if (!res || res.ok === false) {
+        const msg = String(res?.message || res?.error?.message || res?.reason || '切换 ACP 运行配置失败')
+        if (mountedRef.current) setConfigError(msg)
+        reportFailure?.(msg)
+        return
+      }
+      if (kind === 'model') {
+        dismiss?.()
+      }
+    } catch (error) {
+      const msg = String(error?.message || error || '切换 ACP 运行配置失败')
+      if (mountedRef.current) setConfigError(msg)
+      reportFailure?.(msg)
+    } finally {
+      if (mountedRef.current) setConfigBusyKey('')
+    }
   }
 
   const handleSpawn = async (rowKey, payload) => {
@@ -358,8 +467,102 @@ export function FleetModelEngineOptions({
       data-fleet-model-engine-options="true"
       style={ROOT_STYLE}
     >
+      {showAcpRuntimeSection && (
+        <div data-fleet-acp-runtime-section="true" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div role="separator" style={DIVIDER_STYLE} />
+          <div style={SECTION_TITLE_STYLE}>当前 ACP 运行配置</div>
+          {runtimeOpts.modeOptions.length > 0 && (
+            <div
+              data-fleet-acp-modes="true"
+              role="group"
+              aria-label="ACP 运行模式"
+              style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, padding: '2px 8px 4px' }}
+            >
+              {runtimeOpts.modeOptions.map((opt) => {
+                const isActive = opt.value === runtimeOpts.currentModeId
+                const itemBusy = configBusyKey === `mode:${opt.value}`
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    data-fleet-acp-mode={opt.value}
+                    aria-pressed={isActive}
+                    disabled={disabled}
+                    className={'fl-br-p' + (isActive ? ' is-active' : '')}
+                    onClick={() => void handleAcpConfigChange('mode', opt.value)}
+                  >
+                    {itemBusy && <IconSpinner size={10} className="dsh-fleet-spin" />}
+                    <span>{opt.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          {runtimeOpts.modelOptions.length > 0 && (
+            <div data-fleet-acp-models="true" style={{ display: 'flex', flexDirection: 'column', gap: 3, padding: '0 4px 2px' }}>
+              {runtimeOpts.modelOptions.length > 6 && (
+                <input
+                  type="text"
+                  className="fl-br-q"
+                  aria-label="筛选 ACP 模型"
+                  placeholder="筛选模型…"
+                  value={modelQuery}
+                  disabled={disabled}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => { if (e.key !== 'Escape') e.stopPropagation() }}
+                  onChange={(e) => setModelQuery(e.target.value)}
+                />
+              )}
+              <div style={{ maxHeight: 200, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 1 }}>
+                {groupedModels.filteredCount === 0 ? (
+                  <div style={{ padding: '6px 8px', fontSize: 11, color: 'var(--fleet-text-3)' }}>无匹配模型</div>
+                ) : groupedModels.groups.map((bucket) => (
+                  <div key={bucket.group || '__ungrouped'} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                    {bucket.group && (
+                      <div style={{ padding: '4px 8px 1px', fontSize: 10.5, fontWeight: 600, color: 'var(--fleet-text-3)' }}>
+                        {bucket.group}
+                      </div>
+                    )}
+                    {bucket.items.map((opt) => {
+                      const isActive = opt.value === runtimeOpts.currentModelId
+                      const itemBusy = configBusyKey === `model:${opt.value}`
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isActive}
+                          data-fleet-acp-model={opt.value}
+                          disabled={disabled}
+                          className={'fl-br-r' + (isActive ? ' is-active' : '')}
+                          onClick={() => void handleAcpConfigChange('model', opt.value)}
+                        >
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                            {opt.label}
+                          </span>
+                          {itemBusy ? (
+                            <IconSpinner size={11} className="dsh-fleet-spin" style={{ color: 'var(--fleet-accent)' }} />
+                          ) : isActive ? (
+                            <IconCheck size={13} style={{ color: 'var(--fleet-accent)', flexShrink: 0 }} />
+                          ) : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {configError && (
+            <div role="alert" data-fleet-acp-config-error="true" style={ERROR_BOX_STYLE}>
+              {configError}
+            </div>
+          )}
+        </div>
+      )}
+
       <div role="separator" style={DIVIDER_STYLE} />
-      <div style={SECTION_TITLE_STYLE}>运行引擎</div>
+      <div style={SECTION_TITLE_STYLE}>切换 / 新开运行引擎</div>
       <div role="group" aria-label="运行引擎" style={LIST_STYLE}>
         <EngineMenuRow
           rowKey="dsh"
@@ -455,17 +658,7 @@ export function FleetModelEngineOptions({
           <div
             role="alert"
             data-fleet-engine-error="true"
-            style={{
-              margin: '4px 6px 2px',
-              padding: '6px 8px',
-              borderRadius: 6,
-              border: '1px solid color-mix(in srgb, var(--fl-tone-blocked, #c62828) 38%, transparent)',
-              background: 'color-mix(in srgb, var(--fl-tone-blocked, #c62828) 10%, var(--fl-bg-popover-solid, #fff))',
-              color: 'var(--fl-tone-blocked, #c62828)',
-              fontSize: 11,
-              lineHeight: '15px',
-              wordBreak: 'break-word',
-            }}
+            style={ERROR_BOX_STYLE}
           >
             {launchError}
           </div>
