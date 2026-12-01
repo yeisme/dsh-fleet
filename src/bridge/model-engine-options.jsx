@@ -259,6 +259,7 @@ export function FleetModelEngineOptions({
 
   const [acpPresets, setAcpPresets] = useState([FALLBACK_ACP_PRESET])
   const [busyKey, setBusyKey] = useState(null)
+  const [launchError, setLaunchError] = useState('')
   const [highlightedKey, setHighlightedKey] = useState(null)
   const [selectedHerdrAgent, setSelectedHerdrAgent] = useState(() => readStoredHerdrAgent())
   const mountedRef = useRef(true)
@@ -300,6 +301,7 @@ export function FleetModelEngineOptions({
 
   const handleSelectDsh = () => {
     if (disabled) return
+    setLaunchError('')
     dismiss?.()
     if (!isNativeDsh && typeof onSelectNativeDsh === 'function') {
       onSelectNativeDsh(cwd)
@@ -318,6 +320,7 @@ export function FleetModelEngineOptions({
   const handleSpawn = async (rowKey, payload) => {
     if (disabled) return
     setBusyKey(rowKey)
+    setLaunchError('')
     try {
       const result = await spawnSession(payload)
       if (!result || result.ok === false || !result.sessionId) {
@@ -331,7 +334,9 @@ export function FleetModelEngineOptions({
         const detail = typeof result?.detail === 'string' && result.detail.trim() && !baseMessage.includes(result.detail.trim())
           ? ` (${result.detail.trim()})`
           : ''
-        reportFailure?.(`${baseMessage}${detail}`)
+        const fullMessage = `${baseMessage}${detail}`
+        if (mountedRef.current) setLaunchError(fullMessage)
+        reportFailure?.(fullMessage)
         return
       }
       dismiss?.()
@@ -340,6 +345,7 @@ export function FleetModelEngineOptions({
       const message = error && typeof error.message === 'string' && error.message
         ? error.message
         : String(error || '启动运行引擎失败')
+      if (mountedRef.current) setLaunchError(message)
       reportFailure?.(message)
     } finally {
       if (mountedRef.current) setBusyKey(null)
@@ -445,6 +451,25 @@ export function FleetModelEngineOptions({
             })}
           </div>
         </div>
+        {launchError && (
+          <div
+            role="alert"
+            data-fleet-engine-error="true"
+            style={{
+              margin: '4px 6px 2px',
+              padding: '6px 8px',
+              borderRadius: 6,
+              border: '1px solid color-mix(in srgb, var(--fl-tone-blocked, #c62828) 38%, transparent)',
+              background: 'color-mix(in srgb, var(--fl-tone-blocked, #c62828) 10%, var(--fl-bg-popover-solid, #fff))',
+              color: 'var(--fl-tone-blocked, #c62828)',
+              fontSize: 11,
+              lineHeight: '15px',
+              wordBreak: 'break-word',
+            }}
+          >
+            {launchError}
+          </div>
+        )}
       </div>
     </div>
   )
