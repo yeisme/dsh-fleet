@@ -1065,6 +1065,7 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
   const opts = {
     json: false,
     skipTests: false,
+    taste: false,
     livePort: null,
     logPath: null,
     protectPort: null,
@@ -1080,6 +1081,7 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
     }
     if (arg === '--json') opts.json = true
     else if (arg === '--skip-tests') opts.skipTests = true
+    else if (arg === '--taste') opts.taste = true
     else if (arg === '--help' || arg === '-h') opts.help = true
     else if (arg.startsWith('--live-port=')) opts.livePort = parsePort(arg.slice('--live-port='.length), '--live-port')
     else if (arg === '--live-port') opts.livePort = parsePort(nextValue('--live-port'), '--live-port')
@@ -1102,12 +1104,64 @@ function usageText() {
     'Options:',
     '  --json                   Output strict JSON report instead of Markdown scorecard',
     '  --skip-tests             Skip full node --test suite (static checks only)',
+    '  --taste                  Run scripts/taste-gate.mjs browser visual & taste gate',
     '  --live-port=<port>       Probe live local DSH instance on <port>',
     '  --log-path=<path>        Log file to read latest DSH auth token from (default: ~/.dsh-test/web.log)',
     '  --protect-port=<port>    Assert listening PID on <port> does not change before/after',
     '  --root=<dir>             Repository root directory (default: repo root)',
     '  -h, --help               Show this help message',
   ].join('\n')
+}
+
+export function runTasteSubgate({
+  rootDir = DEFAULT_ROOT,
+  port = 3082,
+  protectPort = null,
+  logPath = null,
+  runCommand = defaultRunCommand,
+} = {}) {
+  const t0 = performance.now()
+  const scriptPath = path.join(path.resolve(rootDir), 'scripts', 'taste-gate.mjs')
+  const args = [scriptPath, '--json', `--port=${port}`]
+  if (protectPort !== null && protectPort !== undefined) {
+    args.push(`--protect-port=${protectPort}`)
+  } else {
+    args.push('--protect-port=none')
+  }
+  if (logPath) {
+    args.push(`--log-path=${logPath}`)
+  }
+  const res = runCommand(process.execPath, args, {
+    cwd: path.resolve(rootDir),
+    maxBuffer: 16 * 1024 * 1024,
+  })
+  let parsed = null
+  if (res.stdout && res.stdout.trim()) {
+    try {
+      parsed = JSON.parse(res.stdout)
+    } catch {
+      parsed = null
+    }
+  }
+  if (parsed && Array.isArray(parsed.checks)) {
+    return parsed
+  }
+  const summary = res.error || tailLines(res.stderr || res.stdout, 3) || `taste-gate exited with code ${res.status}`
+  const failCheck = {
+    id: 'taste-gate-exec',
+    category: 'taste',
+    name: 'V15 Taste Gate execution',
+    status: 'fail',
+    ok: false,
+    summary,
+    durationMs: roundMs(performance.now() - t0),
+    details: { exitCode: res.status, error: res.error, stderr: tailLines(res.stderr, 15) },
+  }
+  return {
+    ok: false,
+    checks: [failCheck],
+    summary: summarizeChecks([failCheck], performance.now() - t0),
+  }
 }
 
 export async function runReleaseGate(argv = process.argv.slice(2)) {
@@ -1118,12 +1172,13 @@ export async function runReleaseGate(argv = process.argv.slice(2)) {
   }
 
   const startedAt = performance.now()
-  const resolvedLogPath = opts.livePort !== null ? (opts.logPath || defaultLogPath()) : opts.logPath
+  const resolvedLogPath = (opts.livePort !== null || opts.taste) ? (opts.logPath || defaultLogPath()) : opts.logPath
   const protectStart = opts.protectPort !== null ? performance.now() : 0
   const beforeProtect = opts.protectPort !== null ? inspectPortPids(opts.protectPort) : null
 
   let staticReport
   let liveReport = null
+  let tasteReport = null
   let protectReport = null
 
   try {
@@ -1137,6 +1192,15 @@ export async function runReleaseGate(argv = process.argv.slice(2)) {
         port: opts.livePort,
         logPath: resolvedLogPath,
         protectPort: null,
+      })
+    }
+
+    if (opts.taste) {
+      tasteReport = runTasteSubgate({
+        rootDir: opts.rootDir,
+        port: opts.livePort ?? 3082,
+        protectPort: opts.protectPort,
+        logPath: resolvedLogPath,
       })
     }
   } finally {
@@ -1154,6 +1218,7 @@ export async function runReleaseGate(argv = process.argv.slice(2)) {
   const allChecks = [
     ...(staticReport?.checks ?? []),
     ...(liveReport?.checks ?? []),
+    ...(tasteReport?.checks ?? []),
     ...(protectReport ? [protectReport.check] : []),
   ]
   const totalDurationMs = performance.now() - startedAt
@@ -1166,6 +1231,7 @@ export async function runReleaseGate(argv = process.argv.slice(2)) {
     rootDir: path.resolve(opts.rootDir),
     options: {
       skipTests: opts.skipTests,
+      taste: opts.taste,
       livePort: opts.livePort,
       logPath: resolvedLogPath,
       protectPort: opts.protectPort,
@@ -1173,6 +1239,7 @@ export async function runReleaseGate(argv = process.argv.slice(2)) {
     summary,
     static: staticReport,
     live: liveReport,
+    taste: tasteReport,
     protect: protectReport,
     checks: allChecks,
   }
