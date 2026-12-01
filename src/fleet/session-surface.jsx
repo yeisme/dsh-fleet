@@ -87,17 +87,31 @@ export function extractPendingApproval(pane, frames) {
 }
 
 function optionLabel(option) {
-  if (option && typeof option === 'object') return String(option.label || option.title || option.id || option.value || '')
+  if (option && typeof option === 'object') return String(option.label || option.title || option.name || option.id || option.optionId || option.value || '')
   return String(option || '')
+}
+
+function optionMatchesAlwaysAllow(option) {
+  if (!option) return false
+  if (typeof option === 'object') {
+    const kind = String(option.kind || option.optionId || option.id || '').toLowerCase()
+    if (kind === 'allow_always' || kind.includes('always')) return true
+  }
+  return /always|始终|永久|allow[_ -]?all/i.test(optionLabel(option))
 }
 
 export function OvisApprovalCard({ approval, busy = false, onApprove, onDeny, onAlwaysAllow }) {
   if (!approval) return null
   const options = Array.isArray(approval.options) ? approval.options : []
-  const supportsAlwaysAllow = typeof onAlwaysAllow === 'function' && options.some((option) => /always|始终|永久|allow all/i.test(optionLabel(option)))
+  const isAcp = approval.source === 'acp'
+  const supportsAlwaysAllow = typeof onAlwaysAllow === 'function' && (
+    (isAcp && options.length === 0)
+    || options.some((option) => optionMatchesAlwaysAllow(option))
+  )
   return (
     <section
       className="fl-session-approval-card"
+      data-approval-source={isAcp ? 'acp' : 'herdr'}
       aria-label="待审批请求"
       style={{
         background: 'var(--fl-bg-panel-solid, var(--fleet-card))',
@@ -109,7 +123,7 @@ export function OvisApprovalCard({ approval, busy = false, onApprove, onDeny, on
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <strong>{approval.title || '需要批准'}</strong>
-        <span style={{ color: 'var(--fleet-text-3)', fontSize: 11 }}>{approval.source === 'acp' ? 'ACP' : 'Herdr'}</span>
+        <span style={{ color: 'var(--fleet-text-3)', fontSize: 11 }}>{isAcp ? 'ACP' : 'Herdr'}</span>
       </div>
       {approval.summary && <p style={{ margin: '6px 0 0', color: 'var(--fleet-text-2)' }}>{approval.summary}</p>}
       {approval.command && (
@@ -118,9 +132,38 @@ export function OvisApprovalCard({ approval, busy = false, onApprove, onDeny, on
         </pre>
       )}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
-        <button type="button" className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm" disabled={busy} onClick={() => onApprove?.(approval)}>允许执行 (y)</button>
-        <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" disabled={busy} onClick={() => onDeny?.(approval)}>拒绝 (n)</button>
-        {supportsAlwaysAllow && <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" disabled={busy} onClick={() => onAlwaysAllow?.(approval)}>始终允许</button>}
+        <button
+          type="button"
+          data-approval-action="approve"
+          className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
+          disabled={busy}
+          title={isAcp ? 'ACP allow_once' : '发送 y 允许执行'}
+          onClick={() => onApprove?.(approval)}
+        >
+          允许执行 (y)
+        </button>
+        <button
+          type="button"
+          data-approval-action="deny"
+          className="dsh-fleet-btn dsh-fleet-btn--sm"
+          disabled={busy}
+          title={isAcp ? 'ACP reject_once' : '发送 n 拒绝执行'}
+          onClick={() => onDeny?.(approval)}
+        >
+          拒绝 (n)
+        </button>
+        {supportsAlwaysAllow && (
+          <button
+            type="button"
+            data-approval-action="always-allow"
+            className="dsh-fleet-btn dsh-fleet-btn--sm"
+            disabled={busy}
+            title={isAcp ? 'ACP allow_always' : '始终允许此类操作'}
+            onClick={() => onAlwaysAllow?.(approval)}
+          >
+            始终允许
+          </button>
+        )}
       </div>
     </section>
   )
@@ -131,7 +174,13 @@ function sourceLabel(pane, frames) {
     const kind = String(frame?.kind || frame?.type || '').toLowerCase()
     return kind === 'approval' || kind === 'permissionrequest' || kind === 'permission_request'
   })
-  const source = acp || pane?.source === 'acp' || pane?.transport === 'acp' ? 'ACP' : 'Herdr'
+  const source = acp
+    || pane?.source === 'acp'
+    || pane?.transport === 'acp'
+    || pane?.engine === 'acp'
+    || pane?.agent?.session?.source === 'acp'
+    ? 'ACP'
+    : 'Herdr'
   const kind = pane?.agent?.kind || pane?.kind || pane?.agentKind || 'session'
   return `${source} · ${kind}`
 }
@@ -149,6 +198,9 @@ export function SessionSurface({
   onInterrupt = null,
   onAnswer = null,
   onApprove = null,
+  onDeny = null,
+  onAlwaysAllow = null,
+  approvalBusy = false,
   onOpenFile = null,
   onOpenOfficialTerminal = null,
   onJumpToFleet = null,
@@ -165,6 +217,7 @@ export function SessionSurface({
 }) {
   const tab = normalizeSurfaceTab(activeTab)
   const [mountedTabs, setMountedTabs] = useState(() => new Set([tab]))
+  const [approvalSubmitting, setApprovalSubmitting] = useState(false)
   const approval = useMemo(() => extractPendingApproval(pane, frames), [pane, frames])
 
   useEffect(() => {
@@ -178,8 +231,50 @@ export function SessionSurface({
     })
   }, [tab])
 
+  const runApproval = async (handler) => {
+    if (typeof handler !== 'function' || approvalSubmitting || approvalBusy) return
+    setApprovalSubmitting(true)
+    try {
+      await handler()
+    } finally {
+      setApprovalSubmitting(false)
+    }
+  }
+
+  const handleApprove = (item) => runApproval(() => {
+    if (typeof onApprove === 'function') return onApprove(item)
+    if (typeof onAnswer === 'function') return onAnswer(item, item?.source === 'acp' ? 'allow_once' : 'y')
+    return undefined
+  })
+
+  const handleDeny = (item) => runApproval(() => {
+    if (typeof onDeny === 'function') return onDeny(item)
+    if (typeof onAnswer === 'function') return onAnswer(item, item?.source === 'acp' ? 'reject_once' : 'n')
+    return undefined
+  })
+
+  const handleAlwaysAllow = typeof onAlwaysAllow === 'function'
+    ? (item) => runApproval(() => onAlwaysAllow(item))
+    : (typeof onAnswer === 'function' && approval?.source === 'acp'
+      ? (item) => runApproval(() => onAnswer(item, 'allow_always'))
+      : undefined)
+
+  const isApprovalBusy = Boolean(approvalBusy || approvalSubmitting)
   const changeTab = (next) => onTabChange?.(normalizeSurfaceTab(next))
-  const renderContext = { pane, frames, screenData, approval, tab, onSend, onInterrupt, onAnswer, onApprove, onOpenFile }
+  const renderContext = {
+    pane,
+    frames,
+    screenData,
+    approval,
+    tab,
+    onSend,
+    onInterrupt,
+    onAnswer,
+    onApprove: handleApprove,
+    onDeny: handleDeny,
+    onAlwaysAllow: handleAlwaysAllow,
+    onOpenFile,
+  }
   const diffCount = pane?.changesCount ?? pane?.changedFiles?.length ?? pane?.diff?.files?.length ?? 0
 
   const tabBtnStyle = (selected) => ({
@@ -212,13 +307,33 @@ export function SessionSurface({
       <div className="fl-session-surface-body" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: '1 1 auto', overflow: 'hidden' }}>
         {tab === 'transcript' && (
           <div className="fl-session-surface-transcript" style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
-            {approval && <OvisApprovalCard approval={approval} busy={false} onApprove={onApprove} onDeny={onAnswer} onAlwaysAllow={onApprove} />}
+            {approval && (
+              <div style={{ maxWidth: 880, margin: '0 auto', padding: '4px 20px 0' }}>
+                <OvisApprovalCard
+                  approval={approval}
+                  busy={isApprovalBusy}
+                  onApprove={handleApprove}
+                  onDeny={handleDeny}
+                  onAlwaysAllow={handleAlwaysAllow}
+                />
+              </div>
+            )}
             {typeof renderTranscript === 'function' ? renderTranscript(renderContext) : children}
           </div>
         )}
         {mountedTabs.has('terminal') && (
           <div className="fl-session-surface-terminal" style={{ display: tab === 'terminal' ? 'flex' : 'none', flexDirection: 'column', minHeight: 0, flex: '1 1 auto', height: '100%' }}>
-            {approval && <OvisApprovalCard approval={approval} busy={false} onApprove={onApprove} onDeny={onAnswer} onAlwaysAllow={onApprove} />}
+            {approval && (
+              <div style={{ padding: '4px 12px 0' }}>
+                <OvisApprovalCard
+                  approval={approval}
+                  busy={isApprovalBusy}
+                  onApprove={handleApprove}
+                  onDeny={handleDeny}
+                  onAlwaysAllow={handleAlwaysAllow}
+                />
+              </div>
+            )}
             <InteractiveTui
               pane={pane}
               transport={transport}
