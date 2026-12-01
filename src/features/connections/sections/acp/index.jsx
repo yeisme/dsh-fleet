@@ -101,14 +101,39 @@ function mergeSessionItems(sessions = [], persisted = []) {
   return [...byKey.values()]
 }
 
+const BLOCKED_CONTAINER_SEGMENTS = new Set([
+  'workspace',
+  'workspaces',
+  'projects',
+  'repos',
+  'code',
+  'dev',
+  'desktop',
+  'documents',
+  'downloads',
+])
+
+function isBlockedContainerCwd(candidate) {
+  const clean = String(candidate || '').trim().replace(/\/+$/, '')
+  if (!clean || clean === '/') return true
+  const segs = clean.split('/').filter(Boolean)
+  if (segs.length === 0) return true
+  if (segs[0] === 'tmp' || (segs[0] === 'private' && segs[1] === 'tmp')) return true
+  if (segs.length <= 2) return true
+  if ((segs[0] === 'Users' || segs[0] === 'home') && segs.length === 3 && BLOCKED_CONTAINER_SEGMENTS.has(segs[2].toLowerCase())) {
+    return true
+  }
+  return false
+}
+
 function resolveInitialAcpCwd(defaultCwd = '') {
   const direct = typeof defaultCwd === 'string' ? defaultCwd.trim() : ''
-  if (direct && direct !== '~') return direct
+  if (direct && direct !== '~' && !isBlockedContainerCwd(direct)) return direct
   try {
     const active = getBridgeActivePanes()
     for (const pane of Array.isArray(active) ? active : []) {
       const candidate = typeof pane?.cwd === 'string' ? pane.cwd.trim() : ''
-      if (candidate && candidate.startsWith('/') && candidate.split('/').filter(Boolean).length >= 3) {
+      if (candidate && candidate.startsWith('/') && !isBlockedContainerCwd(candidate)) {
         return candidate
       }
     }

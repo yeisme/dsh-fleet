@@ -408,15 +408,48 @@ function registerFleet(ctx) {
     const openBridgeInFleet = (binding) => openMainFleet(scope, binding?.paneId || binding?.sessionId)
     const openBridgeTerminal = (binding) => openOfficialTerminal(scope, binding)
     const openSyncHub = () => openMainFleet(scope)
+    const seedFleetViewPreference = (sessionId) => {
+      if (!sessionId) return
+      try {
+        const storage = globalThis.localStorage
+        if (!storage) return
+        const key = `dsh.conversation.${sessionId}`
+        const raw = storage.getItem(key)
+        const parsed = raw ? JSON.parse(raw) : {}
+        if (parsed && typeof parsed === 'object' && !parsed.view) {
+          storage.setItem(key, JSON.stringify({ ...parsed, view: 'fleet-session' }))
+        }
+      } catch { /* localStorage is optional */ }
+    }
+    const clickFleetViewTabInDom = () => {
+      try {
+        const doc = globalThis.document
+        if (!doc || typeof doc.querySelectorAll !== 'function') return false
+        const tabs = doc.querySelectorAll('[role="tab"]')
+        for (const tab of tabs) {
+          const label = String(tab?.textContent ?? '').trim()
+          if (label === 'Herdr / ACP' || label.includes('Herdr / ACP')) {
+            if (tab.getAttribute?.('aria-selected') === 'true') return true
+            const target = tab.querySelector?.('[onclick]') ?? tab
+            target.click?.()
+            return true
+          }
+        }
+      } catch { /* DOM tab activation is best-effort */ }
+      return false
+    }
     const activateFleetView = (sessionId) => {
+      seedFleetViewPreference(sessionId)
       try {
         const uiConv = uiConversationService ?? scope.uiConversation ?? ctx.uiConversation
         uiConv?.binding?.(sessionId)?.activate?.('fleet-session')
       } catch { /* host uiConversation is optional */ }
+      clickFleetViewTabInDom()
     }
     const openBridgedSession = async (sessionId) => {
       const id = typeof sessionId === 'string' ? sessionId.trim() : ''
       if (!id) return
+      seedFleetViewPreference(id)
       try {
         const layout = layoutService ?? safeProp(scope, 'layout')
         if (typeof layout?.selectPanel === 'function') {

@@ -383,15 +383,17 @@ describe('V16 Workspace Hygiene: Git worktree grouping & zero fake turns', () =>
     assert.equal(sAlpha.meta.engine, 'herdr')
     assert.equal(sAlpha.meta.paneId, 'w1:p1')
 
-    // Zero fake turn/start + turn/end across ALL bridged sessions; only valid session/title
+    // DSH marks sessions `blank: true` until `turn/start` is committed; omit `turn/end` so TurnProcessNodeView never renders "已完成，用时 1 秒".
     for (const [sid, events] of host.eventsLog.entries()) {
-      assert.equal(events.some((e) => e.type === 'turn/start' || e.type === 'turn/end'), false, `session ${sid} must NOT contain fake turn/start or turn/end`)
-      assert.equal(events.length, 1, `session ${sid} should only seed session/title`)
-      assert.equal(events[0].type, 'session/title')
-      assert.deepEqual(events[0].data.source, { kind: 'user' })
+      assert.equal(events.some((e) => e.type === 'turn/end'), false, `session ${sid} must NOT contain fake turn/end`)
+      assert.equal(events.some((e) => e.type === 'turn/start'), true, `session ${sid} must emit turn/start so DSH sidebar shows it`)
+      assert.equal(events.length, 2, `session ${sid} should only seed turn/start + session/title`)
+      assert.equal(events[0].type, 'turn/start')
+      assert.equal(events[1].type, 'session/title')
+      assert.deepEqual(events[1].data.source, { kind: 'user' })
     }
 
-    // Re-reconcile does not duplicate session/title when seq > 0
+    // Re-reconcile does not duplicate seed events when seq > 0
     await reconcileHerdrToDshWorkspaces({
       panes: [makePane('w1:p1', worktrees['feat-alpha'])],
       prefs: DEFAULT_SYNC_PREFS,
@@ -400,7 +402,7 @@ describe('V16 Workspace Hygiene: Git worktree grouping & zero fake turns', () =>
       bindingStore,
       now: () => 1_760_000_000_000,
     })
-    assert.equal(host.eventsLog.get(bAlpha.sessionId).length, 1)
+    assert.equal(host.eventsLog.get(bAlpha.sessionId).length, 2)
   })
 })
 
@@ -543,6 +545,132 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
     assert.deepEqual(host.workspacesById.get('ws-main').sessionIds, ['fleet-herdr-live'])
   })
 
+  it('inspects persisted cold worktree shells via sessionQuery and raw workspace.json fleet history safely', async (t) => {
+    const root = await makeTempRoot('v16-cold-query-')
+    const fakeHome = path.join(root, 'fake-home')
+    const dshHome = path.join(root, 'dsh-test')
+    const storagesDir = path.join(dshHome, 'storages')
+    const wtColdBlank = path.join(fakeHome, '.herdr', 'worktrees', 'lares', 'wt-cold-blank')
+    const wtColdReal = path.join(fakeHome, '.herdr', 'worktrees', 'lares', 'wt-cold-real')
+    const emptyRawFleet = path.join(fakeHome, 'workspace', 'solocut')
+    const manualEmpty = path.join(fakeHome, 'workspace', 'manual-empty')
+    for (const dir of [storagesDir, wtColdBlank, wtColdReal, emptyRawFleet, manualEmpty]) {
+      await fsp.mkdir(dir, { recursive: true })
+    }
+    await fsp.writeFile(path.join(storagesDir, 'workspace.json'), JSON.stringify({
+      tables: {
+        workspaces: {
+          'ws-raw-fleet-empty': { path: emptyRawFleet, sessionIds: ['fleet-herdr-old-gone'] },
+          'ws-manual-empty': { path: manualEmpty, sessionIds: [] },
+        },
+      },
+    }), 'utf8')
+    t.after(() => fsp.rm(root, { recursive: true, force: true }))
+
+    const host = createStrictHost({
+      preseededWorkspaces: [
+        { id: 'ws-wt-cold-blank', path: wtColdBlank, title: 'wt-cold-blank', sessionIds: ['session-cold-blank'] },
+        { id: 'ws-wt-cold-real', path: wtColdReal, title: 'wt-cold-real', sessionIds: ['session-cold-real'] },
+        { id: 'ws-raw-fleet-empty', path: emptyRawFleet, title: 'solocut', sessionIds: [] },
+        { id: 'ws-manual-empty', path: manualEmpty, title: 'manual-empty', sessionIds: [] },
+      ],
+    })
+
+    const sessionQuery = {
+      async listEvents(sid) {
+        if (sid === 'session-cold-blank') {
+          return [
+            { type: 'permission/preset', seq: 0 },
+            { type: 'sandbox/mode', seq: 1 },
+            { type: 'approval/policy', seq: 2 },
+            { type: 'session/end-seed', seq: 3 },
+          ]
+        }
+        if (sid === 'session-cold-real') {
+          return [
+            { type: 'permission/preset', seq: 0 },
+            { type: 'turn/start', seq: 1 },
+            { type: 'user/message', seq: 2 },
+          ]
+        }
+        return []
+      },
+    }
+
+    const res = await cleanupStaleWorkspaces({
+      workspaceRegistry: host.workspaceRegistry,
+      sessions: host.sessions,
+      sessionQuery,
+      bindingStore: createBindingStore({ bindingsPath: path.join(root, 'bindings.json') }),
+      prefs: DEFAULT_SYNC_PREFS,
+      home: fakeHome,
+      env: { DSH_HOME: dshHome },
+    })
+
+    assert.equal(res.ok, true)
+    const remaining = new Set(host.workspaceRegistry.list().map((w) => w.id))
+    assert.equal(remaining.has('ws-wt-cold-blank'), false, 'cold blank 0-turn worktree shell must be removed when sessionQuery confirms zero turns')
+    assert.equal(remaining.has('ws-raw-fleet-empty'), false, 'empty workspace whose raw workspace.json only had fleet-* sessions must be removed')
+    assert.equal(remaining.has('ws-wt-cold-real'), true, 'cold worktree with real user/message must NEVER be removed')
+    assert.equal(remaining.has('ws-manual-empty'), true, 'manual empty workspace with zero fleet history must NEVER be removed')
+  })
+
+  it('detaches a migrated fleet session from its prior worktree even when DSH sessionIds getter hides cwd-mismatched rows', async (t) => {
+    const root = await makeTempRoot('v16-raw-detach-')
+    const dshHome = path.join(root, 'dsh-test')
+    const storagesDir = path.join(dshHome, 'storages')
+    await fsp.mkdir(storagesDir, { recursive: true })
+    const { mainRepo, worktrees } = makeGitWorktreeFixture(root, 'muweave-frame-studio', ['feat-v12'])
+    const wtPath = worktrees['feat-v12']
+    const migratedSid = bindingSessionId('herdr', 'w4X:p1')
+    await fsp.writeFile(path.join(storagesDir, 'workspace.json'), JSON.stringify({
+      tables: {
+        workspaces: {
+          'ws-wt-old': { path: wtPath, sessionIds: [migratedSid] },
+          'ws-main-repo': { path: mainRepo, sessionIds: [] },
+        },
+      },
+    }), 'utf8')
+    t.after(() => fsp.rm(root, { recursive: true, force: true }))
+
+    const host = createStrictHost({
+      preseededWorkspaces: [
+        // Simulate DSH's filtered `ws.sessionIds` getter hiding `migratedSid` while raw workspace.json still lists it!
+        { id: 'ws-wt-old', path: wtPath, title: 'feat-v12', sessionIds: [] },
+        { id: 'ws-main-repo', path: mainRepo, title: 'muweave-frame-studio', sessionIds: [] },
+      ],
+    })
+    const eventsOrder = []
+    const oldWs = host.workspacesById.get('ws-wt-old')
+    const origDetach = oldWs.detachSession
+    oldWs.detachSession = async (sid) => {
+      eventsOrder.push(`detach:ws-wt-old:${sid}`)
+      return origDetach(sid)
+    }
+    const mainWs = host.workspacesById.get('ws-main-repo')
+    const origAttach = mainWs.attachSession
+    mainWs.attachSession = async (sid) => {
+      eventsOrder.push(`attach:ws-main-repo:${sid}`)
+      return origAttach(sid)
+    }
+
+    const res = await reconcileHerdrToDshWorkspaces({
+      panes: [makePane('w4X:p1', wtPath, { workspaceLabel: 'feat-v12' })],
+      prefs: DEFAULT_SYNC_PREFS,
+      workspaceRegistry: host.workspaceRegistry,
+      sessions: host.sessions,
+      bindingStore: createBindingStore({ bindingsPath: path.join(root, 'bindings.json') }),
+      env: { DSH_HOME: dshHome },
+      now: () => 1_760_000_000_000,
+    })
+
+    assert.equal(res.ok, true)
+    assert.deepEqual(eventsOrder, [
+      `detach:ws-wt-old:${migratedSid}`,
+      `attach:ws-main-repo:${migratedSid}`,
+    ])
+  })
+
   it('attachDshWorkspaceSync automatically runs cleanupStaleWorkspaces once on initial reconcile after hostAttached', async (t) => {
     const root = await makeTempRoot('v16-attach-cleanup-')
     const project = path.join(root, 'live-repo')
@@ -629,9 +757,11 @@ describe('V16 Workspace Hygiene: createBridgedSession tilde expansion & fallback
     assert.deepEqual(host.workspaceRegistry.list().map((w) => w.path), [mainRepo])
 
     const events = host.eventsLog.get(res.sessionId)
-    assert.equal(events.some((e) => e.type === 'turn/start' || e.type === 'turn/end'), false)
-    assert.equal(events.length, 1)
-    assert.equal(events[0].type, 'session/title')
+    assert.equal(events.some((e) => e.type === 'turn/end'), false)
+    assert.equal(events.some((e) => e.type === 'turn/start'), true)
+    assert.equal(events.length, 2)
+    assert.equal(events[0].type, 'turn/start')
+    assert.equal(events[1].type, 'session/title')
   })
 
   it('falls back to first non-blocked workspace in registry or process.cwd() when workspacePath is empty or invalid', async (t) => {
