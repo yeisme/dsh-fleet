@@ -27,7 +27,8 @@
     "check": "bun scripts/build.mjs --check && node scripts/gen-fixtures.mjs --check",
     "fixtures": "node scripts/gen-fixtures.mjs",
     "test": "node --test \"test/**/*.test.mjs\"",
-    "verify:release": "node scripts/release-verify.mjs"
+    "verify:release": "node scripts/release-verify.mjs",
+    "verify:taste": "node scripts/taste-gate.mjs"
   },
   "dsh": {
     "bundle": {
