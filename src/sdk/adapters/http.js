@@ -28,6 +28,7 @@ function readHeader(headers, name) {
 const READ_CACHE_TTLS = Object.freeze({
   telemetry: { ttlMs: 3000, swrMs: 12000 },
   diagnostics: { ttlMs: 2500, swrMs: 8000 },
+  conflicts: { ttlMs: 3000, swrMs: 10000 },
   gitDiff: { ttlMs: 4000, swrMs: 15000 },
   frames: { ttlMs: 1500, swrMs: 5000 },
   screen: { ttlMs: 1200, swrMs: 4000 },
@@ -340,6 +341,41 @@ export class HttpAdapter {
     })
   }
 
+  async getConflicts(options = {}) {
+    const opts = isPlainObject(options) ? options : {}
+    const qs = opts.force ? '?force=1' : ''
+    return await this._cachedJson('conflicts:snapshot', `${this.baseUrl}/conflicts${qs}`, {
+      ...READ_CACHE_TTLS.conflicts,
+      ns: 'conflicts',
+      tags: ['conflicts', 'git'],
+      scope: opts.scope ?? 'conflicts',
+      force: Boolean(opts.force),
+      signal: opts.signal ?? null,
+    })
+  }
+
+  async dryRunBatch(request = {}) {
+    const body = isPlainObject(request) ? request : {}
+    return await this._json(`${this.baseUrl}/batch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, dryRun: true, confirm: false }),
+    })
+  }
+
+  async runBatch(request = {}) {
+    const body = isPlainObject(request) ? request : {}
+    const res = await this._json(`${this.baseUrl}/batch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, dryRun: false, confirm: body.confirm !== false }),
+    })
+    const ids = Array.isArray(body.paneIds) ? body.paneIds : (Array.isArray(body.targets) ? body.targets : [])
+    for (const id of ids) this._invalidatePaneReadCache(id)
+    this.cache.invalidate({ ns: 'telemetry' })
+    return res
+  }
+
   async clearCache(namespace = undefined) {
     const ns = typeof namespace === 'string'
       ? namespace.trim()
@@ -562,6 +598,7 @@ export class HttpAdapter {
       body: JSON.stringify({ paneId, ...payload }),
     })
     this.cache.invalidate({ ns: 'git' })
+    this.cache.invalidate({ ns: 'conflicts' })
     this.cache.invalidate({ ns: 'preview' })
     this._invalidatePaneReadCache(paneId)
     return res
@@ -600,6 +637,7 @@ export class HttpAdapter {
       }),
     })
     this.cache.invalidate({ ns: 'git' })
+    this.cache.invalidate({ ns: 'conflicts' })
     this.cache.invalidate({ ns: 'preview' })
     this._invalidatePaneReadCache(paneId)
     return res

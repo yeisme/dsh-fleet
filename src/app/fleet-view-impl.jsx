@@ -18,6 +18,7 @@ import {
   IconCopy,
   IconCpu,
   IconExternal,
+  IconGitConflict,
   IconLock,
   IconMessage,
   IconNetwork,
@@ -26,6 +27,7 @@ import {
   IconPlug,
   IconRefresh,
   IconServer,
+  IconShield,
   IconSliders,
   IconSplit,
   IconStop,
@@ -36,6 +38,7 @@ import {
   IconWifiOff,
   IconZap,
 } from '../fleet/icons.jsx'
+import { ApprovalInboxModal } from '../fleet/approval-inbox.jsx'
 import { FleetCommandPalette } from '../fleet/command-palette.jsx'
 import { ConnectionsHub } from '../fleet/connections-panel.jsx'
 import { collectSessionAssets, decideOpenStrategy } from '../fleet/file-link-helpers.js'
@@ -403,6 +406,8 @@ export function FleetView({
   onOpenOfficialTerminal = null,
   onOpenDshFile = null,
   jumpSignal = 0,
+  conflicts: externalConflicts = null,
+  onOpenApprovalInbox = null,
 }) {
   const [mode, setMode] = useState(externalTransport ? 'custom' : initialMode)
   const [pageView, setPageView] = useState('monitor') // 'monitor' | 'topology' | 'workspace' | 'connections'
@@ -436,6 +441,10 @@ export function FleetView({
   const [draggingSplit, setDraggingSplit] = useState(null) // 'roster' | 'inspector' | null
   const [toast, setToast] = useState(null) // { kind: 'success' | 'error' | 'info', text, targetPaneId?, targetLabel? }
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [approvalInboxOpen, setApprovalInboxOpen] = useState(false)
+  const [approvalInboxTab, setApprovalInboxTab] = useState(null)
+  const [conflictsData, setConflictsData] = useState(null)
+  const [conflictsLoading, setConflictsLoading] = useState(false)
   const [contextMenu, setContextMenu] = useState(null) // { x, y, pane }
   const [rosterViewMode, setRosterViewMode] = useState('attention') // 'attention' | 'tree'
   const [renamePaneSignal, setRenamePaneSignal] = useState({ paneId: null, seq: 0 })
@@ -838,13 +847,87 @@ export function FleetView({
     return () => { cancelled = true }
   }, [transport, screenNeeded, selectedPane?.id, selectedPane?.revision])
 
-  // Global ⌘K / Ctrl+K Command Palette + keyboard navigation (j/k, ↑/↓, / to search, Escape to close drawers).
+  const effectiveConflicts = externalConflicts ?? conflictsData
+  const blockedCount = useMemo(
+    () => (state?.panes ?? []).filter((p) => p && p.agent !== null && p.status === 'blocked').length,
+    [state?.panes],
+  )
+  const conflictCount = useMemo(() => {
+    if (Array.isArray(effectiveConflicts)) return effectiveConflicts.length
+    if (effectiveConflicts && typeof effectiveConflicts === 'object') {
+      if (Number.isFinite(effectiveConflicts.conflictCount)) return effectiveConflicts.conflictCount
+      if (Array.isArray(effectiveConflicts.conflicts)) return effectiveConflicts.conflicts.length
+    }
+    return 0
+  }, [effectiveConflicts])
+
+  const refreshConflicts = useCallback(async (opts = undefined) => {
+    if (externalConflicts !== null && externalConflicts !== undefined) return externalConflicts
+    if (mode !== 'live' && mode !== 'custom') {
+      setConflictsData(null)
+      return null
+    }
+    if (typeof transport?.getConflicts !== 'function') return null
+    const force = Boolean(opts && typeof opts === 'object' && opts.force === true)
+    setConflictsLoading(true)
+    try {
+      const res = await transport.getConflicts({ force, scope: 'conflicts' })
+      if (res?.ok) {
+        setConflictsData(res)
+        return res
+      }
+    } catch { /* ignore transient conflict radar errors */ } finally {
+      setConflictsLoading(false)
+    }
+    return null
+  }, [externalConflicts, mode, transport])
+
+  useEffect(() => {
+    if (externalConflicts !== null && externalConflicts !== undefined) return undefined
+    if (mode !== 'live' && mode !== 'custom') return undefined
+    void refreshConflicts()
+    return () => {
+      transport?.cancelScope?.('conflicts')
+    }
+  }, [externalConflicts, mode, transport, refreshConflicts])
+
+  useAdaptiveInterval(() => { void refreshConflicts() }, 20_000, {
+    enabled: (externalConflicts === null || externalConflicts === undefined) && (mode === 'live' || mode === 'custom'),
+    pauseWhenHidden: true,
+    immediateOnVisible: true,
+  })
+
+  const openApprovalInbox = useCallback((preferredTab = null) => {
+    const resolvedTab = preferredTab === 'conflicts' || preferredTab === 'approvals'
+      ? preferredTab
+      : (blockedCount === 0 && conflictCount > 0 ? 'conflicts' : 'approvals')
+    setContextMenu(null)
+    setPaletteOpen(false)
+    setApprovalInboxTab(resolvedTab)
+    setApprovalInboxOpen(true)
+    onOpenApprovalInbox?.({ tab: resolvedTab, blockedCount, conflictCount })
+    if (externalConflicts === null || externalConflicts === undefined) {
+      void refreshConflicts({ force: true })
+    }
+  }, [blockedCount, conflictCount, onOpenApprovalInbox, externalConflicts, refreshConflicts])
+
+  // Global ⌘K / Ctrl+K Command Palette + ⌘⇧A Approval Inbox & Conflict Radar + keyboard navigation.
   useEffect(() => {
     function onKeyDown(e) {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && String(e.key || '').toLowerCase() === 'k') {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && String(e.key || '').toLowerCase() === 'k') {
         e.preventDefault()
         setContextMenu(null)
+        setApprovalInboxOpen(false)
         setPaletteOpen((v) => !v)
+        return
+      }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && String(e.key || '').toLowerCase() === 'a') {
+        e.preventDefault()
+        if (approvalInboxOpen) {
+          setApprovalInboxOpen(false)
+        } else {
+          openApprovalInbox()
+        }
         return
       }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ']') {
@@ -861,6 +944,11 @@ export function FleetView({
           setContextMenu(null)
           return
         }
+        if (approvalInboxOpen) {
+          e.preventDefault()
+          setApprovalInboxOpen(false)
+          return
+        }
         if (paletteOpen) {
           e.preventDefault()
           setPaletteOpen(false)
@@ -874,6 +962,7 @@ export function FleetView({
         }
         return
       }
+      if (approvalInboxOpen || paletteOpen) return
       if (e.key === '/') {
         e.preventDefault()
         searchInputRef.current?.focus()
@@ -891,7 +980,7 @@ export function FleetView({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [orderedPanes, selectedId, botDrawerOpen, spawnDrawerOpen, machinesDrawerOpen, paletteOpen, contextMenu])
+  }, [orderedPanes, selectedId, botDrawerOpen, spawnDrawerOpen, machinesDrawerOpen, paletteOpen, approvalInboxOpen, openApprovalInbox, contextMenu])
 
   const handleOpenPaneTerminal = useCallback((paneOrId) => {
     const id = typeof paneOrId === 'string' ? paneOrId : paneOrId?.id
@@ -958,6 +1047,61 @@ export function FleetView({
   }, [transport, showToast])
 
   const handleAct = useCallback((req) => transport.act(req), [transport])
+
+  const handleRespondAcpPermission = useCallback(async (paneId, payload = {}) => {
+    if (typeof transport?.respondAcpPermission === 'function') {
+      return await transport.respondAcpPermission(paneId, payload)
+    }
+    return { ok: false, status: 501, reason: 'unsupported', message: 'ACP permission responder unavailable' }
+  }, [transport])
+
+  const handleBatchAction = useCallback(async (payload) => {
+    const paneIds = Array.isArray(payload?.paneIds) ? payload.paneIds : []
+    if (paneIds.length === 0) return { ok: false, reason: 'empty-selection', message: '请先选择至少一个会话' }
+    let res = null
+    if (typeof transport?.runBatch === 'function') {
+      res = await transport.runBatch({ ...payload, confirm: true })
+    } else if (typeof transport?.act === 'function') {
+      const results = await Promise.all(
+        paneIds.map((id) => transport.act({
+          verb: payload.action,
+          pane: id,
+          ...(payload.text ? { text: payload.text } : {}),
+        })),
+      )
+      res = { ok: results.every((item) => item?.ok), results }
+    } else {
+      res = { ok: false, reason: 'unsupported', message: '当前传输层不支持批量操作' }
+    }
+    showToast({
+      kind: res?.ok ? 'success' : 'error',
+      text: res?.ok
+        ? (payload.action === 'prompt'
+          ? `已向 ${paneIds.length} 个会话广播指令`
+          : `已向 ${paneIds.length} 个会话发送中断`)
+        : (res?.message || '批量操作部分或全部失败'),
+    })
+    return res
+  }, [transport, showToast])
+
+  const handleBatchHide = useCallback(async (paneIds = []) => {
+    const ids = Array.isArray(paneIds) ? paneIds.filter(Boolean) : []
+    if (ids.length === 0) return { ok: true, results: [] }
+    let res = { ok: true, results: [] }
+    if (typeof transport?.hideWorkspaceSyncItem === 'function') {
+      const results = await Promise.all(
+        ids.map((id) => transport.hideWorkspaceSyncItem({ kind: 'pane', key: id, sessionId: id })),
+      )
+      res = { ok: results.every((item) => item?.ok !== false), results }
+    }
+    showToast({
+      kind: res.ok ? 'info' : 'error',
+      text: res.ok
+        ? `已非破坏性隐藏 ${ids.length} 个会话（进程仍在后台运行）`
+        : '批量隐藏部分失败',
+    })
+    return res
+  }, [transport, showToast])
 
   const handleSelectedMetricsChange = useCallback((paneId, nextMetrics) => {
     setSelectedMetrics((prev) => {
@@ -1565,6 +1709,36 @@ export function FleetView({
         <div className="dsh-fleet-topbar-right">
           <button
             type="button"
+            className={`dsh-fleet-btn dsh-fleet-btn--sm${approvalInboxOpen ? ' dsh-fleet-btn--active' : ''}`}
+            onClick={() => openApprovalInbox()}
+            aria-expanded={approvalInboxOpen}
+            aria-label="打开全局审批队列与冲突雷达"
+            title="全局审批队列与 Worktree 冲突雷达 (⌘⇧A / Ctrl+Shift+A)"
+            data-fleet-approval-inbox-trigger=""
+          >
+            {conflictCount > 0 && blockedCount === 0 ? (
+              <IconGitConflict size={12} style={{ color: 'var(--fleet-c-error)' }} />
+            ) : (
+              <IconShield size={12} style={{ color: blockedCount > 0 ? 'var(--fleet-c-blocked)' : undefined }} />
+            )}
+            <span>审批 / 冲突</span>
+            {blockedCount > 0 && (
+              <span className="dsh-fleet-pill dsh-fleet-pill--stale dsh-fleet-num" title={`${blockedCount} 项待审批`}>
+                {blockedCount}
+              </span>
+            )}
+            {conflictCount > 0 && (
+              <span className="dsh-fleet-pill dsh-fleet-pill--failed dsh-fleet-num" title={`${conflictCount} 处跨 Worktree 冲突`}>
+                <IconGitConflict size={9} />
+                <span>{conflictCount}</span>
+              </span>
+            )}
+            {blockedCount === 0 && conflictCount === 0 && (
+              <span className="dsh-fleet-num" style={{ fontSize: 10.5, color: 'var(--fleet-text-3)' }}>⌘⇧A</span>
+            )}
+          </button>
+          <button
+            type="button"
             className="dsh-fleet-btn dsh-fleet-btn--sm"
             onClick={() => setPaletteOpen(true)}
             title="打开全局命令面板 (⌘K / Ctrl+K)"
@@ -1833,6 +2007,8 @@ export function FleetView({
             onPinRight={onPinToRightPane}
             onOpenTerminal={handleOpenPaneTerminal}
             onContextMenu={openPaneContextMenu}
+            onBatchAction={handleBatchAction}
+            onBatchHide={handleBatchHide}
             onOpenSpawnDrawer={() => {
               setBotDrawerOpen(false)
               setMachinesDrawerOpen(false)
@@ -2150,6 +2326,31 @@ export function FleetView({
         }}
       />
 
+      {/* Global ⌘⇧A Approval Inbox & Cross-Worktree Conflict Radar */}
+      <ApprovalInboxModal
+        open={approvalInboxOpen}
+        initialTab={approvalInboxTab}
+        onClose={() => setApprovalInboxOpen(false)}
+        panes={state?.panes ?? []}
+        conflicts={effectiveConflicts}
+        conflictsLoading={conflictsLoading}
+        now={now}
+        onAct={handleAct}
+        onRespondAcpPermission={handleRespondAcpPermission}
+        onLocatePane={(paneId) => {
+          if (paneId) setSelectedId(paneId)
+          setPageView('workspace')
+          setActiveTab('transcript')
+        }}
+        onOpenDiff={(paneId, file) => {
+          if (paneId) setSelectedId(paneId)
+          if (typeof file === 'string' && file) setStageDiffFocusFile(file)
+          setPageView('workspace')
+          setActiveTab('diff')
+        }}
+        onRefreshConflicts={refreshConflicts}
+      />
+
       {/* DSH Right-Click Context Menu */}
       <PaneContextMenu
         menu={contextMenu}
@@ -2176,7 +2377,7 @@ export function FleetView({
 
       {/* Compact bottom keyboard hint strip */}
       <footer className="dsh-fleet-hintbar dsh-fleet-num" aria-label="快捷键提示">
-        <span>⌘K 命令面板 · ⌘] 右侧栏 · j/k 切换 · ⌘⌥A 跳待处理 · 右键菜单 · Esc 关闭</span>
+        <span>⌘K 命令面板 · ⌘⇧A 审批/冲突 · ⌘] 右侧栏 · j/k 切换 · ⌘⌥A 跳待处理 · 右键菜单 · Esc 关闭</span>
       </footer>
     </div>
   )

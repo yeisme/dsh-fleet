@@ -6,6 +6,7 @@ import {
   createBotsDomain,
   createCapabilitiesDomain,
   createCicdDomain,
+  createConflictsDomain,
   createDiagnosticsDomain,
   createFilesDomain,
   createGitDomain,
@@ -39,7 +40,7 @@ export function createFleetApiClient({ adapter = new HttpAdapter() } = {}) {
     git: createGitDomain(adapter), gitWorkstation: createGitWorkstationDomain(adapter), preview: createPreviewDomain(adapter),
     machines: createMachinesDomain(adapter), bots: createBotsDomain(adapter), acp: createAcpDomain(adapter),
     notify: createNotifyDomain(adapter), cicd: createCicdDomain(adapter), blueprints: createBlueprintsDomain(adapter),
-    workspaceSync: createWorkspaceSyncDomain(adapter),
+    workspaceSync: createWorkspaceSyncDomain(adapter), conflicts: createConflictsDomain(adapter),
   }
 }
 

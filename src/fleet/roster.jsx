@@ -19,10 +19,14 @@ import {
 } from '../../shared/fleet/attention.js'
 import {
   AgentGlyph,
+  IconArrowUp,
   IconBot,
+  IconCheck,
   IconChevronDown,
   IconChevronRight,
+  IconClose,
   IconEdit,
+  IconEyeOff,
   IconFilter,
   IconFolder,
   IconGitBranch,
@@ -30,9 +34,11 @@ import {
   IconLock,
   IconPin,
   IconPlus,
+  IconQueue,
   IconSearch,
   IconServer,
   IconStar,
+  IconStop,
   IconTerminal,
   IconUnlock,
   IconWorktree,
@@ -266,6 +272,24 @@ export const ROSTER_WINDOW_THRESHOLD = 48
 const ROSTER_ROW_ESTIMATE_HEIGHT = 54
 const ROSTER_HEADER_ESTIMATE_HEIGHT = 28
 
+/** Build a contract-valid batch action payload for `api.batch` / `onBatchAction`. */
+export function buildBatchPayload(action, paneIds = [], extra = {}) {
+  const uniqueIds = [...new Set(
+    (Array.isArray(paneIds) ? paneIds : [])
+      .map((id) => String(id ?? '').trim())
+      .filter(Boolean),
+  )]
+  const payload = {
+    action: String(action || 'inspect'),
+    paneIds: uniqueIds,
+    confirm: true,
+  }
+  if (typeof extra?.text === 'string' && extra.text.trim() !== '') {
+    payload.text = extra.text.trim()
+  }
+  return payload
+}
+
 /**
  * Shallow comparator for memoized RosterRow.
  * Compares key pane state fields plus derived stalled/unread/elapsed display state
@@ -279,6 +303,8 @@ export function areRosterRowPropsEqual(prev, next) {
   if (prev.inTree !== next.inTree) return false
   if (prev.treeNodeId !== next.treeNodeId) return false
   if (prev.treeFocused !== next.treeFocused) return false
+  if (prev.batchMode !== next.batchMode) return false
+  if (prev.batchSelected !== next.batchSelected) return false
 
   const p = prev.pane
   const n = next.pane
@@ -409,6 +435,9 @@ export const RosterRow = memo(function RosterRow({
   treeFocused = false,
   treeNodeRef = null,
   onTreeFocus = null,
+  batchMode = false,
+  batchSelected = false,
+  onToggleBatchSelect = null,
   onSelect,
   onTogglePin = null,
   onStartRename = null,
@@ -476,9 +505,14 @@ export const RosterRow = memo(function RosterRow({
         role={inTree ? 'treeitem' : 'button'}
         tabIndex={inTree ? (treeFocused ? 0 : -1) : 0}
         className={rowClass}
+        style={batchMode && batchSelected ? { boxShadow: 'inset 0 0 0 1px var(--fleet-accent)' } : undefined}
         onClick={() => {
           if (editing) return
           onTreeFocus?.(treeNodeId)
+          if (batchMode && typeof onToggleBatchSelect === 'function') {
+            onToggleBatchSelect(pane.id)
+            return
+          }
           onSelect(pane.id)
         }}
         onFocus={() => {
@@ -488,6 +522,10 @@ export const RosterRow = memo(function RosterRow({
           if (editing) return
           if (!inTree && (e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault()
+            if (batchMode && typeof onToggleBatchSelect === 'function') {
+              onToggleBatchSelect(pane.id)
+              return
+            }
             onSelect(pane.id)
           }
           if (e.key === 'F2' && onStartRename) {
@@ -501,9 +539,28 @@ export const RosterRow = memo(function RosterRow({
         aria-selected={inTree ? selected : undefined}
         data-fleet-pane-id={pane.id}
         data-tree-node-id={treeNodeId || undefined}
+        data-batch-selected={batchMode && batchSelected ? 'true' : undefined}
       >
-        {/* Line 1: [Status Dot] [AgentGlyph / Shell Terminal] [Crisp sessionTitle] [Pin Star] [Elapsed / Hover Quick Actions] */}
+        {/* Line 1: [Batch Checkbox?] [Status Dot] [AgentGlyph / Shell Terminal] [Crisp sessionTitle] [Pin Star] [Elapsed / Hover Quick Actions] */}
         <div className="dsh-fleet-row-top">
+          {batchMode && (
+            <input
+              type="checkbox"
+              className="dsh-fleet-batch-checkbox"
+              checked={batchSelected}
+              aria-label={`选择会话 ${baseTitle}`}
+              onClick={(e) => e.stopPropagation()}
+              onChange={() => onToggleBatchSelect?.(pane.id)}
+              style={{
+                margin: 0,
+                width: 13,
+                height: 13,
+                accentColor: 'var(--fleet-accent)',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            />
+          )}
           <span className={dotClassFor(pane, now)} title={label} aria-label={label} />
           {isShell ? (
             <IconTerminal size={13} style={{ color: 'var(--fleet-text-3)' }} />
@@ -683,6 +740,9 @@ export function Roster({
   viewMode: controlledViewMode = null,
   onViewModeChange = null,
   renamePaneSignal = null,
+  api = null,
+  onBatchAction = null,
+  onBatchHide = null,
 }) {
   const [internalViewMode, setInternalViewMode] = useState('attention') // 'attention' | 'tree'
   const viewMode = controlledViewMode === 'tree' || controlledViewMode === 'attention'
@@ -706,10 +766,18 @@ export function Roster({
   const [collapsedTreeKeys, setCollapsedTreeKeys] = useState(() => new Set())
   const [focusedTreeId, setFocusedTreeId] = useState(null)
   const [hoveredBranchKey, setHoveredBranchKey] = useState(null)
+  const [batchMode, setBatchMode] = useState(false)
+  const [batchSelectedIds, setBatchSelectedIds] = useState(() => new Set())
+  const [batchBroadcastOpen, setBatchBroadcastOpen] = useState(false)
+  const [batchBroadcastText, setBatchBroadcastText] = useState('')
+  const [batchBusy, setBatchBusy] = useState(false)
+  const [batchHiddenIds, setBatchHiddenIds] = useState(() => new Set())
+  const [batchNotice, setBatchNotice] = useState(null)
 
   const treeNodeRefs = useRef(new Map())
   const lastRenameSeqRef = useRef(0)
   const listRef = useRef(null)
+  const batchInputRef = useRef(null)
   const scrollFrameRef = useRef(0)
   const [scrollMetrics, setScrollMetrics] = useState({ top: 0, height: 640 })
 
@@ -727,8 +795,136 @@ export function Roster({
     if (targetId) setEditingPaneId(targetId)
   }, [renamePaneSignal, selectedId])
 
-  const panes = state?.panes ?? []
+  const rawPanes = state?.panes ?? []
+  const panes = useMemo(
+    () => (batchHiddenIds.size === 0 ? rawPanes : rawPanes.filter((p) => !batchHiddenIds.has(p.id))),
+    [rawPanes, batchHiddenIds],
+  )
   const policyWrite = state?.policy?.write ?? 'read-only'
+
+  // Prune batch selection when panes disappear
+  useEffect(() => {
+    if (batchSelectedIds.size === 0) return
+    const liveIds = new Set(panes.map((p) => p.id))
+    setBatchSelectedIds((prev) => {
+      let changed = false
+      const next = new Set()
+      for (const id of prev) {
+        if (liveIds.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [panes, batchSelectedIds.size])
+
+  const clearBatchSelection = useCallback(() => {
+    setBatchSelectedIds(new Set())
+    setBatchBroadcastOpen(false)
+    setBatchBroadcastText('')
+    setBatchNotice(null)
+  }, [])
+
+  const toggleBatchMode = useCallback(() => {
+    setBatchMode((prev) => {
+      const next = !prev
+      if (!next) {
+        setBatchSelectedIds(new Set())
+        setBatchBroadcastOpen(false)
+        setBatchBroadcastText('')
+        setBatchNotice(null)
+      }
+      return next
+    })
+  }, [])
+
+  const toggleBatchSelect = useCallback((paneId) => {
+    if (!paneId) return
+    setBatchNotice(null)
+    setBatchSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(paneId)) next.delete(paneId)
+      else next.add(paneId)
+      return next
+    })
+  }, [])
+
+  const selectedBatchIds = useMemo(
+    () => [...batchSelectedIds],
+    [batchSelectedIds],
+  )
+
+  const dispatchBatchAction = useCallback(async (action, extra = {}) => {
+    if (batchBusy || selectedBatchIds.length === 0) return null
+    const payload = buildBatchPayload(action, selectedBatchIds, extra)
+    if (payload.paneIds.length === 0) return null
+    setBatchBusy(true)
+    setBatchNotice(null)
+    try {
+      let res = null
+      if (typeof onBatchAction === 'function') {
+        res = await onBatchAction(payload)
+      } else if (typeof api?.batch?.runBatch === 'function') {
+        res = await api.batch.runBatch(payload)
+      } else {
+        res = { ok: false, reason: 'unsupported', message: '批量操作通道暂不可用' }
+      }
+      if (res?.ok) {
+        setBatchNotice({
+          kind: 'success',
+          text: action === 'prompt'
+            ? `已向 ${payload.paneIds.length} 项广播指令`
+            : `已向 ${payload.paneIds.length} 项发送中断`,
+        })
+        if (action === 'prompt') {
+          setBatchBroadcastText('')
+          setBatchBroadcastOpen(false)
+        }
+      } else {
+        setBatchNotice({
+          kind: 'error',
+          text: res?.message || `批量操作失败：${res?.reason ?? 'unknown'}`,
+        })
+      }
+      return res
+    } finally {
+      setBatchBusy(false)
+    }
+  }, [batchBusy, selectedBatchIds, onBatchAction, api])
+
+  const handleBatchHideSelected = useCallback(async () => {
+    if (batchBusy || selectedBatchIds.length === 0) return null
+    const ids = [...selectedBatchIds]
+    setBatchBusy(true)
+    setBatchNotice(null)
+    try {
+      let res = null
+      if (typeof onBatchHide === 'function') {
+        res = await onBatchHide(ids)
+      } else if (typeof api?.workspaceSync?.hideItem === 'function') {
+        const results = await Promise.all(
+          ids.map((id) => api.workspaceSync.hideItem({ kind: 'pane', key: id, sessionId: id })),
+        )
+        res = { ok: results.every((item) => item?.ok !== false), results }
+      } else {
+        res = { ok: true, localOnly: true }
+      }
+      if (res?.ok !== false) {
+        setBatchHiddenIds((prev) => {
+          const next = new Set(prev)
+          for (const id of ids) next.add(id)
+          return next
+        })
+        setBatchSelectedIds(new Set())
+        setBatchBroadcastOpen(false)
+        setBatchNotice({ kind: 'success', text: `已隐藏 ${ids.length} 项（进程仍在后台运行）` })
+      } else {
+        setBatchNotice({ kind: 'error', text: res?.message || '批量隐藏失败' })
+      }
+      return res
+    } finally {
+      setBatchBusy(false)
+    }
+  }, [batchBusy, selectedBatchIds, onBatchHide, api])
 
   const toggleHideShells = () => {
     setHideShells((prev) => {
@@ -1170,32 +1366,49 @@ export function Roster({
               aria-label="搜索 agent"
             />
           </div>
-          {(typeof onOpenSpawnDrawer === 'function' || typeof onOpenBotDrawer === 'function') && (
-            <div className="dsh-fleet-roster-head-actions">
-              {typeof onOpenSpawnDrawer === 'function' && (
-                <button
-                  type="button"
-                  className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--icon dsh-fleet-roster-icon-btn"
-                  onClick={onOpenSpawnDrawer}
-                  aria-label="派发本地 Agent"
-                  title="一键派发本地 Agent（支持 Git Worktree 隔离）"
-                >
-                  <IconPlus size={13} />
-                </button>
-              )}
-              {typeof onOpenBotDrawer === 'function' && (
-                <button
-                  type="button"
-                  className="dsh-fleet-btn dsh-fleet-btn--icon dsh-fleet-roster-icon-btn"
-                  onClick={onOpenBotDrawer}
-                  aria-label="接入外部 Bot"
-                  title="接入外部个人 Agent Bot"
-                >
-                  <IconBot size={13} />
-                </button>
-              )}
-            </div>
-          )}
+          <div className="dsh-fleet-roster-head-actions">
+            <button
+              type="button"
+              className={`dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-roster-batch-toggle${batchMode ? ' dsh-fleet-btn--active' : ''}`}
+              onClick={toggleBatchMode}
+              aria-pressed={batchMode}
+              aria-label={batchMode ? '退出批量选择' : '开启批量选择'}
+              title={batchMode ? '退出批量多选控制' : '开启批量多选控制（广播 / 中断 / 隐藏）'}
+              data-roster-batch-toggle=""
+              style={{
+                height: 26,
+                padding: '0 7px',
+                background: batchMode ? 'var(--fleet-btn-primary-bg)' : 'var(--fleet-bg-elev)',
+                color: batchMode ? 'var(--fleet-btn-primary-fg)' : 'var(--fleet-text-2)',
+                borderColor: batchMode ? 'var(--fleet-btn-primary-bg)' : 'var(--fleet-border)',
+              }}
+            >
+              {batchMode ? <IconCheck size={11} /> : <IconQueue size={11} />}
+              <span>批量</span>
+            </button>
+            {typeof onOpenSpawnDrawer === 'function' && (
+              <button
+                type="button"
+                className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--icon dsh-fleet-roster-icon-btn"
+                onClick={onOpenSpawnDrawer}
+                aria-label="派发本地 Agent"
+                title="一键派发本地 Agent（支持 Git Worktree 隔离）"
+              >
+                <IconPlus size={13} />
+              </button>
+            )}
+            {typeof onOpenBotDrawer === 'function' && (
+              <button
+                type="button"
+                className="dsh-fleet-btn dsh-fleet-btn--icon dsh-fleet-roster-icon-btn"
+                onClick={onOpenBotDrawer}
+                aria-label="接入外部 Bot"
+                title="接入外部个人 Agent Bot"
+              >
+                <IconBot size={13} />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Row 2: 注意力|结构树 segmented + single Host picker + Hide Shell icon toggle + contextual 仅看需要我 */}
@@ -1419,6 +1632,9 @@ export function Roster({
                                                   treeFocused={effectiveFocusedTreeId === pNodeId}
                                                   treeNodeRef={registerTreeNode(pNodeId)}
                                                   onTreeFocus={setFocusedTreeId}
+                                                  batchMode={batchMode}
+                                                  batchSelected={batchSelectedIds.has(pane.id)}
+                                                  onToggleBatchSelect={toggleBatchSelect}
                                                   onSelect={onSelect}
                                                   onTogglePin={togglePinPane}
                                                   onStartRename={setEditingPaneId}
@@ -1496,6 +1712,9 @@ export function Roster({
                   titleOverride={localTitleOverrides[pane.id] || null}
                   now={now}
                   seen={seen}
+                  batchMode={batchMode}
+                  batchSelected={batchSelectedIds.has(pane.id)}
+                  onToggleBatchSelect={toggleBatchSelect}
                   onSelect={onSelect}
                   onTogglePin={togglePinPane}
                   onStartRename={setEditingPaneId}
@@ -1533,6 +1752,9 @@ export function Roster({
                     titleOverride={localTitleOverrides[pane.id] || null}
                     now={now}
                     seen={seen}
+                    batchMode={batchMode}
+                    batchSelected={batchSelectedIds.has(pane.id)}
+                    onToggleBatchSelect={toggleBatchSelect}
                     onSelect={onSelect}
                     onTogglePin={togglePinPane}
                     onStartRename={setEditingPaneId}
@@ -1573,6 +1795,9 @@ export function Roster({
                         titleOverride={localTitleOverrides[pane.id] || null}
                         now={now}
                         seen={seen}
+                        batchMode={batchMode}
+                        batchSelected={batchSelectedIds.has(pane.id)}
+                        onToggleBatchSelect={toggleBatchSelect}
                         onSelect={onSelect}
                         onTogglePin={togglePinPane}
                         onStartRename={setEditingPaneId}
@@ -1602,6 +1827,9 @@ export function Roster({
                       titleOverride={localTitleOverrides[pane.id] || null}
                       now={now}
                       seen={seen}
+                      batchMode={batchMode}
+                      batchSelected={batchSelectedIds.has(pane.id)}
+                      onToggleBatchSelect={toggleBatchSelect}
                       onSelect={onSelect}
                       onTogglePin={togglePinPane}
                       onStartRename={setEditingPaneId}
@@ -1650,6 +1878,9 @@ export function Roster({
               titleOverride={localTitleOverrides[pane.id] || null}
               now={now}
               seen={seen}
+              batchMode={batchMode}
+              batchSelected={batchSelectedIds.has(pane.id)}
+              onToggleBatchSelect={toggleBatchSelect}
               onSelect={onSelect}
               onTogglePin={togglePinPane}
               onStartRename={setEditingPaneId}
@@ -1660,6 +1891,167 @@ export function Roster({
               onContextMenu={onContextMenu}
             />
           ))}
+        </div>
+      )}
+
+      {/* Compact solid bottom batch control bar when >= 1 panes selected */}
+      {batchMode && selectedBatchIds.length > 0 && (
+        <section
+          className="dsh-fleet-roster-batch-bar"
+          aria-label="批量控制栏"
+          data-roster-batch-bar=""
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            padding: '8px 10px',
+            borderTop: '1px solid var(--fleet-border-strong)',
+            background: 'var(--fleet-menu-bg, var(--fleet-card))',
+            color: 'var(--fleet-text)',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span className="dsh-fleet-num" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 600 }}>
+              <IconQueue size={12} style={{ color: 'var(--fleet-accent)' }} />
+              <span>已选 {selectedBatchIds.length} 项</span>
+            </span>
+            <button
+              type="button"
+              className="dsh-fleet-ghost-btn"
+              onClick={clearBatchSelection}
+              disabled={batchBusy}
+              style={{ height: 22, padding: '0 6px', fontSize: 11 }}
+            >
+              取消
+            </button>
+          </div>
+
+          {batchBroadcastOpen && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                const clean = batchBroadcastText.trim()
+                if (!clean) return
+                void dispatchBatchAction('prompt', { text: clean })
+              }}
+              style={{ display: 'flex', alignItems: 'center', gap: 5 }}
+            >
+              <input
+                ref={batchInputRef}
+                type="text"
+                className="dsh-fleet-input"
+                value={batchBroadcastText}
+                onChange={(e) => setBatchBroadcastText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    setBatchBroadcastOpen(false)
+                  }
+                }}
+                placeholder={`向 ${selectedBatchIds.length} 项广播指令…`}
+                aria-label="广播指令输入"
+                disabled={batchBusy}
+                style={{
+                  flex: '1 1 auto',
+                  minWidth: 0,
+                  padding: '4px 8px',
+                  fontSize: 11.5,
+                  borderRadius: 6,
+                  border: '0.5px solid var(--fleet-border-strong)',
+                  background: 'var(--fleet-bg)',
+                  color: 'var(--fleet-text)',
+                }}
+              />
+              <button
+                type="submit"
+                className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
+                disabled={batchBusy || !batchBroadcastText.trim()}
+                aria-label="发送广播指令"
+              >
+                <IconArrowUp size={11} />
+                <span>发送</span>
+              </button>
+            </form>
+          )}
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`dsh-fleet-btn dsh-fleet-btn--sm${batchBroadcastOpen ? ' dsh-fleet-btn--active' : ''}`}
+              disabled={batchBusy}
+              onClick={() => {
+                setBatchBroadcastOpen((v) => {
+                  const next = !v
+                  if (next) requestAnimationFrame(() => batchInputRef.current?.focus())
+                  return next
+                })
+              }}
+            >
+              <IconArrowUp size={11} />
+              <span>广播指令</span>
+            </button>
+            <button
+              type="button"
+              className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger"
+              disabled={batchBusy}
+              onClick={() => void dispatchBatchAction('interrupt')}
+            >
+              <IconStop size={11} />
+              <span>批量中断</span>
+            </button>
+            <button
+              type="button"
+              className="dsh-fleet-btn dsh-fleet-btn--sm"
+              disabled={batchBusy}
+              onClick={() => void handleBatchHideSelected()}
+              title="非破坏性隐藏：仅从当前视图隐藏，不中断进程"
+            >
+              <IconEyeOff size={11} />
+              <span>批量隐藏</span>
+            </button>
+            <button
+              type="button"
+              className="dsh-fleet-btn dsh-fleet-btn--sm"
+              disabled={batchBusy}
+              onClick={clearBatchSelection}
+            >
+              <span>取消</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {batchNotice && (
+        <div
+          role="status"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+            padding: '5px 10px',
+            borderTop: '0.5px solid var(--fleet-border)',
+            background: batchNotice.kind === 'error'
+              ? 'color-mix(in srgb, var(--fleet-c-error) 10%, var(--fleet-bg))'
+              : 'var(--fleet-bg-elev)',
+            fontSize: 11,
+            color: 'var(--fleet-text-2)',
+            flexShrink: 0,
+          }}
+        >
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {batchNotice.text}
+          </span>
+          <button
+            type="button"
+            className="dsh-fleet-ghost-btn"
+            onClick={() => setBatchNotice(null)}
+            aria-label="关闭批量操作提示"
+            style={{ height: 18, padding: '0 3px' }}
+          >
+            <IconClose size={10} />
+          </button>
         </div>
       )}
 
