@@ -28,7 +28,8 @@
     "fixtures": "node scripts/gen-fixtures.mjs",
     "test": "node --test \"test/**/*.test.mjs\"",
     "verify:release": "node scripts/release-verify.mjs",
-    "verify:taste": "node scripts/taste-gate.mjs"
+    "verify:taste": "node scripts/taste-gate.mjs",
+    "verify:prod-preflight": "node scripts/prod-preflight.mjs"
   },
   "dsh": {
     "bundle": {
