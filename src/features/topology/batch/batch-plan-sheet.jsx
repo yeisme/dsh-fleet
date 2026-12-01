@@ -1,2 +1,0 @@
-import React from 'react'
-export function BatchPlanSheet({ plan, onConfirm, onClose }) { if (!plan) return null; return <aside className="topology-batch-plan" role="dialog" aria-label="批处理预演"><h2>批处理预演</h2>{plan.items.map((item) => <p key={item.paneId}>{item.paneId} · {item.status}{item.reason ? ' · ' + item.reason : ''}</p>)}<button type="button" onClick={() => onConfirm?.(true)}>确认执行</button><button type="button" onClick={onClose}>取消</button></aside> }

@@ -6,9 +6,9 @@ const stylesDir = new URL('../src/ui/styles/', import.meta.url)
 const readCss = (name) => fs.readFileSync(new URL(name, stylesDir), 'utf8')
 const listCss = () => fs.readdirSync(stylesDir).filter((file) => file.endsWith('.css')).sort()
 
-test('V13 CSS directory keeps exact 14 CSS files within 200,000 B budget', () => {
+test('V13 CSS directory keeps exact 13 CSS files within 200,000 B budget', () => {
   const files = listCss()
-  assert.equal(files.length, 14, `expected 14 CSS files, found ${files.length}`)
+  assert.equal(files.length, 13, `expected 13 CSS files, found ${files.length}`)
   const totalBytes = files.reduce(
     (sum, file) => sum + fs.statSync(new URL(file, stylesDir)).size,
     0,
@@ -19,7 +19,7 @@ test('V13 CSS directory keeps exact 14 CSS files within 200,000 B budget', () =>
   )
 })
 
-test('all 14 CSS files contain zero backdrop-filter and zero state-done-* tokens', () => {
+test('all 13 CSS files contain zero backdrop-filter and zero state-done-* tokens', () => {
   const forbiddenStateDone = ['state', 'done'].join('-')
   for (const file of listCss()) {
     const css = readCss(file)

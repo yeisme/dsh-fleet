@@ -9,10 +9,10 @@ test('composerMode covers editable, readonly, and offline', () => {
   assert.equal(composerMode({ id: 'p', isAgent: true }, 'all', { attachActive: true }).reason, 'attach')
 })
 
-test('only editor contains a textarea', async () => {
+test('only live composer contains a textarea', async () => {
   const { readFile } = await import('node:fs/promises')
-  for (const file of ['src/features/workbench/composer/mode.js', 'src/features/workbench/composer/composer-view.jsx', 'src/features/workbench/composer/mention-popover.jsx', 'src/features/workbench/composer/command-popover.jsx']) assert.doesNotMatch(await readFile(file, 'utf8'), /<(textarea|input)\b/)
-  assert.match(await readFile('src/features/workbench/composer/composer-editor.jsx', 'utf8'), /<textarea\b/)
+  for (const file of ['src/features/workbench/composer/mode.js', 'src/features/workbench/composer/mentions.js', 'src/features/workbench/composer/commands.js']) assert.doesNotMatch(await readFile(file, 'utf8'), /<(textarea|input)\b/)
+  assert.match(await readFile('src/fleet/composer.jsx', 'utf8'), /<textarea\b/)
 })
 
 test('readonly mode exposes a stable reason', () => {

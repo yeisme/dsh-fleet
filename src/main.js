@@ -78,7 +78,6 @@ function waitForAbort(signal) {
 
 function registerFleet(ctx) {
   const jumpBus = createSignalBus()
-  const sshLaunchBus = createSignalBus()
   let pendingSelectedPaneId = null
   let layoutService = null
   let sidebarRightService = null
@@ -211,13 +210,6 @@ function registerFleet(ctx) {
     } catch { /* ignore */ }
   }
 
-  const openSshTerminal = (scope, machine) => {
-    const label = typeof machine === 'string' ? machine : machine?.label
-    if (!label) return
-    openMainFleet(scope)
-    sshLaunchBus.trigger({ label, machine: typeof machine === 'object' ? machine : { label } })
-  }
-
   const openDshFile = (scope, absPath, { inSidebar = false } = {}) => {
     if (typeof absPath !== 'string' || !absPath.trim()) return
     const sr = sidebarRightService ?? safeProp(scope, 'sidebarRight')
@@ -268,10 +260,8 @@ function registerFleet(ctx) {
   ctx.inject(['slots'], (scope) => {
     function FleetMainPanel() {
       const [jump, setJump] = useState(() => jumpBus.current())
-      const [sshLaunch, setSshLaunch] = useState(() => sshLaunchBus.current())
       const [demoMode, setDemoMode] = useState(false)
       useEffect(() => jumpBus.subscribe(setJump), [])
-      useEffect(() => sshLaunchBus.subscribe(setSshLaunch), [])
       const initialSelectedId = jump.payload || pendingSelectedPaneId
       return React.createElement(
         FleetErrorBoundary,
@@ -280,11 +270,9 @@ function registerFleet(ctx) {
           initialMode: demoMode ? 'busy' : 'live',
           initialSelectedId,
           jumpSignal: jump.seq,
-          sshLaunch,
           onHandoffContinue: handoffContinue(scope),
           onPinToRightPane: (paneId) => openRightPane(scope, paneId),
           onOpenOfficialTerminal: (pane) => openOfficialTerminal(scope, pane),
-          onOpenSshTerminal: (machine) => openSshTerminal(scope, machine),
           onOpenDshFile: (absPath) => openDshFile(scope, absPath, { inSidebar: false }),
         }),
       )
@@ -345,7 +333,6 @@ function registerFleet(ctx) {
           form,
           transport: getSharedFleetStore().transport,
           onOpenFleet: () => openMainFleet(scope),
-          onOpenSshTerminal: (machine) => openSshTerminal(scope, machine),
         }),
       )
     }
@@ -589,7 +576,6 @@ function registerFleet(ctx) {
           onOpenPane: (id) => openRightPane(scope, id),
           onHandoffContinue: handoffContinue(scope),
           onOpenOfficialTerminal: (pane) => openOfficialTerminal(scope, pane),
-          onOpenSshTerminal: (machine) => openSshTerminal(scope, machine),
           onOpenDshFile: (absPath) => openDshFile(scope, absPath, { inSidebar: true }),
         }),
       )

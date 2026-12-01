@@ -1,2 +1,0 @@
-import React from 'react'
-export function HostSummarySheet({ host, onManage, onClose }) { if (!host) return null; return <aside className="topology-host-summary" role="dialog" aria-label={'主机摘要：' + (host.label || host.key)}><h2>{host.label || host.key}</h2><p>{host.status || 'unknown'} · {host.rttMs ?? '—'} ms</p><p>Transcript · Metrics · Git · Files · Worktree</p><button type="button" onClick={() => onManage?.(host)}>管理连接</button><button type="button" onClick={onClose}>关闭</button></aside> }

@@ -7,8 +7,8 @@
  * Curated Apple macOS Sequoia Light & Quartz Dark palettes (`MAC_PALETTE`),
  * 100% opaque solid HTML tooltips (zero blur or translucent panel washes), anti-collision padding for
  * Radar / Sankey / Latency, V13 observability & FinOps builders, inline Markdown
- * table-to-chart builders, Mermaid xychart/pie builders, and deterministic 3D orbital
- * coordinates for `ThreeFleetScene`.
+ * table-to-chart builders, Mermaid xychart/pie builders, and deterministic orbital
+ * spatial layout helpers.
  */
 
 const FONT_SANS = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif'

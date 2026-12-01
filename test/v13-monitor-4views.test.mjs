@@ -151,11 +151,11 @@ describe('V13 Monitor 4-Views & Sync Diagnostics Static Gates', () => {
 
   it('stays strictly within V13 200,000 B total CSS budget and V11 6,200 B 10-monitor.css budget', () => {
     const cssFiles = readdirSync(STYLES_DIR).filter((f) => f.endsWith('.css')).sort()
-    assert.equal(cssFiles.length, 14, `expected 14 CSS files, found ${cssFiles.length}`)
+    assert.equal(cssFiles.length, 13, `expected 13 CSS files, found ${cssFiles.length}`)
     const totalBytes = cssFiles.reduce((sum, f) => sum + statSync(join(STYLES_DIR, f)).size, 0)
     const monitorBytes = Buffer.byteLength(monitorCss)
     assert.ok(monitorBytes <= 6200, `10-monitor.css (${monitorBytes} B) must stay <= 6,200 B`)
-    assert.ok(totalBytes <= 200_000, `total 14 CSS files (${totalBytes} B) must stay <= 200,000 B`)
+    assert.ok(totalBytes <= 200_000, `total 13 CSS files (${totalBytes} B) must stay <= 200,000 B`)
   })
 })
 

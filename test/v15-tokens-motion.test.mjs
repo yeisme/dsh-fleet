@@ -75,9 +75,9 @@ describe('V15 Pillar 1 — Unified Design Tokens & Anti-Violet Chrome', () => {
     assert.ok(tokensCss.includes('--fleet-syn-attr:#8250df'), 'Syntax attr must stay intact')
   })
 
-  it('enforces exact 14 CSS files, <= 220,160 B budget, zero backdrop-filter, and --dsw-* only in 00-tokens.css', () => {
+  it('enforces exact 13 CSS files, <= 220,160 B budget, zero backdrop-filter, and --dsw-* only in 00-tokens.css', () => {
     const cssFiles = readdirSync(STYLES_DIR).filter((f) => f.endsWith('.css')).sort()
-    assert.equal(cssFiles.length, 14, `expected exact 14 CSS files, found ${cssFiles.length}`)
+    assert.equal(cssFiles.length, 13, `expected exact 13 CSS files, found ${cssFiles.length}`)
 
     let totalBytes = 0
     for (const file of cssFiles) {

@@ -1,5 +1,5 @@
 .dsh-fleet-topology-viewport{height:clamp(560px,calc(100vh - 210px),780px);overflow:hidden;contain:layout paint;border-radius:var(--fl-r-lg,12px);border:1px solid var(--fl-edge);box-shadow:var(--fl-inset-top,none)}
-.dsh-fleet-topology-node-title,.dsh-fleet-topology-ws-title{color:var(--fleet-text,var(--fl-text-1))!important}
+.dsh-fleet-topology-node-title{color:var(--fleet-text,var(--fl-text-1))!important}
 .topology-fly-palette{position:absolute;z-index:40;right:16px;top:12px;padding:12px;border:1px solid var(--fl-edge-strong);border-radius:var(--fl-r-lg,12px);background:var(--fl-bg-popover-solid);box-shadow:var(--fl-inset-top,none),0 12px 32px rgba(0,0,0,.18);display:grid;gap:6px;min-width:300px;max-height:360px;overflow:auto}
 .topology-fly-palette input{padding:8px 10px;border:1px solid var(--fl-edge-strong);border-radius:var(--fl-r-md,8px);background:var(--fl-bg-panel-solid);color:var(--fl-text-1);font-size:12.5px}
 .topology-fly-palette button{display:grid;gap:2px;text-align:left;border:0;border-radius:var(--fl-r-md,8px);background:transparent;color:var(--fl-text-1);padding:7px 9px;cursor:pointer;font-size:12.5px}

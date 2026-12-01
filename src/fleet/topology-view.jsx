@@ -1,18 +1,16 @@
 /**
- * Interactive Multi-Dimensional Structure & Semantic Topology Center (V8 — macOS Sequoia).
+ * Interactive Multi-Dimensional Structure & Semantic Topology Center (macOS Sequoia).
  *
- * 5-lens macOS segmented switcher persisted to `localStorage['dsh-fleet:structure-lens']`:
- *   1. 'graph'     : 2D 画布 — Infinite Pan & Zoom dot-grid canvas with frosted glass cards,
+ * 4-lens macOS segmented switcher persisted to `localStorage['dsh-fleet:structure-lens']`:
+ *   1. 'graph'     : 2D 画布 — Infinite Pan & Zoom dot-grid canvas with crisp opaque cards,
  *                    animated directional flow dashes on working Bézier edges, and hover
  *                    upstream/downstream chain highlighting.
- *   2. '3d'        : 3D 星图 — Interactive Three.js WebGL galaxy (`ThreeFleetScene`) with
- *                    host filter pills, camera fly-to, and in-place NodeDetailSheet.
- *   3. 'worktrees' : Worktree 树 — Upgraded macOS glass `WorktreeTreeView`.
- *   4. 'spatial'   : Tab 分屏蓝图 — Upgraded macOS glass `TabSpatialBlueprint`.
- *   5. 'hierarchy' : 主机层级树 — Upgraded macOS glass `HostHierarchyTree`.
+ *   2. 'worktrees' : Worktree 树 — `WorktreeTreeView`.
+ *   3. 'spatial'   : Tab 分屏蓝图 — `TabSpatialBlueprint`.
+ *   4. 'hierarchy' : 主机层级树 — `HostHierarchyTree`.
  *
- * UNIFIED TWO-STAGE INTERACTION ACROSS ALL 5 LENSES:
- *   - 1st click on ANY node opens/switches the frosted glass `<NodeDetailSheet />` in-place
+ * UNIFIED TWO-STAGE INTERACTION ACROSS ALL 4 LENSES:
+ *   - 1st click on ANY node opens/switches `<NodeDetailSheet />` in-place
  *     (NEVER navigates away abruptly!).
  *   - Double-click on a node OR clicking `进入工作台对话` inside `NodeDetailSheet`
  *     calls `onSelectPane?.(pane.id)` to enter Workbench.

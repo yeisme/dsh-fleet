@@ -3,7 +3,6 @@ import surfaces from './01-surfaces.css' with { type: 'text' }
 import motion from './02-motion.css' with { type: 'text' }
 import primitives from './03-primitives.css' with { type: 'text' }
 import monitor from './10-monitor.css' with { type: 'text' }
-import planetary from './10a-planetary.css' with { type: 'text' }
 import topology from './11-topology.css' with { type: 'text' }
 import workbench from './12-workbench.css' with { type: 'text' }
 import roster from './12a-roster.css' with { type: 'text' }
@@ -14,7 +13,7 @@ import delivery from './12e-delivery.css' with { type: 'text' }
 import connections from './13-connections.css' with { type: 'text' }
 
 export const FLEET_STYLE_ID = 'dsh-fleet-control-room-styles'
-const groups = { base: [tokens, surfaces, motion, primitives], monitor: [monitor, planetary], topology: [topology], workbench: [workbench, roster, stageTrace, preview, composer, delivery], connections: [connections] }
+const groups = { base: [tokens, surfaces, motion, primitives], monitor: [monitor], topology: [topology], workbench: [workbench, roster, stageTrace, preview, composer, delivery], connections: [connections] }
 export const FLEET_CSS = Object.values(groups).flat().join('\n')
 const installed = new WeakMap()
 export function ensureStyles(group = 'all', doc = globalThis.document) {

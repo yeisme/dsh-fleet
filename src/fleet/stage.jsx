@@ -409,7 +409,6 @@ export function Stage({
   machines = [],
   onOpenMachines = null,
   onOpenOfficialTerminal = null,
-  onOpenSshTerminal = null,
   onRenamePane = null,
   onMetricsChange = null,
   terminalInitialMode = null,
@@ -1615,7 +1614,6 @@ export function Stage({
               onSend={handleSendPromptText}
               onFleetCommand={handleFleetCommand}
               onInterrupt={() => { void dispatchAct({ verb: 'interrupt', pane: pane.id }) }}
-              onOpenSshTerminal={onOpenSshTerminal}
               onSelectDiffBase={handleSelectDiffBase}
               onHandoff={handleComposerHandoff}
               externalInsert={externalInsert}

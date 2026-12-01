@@ -44,7 +44,6 @@ import {
   requestBridgeOpenInFleet,
   respondBridgedApproval,
   sendBridgedPrompt,
-  spawnBridgedSession,
   useBridgeActivePanes,
   useBridgeActiveTab,
   useBridgeSessionRefreshSeq,
@@ -1789,20 +1788,4 @@ export function FleetNativeComposer({ matched, sessionId, onOpenOfficialTerminal
       </div>
     </div>
   )
-}
-
-function EngineChoice({ label, detail, onClick }) {
-  return <button type="button" onClick={onClick} style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, width: '100%', padding: '9px 10px', border: '1px solid ' + BORDER, borderRadius: 8, background: CARD_BG, color: TEXT, cursor: 'pointer', textAlign: 'left' }}><strong style={{ fontSize: 12 }}>{label}</strong><span style={{ fontSize: 11, color: TEXT_2 }}>{detail}</span></button>
-}
-
-export function FleetNewChatEnginePicker({ onOpenedSession, cwd = '' }) {
-  useEffect(() => { ensureFleetStyles() }, [])
-  const [open, setOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const choose = async (engine) => {
-    if (engine === 'dsh') { setOpen(false); return }
-    setBusy(true)
-    try { const result = await spawnBridgedSession({ engine, cwd }); if (result?.sessionId) { setOpen(false); onOpenedSession?.(result.sessionId, result) } } finally { setBusy(false) }
-  }
-  return <div className="dsh-fleet-root" style={{ position: 'relative', display: 'inline-flex', height: 'auto', width: 'auto', overflow: 'visible', background: 'transparent' }}><button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} style={{ border: '1px solid ' + BORDER, borderRadius: 7, padding: '4px 8px', background: CARD_BG, color: TEXT, fontSize: 11, cursor: 'pointer' }}>{busy ? '创建中…' : '引擎: DSH'}</button>{open && <div role="dialog" aria-label="新建会话引擎" style={{ position: 'absolute', zIndex: 40, bottom: 'calc(100% + 6px)', left: 0, width: 250, padding: 10, display: 'grid', gap: 6, background: POPOVER_BG, border: '1px solid ' + BORDER, borderRadius: 10, color: TEXT, boxShadow: '0 10px 28px rgba(0,0,0,.22)' }}><EngineChoice label="DSH 原生" detail="继续使用原生 Chat 会话" onClick={() => void choose('dsh')} /><EngineChoice label="ACP" detail="OpenCode · Gemini · DSH · 自定义" onClick={() => void choose('acp')} /><EngineChoice label="Herdr 新开 Pane" detail="在当前工作区启动新的 Pane" onClick={() => void choose('herdr')} /></div>}</div>
 }
