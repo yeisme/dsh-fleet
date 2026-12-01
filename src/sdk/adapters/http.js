@@ -894,6 +894,23 @@ export class HttpAdapter {
     }
     return res
   }
+  async setAcpConfig(sessionId, payload = {}) {
+    const cleanId = String(sessionId ?? '')
+    const body = isPlainObject(payload) ? payload : {}
+    const res = await this._json(`${this.baseUrl}/acp/sessions/${encodeURIComponent(cleanId)}/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (res?.ok === true) {
+      if (cleanId) this._invalidatePaneReadCache(cleanId)
+      if (typeof res.sessionId === 'string' && res.sessionId && res.sessionId !== cleanId) {
+        this._invalidatePaneReadCache(res.sessionId)
+      }
+      this.cache.invalidate({ ns: 'telemetry' })
+    }
+    return res
+  }
   async resumeAcpSession(sessionId, opts = {}) {
     const body = isPlainObject(opts) ? opts : {}
     const res = await this._json(`${this.baseUrl}/acp/sessions/${encodeURIComponent(String(sessionId ?? ''))}/resume`, {
