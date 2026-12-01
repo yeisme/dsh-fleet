@@ -1425,6 +1425,22 @@ export function FleetView({
     return res
   }, [transport, refreshDiagnostics, refreshTelemetry, showToast])
 
+  const handleSyncWorkspaces = useCallback(async () => {
+    let res = null
+    if (typeof transport?.reconcileWorkspaceSync === 'function') {
+      try {
+        res = await transport.reconcileWorkspaceSync()
+      } catch { res = { ok: false, message: '工作区同步服务暂不可用' } }
+    }
+    showToast({
+      kind: res?.ok === false ? 'error' : 'success',
+      text: res?.ok === false
+        ? (res?.message || '同步 DSH 工作区失败')
+        : '已立即同步 DSH 工作区与桥接会话',
+    })
+    return res
+  }, [transport, showToast])
+
   // Fetch telemetry & diagnostics strictly on the monitor route; cancel stale in-flight requests on leave/switch.
   useEffect(() => {
     if (pageView !== 'monitor') {
@@ -2279,16 +2295,28 @@ export function FleetView({
         onClose={() => setPaletteOpen(false)}
         panes={state?.panes ?? []}
         machines={machines}
+        pendingApprovals={blockedCount}
         now={now}
         onSelectPane={(id) => {
           setSelectedId(id)
           setPageView('workspace')
         }}
-        onSwitchView={(viewKey) => {
+        onSwitchView={(viewKey, perspective) => {
           if (viewKey === 'monitor' || viewKey === 'topology' || viewKey === 'workspace' || viewKey === 'connections') {
             setPageView(viewKey)
+            if (viewKey === 'monitor' && perspective) setMonitorPerspective(perspective)
           }
         }}
+        onSelectMonitorPerspective={(perspective) => {
+          if (perspective) setMonitorPerspective(perspective)
+          setPageView('monitor')
+        }}
+        onOpenApprovals={() => openApprovalInbox()}
+        onOpenApprovalInbox={() => openApprovalInbox()}
+        onClearCache={() => { void handleClearCache() }}
+        onSyncWorkspaces={() => { void handleSyncWorkspaces() }}
+        onOpenConnections={() => setPageView('connections')}
+        onOpenSsh={(machine) => onOpenSshTerminal?.(machine)}
         onOpenSpawn={() => {
           setBotDrawerOpen(false)
           setMachinesDrawerOpen(false)
@@ -2305,7 +2333,7 @@ export function FleetView({
           setPageView('workspace')
           setRosterViewMode((m) => (m === 'tree' ? 'attention' : 'tree'))
         }}
-        onRunAction={(actionName) => {
+        onRunAction={(actionName, item) => {
           if (actionName === 'split' || actionName === 'toggle-split') {
             handleToggleSplitCompare()
           } else if (actionName === 'rename-pane') {
@@ -2313,6 +2341,17 @@ export function FleetView({
           } else if (actionName === 'toggle-roster-mode') {
             setPageView('workspace')
             setRosterViewMode((m) => (m === 'tree' ? 'attention' : 'tree'))
+          } else if (actionName === 'open-approvals') {
+            openApprovalInbox()
+          } else if (actionName === 'clear-cache') {
+            void handleClearCache()
+          } else if (actionName === 'sync-workspaces') {
+            void handleSyncWorkspaces()
+          } else if (actionName === 'monitor-perspective') {
+            if (item?.perspective) setMonitorPerspective(item.perspective)
+            setPageView('monitor')
+          } else if (actionName === 'open-connections') {
+            setPageView('connections')
           } else if (actionName === 'refresh') {
             void transport.reconnect?.()
             void refreshTelemetry()

@@ -713,6 +713,7 @@ export function FleetCommandPalette({
   onSwitchView,
   onSelectMonitorPerspective = null,
   onOpenApprovals = null,
+  onOpenApprovalInbox = null,
   onSyncWorkspaces = null,
   onClearCache = null,
   onOpenConnections = null,
@@ -805,11 +806,15 @@ export function FleetCommandPalette({
           onRunAction?.('monitor-perspective', item)
         }
         break
-      case 'open-approvals':
-        if (typeof onOpenApprovals === 'function') onOpenApprovals()
+      case 'open-approvals': {
+        const openApprovalsHandler = typeof onOpenApprovals === 'function'
+          ? onOpenApprovals
+          : (typeof onOpenApprovalInbox === 'function' ? onOpenApprovalInbox : null)
+        if (openApprovalsHandler) openApprovalsHandler()
         else if (typeof onRunAction === 'function') onRunAction('open-approvals', item)
         else onJumpNextBlocked?.()
         break
+      }
       case 'sync-workspaces':
         if (typeof onSyncWorkspaces === 'function') onSyncWorkspaces()
         else onRunAction?.('sync-workspaces', item)
@@ -865,6 +870,7 @@ export function FleetCommandPalette({
     onSwitchView,
     onSelectMonitorPerspective,
     onOpenApprovals,
+    onOpenApprovalInbox,
     onSyncWorkspaces,
     onClearCache,
     onOpenConnections,
