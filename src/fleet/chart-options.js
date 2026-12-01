@@ -273,6 +273,7 @@ export function buildSparklineOption(values = [], color = 'blue', isDark = false
     },
     yAxis: {
       type: 'value',
+      alignTicks: false,
       show: false,
       min: Math.max(0, minVal - pad),
       max: maxVal + pad,
@@ -394,6 +395,7 @@ export function buildActivityAreaOption(series = [], isDark = false) {
     },
     yAxis: {
       type: 'value',
+      alignTicks: false,
       minInterval: 1,
       min: 0,
       splitNumber: 3,
@@ -965,6 +967,7 @@ export function buildTokenCacheBarOption(usageLeaders = [], isDark = false) {
     },
     xAxis: {
       type: 'value',
+      alignTicks: false,
       axisLine: { show: false },
       axisTick: { show: false },
       splitLine: { lineStyle: { color: p.gridLine, type: 'dashed' } },
@@ -1091,6 +1094,7 @@ export function buildContextScatterOption(contextMatrix = [], isDark = false) {
     },
     xAxis: {
       type: 'value',
+      alignTicks: false,
       name: '轮次',
       nameLocation: 'end',
       nameGap: 6,
@@ -1103,6 +1107,7 @@ export function buildContextScatterOption(contextMatrix = [], isDark = false) {
     },
     yAxis: {
       type: 'value',
+      alignTicks: false,
       min: 0,
       max: 100,
       splitNumber: 4,
@@ -1330,6 +1335,7 @@ export function buildLatencyHistogramOption(latencyStats = null, isDark = false)
     },
     yAxis: {
       type: 'value',
+      alignTicks: false,
       minInterval: 1,
       splitNumber: 3,
       axisLine: { show: false },
@@ -1641,6 +1647,7 @@ export function buildInlineTableChartOption({ headers = [], rows = [], chartType
     },
     yAxis: {
       type: 'value',
+      alignTicks: false,
       splitLine: { lineStyle: { color: p.gridLine, type: 'dashed' } },
       axisLine: { show: false },
       axisLabel: {
@@ -1851,6 +1858,7 @@ export function buildMermaidXyOrPieOption(spec = null, isDark = false) {
       },
       yAxis: {
         type: 'value',
+        alignTicks: false,
         name: yAxisName,
         nameTextStyle: { color: p.textTertiary, fontSize: 10.5, fontFamily: FONT_SANS },
         ...(yMin !== undefined ? { min: yMin } : {}),
@@ -2320,6 +2328,7 @@ export function buildCacheEfficiencyOption(cacheStats = null, isDark = false) {
     },
     xAxis: {
       type: 'value',
+      alignTicks: false,
       minInterval: 1,
       axisLine: { show: false },
       axisTick: { show: false },
@@ -2798,6 +2807,7 @@ export function buildBulkheadSaturationOption(schedulerStats = null, isDark = fa
     },
     xAxis: {
       type: 'value',
+      alignTicks: false,
       min: 0,
       max: maxAxis,
       minInterval: 1,
@@ -2996,6 +3006,7 @@ export function buildCostWaterfallOption(costWaterfall = null, isDark = false) {
     },
     yAxis: {
       type: 'value',
+      alignTicks: false,
       min: 0,
       splitNumber: 4,
       axisLine: { show: false },
@@ -3306,7 +3317,7 @@ export function buildCodeChurnOption(codeChurn = null, isDark = false) {
       }
     })
     .filter(Boolean)
-    .sort((a, b) => (b.additions + b.deletions) - (a.additions + a.deletions))
+    .sort((a, b) => ((b.additions + b.deletions) - (a.additions + a.deletions)) || (b.filesChanged - a.filesChanged))
     .slice(0, 12)
 
   if (rows.length === 0) return null
@@ -3436,15 +3447,28 @@ export function buildReliabilityFunnelOption(reliabilityFunnel = null, isDark = 
   const avgApprovalWaitMs = finite(reliabilityFunnel.avgApprovalWaitMs)
     ? Math.max(0, reliabilityFunnel.avgApprovalWaitMs)
     : null
+  const toolCallsTotal = finite(reliabilityFunnel.toolCallsTotal)
+    ? Math.max(0, Math.floor(reliabilityFunnel.toolCallsTotal))
+    : null
+  const toolSuccessRate = finite(reliabilityFunnel.toolSuccessRate)
+    ? clamp(reliabilityFunnel.toolSuccessRate, 0, 100)
+    : null
+  const metaErrors = finite(reliabilityFunnel.errorCount ?? reliabilityFunnel.errors)
+    ? Math.max(0, Math.floor(reliabilityFunnel.errorCount ?? reliabilityFunnel.errors))
+    : 0
+  const metaInterrupted = finite(reliabilityFunnel.interruptedCount ?? reliabilityFunnel.interrupted)
+    ? Math.max(0, Math.floor(reliabilityFunnel.interruptedCount ?? reliabilityFunnel.interrupted))
+    : 0
 
   let stages = []
+  let enforceMonotone = false
   if (Array.isArray(reliabilityFunnel) || Array.isArray(reliabilityFunnel.stages)) {
+    enforceMonotone = true
     const rawStages = Array.isArray(reliabilityFunnel) ? reliabilityFunnel : reliabilityFunnel.stages
-    stages = rawStages
+    const parsed = rawStages
       .map((s, idx) => {
         if (!s || typeof s !== 'object') return null
         const value = Math.max(0, safeNum(s.count ?? s.value, 0))
-        if (value <= 0) return null
         const key = String(s.key || s.id || `stage-${idx}`)
         const color = s.tone ? resolveToneColor(s.tone, p) : p.series[idx % p.series.length]
         return {
@@ -3456,9 +3480,19 @@ export function buildReliabilityFunnelOption(reliabilityFunnel = null, isDark = 
         }
       })
       .filter(Boolean)
+
+    if (parsed.length > 0 && parsed[0].value > 0) {
+      let runningMax = parsed[0].value
+      stages = parsed.map((st, idx) => {
+        const clampedVal = idx === 0 ? st.value : Math.min(runningMax, st.value)
+        runningMax = clampedVal
+        return { ...st, value: clampedVal }
+      })
+    }
   } else {
     const dispatched = Math.max(0, safeNum(reliabilityFunnel.dispatched ?? reliabilityFunnel.totalTasks ?? reliabilityFunnel.tasks, 0))
-    const toolCalls = Math.max(0, safeNum(reliabilityFunnel.toolCalls ?? reliabilityFunnel.toolInvoked ?? reliabilityFunnel.withTools, 0))
+    const rawToolCalls = Math.max(0, safeNum(reliabilityFunnel.toolCalls ?? reliabilityFunnel.toolInvoked ?? reliabilityFunnel.withTools, 0))
+    const toolCalls = dispatched > 0 ? Math.min(dispatched, rawToolCalls) : rawToolCalls
     const approvals = Math.max(0, safeNum(reliabilityFunnel.approvals ?? reliabilityFunnel.approvalTriggered, 0))
     const completed = Math.max(0, safeNum(reliabilityFunnel.completed ?? reliabilityFunnel.done ?? reliabilityFunnel.succeeded, 0))
     const errors = Math.max(0, safeNum(reliabilityFunnel.errors ?? reliabilityFunnel.failed, 0))
@@ -3479,9 +3513,11 @@ export function buildReliabilityFunnelOption(reliabilityFunnel = null, isDark = 
 
   const baseTotal = Math.max(1, stages[0].value)
   const enriched = stages.map((st, idx) => {
-    const prevVal = idx === 0 ? st.value : Math.max(1, stages[idx - 1].value)
-    const overallPct = Math.round((st.value / baseTotal) * 1000) / 10
-    const stepPct = idx === 0 ? 100 : Math.round((st.value / prevVal) * 1000) / 10
+    const prevVal = idx === 0 ? st.value : stages[idx - 1].value
+    const rawOverall = Math.round((st.value / baseTotal) * 1000) / 10
+    const overallPct = enforceMonotone ? Math.min(100, Math.max(0, rawOverall)) : Math.min(100, Math.max(0, rawOverall))
+    const rawStep = idx === 0 ? 100 : (prevVal > 0 ? Math.round((st.value / prevVal) * 1000) / 10 : 0)
+    const stepPct = enforceMonotone ? Math.min(100, Math.max(0, rawStep)) : rawStep
     return {
       ...st,
       overallPct,
@@ -3503,8 +3539,13 @@ export function buildReliabilityFunnelOption(reliabilityFunnel = null, isDark = 
         if (!d) return ''
         const failDetail = d.meta && (d.meta.errors > 0 || d.meta.interrupted > 0)
           ? `<div style="margin-top:3px;font-size:11px;font-family:${FONT_MONO};color:${p.textTertiary}">错误 ${d.meta.errors} · 中断 ${d.meta.interrupted}</div>`
+          : (enforceMonotone && (metaErrors > 0 || metaInterrupted > 0))
+            ? `<div style="margin-top:3px;font-size:11px;font-family:${FONT_MONO};color:${p.textTertiary}">异常 ${metaErrors} · 中断 ${metaInterrupted}</div>`
+            : ''
+        const toolDetail = toolCallsTotal !== null && toolCallsTotal > 0
+          ? `<div style="margin-top:3px;font-size:11px;font-family:${FONT_MONO};color:${p.textSecondary}">工具调用 ${formatExactNum(toolCallsTotal)}${toolSuccessRate !== null ? ` · 成功率 ${toolSuccessRate.toFixed(1)}%` : ''}</div>`
           : ''
-        const waitDetail = d.key === 'approvals' && avgApprovalWaitMs !== null
+        const waitDetail = (d.key === 'approvals' || d.key === 'checked') && avgApprovalWaitMs !== null
           ? `<div style="margin-top:3px;font-size:11px;font-family:${FONT_MONO};color:${p.amber}">平均审批等待 ${formatLatencyMs(avgApprovalWaitMs)}</div>`
           : ''
         return `<div style="display:flex;align-items:center;gap:6px;font-weight:600;margin-bottom:4px">
@@ -3513,7 +3554,7 @@ export function buildReliabilityFunnelOption(reliabilityFunnel = null, isDark = 
           </div>
           <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">数量</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${formatExactNum(d.value)}</strong></div>
           <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">总转化率</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${d.overallPct.toFixed(1)}%</strong></div>
-          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">环比转化</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${d.stepPct.toFixed(1)}%</strong></div>${failDetail}${waitDetail}`
+          <div style="display:flex;justify-content:space-between;gap:16px;margin-top:2px"><span style="color:${p.textSecondary}">环比转化</span><strong style="font-family:${FONT_MONO};color:${p.textPrimary}">${d.stepPct.toFixed(1)}%</strong></div>${toolDetail}${failDetail}${waitDetail}`
       },
     }),
     series: [
@@ -3521,7 +3562,7 @@ export function buildReliabilityFunnelOption(reliabilityFunnel = null, isDark = 
         name: '任务流转漏斗',
         type: 'funnel',
         left: '8%',
-        right: '28%',
+        right: '30%',
         top: 14,
         bottom: 14,
         minSize: '18%',

@@ -488,11 +488,16 @@ function buildFallbackProviderBenchmark(agentPanes) {
 function buildFallbackCodeChurn(agentPanes) {
   const rows = []
   for (const pane of agentPanes) {
-    const git = pane?.metrics?.git || pane?.git || null
-    if (!git || typeof git !== 'object') continue
-    const additions = finite(git.additions ?? git.insertions) ? Math.max(0, git.additions ?? git.insertions) : 0
-    const deletions = finite(git.deletions ?? git.removed) ? Math.abs(git.deletions ?? git.removed) : 0
-    const filesChanged = finite(git.filesChanged ?? git.changedFiles) ? Math.max(0, git.filesChanged ?? git.changedFiles) : 0
+    const git = pane?.metrics?.git || pane?.git || pane?.gitMeta || pane?.diffStat || null
+    const additions = finite(git?.additions ?? git?.insertions ?? pane?.additions)
+      ? Math.max(0, Math.floor(git?.additions ?? git?.insertions ?? pane?.additions))
+      : 0
+    const deletions = finite(git?.deletions ?? git?.removed ?? pane?.deletions)
+      ? Math.abs(Math.floor(git?.deletions ?? git?.removed ?? pane?.deletions))
+      : 0
+    const filesChanged = finite(git?.filesChanged ?? git?.changedFiles ?? git?.dirtyCount ?? pane?.dirtyCount)
+      ? Math.max(0, Math.floor(git?.filesChanged ?? git?.changedFiles ?? git?.dirtyCount ?? pane?.dirtyCount))
+      : 0
     if (additions === 0 && deletions === 0 && filesChanged === 0) continue
     rows.push({
       id: pane.id,
@@ -509,32 +514,95 @@ function buildFallbackCodeChurn(agentPanes) {
 
 function buildFallbackReliabilityFunnel(agentPanes, events, statusCounts, toolMix) {
   if (!Array.isArray(agentPanes) || agentPanes.length === 0) return null
-  const dispatched = agentPanes.length
   const mixSrc = toolMix?.totals || toolMix
-  let toolCalls = 0
+  let toolCallsTotal = 0
   if (mixSrc && typeof mixSrc === 'object') {
     for (const k of ['read', 'edit', 'bash', 'search', 'mcp', 'other']) {
-      if (finite(mixSrc[k])) toolCalls += Math.max(0, mixSrc[k])
+      if (finite(mixSrc[k])) toolCallsTotal += Math.max(0, Math.floor(mixSrc[k]))
     }
   }
-  if (toolCalls === 0) {
+  if (toolCallsTotal === 0) {
     for (const p of agentPanes) {
-      if (Array.isArray(p?.recentActions)) toolCalls += p.recentActions.length
+      if (finite(p?.metrics?.activity?.toolCalls) && p.metrics.activity.toolCalls > 0) {
+        toolCallsTotal += Math.floor(p.metrics.activity.toolCalls)
+      } else if (Array.isArray(p?.recentActions)) {
+        toolCallsTotal += p.recentActions.length
+      }
     }
   }
-  const approvalEvents = (Array.isArray(events) ? events : []).filter((ev) => eventCategory(ev) === 'approval').length
+
+  let toolErrorsTotal = 0
+  let totalCount = 0
+  let activeCount = 0
+  let checkedCount = 0
+  let completedCount = 0
+  for (const p of agentPanes) {
+    const paneTurns = finite(p?.metrics?.activity?.turns) && p.metrics.activity.turns > 0
+      ? Math.floor(p.metrics.activity.turns)
+      : 0
+    if (finite(p?.metrics?.toolErrors) && p.metrics.toolErrors > 0) {
+      toolErrorsTotal += Math.floor(p.metrics.toolErrors)
+    }
+    const isOff = p.status === 'offline' || p.offline === true
+    const isStalled = p.stalled === true
+    const isBlocked = p.status === 'blocked'
+    const isDone = p.status === 'done'
+    const isWorking = p.status === 'working'
+    const isGateFailed = p?.checks?.gate === 'failed'
+
+    const pt = Math.max(paneTurns, 1)
+    const pa = paneTurns > 0 ? paneTurns : (!isOff && (isWorking || isBlocked || isDone) ? 1 : 0)
+    const prob = (!isOff && (isBlocked || isStalled || isGateFailed)) ? 1 : 0
+    const pc = Math.max(0, pa - prob)
+    const pd = paneTurns > 0
+      ? Math.min(pc, isDone ? paneTurns : Math.max(0, paneTurns - ((isWorking || isBlocked || isStalled) ? 1 : 0)))
+      : (isDone && !isGateFailed ? 1 : 0)
+
+    totalCount += pt
+    activeCount += pa
+    checkedCount += pc
+    completedCount += pd
+  }
+
+  const evList = Array.isArray(events) ? events : []
+  const approvalEvents = evList.filter((ev) => eventCategory(ev) === 'approval').length
   const approvals = Math.max(statusCounts.blocked || 0, approvalEvents)
-  const completed = Math.max(
-    statusCounts.done || 0,
-    (Array.isArray(events) ? events : []).filter((ev) => eventCategory(ev) === 'completion').length,
-  )
-  const errors = (Array.isArray(events) ? events : []).filter((ev) => eventCategory(ev) === 'anomaly').length
+  const completionEvents = evList.filter((ev) => eventCategory(ev) === 'completion').length
+  completedCount = Math.max(completedCount, Math.min(checkedCount, Math.max(statusCounts.done || 0, completionEvents)))
+
+  const s0 = Math.max(0, Math.floor(totalCount))
+  const s1 = Math.max(0, Math.min(s0, Math.floor(activeCount)))
+  const s2 = Math.max(0, Math.min(s1, Math.floor(checkedCount)))
+  const s3 = Math.max(0, Math.min(s2, Math.floor(completedCount)))
+  const rateOf = (c) => (s0 > 0 ? Math.min(100, Math.round((c / s0) * 1000) / 10) : 0)
+
+  const errorCount = Math.max(statusCounts.stalled || 0, evList.filter((ev) => eventCategory(ev) === 'anomaly').length)
+  const interruptedCount = statusCounts.offline || 0
+  const toolSuccessRate = toolCallsTotal > 0
+    ? Math.max(0, Math.min(100, Math.round(((toolCallsTotal - Math.min(toolCallsTotal, toolErrorsTotal)) / toolCallsTotal) * 1000) / 10))
+    : null
+
   return {
-    dispatched,
-    toolCalls: toolCalls > 0 ? toolCalls : dispatched,
+    stages: s0 > 0
+      ? [
+          { key: 'total', name: '总会话/任务', count: s0, rate: rateOf(s0), tone: 'blue' },
+          { key: 'active', name: '活跃执行', count: s1, rate: rateOf(s1), tone: 'indigo' },
+          { key: 'checked', name: '通过工具/审批检查', count: s2, rate: rateOf(s2), tone: 'teal' },
+          { key: 'completed', name: '顺利完成', count: s3, rate: rateOf(s3), tone: 'emerald' },
+        ]
+      : [],
+    toolCallsTotal,
+    toolSuccessRate,
+    errorCount,
+    interruptedCount,
     approvals,
-    completed,
-    errors,
+    avgApprovalWaitMs: null,
+    dispatched: s0,
+    active: s1,
+    passedChecks: s2,
+    completed: s3,
+    errors: errorCount,
+    interrupted: interruptedCount,
   }
 }
 
@@ -663,17 +731,36 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
   )
 
   let working = 0
+  let workingActive = 0
   let blocked = 0
   let done = 0
   let stalled = 0
   let idle = 0
+  let offline = 0
+  let localAgents = 0
+  let remoteAgents = 0
+  let localWorking = 0
+  let remoteWorking = 0
   let longestBlockedMs = 0
 
   for (const pane of agentPanes) {
-    const st = effectiveStatus(pane, now)
-    if (st === 'working') working += 1
-    else if (st === 'stalled') stalled += 1
-    else if (st === 'blocked') {
+    const remote = isRemotePane(pane)
+    if (remote) remoteAgents += 1
+    else localAgents += 1
+
+    const isOff = pane.status === 'offline' || pane.offline === true
+    const st = isOff ? 'offline' : effectiveStatus(pane, now)
+    if (isOff) {
+      offline += 1
+    } else if (pane.status === 'working') {
+      working += 1
+      if (remote) remoteWorking += 1
+      else localWorking += 1
+      if (st === 'stalled') stalled += 1
+      else workingActive += 1
+    } else if (st === 'stalled') {
+      stalled += 1
+    } else if (st === 'blocked') {
       blocked += 1
       if (finite(pane.stateSince)) {
         longestBlockedMs = Math.max(longestBlockedMs, Math.max(0, now - pane.stateSince))
@@ -711,7 +798,7 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
     if (finite(tot)) heatmap24h[h].tokens += tot
   }
 
-  const statusCounts = { working, blocked, done, stalled, idle, offline: 0 }
+  const statusCounts = { working: workingActive, blocked, done, stalled, idle, offline }
 
   return {
     ok: true,
@@ -721,9 +808,15 @@ export function buildFallbackTelemetry(state, now = Date.now(), seen = {}) {
     kpis: {
       agents: agentPanes.length,
       working,
+      workingActive,
       blocked,
       done,
+      idle,
       stalled,
+      localAgents,
+      remoteAgents,
+      localWorking,
+      remoteWorking,
       longestBlockedMs,
     },
     statusCounts,
@@ -886,18 +979,41 @@ function SectionCard({ icon: IconComp, tone = 'blue', title, meta, actions = nul
 }
 
 function TelemetryStrip({ model, onStatusFilter, onShowFinops, onShowPerf }) {
+  const workingCount = model.kpis.working
+  const stalledCount = model.kpis.stalled
   const items = [
-    { key: 'working', label: '运行中', value: model.statusCounts.working, tone: 'working', onClick: () => onStatusFilter('working') },
-    { key: 'blocked', label: '待处理', value: model.statusCounts.blocked, tone: 'blocked', onClick: () => onStatusFilter('blocked') },
+    {
+      key: 'working',
+      label: '运行中',
+      badge: stalledCount > 0 ? `停滞 ${stalledCount}` : null,
+      value: workingCount,
+      tone: 'working',
+      onClick: () => onStatusFilter('working'),
+    },
+    { key: 'blocked', label: '待处理', value: model.kpis.blocked, tone: 'blocked', onClick: () => onStatusFilter('blocked') },
     { key: 'tokens', label: 'Token 消耗', value: model.totalTokens > 0 ? formatCompactTokens(model.totalTokens) : '—', tone: 'blue', onClick: onShowFinops },
     { key: 'hosts', label: '主机在线', value: model.machines.length, tone: 'done', onClick: onShowPerf },
   ]
   return (
     <section className="dsh-fleet-telemetry-strip" aria-label="舰队遥测指标">
       {items.map((item) => (
-        <button key={item.key} type="button" className="dsh-fleet-telemetry-item" onClick={item.onClick}>
+        <button key={item.key} type="button" className="dsh-fleet-telemetry-item" data-telemetry-key={item.key} onClick={item.onClick}>
           <span className={'dsh-fleet-telemetry-dot dsh-fleet-telemetry-dot--' + item.tone} aria-hidden="true" />
-          <span className="dsh-fleet-telemetry-label">{item.label}</span>
+          <span
+            className="dsh-fleet-telemetry-label"
+            style={item.badge ? { display: 'inline-flex', alignItems: 'center', gap: 6 } : undefined}
+          >
+            <span>{item.label}</span>
+            {item.badge && (
+              <span
+                className="dsh-fleet-pill dsh-fleet-num"
+                data-stalled-badge="true"
+                style={{ fontSize: 10, padding: '0 5px', lineHeight: '16px', color: CHART_COLORS.stalled }}
+              >
+                {item.badge}
+              </span>
+            )}
+          </span>
           <strong className="dsh-fleet-telemetry-value dsh-fleet-num">{item.value}</strong>
         </button>
       ))}
@@ -1196,27 +1312,49 @@ export function MonitorView({
       : WINDOW_MS_DEFAULT
 
     const rawKpis = telemetry?.kpis || {}
-    const kpis = {
-      agents: finite(rawKpis.agents) ? rawKpis.agents : fallback.kpis.agents,
-      working: finite(rawKpis.working) ? rawKpis.working : fallback.kpis.working,
-      blocked: finite(rawKpis.blocked) ? rawKpis.blocked : fallback.kpis.blocked,
-      done: finite(rawKpis.done) ? rawKpis.done : fallback.kpis.done,
-      stalled: finite(rawKpis.stalled) ? rawKpis.stalled : fallback.kpis.stalled,
-      longestBlockedMs: finite(rawKpis.longestBlockedMs)
-        ? rawKpis.longestBlockedMs
-        : fallback.kpis.longestBlockedMs,
-    }
+    // Reconcile local + remote pane counts cleanly: when live state.panes includes panes
+    // not yet reflected in a lagged/local-only telemetry snapshot, trust live state.panes
+    // so Monitor's active working count always agrees with the global topbar.
+    const preferLivePaneCounts = agentPanes.length > 0
+      && (!finite(rawKpis.agents) || rawKpis.agents !== agentPanes.length)
 
-    const statusCounts = telemetry?.statusCounts && typeof telemetry.statusCounts === 'object'
+    const statusCounts = !preferLivePaneCounts && telemetry?.statusCounts && typeof telemetry.statusCounts === 'object'
       ? {
           working: finite(telemetry.statusCounts.working) ? telemetry.statusCounts.working : fallback.statusCounts.working,
           blocked: finite(telemetry.statusCounts.blocked) ? telemetry.statusCounts.blocked : fallback.statusCounts.blocked,
           done: finite(telemetry.statusCounts.done) ? telemetry.statusCounts.done : fallback.statusCounts.done,
           stalled: finite(telemetry.statusCounts.stalled) ? telemetry.statusCounts.stalled : fallback.statusCounts.stalled,
           idle: finite(telemetry.statusCounts.idle) ? telemetry.statusCounts.idle : fallback.statusCounts.idle,
-          offline: finite(telemetry.statusCounts.offline) ? telemetry.statusCounts.offline : 0,
+          offline: finite(telemetry.statusCounts.offline) ? telemetry.statusCounts.offline : fallback.statusCounts.offline,
         }
       : fallback.statusCounts
+
+    const kpis = preferLivePaneCounts
+      ? {
+          ...fallback.kpis,
+          longestBlockedMs: Math.max(
+            fallback.kpis.longestBlockedMs,
+            finite(rawKpis.longestBlockedMs) ? rawKpis.longestBlockedMs : 0,
+          ),
+        }
+      : {
+          agents: finite(rawKpis.agents) ? rawKpis.agents : fallback.kpis.agents,
+          working: finite(rawKpis.working)
+            ? Math.max(rawKpis.working, statusCounts.working)
+            : fallback.kpis.working,
+          workingActive: finite(rawKpis.workingActive) ? rawKpis.workingActive : statusCounts.working,
+          blocked: finite(rawKpis.blocked) ? rawKpis.blocked : fallback.kpis.blocked,
+          done: finite(rawKpis.done) ? rawKpis.done : fallback.kpis.done,
+          idle: finite(rawKpis.idle) ? rawKpis.idle : statusCounts.idle,
+          stalled: finite(rawKpis.stalled) ? rawKpis.stalled : statusCounts.stalled,
+          localAgents: finite(rawKpis.localAgents) ? rawKpis.localAgents : fallback.kpis.localAgents,
+          remoteAgents: finite(rawKpis.remoteAgents) ? rawKpis.remoteAgents : fallback.kpis.remoteAgents,
+          localWorking: finite(rawKpis.localWorking) ? rawKpis.localWorking : fallback.kpis.localWorking,
+          remoteWorking: finite(rawKpis.remoteWorking) ? rawKpis.remoteWorking : fallback.kpis.remoteWorking,
+          longestBlockedMs: finite(rawKpis.longestBlockedMs)
+            ? rawKpis.longestBlockedMs
+            : fallback.kpis.longestBlockedMs,
+        }
 
     const rawSeries = telemetry?.series || telemetry?.timeline || telemetry?.sparkline
     const series = normalizeSeries(rawSeries, agentPanes, now, windowMs)
@@ -1332,7 +1470,7 @@ export function MonitorView({
             p50Ms: telemetry.latencyStats.p50Ms,
             p90Ms: telemetry.latencyStats.p90Ms ?? telemetry.latencyStats.p50Ms,
             p99Ms: telemetry.latencyStats.p99Ms ?? telemetry.latencyStats.p90Ms ?? telemetry.latencyStats.p50Ms,
-            concurrency: statusCounts.working,
+            concurrency: kpis.working,
           }]
         : null
     )
@@ -1417,7 +1555,11 @@ export function MonitorView({
   const filteredLanes = useMemo(
     () =>
       model.lanes.filter((lane) => {
-        if (statusFilter && lane.status !== statusFilter) return false
+        if (statusFilter === 'working') {
+          if (lane.status !== 'working' && lane.pane?.status !== 'working') return false
+        } else if (statusFilter && lane.status !== statusFilter) {
+          return false
+        }
         if (machineFilter && lane.machine !== machineFilter) return false
         return true
       }),
@@ -1507,6 +1649,16 @@ export function MonitorView({
               <span className="dsh-fleet-pill">
                 {model.isLiveTelemetry ? '实时遥测' : '状态推演'}
               </span>
+              {model.kpis.stalled > 0 && (
+                <button
+                  type="button"
+                  className="dsh-fleet-pill dsh-fleet-num"
+                  style={{ color: CHART_COLORS.stalled, cursor: 'pointer' }}
+                  onClick={() => setStatusFilter((cur) => (cur === 'stalled' ? null : 'stalled'))}
+                >
+                  停滞 {model.kpis.stalled}
+                </button>
+              )}
             </div>
             <span className="dsh-fleet-monitor-subtitle dsh-fleet-num">
               最近 {Math.round(model.windowMs / 60_000)} 分钟 · {model.machines.length} 台主机
@@ -1615,9 +1767,13 @@ export function MonitorView({
               icon={IconPulse}
               tone="blue"
               title="活跃 Agent"
-              value={model.statusCounts.working}
-              subtitle={`在线 ${model.kpis.agents} · 待处理 ${model.statusCounts.blocked}`}
-              delta={model.statusCounts.stalled > 0 ? `停滞 ${model.statusCounts.stalled}` : `完成 ${model.statusCounts.done}`}
+              value={model.kpis.working}
+              subtitle={
+                model.kpis.remoteAgents > 0
+                  ? `在线 ${model.kpis.agents}（本机 ${model.kpis.localWorking} · 远程 ${model.kpis.remoteWorking}）· 待处理 ${model.kpis.blocked}`
+                  : `在线 ${model.kpis.agents} · 待处理 ${model.kpis.blocked}`
+              }
+              delta={model.kpis.stalled > 0 ? `停滞 ${model.kpis.stalled}` : `完成 ${model.kpis.done}`}
               values={workingSpark}
               onClick={() => setStatusFilter((cur) => (cur === 'working' ? null : 'working'))}
             />
@@ -1705,7 +1861,7 @@ export function MonitorView({
               icon={IconActivity}
               tone="blue"
               title="60 分钟活跃趋势"
-              meta={`运行 ${model.statusCounts.working} · 待审 ${model.statusCounts.blocked} · 完成 ${model.statusCounts.done}`}
+              meta={`运行 ${model.kpis.working}${model.kpis.stalled > 0 ? `（停滞 ${model.kpis.stalled}）` : ''} · 待审 ${model.kpis.blocked} · 完成 ${model.kpis.done}`}
             >
               <EChartsActivityArea series={model.series} height={280} />
             </SectionCard>
@@ -1937,7 +2093,37 @@ export function MonitorView({
               icon={IconPulse}
               tone="blue"
               title="任务生命周期与审批流转漏斗"
-              meta="派发 → 工具 → 审批 → 完成"
+              meta={(() => {
+                const rf = model.reliabilityFunnel
+                const parts = ['总任务 → 活跃执行 → 通过检查 → 完成']
+                if (finite(rf?.toolCallsTotal) && rf.toolCallsTotal > 0) {
+                  parts.push(`工具 ${formatCompactTokens(rf.toolCallsTotal)}`)
+                }
+                if (finite(rf?.toolSuccessRate)) {
+                  parts.push(`成功率 ${rf.toolSuccessRate.toFixed(1)}%`)
+                }
+                return parts.join(' · ')
+              })()}
+              actions={(() => {
+                const rf = model.reliabilityFunnel
+                const err = finite(rf?.errorCount) ? rf.errorCount : 0
+                const intr = finite(rf?.interruptedCount) ? rf.interruptedCount : 0
+                if (err <= 0 && intr <= 0) return null
+                return (
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    {err > 0 && (
+                      <span className="dsh-fleet-pill dsh-fleet-num" style={{ color: CHART_COLORS.stalled }}>
+                        异常 {err}
+                      </span>
+                    )}
+                    {intr > 0 && (
+                      <span className="dsh-fleet-pill dsh-fleet-num" style={{ color: CHART_COLORS.textSecondary }}>
+                        中断 {intr}
+                      </span>
+                    )}
+                  </div>
+                )
+              })()}
             >
               <EChartsReliabilityFunnel reliabilityFunnel={model.reliabilityFunnel} height={244} />
             </SectionCard>
