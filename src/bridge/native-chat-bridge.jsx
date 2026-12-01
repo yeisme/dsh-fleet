@@ -58,7 +58,7 @@ const SUBTLE_BG = 'var(--fleet-bg-subtle)'
 const HOVER_BG = 'var(--fleet-bg-hover)'
 const CARD_BG = 'var(--fleet-card)'
 const INPUT_BG = 'var(--fleet-input-bg)'
-const POPOVER_BG = 'var(--fleet-menu-bg)'
+const POPOVER_BG = 'var(--fl-bg-popover-solid, var(--fleet-bg))'
 const BORDER = 'var(--fleet-border)'
 const BORDER_STRONG = 'var(--fleet-border-strong)'
 const TEXT = 'var(--fleet-text)'
@@ -1092,7 +1092,12 @@ export function FleetNativeComposer({ matched, sessionId, onOpenOfficialTerminal
   const noticeTimerRef = useRef(null)
 
   useEffect(() => {
-    if (bridgedSessionId && binding) onActivateFleetView?.(bridgedSessionId)
+    if (!bridgedSessionId || !binding) return undefined
+    onActivateFleetView?.(bridgedSessionId)
+    const timer = setTimeout(() => {
+      onActivateFleetView?.(bridgedSessionId)
+    }, 80)
+    return () => clearTimeout(timer)
   }, [bridgedSessionId, Boolean(binding)])
 
   useEffect(() => () => {

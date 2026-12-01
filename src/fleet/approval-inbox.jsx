@@ -495,6 +495,7 @@ export function ApprovalInboxModal({
         pointerEvents: 'auto',
         background: 'rgba(0, 0, 0, 0.42)',
         display: 'flex',
+        flexDirection: 'row',
         alignItems: 'flex-start',
         justifyContent: 'center',
         padding: '8vh 16px 24px',
@@ -514,7 +515,7 @@ export function ApprovalInboxModal({
           flexDirection: 'column',
           borderRadius: 12,
           border: '0.5px solid var(--fleet-border-strong)',
-          background: 'var(--fleet-menu-bg, var(--fleet-card))',
+          background: 'var(--fl-bg-popover-solid, var(--fleet-bg))',
           color: 'var(--fleet-text)',
           boxShadow: '0 22px 54px rgba(0, 0, 0, 0.28)',
           overflow: 'hidden',
@@ -774,7 +775,7 @@ export function ApprovalInboxModal({
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
-            background: 'var(--fleet-menu-bg, var(--fleet-card))',
+            background: 'var(--fl-bg-popover-solid, var(--fleet-bg))',
           }}
         >
           {activeTab === 'approvals' ? (

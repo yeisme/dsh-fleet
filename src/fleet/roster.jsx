@@ -1906,7 +1906,7 @@ export function Roster({
             gap: 6,
             padding: '8px 10px',
             borderTop: '1px solid var(--fleet-border-strong)',
-            background: 'var(--fleet-menu-bg, var(--fleet-card))',
+            background: 'var(--fl-bg-popover-solid, var(--fleet-bg))',
             color: 'var(--fleet-text)',
             flexShrink: 0,
           }}
@@ -1916,15 +1916,6 @@ export function Roster({
               <IconQueue size={12} style={{ color: 'var(--fleet-accent)' }} />
               <span>已选 {selectedBatchIds.length} 项</span>
             </span>
-            <button
-              type="button"
-              className="dsh-fleet-ghost-btn"
-              onClick={clearBatchSelection}
-              disabled={batchBusy}
-              style={{ height: 22, padding: '0 6px', fontSize: 11 }}
-            >
-              取消
-            </button>
           </div>
 
           {batchBroadcastOpen && (

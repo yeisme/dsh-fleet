@@ -445,7 +445,7 @@ export function TaskHoverCard({
         padding: '12px 13px 11px',
         borderRadius: 11,
         border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border-strong, rgba(0, 0, 0, 0.14)))',
-        background: 'var(--dsw-specific-menu, var(--fleet-menu-bg, var(--fleet-card, #ffffff)))',
+        background: 'var(--fl-bg-popover-solid, var(--fleet-menu-bg, var(--fleet-bg)))',
         color: 'var(--dsw-alias-label-primary, var(--fleet-text, #1d1d1f))',
         boxShadow: 'var(--dsw-elevation-prominent, 0 12px 32px rgba(0, 0, 0, 0.16), 0 2px 6px rgba(0, 0, 0, 0.08))',
         display: 'flex',
