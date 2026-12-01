@@ -60,6 +60,139 @@ export function isFleetBridgeSessionId(sessionId) {
   return typeof sessionId === 'string' && FLEET_BRIDGE_ID_RE.test(sessionId.trim())
 }
 
+export function isHerdrBridgeSession(sessionId) {
+  const id = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (!id) return false
+  if (/^fleet-herdr-/i.test(id)) return true
+  if (/^fleet-acp-/i.test(id)) return false
+  const hit = bindings.get(id) ?? archivedBindings.get(id) ?? knownBindings.get(id) ?? null
+  return hit?.engine === 'herdr'
+}
+
+export function isAcpBridgeSession(sessionId) {
+  const id = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (!id) return false
+  if (/^fleet-acp-/i.test(id)) return true
+  if (/^fleet-herdr-/i.test(id)) return false
+  const hit = bindings.get(id) ?? archivedBindings.get(id) ?? knownBindings.get(id) ?? null
+  return hit?.engine === 'acp'
+}
+
+function normalizeFlatOptions(rawList, defaultGroup = '') {
+  const out = []
+  const seen = new Set()
+  const walk = (items, currentGroup) => {
+    if (!Array.isArray(items)) return
+    for (const entry of items) {
+      if (!entry || typeof entry !== 'object') continue
+      if (Array.isArray(entry.options)) {
+        const nextGroup = String(entry.name ?? entry.label ?? entry.group ?? '').trim() || currentGroup
+        walk(entry.options, nextGroup)
+        continue
+      }
+      const value = String(entry.value ?? entry.modelId ?? entry.modeId ?? entry.id ?? '').trim()
+      if (!value || seen.has(value)) continue
+      seen.add(value)
+      const label = String(entry.label ?? entry.name ?? value).trim() || value
+      const description = typeof entry.description === 'string' ? entry.description.trim() : ''
+      const group = String(entry.group ?? currentGroup ?? '').trim()
+      out.push({
+        value,
+        label,
+        ...(description ? { description } : {}),
+        ...(group ? { group } : {}),
+      })
+    }
+  }
+  walk(rawList, defaultGroup)
+  return out
+}
+
+export function extractRuntimeOptions(runtime) {
+  if (!runtime || typeof runtime !== 'object') {
+    return {
+      currentModelId: '',
+      currentModelLabel: '',
+      currentModeId: '',
+      currentModeLabel: '',
+      modelConfigId: null,
+      modeConfigId: null,
+      modelOptions: [],
+      modeOptions: [],
+    }
+  }
+
+  const configOptions = Array.isArray(runtime.configOptions) ? runtime.configOptions : []
+  const rawModelCfg = configOptions.find((o) => o && typeof o === 'object' && (o.category === 'model' || o.id === 'model')) || null
+  const rawModeCfg = configOptions.find((o) => o && typeof o === 'object' && (o.category === 'mode' || o.id === 'mode')) || null
+
+  const modelConfigId = runtime.modelConfigId
+    ? String(runtime.modelConfigId)
+    : (rawModelCfg?.id ? String(rawModelCfg.id) : null)
+  const modeConfigId = runtime.modeConfigId
+    ? String(runtime.modeConfigId)
+    : (rawModeCfg?.id ? String(rawModeCfg.id) : null)
+
+  let modelOptions = []
+  if (Array.isArray(runtime.modelOptions) && runtime.modelOptions.length > 0) {
+    modelOptions = normalizeFlatOptions(runtime.modelOptions)
+  } else if (rawModelCfg && Array.isArray(rawModelCfg.options) && rawModelCfg.options.length > 0) {
+    modelOptions = normalizeFlatOptions(rawModelCfg.options)
+  } else if (runtime.models) {
+    const rawModels = Array.isArray(runtime.models)
+      ? runtime.models
+      : (Array.isArray(runtime.models.availableModels) ? runtime.models.availableModels : [])
+    modelOptions = normalizeFlatOptions(rawModels)
+  }
+
+  let modeOptions = []
+  if (Array.isArray(runtime.modeOptions) && runtime.modeOptions.length > 0) {
+    modeOptions = normalizeFlatOptions(runtime.modeOptions)
+  } else if (rawModeCfg && Array.isArray(rawModeCfg.options) && rawModeCfg.options.length > 0) {
+    modeOptions = normalizeFlatOptions(rawModeCfg.options)
+  } else if (runtime.modes) {
+    const rawModes = Array.isArray(runtime.modes)
+      ? runtime.modes
+      : (Array.isArray(runtime.modes.availableModes) ? runtime.modes.availableModes : [])
+    modeOptions = normalizeFlatOptions(rawModes)
+  }
+
+  const currentModelId = String(
+    runtime.currentModelId
+    ?? rawModelCfg?.currentValue
+    ?? runtime.models?.currentModelId
+    ?? runtime.models?.current
+    ?? runtime.models?.modelId
+    ?? '',
+  ).trim()
+
+  const currentModeId = String(
+    runtime.currentModeId
+    ?? rawModeCfg?.currentValue
+    ?? runtime.modes?.currentModeId
+    ?? runtime.modes?.current
+    ?? runtime.modes?.modeId
+    ?? '',
+  ).trim()
+
+  const matchedModel = currentModelId ? modelOptions.find((opt) => opt.value === currentModelId) : null
+  const matchedMode = currentModeId ? modeOptions.find((opt) => opt.value === currentModeId) : null
+
+  const currentModelLabel = String(matchedModel?.label ?? runtime.model ?? currentModelId ?? '').trim()
+  const currentModeLabel = String(matchedMode?.label ?? runtime.mode ?? currentModeId ?? '').trim()
+
+  return {
+    currentModelId,
+    currentModelLabel,
+    currentModeId,
+    currentModeLabel,
+    modelConfigId,
+    modeConfigId,
+    modelOptions,
+    modeOptions,
+  }
+}
+
 function inferEngineFromSessionId(sessionId) {
   return /^fleet-acp-/i.test(String(sessionId ?? '').trim()) ? 'acp' : 'herdr'
 }
@@ -193,19 +326,21 @@ function normalizeServerBinding(raw) {
     summary: livePane?.summary ?? livePane?.title ?? raw.title ?? '',
     isShell: livePane ? (livePane.agent === null || livePane.kind === 'shell') : false,
     hidden: raw.hidden === true,
-    pane: livePane ?? {
-      id: paneId,
-      paneId,
-      source: engine,
-      engine,
-      cwd,
-      workspaceLabel: raw.workspaceTitle ?? '',
-      title: raw.title ?? paneId,
-      status,
-      agent: { kind: raw.agentKind || engine, name: raw.title || paneId, display: raw.title || paneId },
-      ...(raw.runtimeMeta && typeof raw.runtimeMeta === 'object' ? { runtime: raw.runtimeMeta } : {}),
-      writable: raw.hidden !== true && raw.running !== false && !isOfflineStatus(status),
-    },
+    pane: livePane
+      ? (livePane.runtime || !raw.runtimeMeta ? livePane : { ...livePane, runtime: raw.runtimeMeta })
+      : {
+          id: paneId,
+          paneId,
+          source: engine,
+          engine,
+          cwd,
+          workspaceLabel: raw.workspaceTitle ?? '',
+          title: raw.title ?? paneId,
+          status,
+          agent: { kind: raw.agentKind || engine, name: raw.title || paneId, display: raw.title || paneId },
+          ...(raw.runtimeMeta && typeof raw.runtimeMeta === 'object' ? { runtime: raw.runtimeMeta } : {}),
+          writable: raw.hidden !== true && raw.running !== false && !isOfflineStatus(status),
+        },
   }
 }
 
@@ -891,6 +1026,48 @@ function patchOptimisticRuntime(prevRuntime, payload, nextRuntime) {
     }
   }
   return base
+}
+
+export async function fetchBridgedAcpRuntime(sessionId, { client = api, force = false } = {}) {
+  const id = String(sessionId ?? '').trim()
+  const binding = getRawBindingForSession(id) ?? getBridgeSessionDescriptor(id)
+  if (!id || !binding || binding.engine !== 'acp') return null
+  const targetId = binding.paneId || id
+  const existing = panes.get(targetId)?.runtime ?? binding.pane?.runtime ?? serverBindings.get(id)?.runtimeMeta ?? null
+  if (!force && existing && (
+    (Array.isArray(existing.modelOptions) && existing.modelOptions.length > 0)
+    || (Array.isArray(existing.modeOptions) && existing.modeOptions.length > 0)
+    || (Array.isArray(existing.configOptions) && existing.configOptions.length > 0)
+    || existing.models
+    || existing.modes
+  )) {
+    return existing
+  }
+  const fetchList = client?.acp?.listAcp ?? client?.acp?.getAcp
+  if (typeof fetchList !== 'function') return existing
+  try {
+    const res = await fetchList()
+    const sessions = Array.isArray(res?.sessions) ? res.sessions : []
+    const stripped = targetId.startsWith('acp:') ? targetId.slice(4) : targetId
+    const matched = sessions.find((s) => {
+      if (!s || typeof s !== 'object') return false
+      const sid = String(s.id ?? s.sessionId ?? '').trim()
+      return sid === targetId || sid === stripped || `acp:${sid}` === targetId || sid === id
+    })
+    const nextRuntime = matched?.runtime && typeof matched.runtime === 'object' ? matched.runtime : null
+    if (nextRuntime) {
+      const prevPane = panes.get(targetId) ?? binding.pane
+      if (prevPane) {
+        panes.set(targetId, { ...prevPane, runtime: nextRuntime })
+      }
+      if (serverBindings.has(id)) {
+        serverBindings.set(id, { ...serverBindings.get(id), runtimeMeta: nextRuntime })
+      }
+      rebuildBindings()
+      return nextRuntime
+    }
+  } catch { /* ignore transient runtime fetch errors */ }
+  return existing
 }
 
 export async function setBridgedAcpConfig(sessionId, payload = {}, { client = api } = {}) {

@@ -25,15 +25,22 @@ describe('V12 native Chat bridge', () => {
       'sidebar.session.row.trailing',
       'sidebar.workspaces.session.menu.item',
       'conversation.view',
-      'conversation.composer',
+      'conversation.input.dock',
+      'conversation.input.model.options',
     ]) assert.match(main, new RegExp(slot.replaceAll('.', '\\.'), 'u'))
-    assert.match(main, /select:\s*\(\{\s*sessionId\s*\}\)\s*=>\s*getBindingForSession\(sessionId\)/u)
+    // V18 unified native chat: zero conversation.composer takeover, zero duplicate Herdr / ACP tab
+    assert.doesNotMatch(main, /'conversation\.composer'/u)
+    assert.doesNotMatch(main, /id:\s*['"]fleet-bridge-composer['"]|id:\s*['"]fleet-session['"]|Herdr \/ ACP/u)
+    assert.match(main, /id:\s*'fleet-bridge-dock'/u)
+    assert.match(main, /id:\s*'fleet-terminal'/u)
   })
 
-  it('uses the shared SessionSurface in native-chat mode', async () => {
+  it('uses lightweight FleetBridgeInputDock and FleetHerdrTerminalView with InteractiveTui', async () => {
     const bridge = await source('src/bridge/native-chat-bridge.jsx')
-    assert.match(bridge, /SessionSurface/u)
-    assert.match(bridge, /hostMode="native-chat"/u)
+    assert.match(bridge, /export function FleetBridgeInputDock/u)
+    assert.match(bridge, /export function FleetHerdrTerminalView/u)
+    assert.match(bridge, /InteractiveTui/u)
+    assert.doesNotMatch(bridge, /FleetNativeComposer|useBridgeData/u)
   })
 
   it('keeps bridge additions inside the transport and visual hard rules', async () => {

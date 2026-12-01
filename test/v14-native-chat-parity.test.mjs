@@ -61,174 +61,22 @@ describe('V14 Native Chat Parity (Track B1)', () => {
     surfaceMod = simulateLoader(surfaceBuild.code, seedStubs(), { fileName: 'session-surface.js' }).plugin
   })
 
-  it('filters and dispatches all native composer slash commands accurately', () => {
-    const all = bridgeMod.filterNativeSlashCommands('')
-    assert.deepEqual(
-      plain(all.map((item) => item.cmd)),
-      ['diff', 'terminal', 'chat', 'interrupt', 'approve', 'clear', 'fleet'],
-    )
+  it('exports slim V18 bridge UI helpers (FleetBridgeInputDock, FleetHerdrTerminalView, runtime labels) without duplicate composer/transcript', () => {
+    assert.equal(typeof bridgeMod.FleetBridgeInputDock, 'function')
+    assert.equal(typeof bridgeMod.FleetHerdrTerminalView, 'function')
+    assert.equal(typeof bridgeMod.extractRuntimeOptions, 'function')
+    assert.equal(bridgeMod.FleetNativeComposer, undefined)
+    assert.equal(bridgeMod.FleetNativeSessionView, undefined)
 
-    assert.deepEqual(plain(bridgeMod.filterNativeSlashCommands('dif').map((i) => i.cmd)), ['diff'])
-    assert.deepEqual(plain(bridgeMod.filterNativeSlashCommands('/term').map((i) => i.cmd)), ['terminal'])
-    assert.deepEqual(plain(bridgeMod.filterNativeSlashCommands('app').map((i) => i.cmd)), ['approve'])
-    assert.deepEqual(plain(bridgeMod.filterNativeSlashCommands('flt').map((i) => i.cmd)), ['fleet'])
-    assert.deepEqual(plain(bridgeMod.filterNativeSlashCommands('zzz-none')), [])
-
-    const events = []
-    const actions = {
-      setTab: (tab) => events.push(['tab', tab]),
-      interrupt: () => events.push(['interrupt']),
-      approve: () => events.push(['approve']),
-      clear: () => events.push(['clear']),
-      locateInFleet: () => events.push(['fleet']),
-    }
-
-    assert.deepEqual(plain(bridgeMod.dispatchNativeSlashCommand('/diff', actions)), { handled: true, cmd: 'diff' })
-    assert.deepEqual(plain(bridgeMod.dispatchNativeSlashCommand('/terminal', actions)), { handled: true, cmd: 'terminal' })
-    assert.deepEqual(plain(bridgeMod.dispatchNativeSlashCommand('/chat', actions)), { handled: true, cmd: 'chat' })
-    assert.deepEqual(plain(bridgeMod.dispatchNativeSlashCommand('/interrupt', actions)), { handled: true, cmd: 'interrupt' })
-    assert.deepEqual(plain(bridgeMod.dispatchNativeSlashCommand('/approve', actions)), { handled: true, cmd: 'approve' })
-    assert.deepEqual(plain(bridgeMod.dispatchNativeSlashCommand('/clear', actions)), { handled: true, cmd: 'clear' })
-    assert.deepEqual(plain(bridgeMod.dispatchNativeSlashCommand('/fleet', actions)), { handled: true, cmd: 'fleet' })
-    assert.deepEqual(plain(bridgeMod.dispatchNativeSlashCommand('/unknown', actions)), { handled: false, cmd: 'unknown' })
-
-    assert.deepEqual(events, [
-      ['tab', 'diff'],
-      ['tab', 'terminal'],
-      ['tab', 'transcript'],
-      ['interrupt'],
-      ['approve'],
-      ['clear'],
-      ['fleet'],
-    ])
-  })
-
-  it('builds @ mention candidates from workspace files + active Fleet panes and inserts tokens cleanly', () => {
-    const built = bridgeMod.buildNativeMentionItems({
-      files: [
-        { path: 'src/bridge/native-chat-bridge.jsx', modified: true },
-        { path: 'src/bridge/fleet-bridge-store.js', modified: false },
-        { path: 'README.md', modified: false },
-      ],
-      panes: [
-        { id: 'w1:p1', title: 'Current Self', agent: { kind: 'claude', name: 'self-agent' }, status: 'working' },
-        { id: 'w1:p2', title: 'Codex Builder', agent: { kind: 'codex', name: 'codex-builder' }, status: 'working', summary: 'Running tests' },
-        { id: 'acp:s1', title: 'Gemini Reviewer', agent: { kind: 'gemini', name: 'gemini-rev' }, status: 'idle', summary: 'Reviewing PR' },
-        { id: 'w1:shell', title: 'zsh', agent: null, kind: 'shell', status: 'idle' },
-      ],
-      currentPaneId: 'w1:p1',
-      query: '',
-    })
-
-    assert.equal(built.files.length, 3)
-    assert.equal(built.files[0].token, '@src/bridge/native-chat-bridge.jsx')
-    assert.equal(built.files[0].modified, true)
-    assert.deepEqual(plain(built.agents.map((a) => a.token)), ['@codex-builder', '@gemini-rev'])
-    assert.equal(built.items.length, 5)
-
-    const filtered = bridgeMod.buildNativeMentionItems({
-      files: ['src/bridge/native-chat-bridge.jsx', 'src/fleet/session-surface.jsx'],
-      panes: [{ id: 'w1:p2', title: 'Codex Builder', agent: { kind: 'codex', name: 'codex-builder' }, status: 'working' }],
-      currentPaneId: 'w1:p1',
-      query: 'codex',
-    })
-    assert.equal(filtered.files.length, 0)
-    assert.deepEqual(plain(filtered.agents.map((a) => a.token)), ['@codex-builder'])
-
-    const inserted1 = bridgeMod.insertMentionToken('请看 @nat', { start: 3, end: 7 }, '@src/bridge/native-chat-bridge.jsx')
-    assert.equal(inserted1.text, '请看 @src/bridge/native-chat-bridge.jsx ')
-    assert.equal(inserted1.cursor, inserted1.text.length)
-
-    const inserted2 = bridgeMod.insertMentionToken('请看 @cod 帮我查一下', { start: 3, end: 7 }, '@codex-builder')
-    assert.equal(inserted2.text, '请看 @codex-builder 帮我查一下')
-    assert.equal(inserted2.cursor, '请看 @codex-builder'.length)
-
-    const appended = bridgeMod.insertMentionToken('检查这个文件', null, 'src/fleet/session-surface.jsx')
-    assert.equal(appended.text, '检查这个文件 @src/fleet/session-surface.jsx ')
-  })
-
-  it('groups structured transcript frames (thinking, tool call groups, plan checklist, approval, user/assistant)', () => {
-    const frames = [
-      { id: 'f0', kind: 'session', sessionId: 'acp-42', cwd: '/workspace/dsh-fleet' },
-      { id: 'f1', kind: 'text', role: 'user', text: 'Audit src/bridge/native-chat-bridge.jsx' },
-      { id: 'f2', kind: 'thinking', text: 'First read the bridge file.' },
-      { id: 'f3', kind: 'reasoning', text: 'Then run unit tests.' },
-      { id: 'f4', kind: 'tool_call', toolCallId: 'tc-1', name: 'read_file', target: 'src/bridge/native-chat-bridge.jsx', status: 'running' },
-      { id: 'f5', kind: 'tool_result', toolCallId: 'tc-1', status: 'completed', durationMs: 45 },
-      { id: 'f6', kind: 'tool_use', toolCallId: 'tc-2', name: 'run_command', target: 'bun test', status: 'ok', ms: 180 },
-      { id: 'f7', kind: 'tool', toolCallId: 'tc-3', name: 'mcp_search_docs', target: 'acp permission spec', status: 'error', durationMs: 95 },
-      {
-        id: 'f8',
-        kind: 'plan',
-        title: '重构计划',
-        plan: [
-          { id: 'p1', content: '升级原生输入栏', status: 'completed' },
-          { id: 'p2', content: '结构化消息流', status: 'in_progress' },
-          { id: 'p3', content: '运行回归测试', status: 'pending' },
-        ],
-      },
-      { id: 'f9', kind: 'text', role: 'system', text: '### Plan\n- [x] Step A\n- [-] Step B\n- [ ] Step C' },
-      { id: 'f10', kind: 'permissionRequest', requestId: 'req-9', title: 'Execute test', summary: 'Run bun test', command: 'bun test' },
-      { id: 'f11', kind: 'text', role: 'assistant', reasoning: 'Checking final summary.', text: 'Audit complete.' },
-      { id: 'f12', kind: 'final', text: 'All checks passed.', ms: 420 },
-    ]
-
-    const grouped = plain(bridgeMod.buildStructuredTranscript(frames))
-    assert.deepEqual(
-      grouped.map((g) => g.type),
-      ['session', 'message', 'thinking', 'tool-group', 'plan', 'plan', 'approval', 'thinking', 'message', 'message'],
-    )
-
-    // Thinking coalesced f2 + f3
-    assert.equal(grouped[2].parts.length, 2)
-    assert.match(grouped[2].text, /First read the bridge file/)
-    assert.match(grouped[2].text, /Then run unit tests/)
-
-    // Tool group coalesced f4+f5 into tc-1, plus tc-2 and tc-3 with icons/categories & total duration
-    const toolGroup = grouped[3]
-    assert.equal(toolGroup.calls.length, 3)
-    assert.equal(toolGroup.calls[0].category, 'file')
-    assert.equal(toolGroup.calls[0].status, 'ok')
-    assert.equal(toolGroup.calls[0].durationMs, 45)
-    assert.equal(toolGroup.calls[1].category, 'terminal')
-    assert.equal(toolGroup.calls[1].status, 'ok')
-    assert.equal(toolGroup.calls[2].category, 'mcp')
-    assert.equal(toolGroup.calls[2].status, 'error')
-    assert.equal(toolGroup.totalDurationMs, 320)
-    assert.equal(toolGroup.hasError, true)
-    assert.equal(toolGroup.hasRunning, false)
-
-    // Structured Plan card (f8) & ACP markdown Plan card (f9)
-    assert.equal(grouped[4].completedCount, 1)
-    assert.equal(grouped[4].totalCount, 3)
-    assert.equal(grouped[5].completedCount, 1)
-    assert.equal(grouped[5].totalCount, 3)
-    assert.equal(grouped[5].entries[1].status, 'in_progress')
-
-    // Approval record (f10)
-    assert.equal(grouped[6].id, 'req-9')
-    assert.equal(grouped[6].command, 'bun test')
-
-    // Embedded reasoning on assistant message (f11) + final frame (f12)
-    assert.equal(grouped[7].type, 'thinking')
-    assert.equal(grouped[8].role, 'assistant')
-    assert.equal(grouped[9].final, true)
-    assert.equal(grouped[9].ms, 420)
-
-    // Fallback when frames are empty
-    const emptyFallback = plain(bridgeMod.buildStructuredTranscript([], '等待输出…'))
-    assert.equal(emptyFallback.length, 1)
-    assert.equal(emptyFallback[0].text, '等待输出…')
-
-    // File path resolution against workspace cwd
-    assert.deepEqual(
-      plain(bridgeMod.resolveBridgeFileTarget({ target: 'src/bridge/native-chat-bridge.jsx', line: 12 }, '/workspace/dsh-fleet')),
-      { target: '/workspace/dsh-fleet/src/bridge/native-chat-bridge.jsx', path: '/workspace/dsh-fleet/src/bridge/native-chat-bridge.jsx', line: 12 },
-    )
-    assert.equal(
-      bridgeMod.resolveBridgeFileTarget('/abs/path/file.js', '/workspace/dsh-fleet'),
-      '/abs/path/file.js',
-    )
+    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'acp', agentKind: 'opencode' }), 'OpenCode')
+    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'acp', agentKind: 'gemini' }), 'Gemini')
+    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'acp', agentKind: 'dsh' }), 'DSH ACP')
+    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'herdr', agentKind: 'claude' }), 'Herdr · Claude')
+    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'herdr', agentKind: 'codex' }), 'Herdr · Codex')
+    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'herdr', agentKind: 'agy' }), 'Herdr · AGY')
+    assert.equal(bridgeMod.formatBridgeBranchBadge({ branch: 'feat/v18', cwd: '/ws/repo' }), 'feat/v18')
+    assert.equal(bridgeMod.formatBridgeBranchBadge({ worktree: '/ws/repo-wt', cwd: '/ws/repo' }), 'repo-wt')
+    assert.equal(bridgeMod.formatBridgeBranchBadge({ worktree: '/ws/repo', cwd: '/ws/repo' }), '')
   })
 
   it('syncs per-session active tabs, workspace files via api.files, and Herdr/ACP approvals in fleet-bridge-store', async () => {
@@ -388,18 +236,14 @@ describe('V14 Native Chat Parity (Track B1)', () => {
     const bridgeSrc = readSource('src/bridge/native-chat-bridge.jsx')
     const surfaceSrc = readSource('src/fleet/session-surface.jsx')
 
-    // Live polling via visibility-aware useAdaptiveInterval (zero blind setInterval)
-    assert.match(bridgeSrc, /useAdaptiveInterval/)
-    assert.match(bridgeSrc, /pauseWhenHidden:\s*true/)
+    // V18 eliminates polling in native-chat-bridge.jsx (zero setInterval, zero useBridgeData polling)
     assert.doesNotMatch(bridgeSrc, /\bsetInterval\s*\(/)
+    assert.doesNotMatch(bridgeSrc, /useBridgeData|useAdaptiveInterval/)
+    assert.match(bridgeSrc, /FleetBridgeInputDock/)
+    assert.match(bridgeSrc, /FleetHerdrTerminalView/)
 
-    // Tab bridge wiring & RichMarkdown onOpenFile
-    assert.match(bridgeSrc, /useBridgeActiveTab/)
-    assert.match(bridgeSrc, /setBridgeActiveTab/)
-    assert.match(bridgeSrc, /<RichMarkdown\b[^>]*onOpenFile=/)
-
-    // V2 icons in composer & tool call groups
-    for (const iconName of ['FileTypeIcon', 'AgentGlyph', 'IconFile', 'IconTerminal', 'IconMcp', 'IconCheckCircle', 'IconXCircle']) {
+    // V2 icons in bridge dock & terminal view
+    for (const iconName of ['AgentGlyph', 'IconTerminal', 'IconTarget', 'IconWifiOff', 'IconRefresh', 'IconMessage', 'IconPin']) {
       assert.ok(bridgeSrc.includes(iconName), `native-chat-bridge.jsx must use ${iconName}`)
     }
 

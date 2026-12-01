@@ -472,11 +472,13 @@ describe('V16 Main Navigation, Native Takeover & Connections UI', { skip: !hasBu
     syncBundleCode = syncBuild.code
   })
 
-  it('src/main.js wires uiWorkspace.openSession, sessions.refresh, deterministic composer select, and resolveSessionCwd fallback', async () => {
+  it('src/main.js wires uiWorkspace.openSession, sessions.refresh, conversation.input.dock (zero composer takeover), and resolveSessionCwd fallback', async () => {
     const mainSrc = readSource('src/main.js')
     assert.match(mainSrc, /ctx\.inject\(\['uiWorkspace'\]/u)
     assert.match(mainSrc, /uiWs\?\.openSession/u)
-    assert.match(mainSrc, /isFleetBridgeSessionId\(sessionId\)\s*\?\s*getBridgeSessionDescriptor\(sessionId\)\s*:\s*null/u)
+    assert.match(mainSrc, /'conversation\.input\.dock'/u)
+    assert.doesNotMatch(mainSrc, /'conversation\.composer'/u)
+    assert.doesNotMatch(mainSrc, /fleet-bridge-composer/u)
 
     // Live execution of built bundle against an interactive mock DSH host
     const harness = createHookHarness()
@@ -599,16 +601,12 @@ describe('V16 Main Navigation, Native Takeover & Connections UI', { skip: !hasBu
 
     plugin.apply(fakeCtx, undefined)
 
-    // 1. Deterministic composer select NEVER returns null for fleet-* IDs
-    const composerSlot = registeredSlots.get('conversation.composer:fleet-bridge-composer')
-    assert.ok(composerSlot, 'fleet-bridge-composer must be registered')
-    const acpSelected = composerSlot.def.select({ sessionId: 'fleet-acp-opencode-new' })
-    assert.ok(acpSelected, 'fleet-acp-* must deterministically select FleetNativeComposer')
-    assert.equal(acpSelected.engine, 'acp')
-    const herdrSelected = composerSlot.def.select({ sessionId: 'fleet-herdr-pane-9' })
-    assert.ok(herdrSelected, 'fleet-herdr-* must deterministically select FleetNativeComposer')
-    assert.equal(herdrSelected.engine, 'herdr')
-    assert.equal(composerSlot.def.select({ sessionId: 'ordinary-dsh-chat' }), null)
+    // 1. V18 removes conversation.composer takeover & fleet-session tab, registers lightweight conversation.input.dock
+    assert.equal(registeredSlots.get('conversation.composer:fleet-bridge-composer'), undefined, 'fleet-bridge-composer must be removed in V18')
+    assert.equal(registeredSlots.get('conversation.view:fleet-session'), undefined, 'fleet-session tab must be removed in V18')
+    const dockSlot = registeredSlots.get('conversation.input.dock:fleet-bridge-dock')
+    assert.ok(dockSlot, 'fleet-bridge-dock must be registered in conversation.input.dock')
+    assert.equal(dockSlot.def.order, 10)
 
     // 2. Model engine options resolves cwd even on New Chat (empty sessionId)
     const modelOptionsSlot = registeredSlots.get('conversation.input.model.options:fleet-model-engine-options')
@@ -616,20 +614,19 @@ describe('V16 Main Navigation, Native Takeover & Connections UI', { skip: !hasBu
     const injectedOnNewChat = modelOptionsSlot.def.inject('')
     assert.equal(injectedOnNewChat.cwd, '/workspace/my-project')
 
-    // 3. onOpenedSession dismisses fleet panel, refreshes sessions, calls uiWorkspace.openSession, and activates fleet-session view
+    // 3. onOpenedSession dismisses fleet panel, refreshes sessions, calls uiWorkspace.openSession, and lands directly on native 对话 (NEVER activates fleet-session)
     const modelEl = modelOptionsSlot.comp({ sessionId: '', cwd: '/workspace/my-project' })
     modelEl.props.onOpenedSession('fleet-acp-opencode-new')
     await flushMicrotasks()
 
-    assert.deepEqual(events.slice(0, 4), [
+    assert.deepEqual(events, [
       ['selectPanel', null],
       ['sessions.refresh'],
       ['uiWorkspace.openSession', 'fleet-acp-opencode-new'],
-      ['uiConversation.activate', 'fleet-acp-opencode-new', 'fleet-session'],
     ])
   })
 
-  it('FleetNativeSessionView and FleetNativeComposer render hydrating and offline recovery UI cleanly', () => {
+  it('FleetBridgeInputDock renders hydrating and offline recovery UI cleanly (and null for native sessions)', () => {
     const harness = createHookHarness()
     const fakeDoc = {
       head: { appendChild: (el) => el },
@@ -645,36 +642,33 @@ describe('V16 Main Navigation, Native Takeover & Connections UI', { skip: !hasBu
       fileName: 'native-chat-bridge-v16.js',
       document: fakeDoc,
     })
-    const { FleetNativeSessionView, FleetNativeComposer, BRIDGE_HYDRATION_TIMEOUT_MS } = plugin
+    const { FleetBridgeInputDock, BRIDGE_HYDRATION_TIMEOUT_MS } = plugin
     assert.equal(BRIDGE_HYDRATION_TIMEOUT_MS, 2500)
 
+    // Native DSH session -> null
+    assert.equal(harness.render(FleetBridgeInputDock, { sessionId: 'ordinary-dsh-chat' }), null)
+
     // Hydrating state (before serverBindings loaded)
-    const hydratingView = harness.render(FleetNativeSessionView, { sessionId: 'fleet-acp-hydrating-1' })
-    assert.equal(hydratingView.props['data-fleet-bridge-state'], 'hydrating')
-    assert.ok(extractText(hydratingView).includes('正在同步会话状态…'))
+    const hydratingDock = harness.render(FleetBridgeInputDock, { sessionId: 'fleet-acp-hydrating-1' })
+    assert.equal(hydratingDock.props['data-fleet-bridge-state'], 'hydrating')
+    assert.ok(extractText(hydratingDock).includes('正在同步会话状态…'))
 
-    const hydratingComposer = harness.render(FleetNativeComposer, {
-      sessionId: 'fleet-acp-hydrating-1',
-      matched: { sessionId: 'fleet-acp-hydrating-1', engine: 'acp', bridgeState: 'hydrating' },
-    })
-    assert.equal(hydratingComposer.props['data-fleet-bridge-state'], 'hydrating')
-    assert.ok(extractText(hydratingComposer).includes('正在同步会话状态…'))
-
-    // Offline state via matched descriptor for composer
+    // Offline state via matched descriptor for dock
     const offlineHarness = createHookHarness()
     const { plugin: offlinePlugin } = loadBundle(bridgeBundleCode, offlineHarness.seeds, {
       fileName: 'native-chat-bridge-offline.js',
       document: fakeDoc,
     })
-    const offlineComposer = offlineHarness.render(offlinePlugin.FleetNativeComposer, {
+    const offlineDock = offlineHarness.render(offlinePlugin.FleetBridgeInputDock, {
       sessionId: 'custom-offline-session',
       matched: { sessionId: 'custom-offline-session', paneId: 'acp:s1', engine: 'acp', title: 'OpenCode', bridgeState: 'offline' },
     })
-    assert.equal(offlineComposer.props['data-fleet-bridge-state'], 'offline')
-    const composerText = extractText(offlineComposer)
-    assert.ok(composerText.includes('重新拉起 / 恢复会话'))
-    assert.ok(composerText.includes('从侧栏移出'))
-    assert.equal(composerText.includes('正在加载模型'), false)
+    assert.equal(offlineDock.props['data-fleet-bridge-state'], 'offline')
+    const dockText = extractText(offlineDock)
+    assert.ok(dockText.includes('底层进程已停止 · 直接发消息将自动恢复会话'))
+    assert.ok(dockText.includes('立即恢复会话'))
+    assert.ok(dockText.includes('从侧栏移出'))
+    assert.equal(dockText.includes('正在加载模型'), false)
 
     harness.unmount()
     offlineHarness.unmount()

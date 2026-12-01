@@ -105,102 +105,11 @@ describe('V15 Settings, Topology & Native Bridge Polish', () => {
     assert.match(hoverBody, /opacity:\s*0\.72/, 'hover card meta must use muted opacity 0.72')
   })
 
-  it('createAutoActivateGuard retries along [0, 60, 180, 360]ms and stops once fleet tab is active', () => {
-    assert.deepEqual([...bridgeMod.DEFAULT_AUTO_ACTIVATE_DELAYS], [0, 60, 180, 360])
-
-    const scheduled = []
-    const cancelledHandles = []
-    let nextHandle = 1
-    let active = false
-    const calls = []
-
-    const guard = bridgeMod.createAutoActivateGuard({
-      sessionId: 'sess-herdr-1',
-      activate: (id) => {
-        calls.push(id)
-        if (calls.length === 2) active = true
-      },
-      isFleetTabActive: () => active,
-      schedule: (fn, delay) => {
-        const handle = nextHandle++
-        scheduled.push({ handle, delay, fn, cancelled: false })
-        return handle
-      },
-      cancelSchedule: (handle) => {
-        cancelledHandles.push(handle)
-        const item = scheduled.find((entry) => entry.handle === handle)
-        if (item) item.cancelled = true
-      },
-    })
-
-    guard.start()
-    // 0ms fired synchronously, 3 delayed retries queued (60, 180, 360)
-    assert.deepEqual(calls, ['sess-herdr-1'])
-    assert.deepEqual(scheduled.map((s) => s.delay), [60, 180, 360])
-    assert.equal(guard.pendingCount(), 3)
-
-    // Fire 60ms timer -> activates and marks fleet tab active -> cancels remaining 180ms & 360ms
-    scheduled[0].fn()
-    assert.deepEqual(calls, ['sess-herdr-1', 'sess-herdr-1'])
-    assert.equal(guard.isSatisfied(), true)
-    assert.equal(guard.pendingCount(), 0)
-    assert.deepEqual(cancelledHandles, [2, 3])
-
-    // Subsequent stray callbacks do nothing
-    scheduled[1].fn()
-    scheduled[2].fn()
-    assert.equal(calls.length, 2)
-  })
-
-  it('createAutoActivateGuard cancels all remaining retries immediately when user manually switches tab', () => {
-    const scheduled = []
-    const cancelledHandles = []
-    let nextHandle = 1
-    const calls = []
-
-    const guard = bridgeMod.createAutoActivateGuard({
-      sessionId: 'sess-acp-2',
-      activate: (id) => calls.push(id),
-      isFleetTabActive: () => false,
-      schedule: (fn, delay) => {
-        const handle = nextHandle++
-        scheduled.push({ handle, delay, fn })
-        return handle
-      },
-      cancelSchedule: (handle) => cancelledHandles.push(handle),
-    })
-
-    guard.start()
-    assert.equal(calls.length, 1)
-    assert.equal(guard.pendingCount(), 3)
-
-    // User clicks native `对话` tab before 60ms timer fires
-    guard.cancelByUser()
-    assert.equal(guard.isUserCancelled(), true)
-    assert.equal(guard.isCancelled(), true)
-    assert.equal(guard.pendingCount(), 0)
-    assert.deepEqual(cancelledHandles, [1, 2, 3])
-
-    // Even if a timer callback were invoked later, it must never re-activate fleet tab
-    for (const item of scheduled) item.fn()
-    assert.equal(calls.length, 1)
-  })
-
-  it('isNonFleetTabTarget distinguishes DSH native tabs from Herdr / ACP tab', () => {
-    const makeTab = (text, id = '') => ({
-      textContent: text,
-      id,
-      getAttribute: (name) => (name === 'data-tab-id' ? id : ''),
-      closest: (sel) => (sel.includes('[role="tab"]') ? tab : null),
-    })
-    let tab = makeTab('对话', 'chat')
-    assert.equal(bridgeMod.isNonFleetTabTarget(tab), true)
-
-    tab = makeTab('Herdr / ACP', 'fleet-session')
-    assert.equal(bridgeMod.isNonFleetTabTarget(tab), false)
-
-    const nonTab = { closest: () => null }
-    assert.equal(bridgeMod.isNonFleetTabTarget(nonTab), false)
+  it('removes V15 Herdr / ACP auto-activate hijacking so bridged sessions land directly on native 对话', () => {
+    assert.equal(bridgeMod.createAutoActivateGuard, undefined)
+    assert.equal(bridgeMod.isNonFleetTabTarget, undefined)
+    const mainSrc = readSource('src/main.js')
+    assert.doesNotMatch(mainSrc, /Herdr \/ ACP|seedFleetViewPreference|activateFleetView/)
   })
 
   it('enforces repo hard rules (zero backdrop-filter, zero <select>, zero emoji, zero --dsw-* in owned CSS)', () => {
