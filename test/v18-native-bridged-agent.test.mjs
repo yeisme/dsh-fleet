@@ -7,6 +7,7 @@ import { describe, it } from 'node:test'
 
 import { FleetBridgedAgent } from '../lib/bridge/fleet-bridged-agent.js'
 import { SessionEventMirror } from '../lib/bridge/session-event-mirror.js'
+import { validateRequest } from '../lib/fleet/actions.js'
 import {
   attachDshWorkspaceSync,
   bindingSessionId,
@@ -328,6 +329,16 @@ describe('V18 Native Bridged Agent & SessionEventMirror', () => {
     assert.equal(actCalls.length, 1)
     assert.equal(actCalls[0].verb, 'prompt')
     assert.equal(actCalls[0].text, 'Hello ACP')
+    assert.equal('id' in actCalls[0], false)
+    assert.doesNotThrow(() => validateRequest(actCalls[0]))
+
+    // Inbox consumption MUST append a matching dequeue splice so DSH client inbox projection clears immediately
+    const splices = session.snapshotEvents().filter((e) => e.type === 'agent/inbox/spliced')
+    const lastTwo = splices.slice(-2)
+    assert.equal(lastTwo.length, 2)
+    assert.equal(lastTwo[0].data.inserted.length, 1)
+    assert.equal(lastTwo[1].data.removedCount, 1)
+    assert.equal(lastTwo[1].data.inserted.length, 0)
 
     // Complete turn via stream event -> transitions back to idle and resolves whenIdle()
     const idlePromise = agent.whenIdle()
@@ -894,5 +905,133 @@ describe('V18 Native Bridged Agent & SessionEventMirror', () => {
     assert.deepEqual(actVerbs.slice(1), ['cancel', 'interrupt'])
 
     sync.dispose()
+  })
+
+  it('handles Cordis strict-inject throws, callable-thenable agents.register, and multi-agent registration without errors', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-v18-cordis-'))
+    const repoDir = path.join(tmpDir, 'repo')
+    fs.mkdirSync(repoDir, { recursive: true })
+
+    const baseHost = createMockHost()
+    let awaitedCount = 0
+    const strictAgents = {
+      get: (id) => baseHost.agents.get(id),
+      list: () => baseHost.agents.list(),
+      carrier: (agent) => baseHost.agents.carrier(agent),
+      register(agent) {
+        const unregister = baseHost.agents.register(agent)
+        const promise = Promise.resolve().then(() => {
+          awaitedCount += 1
+          return unregister
+        })
+        // Mimic Cordis `effect(async function* ...)` callable thenable
+        const wrapper = () => unregister()
+        wrapper.then = (...args) => promise.then(...args)
+        wrapper.catch = (...args) => promise.catch(...args)
+        wrapper.finally = (...args) => promise.finally(...args)
+        return wrapper
+      },
+    }
+
+    const serviceMap = {
+      workspaceRegistry: baseHost.workspaceRegistry,
+      sessions: baseHost.sessions,
+      agents: strictAgents,
+      llm: baseHost.llm,
+    }
+    const makeStrictScope = (allowed) => new Proxy(baseHost.ctx, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && prop in serviceMap) {
+          if (!allowed.has(prop)) throw new Error(`cannot get property "${prop}" without inject`)
+          return serviceMap[prop]
+        }
+        if (prop === 'inject') {
+          return (deps, cb) => {
+            const list = Array.isArray(deps) ? deps : []
+            if (list.every((dep) => dep in serviceMap)) {
+              return cb(makeStrictScope(new Set([...allowed, ...list])))
+            }
+            return () => {}
+          }
+        }
+        if (typeof prop === 'string' && !allowed.has(prop)) {
+          throw new Error(`cannot get property "${prop}" without inject`)
+        }
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    const strictCtx = makeStrictScope(new Set(['inject', 'on', 'emit', 'events', 'logger', 'extend', 'plugin', 'root']))
+
+    const sync = attachDshWorkspaceSync(strictCtx, {
+      panes: () => [
+        { id: 'w1:p1', cwd: repoDir, status: 'idle', agentKind: 'claude', lastActivityAt: Date.now() },
+        { id: 'w1:p2', cwd: repoDir, status: 'idle', agentKind: 'codex', lastActivityAt: Date.now() },
+      ],
+      acpSessions: () => [
+        { id: 'opencode-cordis', cwd: repoDir, status: 'idle', running: true, agentKind: 'opencode', lastActivityAt: Date.now() },
+      ],
+      bindingsPath: path.join(tmpDir, 'bindings.json'),
+      prefsPath: path.join(tmpDir, 'prefs.json'),
+      autoStart: false,
+      home: tmpDir,
+    })
+
+    const res = await sync.reconcile({ force: true })
+    assert.equal(res.ok, true)
+    assert.equal(awaitedCount, 3)
+    const stats = sync.getStats()
+    assert.equal(stats.bridgedAgents, 3)
+    assert.equal(stats.lastRegisterError, null)
+    assert.equal(stats.hostAgentsAttached, true)
+    assert.equal(stats.hostLlmAttached, true)
+
+    sync.dispose()
+  })
+
+  it('does NOT duplicate live-streamed ACP turns when syncAcpHistory runs on subsequent reconcile', async () => {
+    const host = createMockHost()
+    const session = host.sessions.create('fleet-acp-dedup-1', { cwd: '/tmp/repo' })
+    const streamListeners = new Set()
+    const persistedFrames = []
+    const acp = {
+      onStreamEvent(fn) { streamListeners.add(fn); return () => streamListeners.delete(fn) },
+      getSessionFrames() { return [...persistedFrames] },
+      list: () => [{ id: 'dedup-1', status: 'idle', running: true }],
+      async act(req) {
+        persistedFrames.push({ id: 'acp-f-user-1', kind: 'user', role: 'user', text: req.text, at: Date.now() })
+        return { ok: true }
+      },
+    }
+
+    const mirror = new SessionEventMirror({ ctx: host.ctx, sessions: host.sessions, agents: host.agents, acp })
+    const binding = { sessionId: session.id, runtime: 'acp', paneId: 'dedup-1', cwd: '/tmp/repo', agentKind: 'opencode', running: true }
+    await mirror.ensureSessionMirrored({ session, binding, title: 'OpenCode Dedup' })
+    const agent = new FleetBridgedAgent({ ctx: host.ctx, session, binding, acp, eventMirror: mirror, agents: host.agents })
+    host.agents.register(agent)
+    mirror.attachAgent(session.id, agent)
+
+    agent.followup({ id: 'u-dedup-1', role: 'user', content: [{ type: 'text', text: 'Ping' }], source: { kind: 'user' } })
+    await flushMicrotasks(15)
+
+    // Mid-turn reconcile MUST NOT duplicate while turn is open
+    const midMirrored = await mirror.syncAcpHistory(session.id, { session, binding })
+    assert.equal(midMirrored, 0)
+
+    // Simulate AcpProvider persisting the assistant frame before turn-end
+    persistedFrames.push({ id: 'acp-f-asst-1', kind: 'text', role: 'assistant', text: 'PONG_ONCE', at: Date.now() })
+    for (const fn of streamListeners) {
+      fn({ type: 'text-delta', sessionId: 'dedup-1', timestamp: Date.now(), data: { text: 'PONG_ONCE' } })
+      fn({ type: 'turn-end', sessionId: 'dedup-1', timestamp: Date.now(), data: { stopReason: 'end_turn' } })
+    }
+    await flushMicrotasks(15)
+
+    // Subsequent reconcile MUST see frame IDs already marked and append 0 duplicates
+    const afterMirrored = await mirror.ensureSessionMirrored({ session, binding, title: 'OpenCode Dedup' })
+    assert.equal(afterMirrored.mirroredCount, 0)
+    const assistantMessages = session.snapshotEvents().filter((e) => e.type === 'assistant/message')
+    assert.equal(assistantMessages.length, 1)
+
+    agent.dispose()
+    mirror.dispose()
   })
 })
