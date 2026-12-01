@@ -26,7 +26,8 @@
     "dev": "bun scripts/build.mjs --write-client --watch",
     "check": "bun scripts/build.mjs --check && node scripts/gen-fixtures.mjs --check",
     "fixtures": "node scripts/gen-fixtures.mjs",
-    "test": "node --test \"test/**/*.test.mjs\""
+    "test": "node --test \"test/**/*.test.mjs\"",
+    "verify:release": "node scripts/release-verify.mjs"
   },
   "dsh": {
     "bundle": {
