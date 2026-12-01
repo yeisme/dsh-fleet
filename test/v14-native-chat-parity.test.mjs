@@ -7,7 +7,9 @@ import { build, ROOT } from './helpers/bun-build.mjs'
 import { permissiveReact, simulateLoader } from './helpers/loader-sim.mjs'
 import { scanText } from './helpers/hard-rules.mjs'
 import {
+  approveBridgedSession,
   getBridgeActiveTab,
+  getBridgeFrames,
   listBridgeFiles,
   normalizeBridgeTab,
   registerBridgeSessionHandlers,
@@ -324,6 +326,56 @@ describe('V14 Native Chat Parity (Track B1)', () => {
       { client: mockClient, binding: { sessionId: 'herdr-sess', paneId: 'w1:p2', engine: 'herdr' } },
     )
     assert.deepEqual(herdrDeny.act, { pane: 'w1:p2', verb: 'answer', text: 'n', expectRevision: 11 })
+
+    // V14 SDK Track B1 <-> B2 glue: respondAcpPermission(targetId, payload) & getAcpFrames(targetId, opts)
+    const sdkCalls = []
+    const sdkClient = {
+      acp: {
+        respondAcpPermission: async (targetId, payload) => {
+          sdkCalls.push({ kind: 'permission', targetId, payload })
+          return { ok: true, resolved: true, sessionId: targetId, decision: payload.decision }
+        },
+        getAcpFrames: async (targetId, opts) => {
+          sdkCalls.push({ kind: 'frames', targetId, opts })
+          return { ok: true, source: 'live', frames: [{ id: 'acp-f:1', kind: 'text', role: 'assistant', text: 'ACP live' }] }
+        },
+      },
+      panes: {
+        act: async () => { throw new Error('panes.act should not be called when respondAcpPermission succeeds') },
+        getFrames: async () => { throw new Error('panes.getFrames should not be called when getAcpFrames succeeds') },
+      },
+    }
+    const sdkApprove = await approveBridgedSession(
+      'dsh-uuid-99',
+      'always_allow',
+      { id: 'acp-perm:42', requestId: '42', source: 'acp', options: [{ optionId: 'opt-always', kind: 'allow_always', name: 'Always' }], revision: 9 },
+      { client: sdkClient, binding: { sessionId: 'dsh-uuid-99', paneId: 'acp:opencode-1', engine: 'acp' } },
+    )
+    assert.equal(sdkApprove.ok, true)
+    assert.equal(sdkApprove.resolved, true)
+    assert.deepEqual(sdkCalls[0], {
+      kind: 'permission',
+      targetId: 'acp:opencode-1',
+      payload: { requestId: '42', decision: 'allow_always', optionId: 'opt-always', expectRevision: 9 },
+    })
+
+    const sdkFrames = await getBridgeFrames(
+      'dsh-uuid-99',
+      { limit: 40 },
+      { client: sdkClient, binding: { sessionId: 'dsh-uuid-99', paneId: 'acp:opencode-1', engine: 'acp' } },
+    )
+    assert.equal(sdkFrames.ok, true)
+    assert.equal(sdkFrames.frames[0].text, 'ACP live')
+    assert.deepEqual(sdkCalls[1], { kind: 'frames', targetId: 'acp:opencode-1', opts: { limit: 40 } })
+
+    // extractPendingApproval skips resolved ACP permission frames (both inline resolved:true and trailing permissionDecision)
+    assert.equal(
+      surfaceMod.extractPendingApproval({ id: 'acp:1', status: 'working' }, [
+        { id: 'acp-perm:7', kind: 'permission_request', permissionRequest: { requestId: '7', title: 'Run cmd', command: 'ls', resolved: false } },
+        { id: 'acp-f:8', kind: 'text', permissionDecision: { requestId: '7', decision: 'allow_once', resolved: true } },
+      ]),
+      null,
+    )
   })
 
   it('wires live adaptive polling, OvisApprovalCard actions, V2 icons, and obeys all hard rules', () => {

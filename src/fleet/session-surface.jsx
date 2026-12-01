@@ -45,7 +45,7 @@ function approvalFromCandidate(candidate, source, fallbackRevision, fallbackId) 
     request.label,
     source === 'acp' ? 'ACP 权限请求' : '需要批准',
   )
-  const id = firstValue(request.id, request.requestId, request.approvalId, candidate.id, fallbackId)
+  const id = firstValue(request.requestId, request.id, request.approvalId, candidate.id, fallbackId)
   const revision = firstValue(request.revision, candidate.revision, fallbackRevision)
   const options = normalizeOptions(firstValue(request.options, request.choices, request.actions))
   if (!command && !summary && !request.prompt && !request.title && !request.reason) return null
@@ -73,13 +73,35 @@ export function extractPendingApproval(pane, frames) {
     if (herdr) return herdr
   }
 
-  for (const frame of Array.isArray(frames) ? frames : []) {
+  const list = Array.isArray(frames) ? frames : []
+  const resolvedRequestIds = new Set()
+  for (const frame of list) {
+    if (!frame || typeof frame !== 'object') continue
+    const decision = frame.permissionDecision
+    if (decision && typeof decision === 'object' && decision.resolved === true && decision.requestId !== null && decision.requestId !== undefined) {
+      resolvedRequestIds.add(String(decision.requestId))
+    }
+  }
+
+  for (const frame of list) {
     if (!frame || typeof frame !== 'object') continue
     const kind = String(frame.kind || frame.type || '').toLowerCase()
     const permission = kind === 'approval' || kind === 'permissionrequest' || kind === 'permission_request'
     const nested = frame.permissionRequest || frame.approval || frame.request || frame.data || frame.payload
     if (!permission && !frame.permissionRequest && !frame.approval && !frame.request && !nested?.permissionRequest && !nested?.approval) continue
     const candidate = nested?.permissionRequest || nested?.approval || nested || frame
+    const toolStatus = String(frame.toolStatus ?? candidate.status ?? '').toLowerCase()
+    const reqKey = firstValue(candidate.requestId, frame.requestId, candidate.id, frame.id)
+    if (
+      candidate.resolved === true
+      || frame.resolved === true
+      || toolStatus === 'approved'
+      || toolStatus === 'rejected'
+      || toolStatus === 'resolved'
+      || (reqKey !== undefined && resolvedRequestIds.has(String(reqKey)))
+    ) {
+      continue
+    }
     const acp = approvalFromCandidate(candidate, 'acp', pane?.revision, frame.id || frame.requestId)
     if (acp) return acp
   }

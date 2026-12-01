@@ -487,6 +487,9 @@ describe('SessionBriefEngine: title priority, taskBrief, recentActions, caching 
         if (args.includes('rev-parse')) {
           child.stdout.emit('data', '/tmp/demo/wt-v6\n.git/worktrees/wt-v6\n/tmp/demo/repo/.git\n')
           child.emit('close', 0)
+        } else if (args.includes('diff')) {
+          child.stdout.emit('data', ' 1 file changed, 12 insertions(+), 3 deletions(-)\n')
+          child.emit('close', 0)
         } else {
           child.stdout.emit('data', '## feat/v6...origin/feat/v6\n M lib/a.js\n?? lib/b.js\n')
           child.emit('close', 0)
@@ -498,7 +501,9 @@ describe('SessionBriefEngine: title priority, taskBrief, recentActions, caching 
     const engine = new SessionBriefEngine({ spawn: mockSpawn })
     const meta = await engine.getGitMeta('/tmp/demo/wt-v6')
     assert.deepEqual(meta, { branch: 'feat/v6', worktree: 'wt-v6', dirtyCount: 2 })
-    assert.equal(calls.length, 2)
+    assert.equal(meta.additions, 12)
+    assert.equal(meta.deletions, 3)
+    assert.equal(calls.length, 3)
     assert.ok(calls.every((c) => c.cmd === 'git' && c.opts.shell === false))
 
     // Non-throwing on spawn error

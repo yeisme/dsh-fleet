@@ -554,9 +554,17 @@ export function resolveApprovalAnswer(decision, approval = null, engine = 'herdr
     acpDecision,
     text,
     isAcp,
+    matchedOptionId: matchedOptionId || null,
     optionId: matchedOptionId || acpDecision,
   }
 }
+
+const ACP_TERMINAL_PERMISSION_REASONS = new Set([
+  'policy-denied',
+  'permission-expired',
+  'no-pending-permission',
+  'invalid-permission-decision',
+])
 
 export async function respondBridgedApproval(sessionId, decision, approval = null, { client = api, binding: bindingOverride = null } = {}) {
   const binding = bindingOverride ?? getRawBindingForSession(sessionId)
@@ -564,8 +572,27 @@ export async function respondBridgedApproval(sessionId, decision, approval = nul
   const effectiveApproval = approval ?? (binding.pane?.pendingApproval && typeof binding.pane.pendingApproval === 'object' ? binding.pane.pendingApproval : null)
   const resolved = resolveApprovalAnswer(decision, effectiveApproval, binding.engine)
   const expectRevision = effectiveApproval?.revision ?? binding.pane?.revision ?? null
+  const requestId = effectiveApproval?.requestId ?? effectiveApproval?.id ?? null
   const acpClient = client?.acp
   if (resolved.isAcp && acpClient) {
+    if (typeof acpClient.respondAcpPermission === 'function') {
+      try {
+        const targetId = binding.paneId || binding.sessionId
+        const res = await acpClient.respondAcpPermission(targetId, {
+          requestId,
+          decision: resolved.acpDecision,
+          ...(resolved.matchedOptionId ? { optionId: resolved.matchedOptionId } : {}),
+          ...(expectRevision == null ? {} : { expectRevision }),
+        })
+        if (res && res.ok !== false) {
+          notifyBridgeSessionUpdated(sessionId)
+          return res
+        }
+        if (res && ACP_TERMINAL_PERMISSION_REASONS.has(res.reason)) {
+          return res
+        }
+      } catch { /* fall back to legacy ACP responder or standard panes.act answer below */ }
+    }
     const acpResponder = acpClient.respondPermission
       ?? acpClient.answerPermission
       ?? acpClient.decidePermission
@@ -575,7 +602,7 @@ export async function respondBridgedApproval(sessionId, decision, approval = nul
         const res = await acpResponder({
           sessionId: binding.sessionId,
           paneId: binding.paneId,
-          requestId: effectiveApproval?.id ?? null,
+          requestId,
           decision: resolved.acpDecision,
           optionId: resolved.optionId,
           ...(expectRevision == null ? {} : { expectRevision }),
@@ -602,6 +629,8 @@ export async function respondBridgedApproval(sessionId, decision, approval = nul
   }
 }
 
+export const approveBridgedSession = respondBridgedApproval
+
 export function listBridgeFiles(sessionId, query = '', { client = api, binding: bindingOverride = null } = {}) {
   const binding = bindingOverride ?? getRawBindingForSession(sessionId)
   const targetPaneId = binding?.paneId ?? String(sessionId ?? '').trim()
@@ -613,9 +642,23 @@ export function listBridgeFiles(sessionId, query = '', { client = api, binding: 
     .catch(() => ({ ok: false, reason: 'bridge-unavailable', files: [] }))
 }
 
-export function getBridgeFrames(sessionId, options) {
-  const binding = getRawBindingForSession(sessionId)
-  return binding ? api.panes.getFrames(binding.paneId, options) : Promise.resolve({ ok: false, reason: 'unknown-session', frames: [] })
+export async function getBridgeFrames(sessionId, options, { client = api, binding: bindingOverride = null } = {}) {
+  const binding = bindingOverride ?? getRawBindingForSession(sessionId)
+  if (!binding) return { ok: false, reason: 'unknown-session', frames: [] }
+  if (binding.engine === 'acp' && typeof client?.acp?.getAcpFrames === 'function') {
+    try {
+      const res = await client.acp.getAcpFrames(binding.paneId || binding.sessionId, options)
+      if (res && res.ok !== false && Array.isArray(res.frames)) {
+        if (res.frames.length > 0 || res.pendingPermission || res.source === 'live' || res.source === 'history') {
+          return res
+        }
+      }
+    } catch { /* fall back to standard panes.getFrames below */ }
+  }
+  if (typeof client?.panes?.getFrames !== 'function') {
+    return { ok: false, reason: 'bridge-unavailable', frames: [] }
+  }
+  return client.panes.getFrames(binding.paneId, options)
 }
 
 export function getBridgeScreen(sessionId, options) {

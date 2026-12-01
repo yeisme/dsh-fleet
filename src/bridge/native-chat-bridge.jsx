@@ -44,13 +44,13 @@ import {
   requestBridgeOpenInFleet,
   respondBridgedApproval,
   sendBridgedPrompt,
-  setBridgeActiveTab,
   spawnBridgedSession,
   useBridgeActivePanes,
   useBridgeActiveTab,
   useBridgeSessionRefreshSeq,
   useFleetBinding,
 } from './fleet-bridge-store.js'
+import { setBridgeActiveTab } from './fleet-bridge-store.js'
 
 const PANEL_BG = 'var(--fleet-bg)'
 const ELEV_BG = 'var(--fleet-bg-elev)'
@@ -363,7 +363,7 @@ function extractToolCallsFromFrame(frame, fallbackId) {
     name,
     category: classifyToolCategory(name),
     target,
-    status: normalizeToolStatus(tc.outcome ?? tc.status ?? frame.status, frame),
+    status: normalizeToolStatus(tc.outcome ?? tc.toolStatus ?? tc.status ?? frame.toolStatus ?? frame.status, frame),
     durationMs: extractDurationMs(tc) ?? extractDurationMs(frame),
     output,
     isResultUpdate: kind === 'tool_result' || kind === 'tool_call_update',
