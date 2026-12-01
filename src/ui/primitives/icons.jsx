@@ -1016,66 +1016,70 @@ export function IconDownload({ size = 14, strokeWidth = 1.55, ...props }) {
   )
 }
 
-/* ------------------------------------------------------------------------- V8 macOS Sequoia IconTile */
+/* ------------------------------------------------------------------------- V15 Restrained Hairline IconTile */
+
+const NEUTRAL_TILE_BG = 'var(--fl-bg-sheet, #f8f9fb)'
+const NEUTRAL_TILE_BD = 'var(--fl-edge, rgba(15, 23, 42, 0.09))'
 
 const ICON_TILE_TONES = {
   blue: {
-    color: 'var(--fleet-tile-blue-fg, #0A84FF)',
-    bg: 'var(--fleet-tile-blue-bg, linear-gradient(180deg, rgba(10, 132, 255, 0.18), rgba(10, 132, 255, 0.08)))',
-    border: 'var(--fleet-tile-blue-bd, rgba(10, 132, 255, 0.28))',
+    color: 'var(--fleet-tile-blue-fg, var(--fleet-c-blue, #007AFF))',
+    bg: 'var(--fleet-tile-blue-bg, ' + NEUTRAL_TILE_BG + ')',
+    border: 'var(--fleet-tile-blue-bd, ' + NEUTRAL_TILE_BD + ')',
   },
   indigo: {
-    color: 'var(--fleet-tile-indigo-fg, #5E5CE6)',
-    bg: 'var(--fleet-tile-indigo-bg, linear-gradient(180deg, rgba(94, 92, 230, 0.20), rgba(94, 92, 230, 0.09)))',
-    border: 'var(--fleet-tile-indigo-bd, rgba(94, 92, 230, 0.30))',
+    color: 'var(--fleet-tile-indigo-fg, var(--fleet-c-indigo, #2563EB))',
+    bg: 'var(--fleet-tile-indigo-bg, ' + NEUTRAL_TILE_BG + ')',
+    border: 'var(--fleet-tile-indigo-bd, ' + NEUTRAL_TILE_BD + ')',
   },
   teal: {
-    color: 'var(--fleet-tile-teal-fg, #2BBAC5)',
-    bg: 'var(--fleet-tile-teal-bg, linear-gradient(180deg, rgba(64, 200, 224, 0.20), rgba(64, 200, 224, 0.08)))',
-    border: 'var(--fleet-tile-teal-bd, rgba(64, 200, 224, 0.30))',
+    color: 'var(--fleet-tile-teal-fg, var(--fleet-c-teal, #0891B2))',
+    bg: 'var(--fleet-tile-teal-bg, ' + NEUTRAL_TILE_BG + ')',
+    border: 'var(--fleet-tile-teal-bd, ' + NEUTRAL_TILE_BD + ')',
   },
   emerald: {
-    color: 'var(--fleet-tile-emerald-fg, #30D158)',
-    bg: 'var(--fleet-tile-emerald-bg, linear-gradient(180deg, rgba(48, 209, 88, 0.19), rgba(48, 209, 88, 0.08)))',
-    border: 'var(--fleet-tile-emerald-bd, rgba(48, 209, 88, 0.28))',
+    color: 'var(--fleet-tile-emerald-fg, var(--fleet-c-emerald, #16A34A))',
+    bg: 'var(--fleet-tile-emerald-bg, ' + NEUTRAL_TILE_BG + ')',
+    border: 'var(--fleet-tile-emerald-bd, ' + NEUTRAL_TILE_BD + ')',
   },
   amber: {
-    color: 'var(--fleet-tile-amber-fg, #FF9F0A)',
-    bg: 'var(--fleet-tile-amber-bg, linear-gradient(180deg, rgba(255, 159, 10, 0.20), rgba(255, 159, 10, 0.09)))',
-    border: 'var(--fleet-tile-amber-bd, rgba(255, 159, 10, 0.30))',
+    color: 'var(--fleet-tile-amber-fg, var(--fleet-c-amber, #D97706))',
+    bg: 'var(--fleet-tile-amber-bg, ' + NEUTRAL_TILE_BG + ')',
+    border: 'var(--fleet-tile-amber-bd, ' + NEUTRAL_TILE_BD + ')',
   },
   coral: {
-    color: 'var(--fleet-tile-coral-fg, #FF453A)',
-    bg: 'var(--fleet-tile-coral-bg, linear-gradient(180deg, rgba(255, 69, 58, 0.19), rgba(255, 69, 58, 0.08)))',
-    border: 'var(--fleet-tile-coral-bd, rgba(255, 69, 58, 0.28))',
+    color: 'var(--fleet-tile-coral-fg, var(--fleet-c-coral, #DC2626))',
+    bg: 'var(--fleet-tile-coral-bg, ' + NEUTRAL_TILE_BG + ')',
+    border: 'var(--fleet-tile-coral-bd, ' + NEUTRAL_TILE_BD + ')',
   },
   violet: {
-    color: 'var(--fleet-tile-violet-fg, #BF5AF2)',
-    bg: 'var(--fleet-tile-violet-bg, linear-gradient(180deg, rgba(191, 90, 242, 0.20), rgba(191, 90, 242, 0.09)))',
-    border: 'var(--fleet-tile-violet-bd, rgba(191, 90, 242, 0.30))',
+    color: 'var(--fleet-tile-violet-fg, var(--fleet-c-violet, #0891B2))',
+    bg: 'var(--fleet-tile-violet-bg, ' + NEUTRAL_TILE_BG + ')',
+    border: 'var(--fleet-tile-violet-bd, ' + NEUTRAL_TILE_BD + ')',
   },
   slate: {
-    color: 'var(--fleet-tile-slate-fg, #8E8E93)',
-    bg: 'var(--fleet-tile-slate-bg, linear-gradient(180deg, rgba(142, 142, 147, 0.18), rgba(142, 142, 147, 0.08)))',
-    border: 'var(--fleet-tile-slate-bd, rgba(142, 142, 147, 0.26))',
+    color: 'var(--fleet-tile-slate-fg, var(--fleet-c-slate, #64748B))',
+    bg: 'var(--fleet-tile-slate-bg, ' + NEUTRAL_TILE_BG + ')',
+    border: 'var(--fleet-tile-slate-bd, ' + NEUTRAL_TILE_BD + ')',
   },
 }
 
 /**
- * macOS Sequoia tinted squircle icon badge (`tone`: blue | indigo | teal | emerald | amber | coral | violet | slate).
+ * Restrained hairline squircle icon badge (`tone`: blue | indigo | teal | emerald | amber | coral | violet | slate).
+ * Uses neutral surface + 1px hairline + semantic stroke; `violet` & `indigo` map cleanly to teal/cobalt chrome.
  */
 export function IconTile({
   children,
   icon: IconComp,
-  tone = 'blue',
+  tone = 'slate',
   size = 22,
   className = '',
   style,
   ...rest
 }) {
-  const safeTone = Object.hasOwn(ICON_TILE_TONES, tone) ? tone : 'blue'
+  const safeTone = Object.hasOwn(ICON_TILE_TONES, tone) ? tone : 'slate'
   const palette = ICON_TILE_TONES[safeTone]
-  const radius = Math.max(5, Math.round(size * 0.28))
+  const radius = Math.max(6, Math.round(size * 0.28))
   const iconSize = Math.max(10, Math.round(size * 0.56))
   const cls = ['dsh-fleet-icon-tile', `dsh-fleet-icon-tile--${safeTone}`, className]
     .filter(Boolean)
@@ -1096,8 +1100,8 @@ export function IconTile({
         flexShrink: 0,
         color: palette.color,
         background: palette.bg,
-        border: `0.5px solid ${palette.border}`,
-        boxShadow: 'inset 0 0.5px 0 rgba(255, 255, 255, 0.26)',
+        border: `var(--fl-hairline, 1px) solid ${palette.border}`,
+        boxShadow: 'var(--fl-inset-top, none)',
         ...style,
       }}
       {...rest}
@@ -1274,8 +1278,8 @@ const BUILD_FILE_SPEC = { key: 'build', color: '#F59E0B', Comp: FileGlyphBuild }
 const GIT_FILE_SPEC = { key: 'git', color: '#F05032', Comp: FileGlyphGit }
 const ENV_FILE_SPEC = { key: 'env', color: '#E5A00D', Comp: FileGlyphEnv }
 const LOCK_FILE_SPEC = { key: 'lock', color: '#64748B', Comp: FileGlyphLock }
-const CONFIG_FILE_SPEC = { key: 'config', color: '#AF52DE', Comp: FileGlyphConfig }
-const DOC_FILE_SPEC = { key: 'doc', color: '#5E5CE6', Comp: FileGlyphDoc }
+const CONFIG_FILE_SPEC = { key: 'config', color: '#0891B2', Comp: FileGlyphConfig }
+const DOC_FILE_SPEC = { key: 'doc', color: '#2563EB', Comp: FileGlyphDoc }
 const OTHER_FILE_SPEC = { key: 'other', color: '#8E8E93', Comp: FileGlyphGeneric }
 
 const FILE_TYPE_SPECS = [
