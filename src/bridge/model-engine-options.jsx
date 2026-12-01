@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createFleetApiClient } from '../sdk/fleet-api-client.js'
 import { AgentGlyph, IconCheck, IconSpinner } from '../ui/primitives/icons.jsx'
 import { ensureFleetStyles } from '../ui/styles/index.js'
-import { getBindingForSession, spawnBridgedSession, useBridgePane, useFleetBinding } from './fleet-bridge-store.js'
+import { getBindingForSession, spawnBridgedSession, useBridgePane, useBridgeSessionDescriptor, useFleetBinding } from './fleet-bridge-store.js'
 
 const KNOWN_PRESET_GLYPHS = new Set([
   'dsh',
@@ -225,7 +225,8 @@ export function FleetModelEngineOptions({
 }) {
   const visibleBinding = useFleetBinding(sessionId)
   const bridgePane = useBridgePane(sessionId)
-  const activeBinding = visibleBinding ?? (sessionId ? getBindingForSession(sessionId) : null)
+  const bridgeDescriptor = useBridgeSessionDescriptor(sessionId)
+  const activeBinding = visibleBinding ?? (sessionId ? getBindingForSession(sessionId) : null) ?? bridgeDescriptor
   const isNativeDsh = !activeBinding && !bridgePane
 
   const [acpPresets, setAcpPresets] = useState([FALLBACK_ACP_PRESET])
@@ -279,18 +280,21 @@ export function FleetModelEngineOptions({
     try {
       const result = await spawnSession(payload)
       if (!result || result.ok === false || !result.sessionId) {
-        const message = String(
+        const baseMessage = String(
           result?.message
           || result?.error?.message
           || result?.error
           || result?.reason
           || '启动运行引擎失败',
         )
-        reportFailure?.(message)
+        const detail = typeof result?.detail === 'string' && result.detail.trim() && !baseMessage.includes(result.detail.trim())
+          ? ` (${result.detail.trim()})`
+          : ''
+        reportFailure?.(`${baseMessage}${detail}`)
         return
       }
       dismiss?.()
-      onOpenedSession?.(result.sessionId, result)
+      void onOpenedSession?.(result.sessionId, result)
     } catch (error) {
       const message = error && typeof error.message === 'string' && error.message
         ? error.message

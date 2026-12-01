@@ -13,14 +13,18 @@ import { parseFileRefString } from '../fleet/file-link-helpers.js'
 import {
   AgentGlyph,
   FileTypeIcon,
+  IconAlert,
   IconArrowUp,
   IconAt,
   IconCheckCircle,
   IconChevronRight,
+  IconClose,
   IconDiff,
   IconFile,
+  IconHistory,
   IconMcp,
   IconMessage,
+  IconRefresh,
   IconShield,
   IconSlash,
   IconSparkles,
@@ -29,6 +33,7 @@ import {
   IconTarget,
   IconTerminal,
   IconTrash,
+  IconWifiOff,
   IconXCircle,
 } from '../fleet/icons.jsx'
 import { useAdaptiveInterval } from '../state/selectors.js'
@@ -38,16 +43,20 @@ import {
   getBridgePane,
   getBridgeScreen,
   getBridgeTransport,
+  hideBridgedSession,
   interruptBridgedSession,
   listBridgeFiles,
+  refreshBridgeBindings,
   registerBridgeSessionHandlers,
   requestBridgeOpenInFleet,
+  requestBridgeOpenSession,
   respondBridgedApproval,
+  resumeBridgedSession,
   sendBridgedPrompt,
   useBridgeActivePanes,
   useBridgeActiveTab,
+  useBridgeSessionDescriptor,
   useBridgeSessionRefreshSeq,
-  useFleetBinding,
 } from './fleet-bridge-store.js'
 import { setBridgeActiveTab } from './fleet-bridge-store.js'
 
@@ -567,7 +576,24 @@ export function buildStructuredTranscript(frames, fallbackSummary = '') {
 
 /* ------------------------------------------------------------------- Live Bridge Data Hook */
 
-function useBridgeData(sessionId, binding) {
+export const BRIDGE_HYDRATION_TIMEOUT_MS = 2500
+
+function useEffectiveBridgeState(sessionId, bridgeState) {
+  const [timedOut, setTimedOut] = useState(false)
+
+  useEffect(() => {
+    setTimedOut(false)
+    if (!sessionId || bridgeState !== 'hydrating') return undefined
+    void refreshBridgeBindings({ reconcile: false })
+    const timer = setTimeout(() => setTimedOut(true), BRIDGE_HYDRATION_TIMEOUT_MS)
+    return () => clearTimeout(timer)
+  }, [sessionId, bridgeState])
+
+  if (bridgeState === 'hydrating' && timedOut) return 'offline'
+  return bridgeState
+}
+
+function useBridgeData(sessionId, binding, { pollEnabled = true, skipFetch = false } = {}) {
   const [frames, setFrames] = useState([])
   const [screenData, setScreenData] = useState(null)
   const refreshSeq = useBridgeSessionRefreshSeq(sessionId)
@@ -581,8 +607,8 @@ function useBridgeData(sessionId, binding) {
   }, [])
 
   const fetchBridgeData = useCallback(async ({ force = false } = {}) => {
-    if (!binding || !sessionId) {
-      if (mountedRef.current) {
+    if (!binding || !sessionId || skipFetch) {
+      if (mountedRef.current && (!binding || !sessionId)) {
         setFrames([])
         setScreenData(null)
       }
@@ -595,7 +621,7 @@ function useBridgeData(sessionId, binding) {
       const opts = force ? { force: true } : undefined
       const [frameResult, screenResult] = await Promise.all([
         getBridgeFrames(sessionId, opts),
-        getBridgeScreen(sessionId, opts),
+        pollEnabled ? getBridgeScreen(sessionId, opts) : Promise.resolve(null),
       ])
       if (!mountedRef.current || mySeq !== reqSeqRef.current) return
       const nextFrames = Array.isArray(frameResult?.frames)
@@ -604,13 +630,15 @@ function useBridgeData(sessionId, binding) {
           ? frameResult.items
           : []
       setFrames(nextFrames)
-      setScreenData(screenResult?.screen ?? screenResult?.value ?? screenResult ?? null)
+      if (screenResult !== null) {
+        setScreenData(screenResult?.screen ?? screenResult?.value ?? screenResult ?? null)
+      }
     } catch {
       /* keep last good frames on transient offline */
     } finally {
       inFlightRef.current = false
     }
-  }, [sessionId, binding])
+  }, [sessionId, binding, pollEnabled, skipFetch])
 
   useEffect(() => {
     if (!binding || !sessionId) {
@@ -618,15 +646,16 @@ function useBridgeData(sessionId, binding) {
       setScreenData(null)
       return
     }
+    if (skipFetch) return
     void fetchBridgeData({ force: refreshSeq > 0 })
-  }, [sessionId, binding?.paneId, binding?.pane?.revision, binding?.status, refreshSeq, fetchBridgeData])
+  }, [sessionId, binding?.paneId, binding?.pane?.revision, binding?.status, binding?.bridgeState, refreshSeq, skipFetch, fetchBridgeData])
 
   const pollMs = binding?.status === 'working' || binding?.status === 'blocked' ? 1800 : 4000
   useAdaptiveInterval(
     () => { void fetchBridgeData({ force: true }) },
     pollMs,
     {
-      enabled: Boolean(binding && sessionId),
+      enabled: Boolean(binding && sessionId && pollEnabled && !skipFetch),
       pauseWhenHidden: true,
       immediateOnVisible: true,
       immediate: false,
@@ -888,15 +917,179 @@ function InlineApprovalRecord({ item }) {
 
 /* ------------------------------------------------------------------- FleetNativeSessionView */
 
-export function FleetNativeSessionView({ sessionId: propSessionId, useSession, onOpenInFleet, onOpenFile, onOpenOfficialTerminal }) {
+function OfflineActionBar({
+  sessionId,
+  agentKind,
+  agentTitle,
+  engineLabel,
+  recovering,
+  hiding,
+  error,
+  onClearError,
+  onRecover,
+  onHide,
+  onOpenInFleet,
+}) {
+  return (
+    <div
+      data-fleet-offline-bar={sessionId}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+        padding: '10px 16px',
+        background: CARD_BG,
+        borderBottom: '1px solid ' + BORDER,
+        color: TEXT,
+        flexShrink: 0,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 240px' }}>
+          <IconWifiOff size={14} style={{ color: BLOCKED }} />
+          <AgentGlyph kind={agentKind} size={15} />
+          <strong style={{ fontSize: 13, fontWeight: 600, color: TEXT, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {agentTitle}
+          </strong>
+          <span style={{ padding: '1px 7px', borderRadius: 999, background: SUBTLE_BG, color: BLOCKED, fontSize: 11, fontWeight: 500, flexShrink: 0 }}>
+            已离线
+          </span>
+          <span style={{ fontSize: 12, color: TEXT_2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            底层 {engineLabel} 进程已停止，可查看历史记录或一键恢复
+          </span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <button
+            type="button"
+            data-fleet-offline-action="recover"
+            disabled={recovering || hiding}
+            onClick={onRecover}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              border: 0,
+              borderRadius: 8,
+              padding: '6px 12px',
+              background: ACCENT,
+              color: '#fff',
+              fontSize: 12,
+              fontWeight: 500,
+              cursor: recovering || hiding ? 'default' : 'pointer',
+              opacity: recovering || hiding ? 0.55 : 1,
+            }}
+          >
+            {recovering ? <IconSpinner size={12} className="dsh-fleet-spin" /> : <IconHistory size={12} />}
+            <span>{recovering ? '恢复中…' : '重新拉起 / 恢复会话'}</span>
+          </button>
+          <button
+            type="button"
+            data-fleet-offline-action="hide"
+            disabled={recovering || hiding}
+            onClick={onHide}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              border: '1px solid ' + BORDER,
+              borderRadius: 8,
+              padding: '6px 10px',
+              background: PANEL_BG,
+              color: TEXT,
+              fontSize: 12,
+              fontWeight: 500,
+              cursor: recovering || hiding ? 'default' : 'pointer',
+              opacity: recovering || hiding ? 0.55 : 1,
+            }}
+          >
+            <IconTrash size={12} />
+            <span>{hiding ? '移出中…' : '从侧栏移出'}</span>
+          </button>
+        </div>
+      </div>
+      {error && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            padding: '7px 10px',
+            borderRadius: 8,
+            border: '1px solid ' + BLOCKED,
+            background: ELEV_BG,
+            fontSize: 12,
+            color: TEXT,
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <IconAlert size={13} style={{ color: BLOCKED }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{error}</span>
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            {typeof onOpenInFleet === 'function' && (
+              <button
+                type="button"
+                onClick={onOpenInFleet}
+                style={{
+                  border: '1px solid ' + BORDER,
+                  borderRadius: 6,
+                  padding: '2px 8px',
+                  background: PANEL_BG,
+                  color: TEXT,
+                  fontSize: 11.5,
+                  cursor: 'pointer',
+                }}
+              >
+                在舰队中打开
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="关闭错误提示"
+              onClick={onClearError}
+              style={{ border: 0, background: 'transparent', color: TEXT_2, cursor: 'pointer', display: 'inline-flex', padding: 2 }}
+            >
+              <IconClose size={12} />
+            </button>
+          </span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function FleetNativeSessionView({
+  sessionId: propSessionId,
+  useSession,
+  onOpenInFleet,
+  onOpenFile,
+  onOpenOfficialTerminal,
+  onOpenSession,
+}) {
   useEffect(() => { ensureFleetStyles() }, [])
   const hookSessionId = typeof useSession === 'function' ? useSession((s) => s?.id ?? s?.sessionId) : null
   const sessionId = propSessionId || hookSessionId || ''
-  const binding = useFleetBinding(sessionId)
+  const descriptor = useBridgeSessionDescriptor(sessionId)
+  const effectiveState = useEffectiveBridgeState(sessionId, descriptor?.bridgeState ?? null)
+  const binding = descriptor
   const pane = binding?.pane ?? getBridgePane(sessionId)
-  const { frames, screenData, refresh } = useBridgeData(sessionId, binding)
+  const isHydrating = effectiveState === 'hydrating'
+  const isOffline = effectiveState === 'offline'
+  const { frames, screenData, refresh } = useBridgeData(sessionId, binding, {
+    pollEnabled: effectiveState === 'live',
+    skipFetch: isHydrating,
+  })
   const activeTab = useBridgeActiveTab(sessionId)
   const transport = getBridgeTransport()
+  const [recovering, setRecovering] = useState(false)
+  const [hiding, setHiding] = useState(false)
+  const [recoverError, setRecoverError] = useState('')
+
+  useEffect(() => {
+    setRecoverError('')
+  }, [sessionId, effectiveState])
 
   useEffect(() => {
     if (!sessionId || typeof onOpenInFleet !== 'function') return undefined
@@ -919,9 +1112,45 @@ export function FleetNativeSessionView({ sessionId: propSessionId, useSession, o
   const handleAnswer = useCallback((approval, decision) => respondBridgedApproval(sessionId, decision || 'approve', approval), [sessionId])
   const send = useCallback((text) => sendBridgedPrompt(sessionId, text), [sessionId])
 
+  const handleRecover = useCallback(async () => {
+    if (!sessionId || recovering) return
+    setRecovering(true)
+    setRecoverError('')
+    try {
+      const res = await resumeBridgedSession(sessionId, { descriptor: binding })
+      if (!res || res.ok === false) {
+        setRecoverError(String(res?.message || res?.reason || '恢复会话失败'))
+        return
+      }
+      if (res.sessionId && res.sessionId !== sessionId) {
+        if (typeof onOpenSession === 'function') onOpenSession(res.sessionId, res)
+        else requestBridgeOpenSession(res.sessionId)
+      } else {
+        void refresh({ force: true })
+      }
+    } catch (error) {
+      setRecoverError(String(error?.message || error || '恢复会话失败'))
+    } finally {
+      setRecovering(false)
+    }
+  }, [sessionId, recovering, binding, onOpenSession, refresh])
+
+  const handleHide = useCallback(async () => {
+    if (!sessionId || hiding) return
+    setHiding(true)
+    try {
+      await hideBridgedSession(sessionId)
+    } finally {
+      setHiding(false)
+    }
+  }, [sessionId, hiding])
+
+  const emptyFallbackText = isOffline
+    ? (binding?.summary || '暂无持久化历史记录。可点击上方「重新拉起 / 恢复会话」重新启动此会话。')
+    : (binding?.summary || '等待桥接会话输出…')
   const transcriptItems = useMemo(
-    () => buildStructuredTranscript(frames, binding?.summary || '等待桥接会话输出…'),
-    [frames, binding?.summary],
+    () => buildStructuredTranscript(frames, emptyFallbackText),
+    [frames, emptyFallbackText],
   )
   const activePendingApproval = useMemo(() => extractPendingApproval(pane, frames), [pane, frames])
 
@@ -933,113 +1162,199 @@ export function FleetNativeSessionView({ sessionId: propSessionId, useSession, o
   const agentTitle = binding.title || pane?.agent?.display || pane?.title || binding.paneId
   const engineLabel = binding.engine === 'acp' ? 'ACP' : 'Herdr'
 
-  return (
-    <div className="dsh-fleet-root" data-fleet-native-view={binding.sessionId} style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%', background: PANEL_BG, color: TEXT }}>
-      <SessionSurface
-        pane={pane}
-        frames={frames}
-        screenData={screenData}
-        transport={transport}
-        activeTab={activeTab}
-        onTabChange={handleTabChange}
-        hostMode="native-chat"
-        onSend={send}
-        onInterrupt={() => interruptBridgedSession(sessionId)}
-        onAnswer={handleAnswer}
-        onApprove={handleApprove}
-        onDeny={handleDeny}
-        onAlwaysAllow={handleAlwaysAllow}
-        onOpenFile={handleOpenFile}
-        onOpenOfficialTerminal={onOpenOfficialTerminal}
-        onJumpToFleet={() => onOpenInFleet?.(binding)}
-        onRefresh={() => void refresh({ force: true })}
-        renderTranscript={() => (
-          <div
-            data-native-transcript-stream="true"
-            style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 880, margin: '0 auto', padding: '16px 20px 24px', background: PANEL_BG }}
+  if (isHydrating) {
+    return (
+      <div
+        className="dsh-fleet-root"
+        data-fleet-native-view={binding.sessionId}
+        data-fleet-bridge-state="hydrating"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          minHeight: 0,
+          height: '100%',
+          background: PANEL_BG,
+          color: TEXT,
+          padding: 20,
+        }}
+      >
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            maxWidth: 640,
+            width: '100%',
+            margin: '16px auto 0',
+            padding: '12px 16px',
+            borderRadius: 12,
+            border: '1px solid ' + BORDER,
+            background: CARD_BG,
+            fontSize: 13,
+            color: TEXT_2,
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <IconSpinner size={14} className="dsh-fleet-spin" style={{ color: ACCENT }} />
+            <AgentGlyph kind={agentKind} size={15} />
+            <span>正在同步会话状态…</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void refreshBridgeBindings({ reconcile: false })}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 4,
+              border: '1px solid ' + BORDER,
+              borderRadius: 7,
+              padding: '4px 9px',
+              background: PANEL_BG,
+              color: TEXT,
+              fontSize: 12,
+              cursor: 'pointer',
+            }}
           >
-            {transcriptItems.map((item) => {
-              if (item.type === 'session') {
-                return (
-                  <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontFamily: MONO, color: TEXT_3 }}>
-                    <span>session {item.sessionId}</span>
-                    {item.cwd && <><span>·</span><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.cwd}</span></>}
-                  </div>
-                )
-              }
-              if (item.type === 'thinking') {
-                return <ThinkingBlock key={item.id} item={item} onOpenFile={handleOpenFile} />
-              }
-              if (item.type === 'tool-group') {
-                return <ToolCallGroupBlock key={item.id} group={item} onOpenFile={handleOpenFile} />
-              }
-              if (item.type === 'plan') {
-                return <PlanChecklistCard key={item.id} plan={item} />
-              }
-              if (item.type === 'approval') {
-                if (activePendingApproval && (activePendingApproval.id === item.id || activePendingApproval.id === item.frameId)) return null
-                return <InlineApprovalRecord key={item.id} item={item} />
-              }
-              if (item.role === 'user') {
-                return (
-                  <div key={item.id} style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                    <div
-                      data-transcript-role="user"
-                      style={{
-                        maxWidth: '80%',
-                        padding: '9px 14px',
-                        borderRadius: 14,
-                        border: '1px solid ' + ACCENT,
-                        background: ELEV_BG,
-                        color: TEXT,
-                      }}
-                    >
-                      <RichMarkdown text={item.text} onOpenFile={handleOpenFile} />
+            <IconRefresh size={12} />
+            <span>刷新</span>
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className="dsh-fleet-root"
+      data-fleet-native-view={binding.sessionId}
+      data-fleet-bridge-state={effectiveState || 'live'}
+      style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%', background: PANEL_BG, color: TEXT }}
+    >
+      {isOffline && (
+        <OfflineActionBar
+          sessionId={binding.sessionId}
+          agentKind={agentKind}
+          agentTitle={agentTitle}
+          engineLabel={engineLabel}
+          recovering={recovering}
+          hiding={hiding}
+          error={recoverError}
+          onClearError={() => setRecoverError('')}
+          onRecover={() => void handleRecover()}
+          onHide={() => void handleHide()}
+          onOpenInFleet={typeof onOpenInFleet === 'function' ? () => onOpenInFleet(binding) : null}
+        />
+      )}
+      <div style={{ flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+        <SessionSurface
+          pane={pane}
+          frames={frames}
+          screenData={screenData}
+          transport={transport}
+          activeTab={activeTab}
+          onTabChange={handleTabChange}
+          hostMode="native-chat"
+          onSend={send}
+          onInterrupt={() => interruptBridgedSession(sessionId)}
+          onAnswer={handleAnswer}
+          onApprove={handleApprove}
+          onDeny={handleDeny}
+          onAlwaysAllow={handleAlwaysAllow}
+          onOpenFile={handleOpenFile}
+          onOpenOfficialTerminal={onOpenOfficialTerminal}
+          onJumpToFleet={() => onOpenInFleet?.(binding)}
+          onRefresh={() => void refresh({ force: true })}
+          renderTranscript={() => (
+            <div
+              data-native-transcript-stream="true"
+              style={{ display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 880, margin: '0 auto', padding: '16px 20px 24px', background: PANEL_BG }}
+            >
+              {transcriptItems.map((item) => {
+                if (item.type === 'session') {
+                  return (
+                    <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontFamily: MONO, color: TEXT_3 }}>
+                      <span>session {item.sessionId}</span>
+                      {item.cwd && <><span>·</span><span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.cwd}</span></>}
                     </div>
-                  </div>
+                  )
+                }
+                if (item.type === 'thinking') {
+                  return <ThinkingBlock key={item.id} item={item} onOpenFile={handleOpenFile} />
+                }
+                if (item.type === 'tool-group') {
+                  return <ToolCallGroupBlock key={item.id} group={item} onOpenFile={handleOpenFile} />
+                }
+                if (item.type === 'plan') {
+                  return <PlanChecklistCard key={item.id} plan={item} />
+                }
+                if (item.type === 'approval') {
+                  if (activePendingApproval && (activePendingApproval.id === item.id || activePendingApproval.id === item.frameId)) return null
+                  return <InlineApprovalRecord key={item.id} item={item} />
+                }
+                if (item.role === 'user') {
+                  return (
+                    <div key={item.id} style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <div
+                        data-transcript-role="user"
+                        style={{
+                          maxWidth: '80%',
+                          padding: '9px 14px',
+                          borderRadius: 14,
+                          border: '1px solid ' + ACCENT,
+                          background: ELEV_BG,
+                          color: TEXT,
+                        }}
+                      >
+                        <RichMarkdown text={item.text} onOpenFile={handleOpenFile} />
+                      </div>
+                    </div>
+                  )
+                }
+                return (
+                  <article
+                    key={item.id}
+                    data-transcript-role={item.role}
+                    style={{
+                      width: '100%',
+                      padding: '12px 16px',
+                      borderRadius: 12,
+                      border: '1px solid ' + BORDER,
+                      background: CARD_BG,
+                      color: TEXT,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: TEXT_2 }}>
+                      <AgentGlyph kind={agentKind} size={14} />
+                      <strong style={{ color: TEXT, fontWeight: 600 }}>{item.role === 'system' ? '系统消息' : agentTitle}</strong>
+                      <span style={{ padding: '1px 6px', borderRadius: 999, background: SUBTLE_BG, color: TEXT_3, fontSize: 10.5 }}>{engineLabel}</span>
+                      {item.final && (
+                        <span className="dsh-fleet-num" style={{ marginLeft: 'auto', padding: '1px 7px', borderRadius: 999, background: SUBTLE_BG, color: SUCCESS, fontSize: 10.5 }}>
+                          已完成{item.ms ? ` · ${formatDurationMs(item.ms)}` : ''}
+                        </span>
+                      )}
+                    </div>
+                    <RichMarkdown text={item.text} onOpenFile={handleOpenFile} />
+                  </article>
                 )
-              }
-              return (
-                <article
-                  key={item.id}
-                  data-transcript-role={item.role}
-                  style={{
-                    width: '100%',
-                    padding: '12px 16px',
-                    borderRadius: 12,
-                    border: '1px solid ' + BORDER,
-                    background: CARD_BG,
-                    color: TEXT,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: TEXT_2 }}>
-                    <AgentGlyph kind={agentKind} size={14} />
-                    <strong style={{ color: TEXT, fontWeight: 600 }}>{item.role === 'system' ? '系统消息' : agentTitle}</strong>
-                    <span style={{ padding: '1px 6px', borderRadius: 999, background: SUBTLE_BG, color: TEXT_3, fontSize: 10.5 }}>{engineLabel}</span>
-                    {item.final && (
-                      <span className="dsh-fleet-num" style={{ marginLeft: 'auto', padding: '1px 7px', borderRadius: 999, background: SUBTLE_BG, color: SUCCESS, fontSize: 10.5 }}>
-                        已完成{item.ms ? ` · ${formatDurationMs(item.ms)}` : ''}
-                      </span>
-                    )}
-                  </div>
-                  <RichMarkdown text={item.text} onOpenFile={handleOpenFile} />
-                </article>
-              )
-            })}
-            {binding.status === 'working' && (
-              <div role="status" aria-live="polite" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12, color: TEXT_2, padding: '4px 2px' }}>
-                <IconSpinner size={13} className="dsh-fleet-spin" style={{ color: WORKING }} />
-                <span>{engineLabel} 正在执行并实时同步输出…</span>
-              </div>
-            )}
-          </div>
-        )}
-        renderDiff={() => <GitDiffView pane={pane} transport={transport} />}
-        renderComposer={() => null}
-      />
+              })}
+              {!isOffline && binding.status === 'working' && (
+                <div role="status" aria-live="polite" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 12, color: TEXT_2, padding: '4px 2px' }}>
+                  <IconSpinner size={13} className="dsh-fleet-spin" style={{ color: WORKING }} />
+                  <span>{engineLabel} 正在执行并实时同步输出…</span>
+                </div>
+              )}
+            </div>
+          )}
+          renderDiff={() => <GitDiffView pane={pane} transport={transport} />}
+          renderComposer={() => null}
+        />
+      </div>
     </div>
   )
 }
@@ -1180,11 +1495,23 @@ function HighlightedLabel({ text, query }) {
   )
 }
 
-export function FleetNativeComposer({ matched, sessionId, onOpenOfficialTerminal, onActivateFleetView, onOpenInFleet }) {
+export function FleetNativeComposer({
+  matched,
+  sessionId,
+  onOpenOfficialTerminal,
+  onActivateFleetView,
+  onOpenInFleet,
+  onOpenSession,
+}) {
   useEffect(() => { ensureFleetStyles() }, [])
-  const observedBinding = useFleetBinding(sessionId ?? matched?.sessionId)
-  const binding = matched ?? observedBinding
-  const bridgedSessionId = sessionId ?? binding?.sessionId ?? ''
+  const targetSessionId = sessionId ?? matched?.sessionId ?? ''
+  const descriptor = useBridgeSessionDescriptor(targetSessionId)
+  const binding = descriptor ?? matched
+  const bridgedSessionId = targetSessionId || binding?.sessionId || ''
+  const effectiveState = useEffectiveBridgeState(
+    bridgedSessionId,
+    binding?.bridgeState ?? (binding ? 'live' : null),
+  )
   const activePanes = useBridgeActivePanes()
 
   const [value, setValue] = useState('')
@@ -1196,10 +1523,17 @@ export function FleetNativeComposer({ matched, sessionId, onOpenOfficialTerminal
   const [workspaceFiles, setWorkspaceFiles] = useState([])
   const [filesLoading, setFilesLoading] = useState(false)
   const [notice, setNotice] = useState('')
+  const [recovering, setRecovering] = useState(false)
+  const [hiding, setHiding] = useState(false)
+  const [recoverError, setRecoverError] = useState('')
 
   const textareaRef = useRef(null)
   const cardRef = useRef(null)
   const noticeTimerRef = useRef(null)
+
+  useEffect(() => {
+    setRecoverError('')
+  }, [bridgedSessionId, effectiveState])
 
   useEffect(() => {
     if (!bridgedSessionId || !binding) return undefined
@@ -1250,7 +1584,7 @@ export function FleetNativeComposer({ matched, sessionId, onOpenOfficialTerminal
 
   // Fetch workspace files via SDK (`api.files`) inside `fleet-bridge-store.js`
   useEffect(() => {
-    if (!mentionOpen || !bridgedSessionId) return undefined
+    if (!mentionOpen || !bridgedSessionId || effectiveState !== 'live') return undefined
     let cancelled = false
     setFilesLoading(true)
     const timer = setTimeout(async () => {
@@ -1269,7 +1603,7 @@ export function FleetNativeComposer({ matched, sessionId, onOpenOfficialTerminal
       cancelled = true
       clearTimeout(timer)
     }
-  }, [mentionOpen, mentionQuery, bridgedSessionId])
+  }, [mentionOpen, mentionQuery, bridgedSessionId, effectiveState])
 
   // Dismiss popover on outside pointerdown
   useEffect(() => {
@@ -1310,6 +1644,160 @@ export function FleetNativeComposer({ matched, sessionId, onOpenOfficialTerminal
   }, [popoverItems.length, activeIndex])
 
   if (!binding) return null
+
+  const engineLabel = binding.engine === 'acp' ? 'ACP' : 'Herdr'
+  const agentKind = binding.agentKind || binding.pane?.agent?.kind || binding.engine || 'default'
+
+  const handleComposerRecover = async () => {
+    if (!bridgedSessionId || recovering) return
+    setRecovering(true)
+    setRecoverError('')
+    try {
+      const res = await resumeBridgedSession(bridgedSessionId, { descriptor: binding })
+      if (!res || res.ok === false) {
+        setRecoverError(String(res?.message || res?.reason || '恢复会话失败'))
+        return
+      }
+      if (res.sessionId && res.sessionId !== bridgedSessionId) {
+        if (typeof onOpenSession === 'function') onOpenSession(res.sessionId, res)
+        else requestBridgeOpenSession(res.sessionId)
+      }
+    } catch (error) {
+      setRecoverError(String(error?.message || error || '恢复会话失败'))
+    } finally {
+      setRecovering(false)
+    }
+  }
+
+  const handleComposerHide = async () => {
+    if (!bridgedSessionId || hiding) return
+    setHiding(true)
+    try {
+      await hideBridgedSession(bridgedSessionId)
+    } finally {
+      setHiding(false)
+    }
+  }
+
+  if (effectiveState === 'hydrating') {
+    return (
+      <div
+        className="dsh-fleet-root"
+        data-fleet-native-composer={bridgedSessionId}
+        data-fleet-bridge-state="hydrating"
+        style={{ height: 'auto', overflow: 'visible', padding: '10px 16px 12px', borderTop: '1px solid ' + BORDER, background: PANEL_BG, color: TEXT }}
+      >
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            maxWidth: 880,
+            width: '100%',
+            margin: '0 auto',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '10px 14px',
+            borderRadius: 12,
+            border: '1px solid ' + BORDER,
+            background: INPUT_BG,
+            fontSize: 12.5,
+            color: TEXT_2,
+          }}
+        >
+          <IconSpinner size={13} className="dsh-fleet-spin" style={{ color: ACCENT }} />
+          <AgentGlyph kind={agentKind} size={14} />
+          <span>正在同步会话状态…</span>
+        </div>
+      </div>
+    )
+  }
+
+  if (effectiveState === 'offline') {
+    return (
+      <div
+        className="dsh-fleet-root"
+        data-fleet-native-composer={bridgedSessionId}
+        data-fleet-bridge-state="offline"
+        style={{ height: 'auto', overflow: 'visible', padding: '10px 16px 12px', borderTop: '1px solid ' + BORDER, background: PANEL_BG, color: TEXT }}
+      >
+        <div
+          style={{
+            maxWidth: 880,
+            width: '100%',
+            margin: '0 auto',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+            padding: '10px 14px',
+            borderRadius: 12,
+            border: '1px solid ' + BORDER,
+            background: INPUT_BG,
+            fontSize: 12.5,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 220px' }}>
+            <IconWifiOff size={14} style={{ color: BLOCKED }} />
+            <AgentGlyph kind={agentKind} size={14} />
+            <span style={{ color: TEXT, fontWeight: 500 }}>{engineLabel} 会话已离线</span>
+            <span style={{ color: recoverError ? BLOCKED : TEXT_3, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {recoverError || '历史只读，恢复后可继续对话'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <button
+              type="button"
+              data-fleet-composer-action="recover"
+              disabled={recovering || hiding}
+              onClick={() => void handleComposerRecover()}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                border: 0,
+                borderRadius: 8,
+                padding: '6px 12px',
+                background: ACCENT,
+                color: '#fff',
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: recovering || hiding ? 'default' : 'pointer',
+                opacity: recovering || hiding ? 0.55 : 1,
+              }}
+            >
+              {recovering ? <IconSpinner size={12} className="dsh-fleet-spin" /> : <IconHistory size={12} />}
+              <span>{recovering ? '恢复中…' : '重新拉起 / 恢复会话'}</span>
+            </button>
+            <button
+              type="button"
+              data-fleet-composer-action="hide"
+              disabled={recovering || hiding}
+              onClick={() => void handleComposerHide()}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                border: '1px solid ' + BORDER,
+                borderRadius: 8,
+                padding: '6px 10px',
+                background: PANEL_BG,
+                color: TEXT,
+                fontSize: 12,
+                fontWeight: 500,
+                cursor: recovering || hiding ? 'default' : 'pointer',
+                opacity: recovering || hiding ? 0.55 : 1,
+              }}
+            >
+              <IconTrash size={12} />
+              <span>{hiding ? '移出中…' : '从侧栏移出'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   const focusCursor = (pos) => {
     const raf = globalThis.requestAnimationFrame ?? ((cb) => setTimeout(cb, 0))
@@ -1485,12 +1973,11 @@ export function FleetNativeComposer({ matched, sessionId, onOpenOfficialTerminal
     cursor: 'pointer',
   })
 
-  const engineLabel = binding.engine === 'acp' ? 'ACP' : 'Herdr'
-
   return (
     <div
       className="dsh-fleet-root"
       data-fleet-native-composer={bridgedSessionId}
+      data-fleet-bridge-state="live"
       style={{ height: 'auto', overflow: 'visible', padding: '10px 16px 12px', borderTop: '1px solid ' + BORDER, background: PANEL_BG, color: TEXT }}
     >
       <div
