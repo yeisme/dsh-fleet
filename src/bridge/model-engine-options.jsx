@@ -1,0 +1,367 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { createFleetApiClient } from '../sdk/fleet-api-client.js'
+import { AgentGlyph, IconCheck, IconSpinner } from '../ui/primitives/icons.jsx'
+import { ensureFleetStyles } from '../ui/styles/index.js'
+import { getBindingForSession, spawnBridgedSession, useBridgePane, useFleetBinding } from './fleet-bridge-store.js'
+
+const KNOWN_PRESET_GLYPHS = new Set([
+  'dsh',
+  'opencode',
+  'gemini',
+  'herdr',
+  'acp',
+  'claude',
+  'codex',
+  'pi',
+  'agy',
+  'cursor',
+  'aider',
+  'goose',
+  'qwen',
+])
+
+const FALLBACK_ACP_PRESET = Object.freeze({
+  id: 'acp-fallback',
+  name: 'ACP Agent',
+  kind: 'acp',
+  argv: undefined,
+  isFallback: true,
+})
+
+const ROOT_STYLE = {
+  height: 'auto',
+  width: '100%',
+  overflow: 'visible',
+  background: 'transparent',
+  color: 'var(--fleet-text)',
+  display: 'flex',
+  flexDirection: 'column',
+}
+
+const DIVIDER_STYLE = {
+  height: 1,
+  margin: '4px 4px 2px',
+  background: 'var(--fleet-border)',
+  flexShrink: 0,
+}
+
+const SECTION_TITLE_STYLE = {
+  padding: '4px 8px 2px',
+  fontSize: 11,
+  fontWeight: 500,
+  lineHeight: '16px',
+  letterSpacing: '0.02em',
+  color: 'var(--fleet-text-3)',
+  userSelect: 'none',
+}
+
+const LIST_STYLE = {
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 1,
+}
+
+const TAG_STYLE = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  padding: '1px 5px',
+  borderRadius: 4,
+  border: '1px solid var(--fleet-border)',
+  background: 'var(--fleet-bg-subtle)',
+  color: 'var(--fleet-text-2)',
+  fontSize: 10,
+  fontWeight: 500,
+  lineHeight: '14px',
+  whiteSpace: 'nowrap',
+  flexShrink: 0,
+}
+
+export function resolvePresetGlyphKind(preset) {
+  if (!preset || typeof preset !== 'object') return 'acp'
+  const candidates = [preset.kind, preset.binary, preset.id, preset.name]
+  for (const candidate of candidates) {
+    const raw = String(candidate ?? '').trim().toLowerCase()
+    if (!raw || raw === 'custom') continue
+    if (KNOWN_PRESET_GLYPHS.has(raw)) return raw
+    if (raw.includes('opencode') || raw.includes('open-code')) return 'opencode'
+    if (raw.includes('gemini')) return 'gemini'
+    if (raw === 'dsh' || raw.startsWith('dsh-') || raw.startsWith('dsh:') || raw.includes('deepseek')) return 'dsh'
+    if (raw.includes('claude')) return 'claude'
+    if (raw.includes('codex')) return 'codex'
+    if (raw.includes('herdr')) return 'herdr'
+    if (raw.includes('cursor')) return 'cursor'
+    if (raw.includes('aider')) return 'aider'
+    if (raw.includes('goose')) return 'goose'
+    if (raw.includes('qwen')) return 'qwen'
+    if (raw === 'pi' || raw.startsWith('pi-')) return 'pi'
+  }
+  return 'acp'
+}
+
+export function normalizeInstalledAcpPresets(payload) {
+  const rawPresets = Array.isArray(payload?.presets)
+    ? payload.presets
+    : Array.isArray(payload?.catalog)
+      ? payload.catalog
+      : Array.isArray(payload)
+        ? payload
+        : []
+  const seen = new Set()
+  const installed = []
+  for (const entry of rawPresets) {
+    if (!entry || typeof entry !== 'object') continue
+    if (entry.available !== true && entry.installed !== true) continue
+    const id = String(entry.id ?? entry.binary ?? entry.name ?? '').trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const argv = Array.isArray(entry.argv)
+      ? entry.argv.filter((part) => typeof part === 'string' && part.trim() !== '')
+      : undefined
+    installed.push({
+      id,
+      name: String(entry.name || id).trim(),
+      kind: resolvePresetGlyphKind(entry),
+      argv: argv && argv.length > 0 ? argv : undefined,
+      isFallback: false,
+    })
+  }
+  return installed.length > 0 ? installed : [FALLBACK_ACP_PRESET]
+}
+
+function EngineMenuRow({
+  rowKey,
+  role = 'menuitem',
+  checked,
+  glyphKind,
+  label,
+  subtitle,
+  tag,
+  busy = false,
+  disabled = false,
+  highlighted = false,
+  onHighlight,
+  onClick,
+  dataEngine,
+  dataPreset,
+}) {
+  return (
+    <button
+      type="button"
+      role={role}
+      aria-checked={role === 'menuitemradio' ? Boolean(checked) : undefined}
+      aria-busy={busy || undefined}
+      disabled={disabled}
+      data-fleet-engine={dataEngine}
+      data-fleet-preset={dataPreset || undefined}
+      onMouseEnter={() => { if (!disabled) onHighlight?.(rowKey) }}
+      onMouseLeave={() => { onHighlight?.((cur) => (cur === rowKey ? null : cur)) }}
+      onFocus={() => { if (!disabled) onHighlight?.(rowKey) }}
+      onBlur={() => { onHighlight?.((cur) => (cur === rowKey ? null : cur)) }}
+      onClick={onClick}
+      style={{
+        boxSizing: 'border-box',
+        width: '100%',
+        minHeight: 34,
+        padding: subtitle ? '5px 8px' : '0 8px',
+        border: 0,
+        borderRadius: 6,
+        outline: 'none',
+        background: !disabled && highlighted ? 'var(--fleet-bg-hover)' : 'transparent',
+        color: disabled ? 'var(--fleet-text-3)' : 'var(--fleet-text)',
+        opacity: disabled ? 0.52 : 1,
+        cursor: disabled ? 'default' : 'pointer',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+        textAlign: 'left',
+        fontFamily: 'inherit',
+        fontSize: 13,
+        lineHeight: '18px',
+      }}
+    >
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
+        <span style={{ width: 16, height: 16, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+          <AgentGlyph kind={glyphKind} size={14} />
+        </span>
+        <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1, gap: 1 }}>
+          <span style={{ fontSize: 13, fontWeight: 400, lineHeight: '18px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {label}
+          </span>
+          {subtitle && (
+            <span style={{ fontSize: 11, lineHeight: '15px', color: 'var(--fleet-text-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {subtitle}
+            </span>
+          )}
+        </span>
+      </span>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        {busy ? (
+          <IconSpinner size={12} className="dsh-fleet-spin" style={{ color: 'var(--fleet-accent)' }} />
+        ) : tag ? (
+          <span style={TAG_STYLE}>{tag}</span>
+        ) : checked ? (
+          <span
+            data-fleet-engine-check="true"
+            style={{ width: 14, height: 14, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'var(--fleet-accent)' }}
+          >
+            <IconCheck size={14} />
+          </span>
+        ) : null}
+      </span>
+    </button>
+  )
+}
+
+export function FleetModelEngineOptions({
+  locked = false,
+  dismiss,
+  reportFailure,
+  sessionId = '',
+  cwd = '',
+  onOpenedSession,
+  apiClient,
+  spawnSession = spawnBridgedSession,
+}) {
+  const visibleBinding = useFleetBinding(sessionId)
+  const bridgePane = useBridgePane(sessionId)
+  const activeBinding = visibleBinding ?? (sessionId ? getBindingForSession(sessionId) : null)
+  const isNativeDsh = !activeBinding && !bridgePane
+
+  const [acpPresets, setAcpPresets] = useState([FALLBACK_ACP_PRESET])
+  const [busyKey, setBusyKey] = useState(null)
+  const [highlightedKey, setHighlightedKey] = useState(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    ensureFleetStyles()
+    mountedRef.current = true
+    let cancelled = false
+    const client = apiClient ?? createFleetApiClient()
+    const listAcp = client?.acp?.listAcp
+    if (typeof listAcp !== 'function') {
+      setAcpPresets([FALLBACK_ACP_PRESET])
+      return () => {
+        cancelled = true
+        mountedRef.current = false
+      }
+    }
+    Promise.resolve()
+      .then(() => listAcp())
+      .then((res) => {
+        if (cancelled) return
+        if (res && res.ok === false) {
+          setAcpPresets([FALLBACK_ACP_PRESET])
+          return
+        }
+        setAcpPresets(normalizeInstalledAcpPresets(res))
+      })
+      .catch(() => {
+        if (!cancelled) setAcpPresets([FALLBACK_ACP_PRESET])
+      })
+    return () => {
+      cancelled = true
+      mountedRef.current = false
+    }
+  }, [apiClient])
+
+  const busy = busyKey !== null
+  const disabled = Boolean(locked || busy)
+
+  const handleSelectDsh = () => {
+    if (disabled) return
+    dismiss?.()
+  }
+
+  const handleSpawn = async (rowKey, payload) => {
+    if (disabled) return
+    setBusyKey(rowKey)
+    try {
+      const result = await spawnSession(payload)
+      if (!result || result.ok === false || !result.sessionId) {
+        const message = String(
+          result?.message
+          || result?.error?.message
+          || result?.error
+          || result?.reason
+          || '启动运行引擎失败',
+        )
+        reportFailure?.(message)
+        return
+      }
+      dismiss?.()
+      onOpenedSession?.(result.sessionId, result)
+    } catch (error) {
+      const message = error && typeof error.message === 'string' && error.message
+        ? error.message
+        : String(error || '启动运行引擎失败')
+      reportFailure?.(message)
+    } finally {
+      if (mountedRef.current) setBusyKey(null)
+    }
+  }
+
+  return (
+    <div
+      className="dsh-fleet-root"
+      data-fleet-model-engine-options="true"
+      style={ROOT_STYLE}
+    >
+      <div role="separator" style={DIVIDER_STYLE} />
+      <div style={SECTION_TITLE_STYLE}>运行引擎</div>
+      <div role="group" aria-label="运行引擎" style={LIST_STYLE}>
+        <EngineMenuRow
+          rowKey="dsh"
+          role="menuitemradio"
+          checked={isNativeDsh}
+          glyphKind="dsh"
+          label="DSH 原生"
+          disabled={disabled}
+          highlighted={highlightedKey === 'dsh'}
+          onHighlight={setHighlightedKey}
+          dataEngine="dsh"
+          onClick={handleSelectDsh}
+        />
+        {acpPresets.map((preset) => {
+          const rowKey = `acp:${preset.id}`
+          const spawnPayload = {
+            engine: 'acp',
+            ...(preset.isFallback ? {} : { presetId: preset.id }),
+            ...(Array.isArray(preset.argv) && preset.argv.length > 0 ? { argv: preset.argv } : {}),
+            cwd,
+          }
+          return (
+            <EngineMenuRow
+              key={rowKey}
+              rowKey={rowKey}
+              role="menuitem"
+              glyphKind={preset.kind || 'acp'}
+              label={preset.name}
+              tag={preset.isFallback ? null : '已安装'}
+              busy={busyKey === rowKey}
+              disabled={disabled}
+              highlighted={highlightedKey === rowKey}
+              onHighlight={setHighlightedKey}
+              dataEngine="acp"
+              dataPreset={preset.isFallback ? '' : preset.id}
+              onClick={() => void handleSpawn(rowKey, spawnPayload)}
+            />
+          )
+        })}
+        <EngineMenuRow
+          rowKey="herdr"
+          role="menuitem"
+          glyphKind="herdr"
+          label="Herdr 新开 Pane"
+          subtitle="当前工作区新建交互终端/Agent"
+          busy={busyKey === 'herdr'}
+          disabled={disabled}
+          highlighted={highlightedKey === 'herdr'}
+          onHighlight={setHighlightedKey}
+          dataEngine="herdr"
+          onClick={() => void handleSpawn('herdr', { engine: 'herdr', cwd })}
+        />
+      </div>
+    </div>
+  )
+}

@@ -31,7 +31,8 @@ import {
 } from './fleet/pane-view.jsx'
 import { FleetPluginBadge, FleetPluginConfig } from './fleet/plugin-config.jsx'
 import { getSharedFleetStore } from './fleet/store-client.js'
-import { FleetNativeComposer, FleetNativeSessionView, FleetNewChatEnginePicker } from './bridge/native-chat-bridge.jsx'
+import { FleetNativeComposer, FleetNativeSessionView } from './bridge/native-chat-bridge.jsx'
+import { FleetModelEngineOptions } from './bridge/model-engine-options.jsx'
 import { FleetSidebarSessionHover, FleetSidebarSessionLeading, FleetSidebarSessionMenuItem, FleetSidebarSessionTrailing, FleetWorkspaceFilterAction } from './bridge/sidebar-workspace-slots.jsx'
 import { getBindingForSession, hideBridgedSession, hideBridgedWorkspace } from './bridge/fleet-bridge-store.js'
 
@@ -407,7 +408,7 @@ function registerFleet(ctx) {
     }
     const resolveSessionCwd = (sessionId) => {
       try {
-        const sessSvc = clientSessionsService ?? scope.sessions ?? ctx.sessions
+        const sessSvc = clientSessionsService ?? sessionsService ?? scope.sessions ?? ctx.sessions
         const snap = sessSvc?.binding?.(sessionId)?.session?.getSnapshot?.()
         return snap?.cwd || snap?.header?.cwd || ''
       } catch {
@@ -455,10 +456,10 @@ function registerFleet(ctx) {
       onOpenOfficialTerminal: openBridgeTerminal,
       onActivateFleetView: activateFleetView,
     }))
-    bridgeEffect('fleet: register new chat engine picker', 'conversation.input.left', {
-      name: 'conversation.input.left', id: 'fleet-new-chat-engine', order: 55,
+    bridgeEffect('fleet: register model selector engine options', 'conversation.input.model.options', {
+      name: 'conversation.input.model.options', id: 'fleet-model-engine-options', order: 40,
       inject: (sessionId) => ({ sessionId, cwd: resolveSessionCwd(sessionId) }),
-    }, (props) => React.createElement(FleetNewChatEnginePicker, {
+    }, (props) => React.createElement(FleetModelEngineOptions, {
       ...props,
       cwd: props.cwd || props.workspacePath || props.path || '',
       onOpenedSession: (sessionId) => {
