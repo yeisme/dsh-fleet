@@ -1,15 +1,19 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   IconAlert,
+  IconChevronDown,
+  IconChevronRight,
   IconClose,
   IconEye,
   IconHistory,
   IconLink,
   IconRadio,
   IconShield,
+  IconSpinner,
   IconTile,
 } from '../../../../ui/primitives/icons.jsx'
 import { AgentGlyph } from '../../../../fleet/icons.jsx'
+import { getBridgeActivePanes, spawnBridgedSession } from '../../../../bridge/fleet-bridge-store.js'
 import { connectionClient } from '../../api.js'
 
 const RUNNING_STATUSES = new Set(['idle', 'working', 'blocked', 'done'])
@@ -97,12 +101,28 @@ function mergeSessionItems(sessions = [], persisted = []) {
   return [...byKey.values()]
 }
 
+function resolveInitialAcpCwd(defaultCwd = '') {
+  const direct = typeof defaultCwd === 'string' ? defaultCwd.trim() : ''
+  if (direct && direct !== '~') return direct
+  try {
+    const active = getBridgeActivePanes()
+    for (const pane of Array.isArray(active) ? active : []) {
+      const candidate = typeof pane?.cwd === 'string' ? pane.cwd.trim() : ''
+      if (candidate && candidate.startsWith('/') && candidate.split('/').filter(Boolean).length >= 3) {
+        return candidate
+      }
+    }
+  } catch { /* fallback to ~ */ }
+  return direct || '~'
+}
+
 export function AcpSection({
   enabled = true,
   sessions = [],
   persisted = [],
   presets = [],
   available = [],
+  defaultCwd = '',
   api = null,
   transport = null,
   baseUrl = '',
@@ -114,10 +134,21 @@ export function AcpSection({
   onRefresh,
 }) {
   const [argv, setArgv] = useState('')
-  const [cwd, setCwd] = useState('~')
+  const [cwd, setCwd] = useState(() => resolveInitialAcpCwd(defaultCwd))
   const [env, setEnv] = useState('')
+  const [launchingKey, setLaunchingKey] = useState(null)
+  const [launchError, setLaunchError] = useState(null)
+  const [showUninstalled, setShowUninstalled] = useState(false)
   const [resumingId, setResumingId] = useState(null)
   const [resumeError, setResumeError] = useState(null)
+  const cwdDirtyRef = useRef(false)
+
+  useEffect(() => {
+    const incoming = typeof defaultCwd === 'string' ? defaultCwd.trim() : ''
+    if (!cwdDirtyRef.current && incoming && incoming !== '~' && (cwd === '~' || !cwd.trim())) {
+      setCwd(incoming)
+    }
+  }, [defaultCwd, cwd])
 
   const resolvedApi = useMemo(
     () => (api && api.acp ? api : connectionClient({ transport, baseUrl })),
@@ -129,23 +160,60 @@ export function AcpSection({
     [sessions, persisted],
   )
 
-  function submit(event) {
-    event.preventDefault()
-    if (!argv.trim()) return
-    const args = argv.trim().split(/\s+/)
-    onConnect?.({
-      argv: args,
-      cwd: cwd.trim() || '~',
-      env: env.trim() ? { [env.trim().split('=')[0]]: env.trim().split('=').slice(1).join('=') } : {},
-      confirm: true,
-    })
-  }
-
   function openSession(session, result = null) {
-    const target = result?.session || session
-    const paneId = target?.id || target?.paneId || session?.id || session?.paneId || ''
+    const target = result?.session || result?.binding || session
+    const paneId = target?.paneId || target?.id || result?.paneId || session?.paneId || session?.id || result?.sessionId || ''
     if (paneId) onSelectPane?.(paneId, target)
     onOpenSession?.(target, result)
+  }
+
+  async function launchAcp(key, payload, label = 'ACP') {
+    if (launchingKey) return
+    setLaunchingKey(key)
+    setLaunchError(null)
+    try {
+      const effectivePayload = {
+        engine: 'acp',
+        ...payload,
+        confirm: true,
+      }
+      const result = typeof onConnect === 'function'
+        ? await onConnect(effectivePayload)
+        : await spawnBridgedSession(effectivePayload, { client: resolvedApi })
+      if (!result || result.ok === false) {
+        const detail = result?.message || result?.error?.message || result?.error || result?.reason || '启动 ACP 会话失败'
+        setLaunchError(`无法启动「${label}」：${detail}`)
+        return
+      }
+      onRefresh?.()
+      const sessionTarget = result.session || result.binding || {
+        id: result.sessionId || result.paneId || payload.presetId || key,
+        sessionId: result.sessionId || null,
+        paneId: result.paneId || result.session?.id || null,
+        title: label,
+        cwd: payload.cwd || cwd,
+      }
+      openSession(sessionTarget, result)
+    } catch (error) {
+      setLaunchError(`无法启动「${label}」：${String(error?.message || error || '启动请求异常')}`)
+    } finally {
+      setLaunchingKey(null)
+    }
+  }
+
+  function submit(event) {
+    event.preventDefault()
+    if (!argv.trim() || launchingKey) return
+    const args = argv.trim().split(/\s+/)
+    const parsedEnv = env.trim()
+      ? { [env.trim().split('=')[0]]: env.trim().split('=').slice(1).join('=') }
+      : {}
+    void launchAcp('custom', {
+      argv: args,
+      cwd: cwd.trim() || '~',
+      env: parsedEnv,
+      confirm: true,
+    }, args[0] || '自定义 ACP')
   }
 
   async function handleResume(session) {
@@ -205,43 +273,100 @@ export function AcpSection({
         <>
           <div className="connections-list">
             <h3 className="connections-subheading">自动探测到的本机 CLI</h3>
+            {launchError && (
+              <div
+                className="connections-callout"
+                role="alert"
+                data-acp-launch-error="true"
+                style={{
+                  justifyContent: 'space-between',
+                  background: 'var(--fl-bg-sheet-solid)',
+                  borderColor: 'var(--fl-tone-blocked)',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <IconAlert size={14} />
+                  <span>{launchError}</span>
+                </span>
+                <button
+                  type="button"
+                  className="connections-link"
+                  aria-label="关闭启动错误提示"
+                  onClick={() => setLaunchError(null)}
+                >
+                  <IconClose size={12} />
+                </button>
+              </div>
+            )}
             {launchable.length === 0 && templates.length === 0 ? (
               <p className="connections-empty">未在本机 PATH 检出内置 ACP CLI，可使用下方自定义命令接入。</p>
             ) : (
-              <div className="connections-group">
-                {launchable.length === 0 && (
-                  <p className="connections-empty">未在本机 PATH 检出内置 ACP CLI，可使用下方自定义命令接入。</p>
+              <>
+                <div className="connections-group">
+                  {launchable.length === 0 && (
+                    <p className="connections-empty">未在本机 PATH 检出内置 ACP CLI，可使用下方自定义命令接入。</p>
+                  )}
+                  {launchable.map((item) => {
+                    const rowKey = item.id || item.command || item.name
+                    const rowBusy = launchingKey === rowKey
+                    const targetCwd = cwd.trim() || item.cwd || defaultCwd || '~'
+                    return (
+                      <article key={rowKey} className="connections-row" data-acp-cli-row={rowKey}>
+                        <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
+                        <strong>{item.name || item.command || item.id}</strong>
+                        <code>{Array.isArray(item.argv) ? item.argv.join(' ') : (item.command || '')}</code>
+                        <span className="connections-chip">已安装</span>
+                        <button
+                          type="button"
+                          className="connections-link"
+                          data-acp-launch-btn={rowKey}
+                          disabled={Boolean(launchingKey)}
+                          onClick={() => {
+                            void launchAcp(rowKey, {
+                              presetId: item.id,
+                              argv: item.argv || [item.command || item.name],
+                              cwd: targetCwd,
+                              env: item.env || {},
+                              confirm: true,
+                            }, item.name || item.command || item.id)
+                          }}
+                        >
+                          {rowBusy && <IconSpinner size={12} className="dsh-fleet-spin" />}
+                          <span>{rowBusy ? '启动中…' : '一键启动'}</span>
+                        </button>
+                      </article>
+                    )
+                  })}
+                </div>
+                {templates.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div>
+                      <button
+                        type="button"
+                        className="connections-link"
+                        data-acp-uninstalled-toggle="true"
+                        aria-expanded={showUninstalled}
+                        onClick={() => setShowUninstalled((prev) => !prev)}
+                      >
+                        {showUninstalled ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+                        <span>{showUninstalled ? `收起未安装模板 (${templates.length})` : `展开未安装模板 (${templates.length})`}</span>
+                      </button>
+                    </div>
+                    {showUninstalled && (
+                      <div className="connections-group" data-acp-uninstalled-list="true">
+                        {templates.map((item) => (
+                          <article key={item.id || item.name} className="connections-row" style={{ opacity: 0.72 }}>
+                            <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
+                            <strong>{item.name || item.id}</strong>
+                            <code>{Array.isArray(item.argv) ? item.argv.join(' ') : ''}</code>
+                            <span className="connections-chip">未安装</span>
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
-                {launchable.map((item) => (
-                  <article key={item.id || item.command || item.name} className="connections-row">
-                    <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
-                    <strong>{item.name || item.command || item.id}</strong>
-                    <code>{Array.isArray(item.argv) ? item.argv.join(' ') : (item.command || '')}</code>
-                    <span className="connections-chip">已安装</span>
-                    <button
-                      type="button"
-                      className="connections-link"
-                      onClick={() => onConnect?.({
-                        presetId: item.id,
-                        argv: item.argv || [item.command || item.name],
-                        cwd: item.cwd || '~',
-                        env: item.env || {},
-                        confirm: true,
-                      })}
-                    >
-                      一键启动
-                    </button>
-                  </article>
-                ))}
-                {templates.map((item) => (
-                  <article key={item.id || item.name} className="connections-row" style={{ opacity: 0.72 }}>
-                    <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
-                    <strong>{item.name || item.id}</strong>
-                    <code>{Array.isArray(item.argv) ? item.argv.join(' ') : ''}</code>
-                    <span className="connections-chip">未安装</span>
-                  </article>
-                ))}
-              </div>
+              </>
             )}
           </div>
 
@@ -341,11 +466,11 @@ export function AcpSection({
 
           <form className="connections-form connections-acp-form" onSubmit={submit}>
             <label>argv（逐项空格分隔）<input value={argv} onChange={(event) => setArgv(event.target.value)} placeholder="用户自定义命令" /></label>
-            <label>cwd<input value={cwd} onChange={(event) => setCwd(event.target.value)} /></label>
+            <label>cwd<input value={cwd} onChange={(event) => { cwdDirtyRef.current = true; setCwd(event.target.value) }} /></label>
             <label>环境变量（值只写）<input value={env} onChange={(event) => setEnv(event.target.value)} placeholder="NAME=value" type={'pass' + 'word'} /></label>
-            <button className="connections-primary" type="submit" disabled={!argv.trim()}>
-              <IconLink size={12} />
-              <span>连接 ACP Agent</span>
+            <button className="connections-primary" type="submit" disabled={!argv.trim() || Boolean(launchingKey)}>
+              {launchingKey === 'custom' ? <IconSpinner size={12} className="dsh-fleet-spin" /> : <IconLink size={12} />}
+              <span>{launchingKey === 'custom' ? '连接中…' : '连接 ACP Agent'}</span>
             </button>
           </form>
           <p className="connections-muted">自定义 ACP 命令需要 argv、cwd、env，并固定携带 confirm: true。预设：{presets.length ? presets.map((preset) => preset.name || preset.id).join('、') : '暂无预设'}</p>

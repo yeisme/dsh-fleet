@@ -34,7 +34,14 @@ import { getSharedFleetStore } from './fleet/store-client.js'
 import { FleetNativeComposer, FleetNativeSessionView } from './bridge/native-chat-bridge.jsx'
 import { FleetModelEngineOptions } from './bridge/model-engine-options.jsx'
 import { FleetSidebarSessionHover, FleetSidebarSessionLeading, FleetSidebarSessionMenuItem, FleetSidebarSessionTrailing, FleetWorkspaceFilterAction } from './bridge/sidebar-workspace-slots.jsx'
-import { getBindingForSession, hideBridgedSession, hideBridgedWorkspace } from './bridge/fleet-bridge-store.js'
+import {
+  getBindingForSession,
+  getBridgeSessionDescriptor,
+  hideBridgedSession,
+  hideBridgedWorkspace,
+  isFleetBridgeSessionId,
+  registerBridgeNavigator,
+} from './bridge/fleet-bridge-store.js'
 
 /* global createLegacyPlugin -- defined by the classic prelude that scripts/build.mjs inlines
    (src/legacy/threads-btw.classic.js + glue), not imported. */
@@ -371,6 +378,8 @@ function registerFleet(ctx) {
       }
     }
     let uiConversationService = null
+    let uiWorkspaceService = null
+    let workspacesService = null
     let clientSessionsService = null
     try {
       ctx.inject(['uiConversation'], (s) => {
@@ -378,6 +387,18 @@ function registerFleet(ctx) {
         return () => { uiConversationService = null }
       })
     } catch { /* uiConversation is optional */ }
+    try {
+      ctx.inject(['uiWorkspace'], (s) => {
+        uiWorkspaceService = s.uiWorkspace
+        return () => { uiWorkspaceService = null }
+      })
+    } catch { /* uiWorkspace is optional */ }
+    try {
+      ctx.inject(['workspaces'], (s) => {
+        workspacesService = s.workspaces
+        return () => { workspacesService = null }
+      })
+    } catch { /* workspaces service is optional */ }
     try {
       ctx.inject(['sessions'], (s) => {
         clientSessionsService = s.sessions
@@ -393,14 +414,105 @@ function registerFleet(ctx) {
         uiConv?.binding?.(sessionId)?.activate?.('fleet-session')
       } catch { /* host uiConversation is optional */ }
     }
-    const resolveSessionCwd = (sessionId) => {
+    const openBridgedSession = async (sessionId) => {
+      const id = typeof sessionId === 'string' ? sessionId.trim() : ''
+      if (!id) return
       try {
-        const sessSvc = clientSessionsService ?? sessionsService ?? scope.sessions ?? ctx.sessions
-        const snap = sessSvc?.binding?.(sessionId)?.session?.getSnapshot?.()
-        return snap?.cwd || snap?.header?.cwd || ''
+        const layout = layoutService ?? safeProp(scope, 'layout')
+        if (typeof layout?.selectPanel === 'function') {
+          if (typeof layout.getSelectedPanel !== 'function' || layout.getSelectedPanel() != null) {
+            layout.selectPanel(null)
+          }
+        }
+      } catch { /* dismissing global panel is optional */ }
+      try {
+        const sessSvc = clientSessionsService ?? sessionsService ?? safeProp(scope, 'sessions') ?? safeProp(ctx, 'sessions')
+        if (typeof sessSvc?.refresh === 'function') {
+          await Promise.resolve(sessSvc.refresh()).catch(() => {})
+        }
+      } catch { /* best-effort host catalog refresh */ }
+      try {
+        const uiWs = uiWorkspaceService ?? safeProp(scope, 'uiWorkspace') ?? safeProp(ctx, 'uiWorkspace')
+        if (typeof uiWs?.openSession === 'function') {
+          uiWs.openSession(id)
+        } else {
+          conversationService?.open?.(id)
+        }
+      } catch {
+        try {
+          conversationService?.open?.(id)
+        } catch { /* host navigation is optional */ }
+      }
+      activateFleetView(id)
+      try {
+        setTimeout(() => activateFleetView(id), 100)
+        setTimeout(() => activateFleetView(id), 250)
+      } catch { /* timers optional */ }
+    }
+    try {
+      scope.effect?.(() => registerBridgeNavigator(openBridgedSession), 'fleet: register bridge navigator')
+    } catch { /* optional */ }
+    const resolveSessionCwd = (sessionId) => {
+      const validPath = (value) => (typeof value === 'string' && value.trim().startsWith('/') ? value.trim() : '')
+      try {
+        const sessSvc = clientSessionsService ?? sessionsService ?? safeProp(scope, 'sessions') ?? safeProp(ctx, 'sessions')
+        if (sessionId) {
+          const snap = sessSvc?.binding?.(sessionId)?.session?.getSnapshot?.()
+          const direct = validPath(snap?.cwd || snap?.header?.cwd)
+          if (direct) return direct
+        }
+        const listSnap = sessSvc?.list?.getSnapshot?.()
+        const byId = listSnap?.byId && typeof listSnap.byId === 'object' ? listSnap.byId : null
+        if (byId) {
+          if (sessionId) {
+            const fromRow = validPath(byId[sessionId]?.cwd)
+            if (fromRow) return fromRow
+          }
+          const ids = Array.isArray(listSnap?.ids) ? listSnap.ids : Object.keys(byId)
+          let fallbackCwd = ''
+          let bestUpdated = -1
+          for (const id of ids) {
+            const row = byId[id]
+            const rowCwd = validPath(row?.cwd)
+            if (!rowCwd) continue
+            if (row?.retainedBy?.main > 0) return rowCwd
+            const ts = Number.isFinite(row?.updatedAt) ? row.updatedAt : 0
+            if (ts >= bestUpdated) {
+              bestUpdated = ts
+              fallbackCwd = rowCwd
+            }
+          }
+          if (fallbackCwd) return fallbackCwd
+        }
+        const wsSvc = workspacesService ?? safeProp(scope, 'workspaces') ?? safeProp(ctx, 'workspaces')
+        const wsItems = Array.isArray(wsSvc?.list?.getSnapshot?.()?.items) ? wsSvc.list.getSnapshot().items : []
+        if (sessionId) {
+          const owner = wsItems.find((w) => Array.isArray(w?.sessionIds) && w.sessionIds.includes(sessionId) && validPath(w?.path))
+          if (owner) return validPath(owner.path)
+        }
+        const activeWs = wsItems.find((w) => validPath(w?.path))
+        if (activeWs) return validPath(activeWs.path)
+        const doc = globalThis.document
+        if (doc && typeof doc.querySelector === 'function') {
+          const picker = doc.querySelector('[data-workspace-path], [data-selected-workspace-path], [data-cwd]')
+          const pickerPath = validPath(
+            picker?.getAttribute?.('data-workspace-path')
+            || picker?.getAttribute?.('data-selected-workspace-path')
+            || picker?.getAttribute?.('data-cwd'),
+          )
+          if (pickerPath) return pickerPath
+          const titled = doc.querySelectorAll?.('[aria-selected="true"][title^="/"], [data-active="true"][title^="/"], button[title^="/"]')
+          if (titled) {
+            for (const el of titled) {
+              const candidate = validPath(el?.getAttribute?.('title'))
+              if (candidate && !candidate.includes('\n') && candidate.split('/').filter(Boolean).length >= 2) return candidate
+            }
+          }
+        }
       } catch {
         return ''
       }
+      return ''
     }
 
     bridgeEffect('fleet: register workspace leading bridge slot', 'sidebar.session.row.leading', {
@@ -432,16 +544,19 @@ function registerFleet(ctx) {
       ...props,
       onOpenInFleet: openBridgeInFleet,
       onOpenOfficialTerminal: openBridgeTerminal,
+      onOpenSession: openBridgedSession,
       onOpenFile: (file) => openDshFile(scope, file?.target || file?.path || file),
     }))
     bridgeEffect('fleet: register native bridge composer', 'conversation.composer', {
       name: 'conversation.composer', id: 'fleet-bridge-composer', order: -10, priority: 100,
-      select: ({ sessionId }) => getBindingForSession(sessionId) ?? null,
+      select: ({ sessionId }) => getBindingForSession(sessionId) ?? (isFleetBridgeSessionId(sessionId) ? getBridgeSessionDescriptor(sessionId) : null),
     }, (props) => React.createElement(FleetNativeComposer, {
       ...props,
       sessionId: props.sessionId,
       onOpenOfficialTerminal: openBridgeTerminal,
       onActivateFleetView: activateFleetView,
+      onOpenInFleet: openBridgeInFleet,
+      onOpenSession: openBridgedSession,
     }))
     bridgeEffect('fleet: register model selector engine options', 'conversation.input.model.options', {
       name: 'conversation.input.model.options', id: 'fleet-model-engine-options', order: 40,
@@ -450,11 +565,7 @@ function registerFleet(ctx) {
       ...props,
       cwd: props.cwd || props.workspacePath || props.path || '',
       onOpenedSession: (sessionId) => {
-        try {
-          conversationService?.open?.(sessionId)
-          sessionsService?.open?.(sessionId)
-          activateFleetView(sessionId)
-        } catch { /* host navigation is optional */ }
+        void openBridgedSession(sessionId)
       },
     }))
   })
@@ -484,7 +595,7 @@ function registerFleet(ctx) {
         target: 'session',
         order: 20,
         resolve: ({ sessionId }) => {
-          const binding = getBindingForSession(sessionId)
+          const binding = getBindingForSession(sessionId) ?? (isFleetBridgeSessionId(sessionId) ? getBridgeSessionDescriptor(sessionId) : null)
           if (!binding) return []
           return [
             {

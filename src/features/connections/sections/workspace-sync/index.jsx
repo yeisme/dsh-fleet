@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  IconAlert,
   IconBolt,
   IconCacheHit,
   IconEye,
@@ -7,6 +8,7 @@ import {
   IconQueue,
   IconRefresh,
   IconShield,
+  IconSpinner,
   IconTile,
   IconTrash,
 } from '../../../../ui/primitives/icons.jsx'
@@ -82,6 +84,7 @@ export function WorkspaceSyncSection({
   onLoad = null,
   onSave = null,
   onUnhide = null,
+  onCleanup = null,
   diagnostics: externalDiagnostics = null,
   onClearCache = null,
   onRefreshDiagnostics = null,
@@ -91,6 +94,9 @@ export function WorkspaceSyncSection({
 }) {
   const [draft, setDraft] = useState({ ...EMPTY, ...(prefs || {}) })
   const [busy, setBusy] = useState(false)
+  const [cleanupBusy, setCleanupBusy] = useState(false)
+  const [cleanupFeedback, setCleanupFeedback] = useState('')
+  const [cleanupError, setCleanupError] = useState('')
   const [liveDiagnostics, setLiveDiagnostics] = useState(null)
   const [diagBusy, setDiagBusy] = useState(false)
   const [diagStatus, setDiagStatus] = useState('')
@@ -163,6 +169,35 @@ export function WorkspaceSyncSection({
     }
   }, [api, onClearCache])
 
+  const handleCleanup = useCallback(async () => {
+    if (cleanupBusy) return
+    setCleanupBusy(true)
+    setCleanupError('')
+    setCleanupFeedback('')
+    try {
+      let res
+      if (typeof onCleanup === 'function') {
+        res = await onCleanup()
+      } else if (typeof api?.workspaceSync?.cleanupWorkspaces === 'function') {
+        res = await api.workspaceSync.cleanupWorkspaces()
+      } else {
+        setCleanupError('当前后端暂未启用工作区清理接口')
+        return
+      }
+      if (!res || res.ok === false) {
+        setCleanupError(String(res?.message || res?.reason || '清理空工作区失败'))
+        return
+      }
+      const deletedWorkspaces = Number(res.deletedWorkspaces ?? res.removedWorkspaces ?? 0) || 0
+      const archivedSessions = Number(res.archivedSessions ?? res.cleanedSessions ?? 0) || 0
+      setCleanupFeedback(`已清理 ${deletedWorkspaces} 个空工作区，归档 ${archivedSessions} 个失效会话`)
+    } catch (error) {
+      setCleanupError(String(error?.message || error || '清理空工作区失败'))
+    } finally {
+      setCleanupBusy(false)
+    }
+  }, [api, cleanupBusy, onCleanup])
+
   const patch = (value) => setDraft((current) => ({ ...current, ...value }))
   async function save() { setBusy(true); try { await onSave?.(draft) } finally { setBusy(false) } }
   const hidden = [...new Set([...(draft.hiddenWorkspaces || []).map((key) => ({ key, kind: 'workspace' })), ...(draft.hiddenSessions || []).map((key) => ({ key, kind: 'session' }))])]
@@ -173,7 +208,13 @@ export function WorkspaceSyncSection({
     <section className="connections-section" aria-labelledby="connections-workspace-sync-title">
       <header className="connections-section-head">
         <div className="connections-head-copy"><IconTile icon={IconEye} tone="blue" size={32} /><div><h2 id="connections-workspace-sync-title">工作区同步与隐藏</h2><p className="connections-muted">DSH 左侧工作区默认同步策略。隐藏仅影响 DSH 左侧栏展示，不会终止后台进程。</p></div></div>
-        <button type="button" className="connections-primary" onClick={() => void save()} disabled={busy}><IconRefresh size={12} /><span>{busy ? '保存中' : '保存策略'}</span></button>
+        <div className="connections-actions">
+          <button type="button" className="connections-link" data-workspace-sync-cleanup="true" onClick={() => void handleCleanup()} disabled={cleanupBusy}>
+            {cleanupBusy ? <IconSpinner size={12} className="dsh-fleet-spin" /> : <IconTrash size={12} />}
+            <span>{cleanupBusy ? '清理中…' : '清理空工作区与僵尸会话'}</span>
+          </button>
+          <button type="button" className="connections-primary" onClick={() => void save()} disabled={busy}><IconRefresh size={12} /><span>{busy ? '保存中' : '保存策略'}</span></button>
+        </div>
       </header>
       <div className="connections-form connections-sync-form">
         <label>同步策略<AppleSelect value={draft.syncMode} onChange={(value) => patch({ syncMode: value })} ariaLabel="同步策略" options={SYNC_MODES} /></label>
@@ -183,7 +224,16 @@ export function WorkspaceSyncSection({
         <label className="connections-checkbox"><input type="checkbox" checked={draft.hideShells !== false} onChange={(event) => patch({ hideShells: event.target.checked })} />默认隐藏纯 Shell</label>
         <label className="connections-checkbox"><input type="checkbox" checked={draft.activeOnly === true} onChange={(event) => patch({ activeOnly: event.target.checked })} />仅展示活跃面板</label>
       </div>
-      <div className="connections-callout"><IconShield size={14} /><span>隐藏只改变展示层，后台会话、进程和任务继续运行。</span></div>
+      <div className="connections-callout"><IconShield size={14} /><span>隐藏只改变展示层，后台会话、进程和任务继续运行。清理空工作区不会删除磁盘代码目录或原生对话。</span></div>
+      {cleanupFeedback && (
+        <div className="connections-feedback" role="status" data-workspace-sync-cleanup-result="true">{cleanupFeedback}</div>
+      )}
+      {cleanupError && (
+        <div className="connections-callout" role="alert" data-workspace-sync-cleanup-error="true" style={{ borderColor: 'var(--fl-tone-blocked)' }}>
+          <IconAlert size={14} />
+          <span>{cleanupError}</span>
+        </div>
+      )}
 
       {/* Runtime Self-Observability & Cache Diagnostics Solid Card */}
       <div className="connections-card" data-runtime-diagnostics-card="v13" aria-label="运行时自观测与缓存诊断">
