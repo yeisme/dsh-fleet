@@ -127,7 +127,7 @@ describe('buildCacheEfficiencyOption', () => {
       assert.deepEqual(opt.series.map((s) => s.name), ['L1 命中', 'SWR 命中', '请求合并', '未命中'])
       assert.equal(opt.series[0].itemStyle.color, p.emerald)
       assert.equal(opt.series[1].itemStyle.color, p.blue)
-      assert.equal(opt.series[2].itemStyle.color, p.indigo)
+      assert.equal(opt.series[2].itemStyle.color, p.teal)
       assert.equal(opt.series[3].itemStyle.color, p.slate)
       assert.equal(opt.yAxis.data.length, 3)
 

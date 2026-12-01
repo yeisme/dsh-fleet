@@ -586,8 +586,8 @@ function buildFallbackReliabilityFunnel(agentPanes, events, statusCounts, toolMi
     stages: s0 > 0
       ? [
           { key: 'total', name: '总会话/任务', count: s0, rate: rateOf(s0), tone: 'blue' },
-          { key: 'active', name: '活跃执行', count: s1, rate: rateOf(s1), tone: 'indigo' },
-          { key: 'checked', name: '通过工具/审批检查', count: s2, rate: rateOf(s2), tone: 'teal' },
+          { key: 'active', name: '活跃执行', count: s1, rate: rateOf(s1), tone: 'teal' },
+          { key: 'checked', name: '通过工具/审批检查', count: s2, rate: rateOf(s2), tone: 'steel' },
           { key: 'completed', name: '顺利完成', count: s3, rate: rateOf(s3), tone: 'emerald' },
         ]
       : [],
@@ -924,7 +924,7 @@ function ProjectHealthMatrix({ projects = [], machineFilter = null, onSelectProj
                   </span>
                 </div>
                 <span className={`dsh-fleet-proj-badge dsh-fleet-proj-badge--${project.tone || 'idle'}`}>
-                  {working > 0 ? `运行 ${working}` : blocked > 0 ? `待审 ${blocked}` : done > 0 ? `完成 ${done}` : meta.label}
+                  {working > 0 ? `运行 ${working}` : blocked > 0 ? `待审批 ${blocked}` : done > 0 ? `完成 ${done}` : meta.label}
                 </span>
               </div>
 
@@ -1025,8 +1025,8 @@ function AttentionQueue({ panes, now, onView, onTakeOver, onApprove }) {
   const blocked = panes.filter((pane) => effectiveStatus(pane, now) === 'blocked')
   if (blocked.length === 0) return null
   return (
-    <section className="dsh-fleet-attention-queue" aria-label="待处理行动队列">
-      <div className="dsh-fleet-attention-heading">待处理</div>
+    <section className="dsh-fleet-attention-queue" aria-label="待审批行动队列">
+      <div className="dsh-fleet-attention-heading">待审批</div>
       <div className="dsh-fleet-attention-list">
         {blocked.map((pane) => {
           const title = paneDisplayTitle(pane)
@@ -1100,7 +1100,7 @@ function RuntimeDiagnosticsStrip({
     {
       key: 'memoryRss',
       icon: IconMemory,
-      tone: 'violet',
+      tone: 'slate',
       label: '内存 RSS',
       value: summary.memoryRssMb !== null ? `${summary.memoryRssMb.toFixed(1)} MB` : '—',
     },
@@ -1645,7 +1645,7 @@ export function MonitorView({
           <IconTile icon={IconGauge} tone="blue" size={26} />
           <div className="dsh-fleet-monitor-title-wrap">
             <div className="dsh-fleet-monitor-title-row">
-              <strong className="dsh-fleet-monitor-title">舰队监控指挥舱</strong>
+              <strong className="dsh-fleet-monitor-title">监控概览</strong>
               <span className="dsh-fleet-pill">
                 {model.isLiveTelemetry ? '实时遥测' : '状态推演'}
               </span>
@@ -1770,8 +1770,8 @@ export function MonitorView({
               value={model.kpis.working}
               subtitle={
                 model.kpis.remoteAgents > 0
-                  ? `在线 ${model.kpis.agents}（本机 ${model.kpis.localWorking} · 远程 ${model.kpis.remoteWorking}）· 待处理 ${model.kpis.blocked}`
-                  : `在线 ${model.kpis.agents} · 待处理 ${model.kpis.blocked}`
+                  ? `在线 ${model.kpis.agents}（本机 ${model.kpis.localWorking} · 远程 ${model.kpis.remoteWorking}）· 待审批 ${model.kpis.blocked}`
+                  : `在线 ${model.kpis.agents} · 待审批 ${model.kpis.blocked}`
               }
               delta={model.kpis.stalled > 0 ? `停滞 ${model.kpis.stalled}` : `完成 ${model.kpis.done}`}
               values={workingSpark}
@@ -1779,7 +1779,7 @@ export function MonitorView({
             />
             <KpiSparkCard
               icon={IconFlame}
-              tone="indigo"
+              tone="teal"
               title="Token 吞吐"
               value={model.totalTokens > 0 ? formatCompactTokens(model.totalTokens) : '—'}
               subtitle={`${model.estimatedTokPerSec > 0 ? `${model.estimatedTokPerSec} tok/s` : '等待采样'} · ${filteredUsageLeaders.length} 会话`}
@@ -1809,11 +1809,11 @@ export function MonitorView({
             />
           </section>
 
-          <section aria-label="项目态势矩阵与 60 分钟活跃趋势" className="dsh-fleet-monitor-grid-hero">
+          <section aria-label="活跃项目与 60 分钟活跃趋势" className="dsh-fleet-monitor-grid-hero">
             <SectionCard
               icon={heroMode === 'matrix' ? IconFolderOpen : IconBarChart}
-              tone="indigo"
-              title={heroMode === 'matrix' ? '活跃项目态势矩阵' : '状态分布环'}
+              tone="blue"
+              title={heroMode === 'matrix' ? '活跃项目' : '状态分布环'}
               meta={heroMode === 'matrix' ? `${planetaryProjects.length} 个项目 · 单击查看详情` : '点击扇区筛选泳道'}
               actions={
                 <div className="dsh-fleet-mac-segmented dsh-fleet-mac-segmented--sm" role="tablist" aria-label="态势总览模式">
@@ -1861,7 +1861,7 @@ export function MonitorView({
               icon={IconActivity}
               tone="blue"
               title="60 分钟活跃趋势"
-              meta={`运行 ${model.kpis.working}${model.kpis.stalled > 0 ? `（停滞 ${model.kpis.stalled}）` : ''} · 待审 ${model.kpis.blocked} · 完成 ${model.kpis.done}`}
+              meta={`运行 ${model.kpis.working}${model.kpis.stalled > 0 ? `（停滞 ${model.kpis.stalled}）` : ''} · 待审批 ${model.kpis.blocked} · 完成 ${model.kpis.done}`}
             >
               <EChartsActivityArea series={model.series} height={280} />
             </SectionCard>
@@ -1906,7 +1906,7 @@ export function MonitorView({
             <SectionCard
               icon={IconCacheHit}
               tone="emerald"
-              title="多级缓存命中与请求合并"
+              title="缓存命中与合并"
               meta="L1 · SWR · Singleflight · Miss"
             >
               <EChartsCacheEfficiencyChart cacheStats={model.diagSummary.cacheStats} height={248} />
@@ -1926,11 +1926,11 @@ export function MonitorView({
             </SectionCard>
           </section>
 
-          <section aria-label="并发舱壁饱和度与多机负载" className="dsh-fleet-monitor-grid-split">
+          <section aria-label="并发通道与多机负载" className="dsh-fleet-monitor-grid-split">
             <SectionCard
               icon={IconCircuit}
               tone="amber"
-              title="并发舱壁饱和度与熔断保护"
+              title="并发通道与熔断"
               meta="git-read · git-write · fs-io · probe"
             >
               <EChartsBulkheadSaturation schedulerStats={model.diagSummary.schedulerStats} height={232} />
@@ -1938,7 +1938,7 @@ export function MonitorView({
 
             <SectionCard
               icon={IconServer}
-              tone="indigo"
+              tone="slate"
               title="多机健康与节点负载"
               meta={`${model.machines.length} 台主机 · 点击按主机筛选`}
             >
@@ -2003,7 +2003,7 @@ export function MonitorView({
 
             <SectionCard
               icon={IconFlame}
-              tone="violet"
+              tone="teal"
               title="Token 消耗与缓存命中排行"
               meta={`${filteredUsageLeaders.length} 个会话 · 点击查看详情`}
             >
@@ -2051,7 +2051,7 @@ export function MonitorView({
         <>
           <SectionCard
             icon={IconWaterfall}
-            tone="indigo"
+            tone="blue"
             title="Agent Turn 追踪瀑布流"
             meta="OpenTelemetry Span 时间线"
             actions={
@@ -2075,11 +2075,11 @@ export function MonitorView({
             />
           </SectionCard>
 
-          <section aria-label="代码增删变动与可靠性漏斗" className="dsh-fleet-monitor-grid-split">
+          <section aria-label="代码变更统计与任务执行漏斗" className="dsh-fleet-monitor-grid-split">
             <SectionCard
               icon={IconGitMerge}
               tone="emerald"
-              title="Worktree 代码增删变动"
+              title="代码变更统计"
               meta="+新增行 / -删除行 / 修改文件数"
             >
               <EChartsCodeChurnChart
@@ -2092,7 +2092,7 @@ export function MonitorView({
             <SectionCard
               icon={IconPulse}
               tone="blue"
-              title="任务生命周期与审批流转漏斗"
+              title="任务执行漏斗"
               meta={(() => {
                 const rf = model.reliabilityFunnel
                 const parts = ['总任务 → 活跃执行 → 通过检查 → 完成']
@@ -2147,7 +2147,7 @@ export function MonitorView({
 
             <SectionCard
               icon={IconGauge}
-              tone="violet"
+              tone="teal"
               title="五维效能雷达罗盘"
               meta="Agent 个体 vs 舰队基线"
             >
