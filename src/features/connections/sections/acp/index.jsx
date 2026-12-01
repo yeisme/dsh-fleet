@@ -1,20 +1,186 @@
-import React, { useState } from 'react'
-import { IconLink, IconRadio, IconShield, IconTile } from '../../../../ui/primitives/icons.jsx'
+import React, { useMemo, useState } from 'react'
+import {
+  IconAlert,
+  IconClose,
+  IconEye,
+  IconHistory,
+  IconLink,
+  IconRadio,
+  IconShield,
+  IconTile,
+} from '../../../../ui/primitives/icons.jsx'
 import { AgentGlyph } from '../../../../fleet/icons.jsx'
+import { connectionClient } from '../../api.js'
 
-export function AcpSection({ enabled = true, sessions = [], presets = [], available = [], onToggle, onConnect }) {
+const RUNNING_STATUSES = new Set(['idle', 'working', 'blocked', 'done'])
+
+export function formatShortCwd(cwd) {
+  const raw = typeof cwd === 'string' ? cwd.trim() : ''
+  if (!raw) return '~'
+  const clean = raw.replace(/\/+$/, '') || '/'
+  const parts = clean.split('/').filter(Boolean)
+  const homePrefixed = clean.startsWith('/') && parts.length >= 2 && (parts[0] === 'Users' || parts[0] === 'home')
+  const normalized = homePrefixed
+    ? (parts.length === 2 ? '~' : `~/${parts.slice(2).join('/')}`)
+    : clean
+  if (normalized.length <= 36) return normalized
+  const segs = normalized.split('/').filter(Boolean)
+  if (segs.length <= 2) return normalized
+  const prefix = normalized.startsWith('~') ? '~/' : (normalized.startsWith('/') ? '/' : '')
+  return `${prefix}…/${segs.slice(-2).join('/')}`
+}
+
+export function isSessionRunning(session) {
+  if (!session || typeof session !== 'object') return false
+  if (typeof session.running === 'boolean') return session.running
+  if (session.persisted === true && session.active !== true) return false
+  return RUNNING_STATUSES.has(String(session.status || '').toLowerCase())
+}
+
+function statusMeta(session) {
+  const running = isSessionRunning(session)
+  const raw = String(session?.status || (running ? 'idle' : 'stopped')).toLowerCase()
+  if (!running || raw === 'stopped' || raw === 'disconnected' || raw === 'offline') {
+    return { label: '已停止', pillClass: 'connections-status-pill', dotClass: 'connections-status-dot connections-status-dot--off' }
+  }
+  if (raw === 'blocked') {
+    return { label: '待审批', pillClass: 'connections-status-pill connections-status-pill--warn', dotClass: 'connections-status-dot connections-status-dot--warn' }
+  }
+  if (raw === 'working') {
+    return { label: '运行中', pillClass: 'connections-status-pill connections-status-pill--ok', dotClass: 'connections-status-dot connections-status-dot--ok' }
+  }
+  if (raw === 'done') {
+    return { label: '已完成', pillClass: 'connections-status-pill connections-status-pill--ok', dotClass: 'connections-status-dot connections-status-dot--ok' }
+  }
+  return { label: '就绪', pillClass: 'connections-status-pill connections-status-pill--ok', dotClass: 'connections-status-dot connections-status-dot--ok' }
+}
+
+function formatCounts(session) {
+  const frames = Number.isFinite(session?.frameCount)
+    ? session.frameCount
+    : (Number.isFinite(session?.messageCount) ? session.messageCount : 0)
+  const turns = Number.isFinite(session?.turnCount) ? session.turnCount : 0
+  if (turns > 0) return `${turns} 轮 · ${frames} 帧`
+  return `${frames} 帧`
+}
+
+function canonicalSessionKey(session) {
+  const raw = String(session?.id ?? session?.paneId ?? session?.sessionId ?? '').trim()
+  return raw.startsWith('acp:') ? raw.slice(4) : raw
+}
+
+function mergeSessionItems(sessions = [], persisted = []) {
+  const byKey = new Map()
+  for (const item of Array.isArray(sessions) ? sessions : []) {
+    const key = canonicalSessionKey(item)
+    if (!key) continue
+    byKey.set(key, item)
+  }
+  for (const item of Array.isArray(persisted) ? persisted : []) {
+    const key = canonicalSessionKey(item)
+    if (!key) continue
+    const existing = byKey.get(key)
+    if (existing) {
+      byKey.set(key, {
+        ...item,
+        ...existing,
+        running: isSessionRunning(existing),
+        frameCount: Number.isFinite(existing.frameCount) ? existing.frameCount : (item.frameCount ?? item.messageCount ?? 0),
+        messageCount: Number.isFinite(existing.messageCount) ? existing.messageCount : (item.messageCount ?? 0),
+        turnCount: Number.isFinite(existing.turnCount) ? existing.turnCount : (item.turnCount ?? 0),
+        presetId: existing.presetId ?? item.presetId ?? null,
+      })
+    } else {
+      byKey.set(key, { ...item, running: false, persisted: true })
+    }
+  }
+  return [...byKey.values()]
+}
+
+export function AcpSection({
+  enabled = true,
+  sessions = [],
+  persisted = [],
+  presets = [],
+  available = [],
+  api = null,
+  transport = null,
+  baseUrl = '',
+  onToggle,
+  onConnect,
+  onResume,
+  onSelectPane,
+  onOpenSession,
+  onRefresh,
+}) {
   const [argv, setArgv] = useState('')
   const [cwd, setCwd] = useState('~')
   const [env, setEnv] = useState('')
+  const [resumingId, setResumingId] = useState(null)
+  const [resumeError, setResumeError] = useState(null)
+
+  const resolvedApi = useMemo(
+    () => (api && api.acp ? api : connectionClient({ transport, baseUrl })),
+    [api, transport, baseUrl],
+  )
+
+  const historySessions = useMemo(
+    () => mergeSessionItems(sessions, persisted),
+    [sessions, persisted],
+  )
+
   function submit(event) {
     event.preventDefault()
     if (!argv.trim()) return
     const args = argv.trim().split(/\s+/)
-    onConnect?.({ argv: args, cwd: cwd.trim() || '~', env: env.trim() ? { [env.trim().split('=')[0]]: env.trim().split('=').slice(1).join('=') } : {}, confirm: true })
+    onConnect?.({
+      argv: args,
+      cwd: cwd.trim() || '~',
+      env: env.trim() ? { [env.trim().split('=')[0]]: env.trim().split('=').slice(1).join('=') } : {},
+      confirm: true,
+    })
   }
+
+  function openSession(session, result = null) {
+    const target = result?.session || session
+    const paneId = target?.id || target?.paneId || session?.id || session?.paneId || ''
+    if (paneId) onSelectPane?.(paneId, target)
+    onOpenSession?.(target, result)
+  }
+
+  async function handleResume(session) {
+    const sessionId = session?.id || session?.paneId || session?.sessionId
+    if (!sessionId || resumingId) return
+    setResumingId(sessionId)
+    setResumeError(null)
+    try {
+      const result = typeof onResume === 'function'
+        ? await onResume(session)
+        : await resolvedApi.acp.resumeAcpSession(sessionId, { confirm: true })
+      if (!result || result.ok === false) {
+        const title = session.title || session.name || session.presetId || sessionId
+        const isMissingCli = result?.reason === 'cli-not-found'
+          || /ENOENT|not found|未安装|不可执行/i.test(String(result?.message || result?.error || ''))
+        const detail = result?.message || (isMissingCli
+          ? '对应 ACP CLI 未安装或不在本机 PATH 中，请安装后重试。'
+          : (result?.reason || result?.error || '恢复 ACP 会话失败'))
+        setResumeError(`无法恢复会话「${title}」：${detail}`)
+        return
+      }
+      onRefresh?.()
+      openSession(session, result)
+    } catch (error) {
+      const title = session.title || session.name || session.presetId || sessionId
+      setResumeError(`无法恢复会话「${title}」：${String(error?.message || error || '恢复请求异常')}`)
+    } finally {
+      setResumingId(null)
+    }
+  }
+
   const detected = available.length ? available : presets
   const launchable = detected.filter((item) => item?.available !== false)
   const templates = detected.filter((item) => item?.available === false)
+
   return (
     <section className="connections-section" aria-labelledby="connections-acp-title">
       <header className="connections-section-head">
@@ -38,14 +204,29 @@ export function AcpSection({ enabled = true, sessions = [], presets = [], availa
         </div>
       ) : (
         <>
-          <div className="connections-list"><h3 className="connections-subheading">自动探测到的本机 CLI</h3>
-            {launchable.length === 0 ? <p className="connections-empty">未在本机 PATH 检出内置 ACP CLI，可使用下方自定义命令接入。</p> : launchable.map((item) => (
+          <div className="connections-list">
+            <h3 className="connections-subheading">自动探测到的本机 CLI</h3>
+            {launchable.length === 0 ? (
+              <p className="connections-empty">未在本机 PATH 检出内置 ACP CLI，可使用下方自定义命令接入。</p>
+            ) : launchable.map((item) => (
               <article key={item.id || item.command || item.name} className="connections-row">
                 <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
                 <strong>{item.name || item.command || item.id}</strong>
                 <code>{Array.isArray(item.argv) ? item.argv.join(' ') : (item.command || '')}</code>
                 <span className="connections-chip">已安装</span>
-                <button type="button" className="connections-link" onClick={() => onConnect?.({ presetId: item.id, argv: item.argv || [item.command || item.name], cwd: item.cwd || '~', env: item.env || {}, confirm: true })}>一键启动</button>
+                <button
+                  type="button"
+                  className="connections-link"
+                  onClick={() => onConnect?.({
+                    presetId: item.id,
+                    argv: item.argv || [item.command || item.name],
+                    cwd: item.cwd || '~',
+                    env: item.env || {},
+                    confirm: true,
+                  })}
+                >
+                  一键启动
+                </button>
               </article>
             ))}
             {templates.map((item) => (
@@ -57,19 +238,97 @@ export function AcpSection({ enabled = true, sessions = [], presets = [], availa
               </article>
             ))}
           </div>
-          <div className="connections-list"><h3 className="connections-subheading">历史会话</h3>
-            {sessions.length === 0 ? (
+
+          <div className="connections-list">
+            <h3 className="connections-subheading">历史会话</h3>
+            {resumeError && (
+              <div
+                className="connections-callout"
+                role="alert"
+                style={{
+                  justifyContent: 'space-between',
+                  background: 'var(--fl-bg-sheet-solid)',
+                  borderColor: 'var(--fl-tone-blocked)',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <IconAlert size={14} />
+                  <span>{resumeError}</span>
+                </span>
+                <button
+                  type="button"
+                  className="connections-link"
+                  aria-label="关闭错误提示"
+                  onClick={() => setResumeError(null)}
+                >
+                  <IconClose size={12} />
+                </button>
+              </div>
+            )}
+            {historySessions.length === 0 ? (
               <p className="connections-empty">暂无 ACP 会话</p>
-            ) : sessions.map((session) => (
-              <article key={session.id} className="connections-row">
-                <AgentGlyph kind={session.kind || session.presetId || session.agent || session.command || session.label || session.name || 'acp'} size={18} />
-                <strong>{session.name || session.id}</strong>
-                <span>{session.status || 'disconnected'}</span>
-                <code>{JSON.stringify(session.capabilities || session.initialize || {})}</code>
-                <button type="button" className="connections-link" onClick={() => onConnect?.({ sessionId: session.id, resume: true, confirm: true })}>一键续聊</button>
-              </article>
-            ))}
+            ) : historySessions.map((session) => {
+              const sessionId = session.id || session.paneId || session.sessionId
+              const running = isSessionRunning(session)
+              const busy = resumingId === sessionId
+              const glyphKind = session.agent?.kind || session.agentKind || session.kind || session.presetId || session.agent || session.command || session.label || session.name || 'acp'
+              const title = session.title || session.name || session.presetId || sessionId
+              const presetLabel = session.presetId && session.presetId !== title ? session.presetId : null
+              const shortCwd = formatShortCwd(session.cwd)
+              const countLabel = formatCounts(session)
+              const meta = statusMeta(session)
+              return (
+                <article
+                  key={sessionId}
+                  className="connections-row"
+                  data-acp-session-id={sessionId}
+                  data-acp-running={running ? 'true' : 'false'}
+                  style={{ justifyContent: 'space-between', background: 'var(--fl-bg-panel-solid)' }}
+                >
+                  <div className="connections-head-copy" style={{ alignItems: 'center', minWidth: 0, flex: '1 1 240px' }}>
+                    <AgentGlyph kind={glyphKind} size={18} />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                      <div className="connections-chips" style={{ gap: 6 }}>
+                        <strong>{title}</strong>
+                        {presetLabel && <span className="connections-chip">{presetLabel}</span>}
+                      </div>
+                      <div className="connections-chips" style={{ gap: 8 }}>
+                        <code title={session.cwd || ''}>{shortCwd}</code>
+                        <span className="connections-muted">{countLabel}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="connections-row-actions">
+                    <span className={meta.pillClass}>
+                      <span className={meta.dotClass} style={{ marginRight: 5 }} />
+                      {meta.label}
+                    </span>
+                    {running && (
+                      <button
+                        type="button"
+                        className="connections-link"
+                        disabled={Boolean(resumingId)}
+                        onClick={() => openSession(session)}
+                      >
+                        <IconEye size={12} />
+                        <span>查看会话</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={running ? 'connections-link' : 'connections-primary'}
+                      disabled={Boolean(resumingId)}
+                      onClick={() => { void handleResume(session) }}
+                    >
+                      <IconHistory size={12} />
+                      <span>{busy ? '恢复中…' : '恢复会话'}</span>
+                    </button>
+                  </div>
+                </article>
+              )
+            })}
           </div>
+
           <form className="connections-form connections-acp-form" onSubmit={submit}>
             <label>argv（逐项空格分隔）<input value={argv} onChange={(event) => setArgv(event.target.value)} placeholder="用户自定义命令" /></label>
             <label>cwd<input value={cwd} onChange={(event) => setCwd(event.target.value)} /></label>

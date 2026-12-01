@@ -837,7 +837,38 @@ export class HttpAdapter {
   async getAcpPresets() { return await this._json(this.baseUrl + '/acp/presets') }
   async getAcpCatalog() { return await this._json(this.baseUrl + '/acp/catalog') }
   async saveAcpProfile(profile) { return await this._json(this.baseUrl + '/acp/profiles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...profile, confirm: true }) }) }
-  async resumeAcpSession(id, body = {}) { return await this._json(this.baseUrl + '/acp/sessions/' + encodeURIComponent(id) + '/resume', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) }) }
+  async getAcpFrames(sessionId, opts = {}) {
+    const params = new URLSearchParams()
+    if (opts?.limit !== undefined && opts?.limit !== null) params.set('limit', String(opts.limit))
+    const qs = params.toString()
+    return await this._json(`${this.baseUrl}/acp/sessions/${encodeURIComponent(String(sessionId ?? ''))}/frames${qs ? `?${qs}` : ''}`)
+  }
+  async respondAcpPermission(sessionId, payload = {}) {
+    const body = isPlainObject(payload) ? payload : {}
+    const res = await this._json(`${this.baseUrl}/acp/sessions/${encodeURIComponent(String(sessionId ?? ''))}/permission`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (res?.ok === true) {
+      this.cache.invalidate({ ns: 'frames' })
+      this.cache.invalidate({ ns: 'screen' })
+    }
+    return res
+  }
+  async resumeAcpSession(sessionId, opts = {}) {
+    const body = isPlainObject(opts) ? opts : {}
+    const res = await this._json(`${this.baseUrl}/acp/sessions/${encodeURIComponent(String(sessionId ?? ''))}/resume`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, confirm: true }),
+    })
+    if (res?.ok === true) {
+      this.cache.invalidate({ ns: 'frames' })
+      this.cache.invalidate({ ns: 'telemetry' })
+    }
+    return res
+  }
   async getWorkspaceSyncPrefs() { return await this._json(this.baseUrl + '/workspace-sync/prefs') }
   async saveWorkspaceSyncPrefs(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/prefs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }
   async hideWorkspaceSyncItem(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/hide', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }
