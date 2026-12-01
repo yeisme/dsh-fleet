@@ -1,8 +1,13 @@
 /**
- * V6 Global Command Palette (`⌘K` / `Ctrl+K`), modeled 1:1 on DSH official `PopupSelectView`:
- * Portal modal backdrop + `MenuSurface` card, auto-focused search input, fuzzy filter across
- * Agents (sessionTitle, taskBrief, branch, cwd, id), Worktrees, Remote Machines, Views, and Quick Actions,
- * sticky group headers, and full ArrowUp/Down/Enter/Tab/Escape keyboard navigation.
+ * V14 Global Command Palette V2 (`⌘K` / `Ctrl+K`):
+ * Portal modal with 100% opaque solid Apple Light & Quartz Dark surfaces
+ * (zero blur filters, zero native dropdowns, zero UI emoji, zero legacy host tokens).
+ *
+ * Multi-category fuzzy search across:
+ *  1. Active & Synced Sessions / Workspaces (title, branch, worktree, agentKind, workspaceLabel, status)
+ *  2. Monitor 4 Perspectives (总览 / 性能与缓存 / 成本与效能 / 交付与追踪)
+ *  3. Quick Operations (审批中心, 跳转待审批, 立即同步 DSH 工作区, 清空运行缓存, 引擎与同步中心, 新建 ACP/Herdr 会话)
+ *  4. Views, Worktrees & Remote SSH Machines
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -18,16 +23,22 @@ import {
   AgentGlyph,
   IconActivity,
   IconAlert,
-  IconChart,
+  IconCacheHit,
   IconClose,
+  IconCoins,
   IconCommand,
+  IconCpu,
+  IconFolder,
+  IconGauge,
   IconGitBranch,
   IconLayout,
-  IconPlay,
   IconRefresh,
   IconServer,
+  IconShield,
   IconSliders,
+  IconSync,
   IconTerminal,
+  IconWaterfall,
   IconWorktree,
 } from './icons.jsx'
 
@@ -42,6 +53,58 @@ const STATUS_DOT = {
   offline: 'dsh-fleet-dot dsh-fleet-dot--idle',
   unknown: 'dsh-fleet-dot dsh-fleet-dot--unknown',
 }
+
+const STATUS_SEARCH_LABELS = {
+  working: 'working running active 运行中 活跃 执行中',
+  blocked: 'blocked approval pending waiting 待审批 阻塞 审批 等待确认',
+  done: 'done completed finished 已完成 完成',
+  stalled: 'stalled stuck slow 停滞 卡住',
+  idle: 'idle ready 空闲 待命',
+  offline: 'offline disconnected 离线 断开',
+  unknown: 'unknown 未知',
+}
+
+export const MONITOR_PERSPECTIVES = Object.freeze([
+  Object.freeze({
+    id: 'monitor:overview',
+    perspective: 'overview',
+    title: '监控 · 总览',
+    subtitle: '舰队 KPI、活跃泳道、主机健康与实时事件流',
+    keywords: 'monitor overview summary kpi swimlane events 监控 总览 大盘 泳道 概览',
+    iconKind: 'gauge',
+  }),
+  Object.freeze({
+    id: 'monitor:perf',
+    perspective: 'perf',
+    title: '监控 · 性能与缓存',
+    subtitle: 'CacheHub 命中率、P50/P90/P99 延迟带与调度并发饱和度',
+    keywords: 'monitor perf performance cache latency p50 p90 p99 slo scheduler 监控 性能 缓存 延迟 吞吐',
+    iconKind: 'cpu',
+  }),
+  Object.freeze({
+    id: 'monitor:finops',
+    perspective: 'finops',
+    title: '监控 · 成本与效能',
+    subtitle: 'Token 瀑布成本、缓存节流收益、Provider 基准与上下文压力',
+    keywords: 'monitor finops cost tokens savings benchmark context 监控 成本 效能 费用 基准 令牌',
+    iconKind: 'coins',
+  }),
+  Object.freeze({
+    id: 'monitor:delivery',
+    perspective: 'delivery',
+    title: '监控 · 交付与追踪',
+    subtitle: '24h 活跃热力图、Worktree 代码改动、Turn Trace 瀑布与可靠性漏斗',
+    keywords: 'monitor delivery trace waterfall churn heatmap funnel 24h 监控 交付 追踪 瀑布 代码 热力图 漏斗',
+    iconKind: 'waterfall',
+  }),
+])
+
+const CATEGORY_TABS = Object.freeze([
+  Object.freeze({ key: 'all', label: '全部' }),
+  Object.freeze({ key: 'agents', label: '会话' }),
+  Object.freeze({ key: 'monitor', label: '监控视角' }),
+  Object.freeze({ key: 'actions', label: '快捷操作' }),
+])
 
 /**
  * Lightweight fuzzy scorer: returns > 0 when all query tokens match (exact/prefix/subsequence),
@@ -80,29 +143,203 @@ export function fuzzyScore(haystack, query) {
   return total
 }
 
+function entryMetadataText(entry) {
+  const statusKey = entry?.status || entry?.pane?.status || ''
+  return [
+    entry?.branch,
+    entry?.worktree,
+    entry?.agentKind,
+    entry?.workspaceLabel,
+    entry?.engine,
+    entry?.machine,
+    entry?.perspective,
+    statusKey,
+    STATUS_SEARCH_LABELS[statusKey] || '',
+    entry?.pane?.branch,
+    entry?.pane?.worktree,
+    entry?.pane?.agent?.kind,
+    entry?.pane?.agent?.display,
+    entry?.pane?.workspaceLabel,
+    entry?.pane?.cwd,
+    entry?.worktree?.branch,
+    entry?.worktree?.name,
+    entry?.worktree?.path,
+    entry?.id,
+  ].filter((part) => typeof part === 'string' && part !== '').join(' ')
+}
+
+function entryFullHaystack(entry) {
+  return [
+    entry?.title,
+    entry?.subtitle,
+    entry?.keywords,
+    entry?.groupLabel,
+    entry?.shortcut,
+    entryMetadataText(entry),
+  ].filter((part) => typeof part === 'string' && part !== '').join(' ')
+}
+
+/**
+ * Pure deterministic ranking helper for Command Palette V2 entries.
+ * Preserves input order when query is empty; ranks by title/metadata/full-text fuzzy score
+ * with stable tie-breaking when query is non-empty.
+ */
+export function rankPaletteEntries(entries, query = '') {
+  if (!Array.isArray(entries) || entries.length === 0) return []
+  const valid = entries.filter((item) => item && typeof item === 'object')
+  const q = String(query || '').trim()
+  if (!q) return valid.slice()
+
+  const qLower = q.toLowerCase()
+  const scored = []
+
+  for (let idx = 0; idx < valid.length; idx += 1) {
+    const entry = valid[idx]
+    const fullText = entryFullHaystack(entry)
+    const fullScore = fuzzyScore(fullText, q)
+    if (fullScore <= 0) continue
+
+    const title = String(entry.title || '')
+    const titleLower = title.toLowerCase()
+    const titleScore = fuzzyScore(title, q)
+    const metaScore = fuzzyScore(entryMetadataText(entry), q)
+
+    let total = fullScore
+    if (titleScore > 0) total += titleScore * 2
+    if (titleLower === qLower) total += 240
+    else if (titleLower.startsWith(qLower)) total += 80
+    if (metaScore > 0) total += Math.round(metaScore * 1.35)
+
+    scored.push({
+      entry,
+      score: total,
+      priority: finite(entry.priority) ? entry.priority : 0,
+      idx,
+    })
+  }
+
+  scored.sort((a, b) => (b.score - a.score) || (b.priority - a.priority) || (a.idx - b.idx))
+  return scored.map((row) => row.entry)
+}
+
 function isBotPane(pane) {
   return Boolean(pane && (pane.id?.startsWith('bot:') || pane.workspaceId === 'bots'))
 }
 
-/** Pure builder producing grouped palette entries across Agents, Worktrees, Machines, Views, and Actions. */
-export function buildPaletteItems({ panes = [], machines = [], worktrees = [], now = Date.now() }) {
+function normalizeSyncedStatus(status) {
+  const raw = String(status || '').trim().toLowerCase()
+  if (raw === 'working' || raw === 'running' || raw === 'active') return 'working'
+  if (raw === 'blocked' || raw === 'pending' || raw === 'approval') return 'blocked'
+  if (raw === 'done' || raw === 'completed' || raw === 'finished') return 'done'
+  if (raw === 'stalled') return 'stalled'
+  if (raw === 'offline' || raw === 'disconnected') return 'offline'
+  return 'idle'
+}
+
+/**
+ * Pure builder producing grouped palette entries across:
+ * Active & Synced Sessions, Monitor 4 Perspectives, Quick Operations,
+ * Workspaces, Views, Worktrees, and Remote Machines.
+ */
+export function buildPaletteItems({
+  panes = [],
+  syncedSessions = [],
+  workspaces = [],
+  machines = [],
+  worktrees = [],
+  pendingApprovals = 0,
+  now = Date.now(),
+} = {}) {
   const safePanes = Array.isArray(panes) ? panes.filter(Boolean) : []
+  const safeSynced = Array.isArray(syncedSessions) ? syncedSessions.filter(Boolean) : []
+  const safeWorkspaces = Array.isArray(workspaces) ? workspaces.filter(Boolean) : []
   const safeMachines = Array.isArray(machines) ? machines.filter(Boolean) : []
   const safeWorktrees = Array.isArray(worktrees) ? worktrees.filter(Boolean) : []
 
-  const blockedCount = safePanes.filter((p) => p.agent !== null && p.status === 'blocked').length
+  const blockedPanes = safePanes.filter((p) => p.agent !== null && p.status === 'blocked').length
+  const blockedCount = Math.max(blockedPanes, finite(pendingApprovals) && pendingApprovals > 0 ? Math.floor(pendingApprovals) : 0)
+
+  const monitorItems = MONITOR_PERSPECTIVES.map((item) => ({
+    id: item.id,
+    group: 'monitor',
+    groupLabel: '监控视角',
+    title: item.title,
+    subtitle: item.subtitle,
+    keywords: item.keywords,
+    iconKind: item.iconKind,
+    perspective: item.perspective,
+    viewKey: 'monitor',
+    actionType: 'monitor-perspective',
+  }))
 
   const actions = [
+    {
+      id: 'act:open-approvals',
+      group: 'actions',
+      groupLabel: '快捷操作',
+      title: '打开审批中心 (⌘⇧A)',
+      subtitle: blockedCount > 0
+        ? `集中批复待审批的 Agent 权限与确认请求（当前 ${blockedCount} 项）`
+        : '集中查看并管理所有 Agent 审批与权限请求',
+      keywords: 'approval inbox center permissions blocked shield cmd+shift+a 审批 审批中心 权限 确认',
+      shortcut: '⌘⇧A',
+      badge: blockedCount > 0 ? String(blockedCount) : null,
+      iconKind: 'shield',
+      actionType: 'open-approvals',
+    },
     {
       id: 'act:next-blocked',
       group: 'actions',
       groupLabel: '快捷操作',
-      title: blockedCount > 0 ? `跳至下一个待审批 (${blockedCount})` : '跳至下一个待审批会话',
-      subtitle: '优先处理阻塞中的审批或确认请求',
-      keywords: 'blocked approval next 审批 阻塞 跳转',
+      title: '跳转下一个待审批',
+      subtitle: blockedCount > 0
+        ? `优先定位阻塞中的审批请求（剩余 ${blockedCount} 项待处理）`
+        : '优先定位阻塞中的审批或确认请求',
+      keywords: 'blocked approval next jump 审批 阻塞 跳转 待审批',
       badge: blockedCount > 0 ? String(blockedCount) : null,
       iconKind: 'alert',
       actionType: 'jump-blocked',
+    },
+    {
+      id: 'act:sync-workspaces',
+      group: 'actions',
+      groupLabel: '快捷操作',
+      title: '立即同步 DSH 工作区',
+      subtitle: '立即对齐 Herdr / ACP 会话与 DSH 侧栏工作区绑定',
+      keywords: 'sync workspace dsh reconcile bridge 立即同步 同步 工作区 对齐',
+      iconKind: 'sync',
+      actionType: 'sync-workspaces',
+    },
+    {
+      id: 'act:clear-cache',
+      group: 'actions',
+      groupLabel: '快捷操作',
+      title: '清空运行缓存',
+      subtitle: '清空 CacheHub 缓存并强制刷新 Git / 遥测 / 会话快照',
+      keywords: 'cache clear flush invalidate cachehub reset 缓存 清空 清理 运行缓存',
+      iconKind: 'cache-hit',
+      actionType: 'clear-cache',
+    },
+    {
+      id: 'act:open-connections',
+      group: 'actions',
+      groupLabel: '快捷操作',
+      title: '打开引擎与同步中心',
+      subtitle: '管理本机 Herdr、ACP 引擎、SSH 远程主机与工作区同步',
+      keywords: 'connections engine sync acp ssh remote bots 引擎 同步中心 连接 主机',
+      iconKind: 'server',
+      actionType: 'open-connections',
+      viewKey: 'connections',
+    },
+    {
+      id: 'act:spawn',
+      group: 'actions',
+      groupLabel: '快捷操作',
+      title: '新建 ACP / Herdr 会话',
+      subtitle: '在指定仓库或隔离 Worktree 启动新的 ACP 或 Herdr 编码 Agent',
+      keywords: 'spawn new session acp herdr agent worktree 新建 会话 派活 启动',
+      iconKind: 'terminal',
+      actionType: 'spawn',
     },
     {
       id: 'act:rename-pane',
@@ -125,16 +362,6 @@ export function buildPaletteItems({ panes = [], machines = [], worktrees = [], n
       actionType: 'toggle-roster-mode',
     },
     {
-      id: 'act:spawn',
-      group: 'actions',
-      groupLabel: '快捷操作',
-      title: '派发新 Agent (Spawn)',
-      subtitle: '在指定仓库或隔离 Worktree 启动编码 Agent',
-      keywords: 'spawn new agent worktree 派活 新建 启动',
-      iconKind: 'play',
-      actionType: 'spawn',
-    },
-    {
       id: 'act:refresh',
       group: 'actions',
       groupLabel: '快捷操作',
@@ -153,9 +380,9 @@ export function buildPaletteItems({ panes = [], machines = [], worktrees = [], n
       group: 'views',
       groupLabel: '视图切换',
       title: '监控大盘 (Mission Control)',
-      subtitle: '12 图可视化指挥舱、泳道与实时事件流',
+      subtitle: '4 大视角可视化指挥舱、泳道、成本瀑布与实时事件流',
       keywords: 'monitor charts telemetry sankey radar 监控 大盘 图表',
-      iconKind: 'chart',
+      iconKind: 'gauge',
       actionType: 'view',
       viewKey: 'monitor',
     },
@@ -186,55 +413,162 @@ export function buildPaletteItems({ panes = [], machines = [], worktrees = [], n
       group: 'views',
       groupLabel: '视图切换',
       title: '连接管理中心 (Connections)',
-      subtitle: '本机 Herdr、SSH 远程主机诊断、外部 Bots 与 Git/CLI 状态',
-      keywords: 'connections ssh machines remote bots git cli 连接 主机 远程',
+      subtitle: '本机 Herdr、ACP 引擎、SSH 远程主机诊断、外部 Bots 与 Git/CLI 状态',
+      keywords: 'connections ssh machines remote bots git cli acp 连接 主机 远程',
       iconKind: 'server',
       actionType: 'view',
       viewKey: 'connections',
     },
   ]
 
+  const seenSessionIds = new Set()
   const agentItems = safePanes.map((pane) => {
+    seenSessionIds.add(String(pane.id))
     const title = paneDisplayTitle(pane)
     const brief = paneWorkBrief(pane)
     const machine = paneMachineKey(pane)
     const isRemote = Boolean(pane.isRemote || machine !== 'local')
     const status = paneEffectiveStatus(pane, now)
+    const agentKind = pane.agent?.kind || null
+    const worktree = pane.worktree || (typeof pane.cwd === 'string' && pane.cwd.match(/\.worktrees\/([^/]+)/)?.[1]) || null
+    const branch = pane.branch || worktree || null
+    const workspaceLabel = pane.workspaceLabel || null
     const elapsed = finite(pane.stateSince) ? formatElapsed(Math.max(0, now - pane.stateSince)) : '—'
     const metaBits = [
       isRemote ? machine : null,
-      pane.branch || pane.worktree || null,
-      pane.workspaceLabel || null,
+      branch,
+      workspaceLabel,
     ].filter(Boolean)
 
     return {
       id: `pane:${pane.id}`,
       group: 'agents',
-      groupLabel: '活跃会话',
+      groupLabel: '活跃与同步会话',
       title,
       subtitle: brief || metaBits.join(' · ') || pane.cwd || pane.id,
       keywords: [
         title,
         brief,
-        pane.branch,
-        pane.worktree,
+        branch,
+        worktree,
         pane.cwd,
-        pane.workspaceLabel,
+        workspaceLabel,
         pane.tabLabel,
-        pane.agent?.kind,
+        agentKind,
         pane.agent?.display,
+        status,
+        STATUS_SEARCH_LABELS[status] || '',
         machine,
         pane.id,
       ].filter(Boolean).join(' '),
       pane,
+      agentKind,
+      workspaceLabel,
+      worktree,
       status,
       elapsed,
       isRemote,
       machine,
-      branch: pane.branch || pane.worktree || null,
+      branch,
       actionType: 'select-pane',
     }
   })
+
+  for (const session of safeSynced) {
+    const sid = String(session.paneId || session.sessionId || session.id || '')
+    if (!sid || seenSessionIds.has(sid)) continue
+    seenSessionIds.add(sid)
+    const title = session.title || session.sessionTitle || session.name || sid
+    const agentKind = session.agentKind || session.agent?.kind || null
+    const status = normalizeSyncedStatus(session.status)
+    const branch = session.branch || null
+    const worktree = session.worktree || null
+    const workspaceLabel = session.workspaceLabel || session.workspaceName || session.repo || null
+    const engine = session.engine || 'acp'
+    const metaBits = [
+      engine ? String(engine).toUpperCase() : null,
+      workspaceLabel,
+      branch || worktree,
+    ].filter(Boolean)
+
+    agentItems.push({
+      id: `session:${sid}`,
+      group: 'agents',
+      groupLabel: '活跃与同步会话',
+      title,
+      subtitle: session.summary || metaBits.join(' · ') || session.cwd || sid,
+      keywords: [
+        title,
+        session.summary,
+        branch,
+        worktree,
+        session.cwd,
+        workspaceLabel,
+        agentKind,
+        engine,
+        status,
+        STATUS_SEARCH_LABELS[status] || '',
+        'synced session 同步 会话',
+        sid,
+      ].filter(Boolean).join(' '),
+      session,
+      sessionId: sid,
+      agentKind,
+      workspaceLabel,
+      worktree,
+      branch: branch || worktree,
+      engine,
+      status,
+      synced: true,
+      elapsed: finite(session.updatedAt) ? formatElapsed(Math.max(0, now - session.updatedAt)) : null,
+      actionType: 'select-session',
+    })
+  }
+
+  // Explicit workspaces (if supplied)
+  const wsSeen = new Set()
+  const workspaceItems = []
+  for (const ws of safeWorkspaces) {
+    const key = String(ws.id || ws.path || ws.workspaceLabel || ws.label || ws.name || '')
+    if (!key || wsSeen.has(key)) continue
+    wsSeen.add(key)
+    const title = ws.workspaceLabel || ws.label || ws.name || key
+    const branch = ws.branch || null
+    const worktree = ws.worktree || null
+    const agentKind = ws.agentKind || null
+    const status = ws.status ? normalizeSyncedStatus(ws.status) : null
+    const resident = safePanes.find((p) => (
+      (ws.id && p.workspaceId === ws.id)
+      || (ws.path && p.cwd && p.cwd.startsWith(ws.path))
+    ))
+    workspaceItems.push({
+      id: `ws:${key}`,
+      group: 'workspaces',
+      groupLabel: '同步工作区',
+      title,
+      subtitle: [branch, ws.path || ws.cwd, ws.summary].filter(Boolean).join(' · '),
+      keywords: [
+        title,
+        branch,
+        worktree,
+        agentKind,
+        status,
+        status ? STATUS_SEARCH_LABELS[status] : '',
+        ws.path,
+        ws.cwd,
+        'workspace sync 工作区',
+      ].filter(Boolean).join(' '),
+      workspace: ws,
+      workspaceLabel: title,
+      branch,
+      worktree,
+      agentKind,
+      status,
+      residentPaneId: resident?.id || ws.paneId || null,
+      iconKind: 'folder',
+      actionType: 'workspace',
+    })
+  }
 
   // Derive worktrees from explicit list + pane cwd/worktree metadata
   const wtSeen = new Set()
@@ -254,6 +588,8 @@ export function buildPaletteItems({ panes = [], machines = [], worktrees = [], n
         .join(' · '),
       keywords: [wt.branch, wt.name, wt.repo, wt.path, 'worktree git'].filter(Boolean).join(' '),
       worktree: wt,
+      branch: wt.branch || wt.name || null,
+      workspaceLabel: wt.repo || null,
       residentPaneId: resident?.id || null,
       iconKind: 'worktree',
       actionType: 'worktree',
@@ -273,6 +609,8 @@ export function buildPaletteItems({ panes = [], machines = [], worktrees = [], n
       subtitle: [pane.workspaceLabel, pane.cwd].filter(Boolean).join(' · '),
       keywords: [wtName, pane.branch, pane.workspaceLabel, pane.cwd, 'worktree git'].filter(Boolean).join(' '),
       worktree: { name: wtName, branch: pane.branch || wtName, path: pane.cwd },
+      branch: pane.branch || wtName,
+      workspaceLabel: pane.workspaceLabel || null,
       residentPaneId: pane.id,
       iconKind: 'worktree',
       actionType: 'worktree',
@@ -299,8 +637,10 @@ export function buildPaletteItems({ panes = [], machines = [], worktrees = [], n
 
   return {
     groups: [
-      { key: 'agents', label: '活跃会话', items: agentItems },
+      { key: 'agents', label: '活跃与同步会话', items: agentItems },
+      { key: 'monitor', label: '监控视角', items: monitorItems },
       { key: 'actions', label: '快捷操作', items: actions },
+      { key: 'workspaces', label: '同步工作区', items: workspaceItems },
       { key: 'views', label: '视图切换', items: views },
       { key: 'worktrees', label: 'Worktree 工作树', items: wtItems },
       { key: 'machines', label: '远程主机 (SSH)', items: machineItems },
@@ -310,7 +650,7 @@ export function buildPaletteItems({ panes = [], machines = [], worktrees = [], n
 
 function PaletteItemIcon({ item }) {
   if (item.pane) {
-    if (item.pane.agent === null) return <IconTerminal size={14} style={{ color: 'var(--fleet-text-3)' }} />
+    if (item.pane.agent === null) return <IconTerminal size={14} style={{ color: 'var(--fl-text-3, var(--fleet-text-3))' }} />
     return (
       <AgentGlyph
         kind={item.pane.agent?.kind}
@@ -320,27 +660,42 @@ function PaletteItemIcon({ item }) {
       />
     )
   }
+  if (item.synced && item.agentKind) {
+    return <AgentGlyph kind={item.agentKind} size={15} />
+  }
   switch (item.iconKind) {
+    case 'gauge':
+      return <IconGauge size={14} style={{ color: 'var(--fleet-c-blue, #007aff)' }} />
+    case 'cpu':
+      return <IconCpu size={14} style={{ color: 'var(--fleet-c-indigo, #5856d6)' }} />
+    case 'coins':
+      return <IconCoins size={14} style={{ color: 'var(--fleet-c-amber, #ff9500)' }} />
+    case 'waterfall':
+      return <IconWaterfall size={14} style={{ color: 'var(--fleet-c-teal, #00a3bf)' }} />
+    case 'shield':
+      return <IconShield size={14} style={{ color: 'var(--fleet-c-blocked, #ff9500)' }} />
+    case 'sync':
+      return <IconSync size={14} style={{ color: 'var(--fleet-c-emerald, #28a745)' }} />
+    case 'cache-hit':
+      return <IconCacheHit size={14} style={{ color: 'var(--fleet-c-teal, #00a3bf)' }} />
     case 'alert':
-      return <IconAlert size={14} style={{ color: 'var(--fleet-c-blocked)' }} />
+      return <IconAlert size={14} style={{ color: 'var(--fleet-c-blocked, #ff9500)' }} />
     case 'sliders':
-      return <IconSliders size={14} style={{ color: 'var(--fleet-accent)' }} />
-    case 'play':
-      return <IconPlay size={14} style={{ color: 'var(--fleet-accent)' }} />
+      return <IconSliders size={14} style={{ color: 'var(--fl-accent, var(--fleet-accent))' }} />
     case 'refresh':
-      return <IconRefresh size={14} />
-    case 'chart':
-      return <IconChart size={14} style={{ color: 'var(--fleet-accent)' }} />
+      return <IconRefresh size={14} style={{ color: 'var(--fl-text-2, var(--fleet-text-2))' }} />
     case 'layout':
-      return <IconLayout size={14} />
+      return <IconLayout size={14} style={{ color: 'var(--fl-text-2, var(--fleet-text-2))' }} />
     case 'terminal':
-      return <IconTerminal size={14} />
+      return <IconTerminal size={14} style={{ color: 'var(--fl-accent, var(--fleet-accent))' }} />
+    case 'folder':
+      return <IconFolder size={14} style={{ color: 'var(--fl-tone-worktree, var(--fleet-c-teal, #30b0c7))' }} />
     case 'worktree':
-      return <IconWorktree size={14} style={{ color: 'var(--dsw-alias-chart-tools, #8b5cf6)' }} />
+      return <IconWorktree size={14} style={{ color: 'var(--fleet-c-violet, #af52de)' }} />
     case 'server':
-      return <IconServer size={14} style={{ color: 'var(--fleet-accent)' }} />
+      return <IconServer size={14} style={{ color: 'var(--fl-accent, var(--fleet-accent))' }} />
     default:
-      return <IconActivity size={14} />
+      return <IconActivity size={14} style={{ color: 'var(--fl-text-2, var(--fleet-text-2))' }} />
   }
 }
 
@@ -348,11 +703,20 @@ export function FleetCommandPalette({
   open = false,
   onClose,
   panes = [],
+  syncedSessions = [],
+  workspaces = [],
   machines = [],
   worktrees = [],
+  pendingApprovals = 0,
   now = Date.now(),
   onSelectPane,
   onSwitchView,
+  onSelectMonitorPerspective = null,
+  onOpenApprovals = null,
+  onSyncWorkspaces = null,
+  onClearCache = null,
+  onOpenConnections = null,
+  onNewSession = null,
   onOpenSsh,
   onOpenSpawn,
   onJumpNextBlocked,
@@ -361,14 +725,15 @@ export function FleetCommandPalette({
   onRunAction,
 }) {
   const [query, setQuery] = useState('')
+  const [activeCategory, setActiveCategory] = useState('all')
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef(null)
   const listRef = useRef(null)
   const itemRefs = useRef(new Map())
 
   const catalog = useMemo(
-    () => buildPaletteItems({ panes, machines, worktrees, now }),
-    [panes, machines, worktrees, now],
+    () => buildPaletteItems({ panes, syncedSessions, workspaces, machines, worktrees, pendingApprovals, now }),
+    [panes, syncedSessions, workspaces, machines, worktrees, pendingApprovals, now],
   )
 
   const filtered = useMemo(() => {
@@ -377,25 +742,23 @@ export function FleetCommandPalette({
     const flat = []
 
     for (const grp of catalog.groups) {
-      const matched = []
-      for (const item of grp.items) {
-        const s = q ? fuzzyScore(`${item.title} ${item.subtitle} ${item.keywords}`, q) : 1
-        if (s > 0) matched.push({ item, score: s })
+      if (activeCategory !== 'all' && grp.key !== activeCategory) {
+        if (!(activeCategory === 'agents' && grp.key === 'workspaces')) continue
       }
-      if (q) matched.sort((a, b) => b.score - a.score)
-      if (matched.length > 0) {
+      const items = rankPaletteEntries(grp.items, q)
+      if (items.length > 0) {
         const startIdx = flat.length
-        const items = matched.map((m) => m.item)
         groups.push({ key: grp.key, label: grp.label, items, startIdx })
         for (const it of items) flat.push(it)
       }
     }
     return { groups, flat }
-  }, [catalog, query])
+  }, [catalog, query, activeCategory])
 
   useEffect(() => {
     if (!open) return undefined
     setQuery('')
+    setActiveCategory('all')
     setActiveIndex(0)
     const raf = typeof requestAnimationFrame === 'function'
       ? requestAnimationFrame(() => inputRef.current?.focus())
@@ -428,6 +791,38 @@ export function FleetCommandPalette({
       case 'select-pane':
         onSelectPane?.(item.pane.id)
         break
+      case 'select-session':
+        if (item.session?.paneId) onSelectPane?.(item.session.paneId)
+        else if (typeof onRunAction === 'function') onRunAction('select-session', item.session || item)
+        else if (item.sessionId) onSelectPane?.(item.sessionId)
+        break
+      case 'monitor-perspective':
+        if (typeof onSelectMonitorPerspective === 'function') {
+          onSelectMonitorPerspective(item.perspective)
+        }
+        onSwitchView?.('monitor', item.perspective)
+        if (typeof onSelectMonitorPerspective !== 'function' && typeof onSwitchView !== 'function') {
+          onRunAction?.('monitor-perspective', item)
+        }
+        break
+      case 'open-approvals':
+        if (typeof onOpenApprovals === 'function') onOpenApprovals()
+        else if (typeof onRunAction === 'function') onRunAction('open-approvals', item)
+        else onJumpNextBlocked?.()
+        break
+      case 'sync-workspaces':
+        if (typeof onSyncWorkspaces === 'function') onSyncWorkspaces()
+        else onRunAction?.('sync-workspaces', item)
+        break
+      case 'clear-cache':
+        if (typeof onClearCache === 'function') onClearCache()
+        else onRunAction?.('clear-cache', item)
+        break
+      case 'open-connections':
+        if (typeof onOpenConnections === 'function') onOpenConnections()
+        else if (typeof onSwitchView === 'function') onSwitchView('connections')
+        else onRunAction?.('open-connections', item)
+        break
       case 'view':
         onSwitchView?.(item.viewKey)
         break
@@ -435,7 +830,8 @@ export function FleetCommandPalette({
         onOpenSsh?.(item.machine)
         break
       case 'spawn':
-        onOpenSpawn?.()
+        if (typeof onNewSession === 'function') onNewSession()
+        else onOpenSpawn?.()
         break
       case 'jump-blocked':
         onJumpNextBlocked?.()
@@ -448,6 +844,11 @@ export function FleetCommandPalette({
         if (typeof onToggleRosterMode === 'function') onToggleRosterMode()
         else onRunAction?.('toggle-roster-mode', item)
         break
+      case 'workspace':
+        if (item.residentPaneId) onSelectPane?.(item.residentPaneId)
+        else if (onOpenSpawn) onOpenSpawn({ cwd: item.workspace?.path || item.workspace?.cwd, branch: item.branch })
+        else onRunAction?.('open-workspace', item.workspace)
+        break
       case 'worktree':
         if (item.residentPaneId) onSelectPane?.(item.residentPaneId)
         else if (onOpenSpawn) onOpenSpawn({ cwd: item.worktree?.path, branch: item.worktree?.branch })
@@ -458,7 +859,23 @@ export function FleetCommandPalette({
         onRunAction?.(item.actionName || item.id, item)
         break
     }
-  }, [onClose, onSelectPane, onSwitchView, onOpenSsh, onOpenSpawn, onJumpNextBlocked, onRenameCurrentPane, onToggleRosterMode, onRunAction])
+  }, [
+    onClose,
+    onSelectPane,
+    onSwitchView,
+    onSelectMonitorPerspective,
+    onOpenApprovals,
+    onSyncWorkspaces,
+    onClearCache,
+    onOpenConnections,
+    onNewSession,
+    onOpenSsh,
+    onOpenSpawn,
+    onJumpNextBlocked,
+    onRenameCurrentPane,
+    onToggleRosterMode,
+    onRunAction,
+  ])
 
   const handleKeyDown = (e) => {
     const len = filtered.flat.length
@@ -481,7 +898,6 @@ export function FleetCommandPalette({
         setActiveIndex((i) => (e.shiftKey ? (i - 1 + len) % len : (i + 1) % len))
         return
       }
-      // Jump to next/previous sticky group header
       let curGroupIdx = 0
       for (let g = 0; g < filtered.groups.length; g += 1) {
         const grp = filtered.groups[g]
@@ -503,6 +919,16 @@ export function FleetCommandPalette({
   if (!open) return null
   const canPortal = typeof document !== 'undefined' && Boolean(document.body)
 
+  const surfaceBg = 'var(--fl-bg-popover-solid, var(--fleet-menu-bg, #ffffff))'
+  const elevBg = 'var(--fl-bg-sheet-solid, var(--fleet-bg-elev, #f8f9fb))'
+  const borderSubtle = 'var(--fl-edge, var(--fleet-border, rgba(15, 23, 42, 0.08)))'
+  const borderStrong = 'var(--fl-edge-strong, var(--fleet-border-strong, rgba(15, 23, 42, 0.15)))'
+  const textPrimary = 'var(--fl-text-1, var(--fleet-text, #1d1d1f))'
+  const textSecondary = 'var(--fl-text-2, var(--fleet-text-2, #515154))'
+  const textTertiary = 'var(--fl-text-3, var(--fleet-text-3, #86868b))'
+  const accentColor = 'var(--fl-accent, var(--fleet-accent, #007aff))'
+  const activeItemBg = `color-mix(in srgb, ${accentColor} 12%, ${surfaceBg})`
+
   const modal = (
     <div
       className="dsh-fleet-palette-backdrop"
@@ -514,11 +940,11 @@ export function FleetCommandPalette({
         position: 'fixed',
         inset: 0,
         zIndex: 9995,
-        background: 'rgba(0, 0, 0, 0.34)',
+        background: 'rgba(15, 23, 42, 0.42)',
         display: 'flex',
         alignItems: 'flex-start',
         justifyContent: 'center',
-        padding: '11vh 16px 24px',
+        padding: '10vh 16px 24px',
       }}
     >
       <div
@@ -529,19 +955,19 @@ export function FleetCommandPalette({
         onKeyDown={handleKeyDown}
         style={{
           width: '100%',
-          maxWidth: 580,
-          maxHeight: '70vh',
+          maxWidth: 612,
+          maxHeight: '72vh',
           display: 'flex',
           flexDirection: 'column',
           borderRadius: 12,
-          border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border-strong, rgba(0, 0, 0, 0.14)))',
-          background: 'var(--dsw-specific-menu, var(--fleet-menu-bg, var(--fleet-card, #ffffff)))',
-          color: 'var(--dsw-alias-label-primary, var(--fleet-text, #1d1d1f))',
-          boxShadow: 'var(--dsw-elevation-prominent, 0 20px 48px rgba(0, 0, 0, 0.22))',
+          border: `1px solid ${borderStrong}`,
+          background: surfaceBg,
+          color: textPrimary,
+          boxShadow: '0 22px 54px rgba(0, 0, 0, 0.28)',
           overflow: 'hidden',
         }}
       >
-        {/* Top Search Bar (DSH PopupSelectView style) */}
+        {/* Top Search Bar */}
         <div
           className="dsh-fleet-palette-search-wrap"
           style={{
@@ -549,11 +975,12 @@ export function FleetCommandPalette({
             alignItems: 'center',
             gap: 8,
             padding: '10px 13px',
-            borderBottom: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+            borderBottom: `1px solid ${borderSubtle}`,
+            background: surfaceBg,
             flexShrink: 0,
           }}
         >
-          <IconCommand size={15} style={{ color: 'var(--fleet-text-3)', flexShrink: 0 }} />
+          <IconCommand size={15} style={{ color: textTertiary, flexShrink: 0 }} />
           <input
             ref={inputRef}
             type="text"
@@ -563,7 +990,7 @@ export function FleetCommandPalette({
               setQuery(e.target.value)
               setActiveIndex(0)
             }}
-            placeholder="搜索任务标题、Worktree、分支、远程主机、视图或命令…"
+            placeholder="搜索会话、分支、Worktree、监控视角、审批中心或快捷操作…"
             aria-label="搜索命令与会话"
             style={{
               flex: '1 1 auto',
@@ -571,7 +998,7 @@ export function FleetCommandPalette({
               border: 'none',
               outline: 'none',
               background: 'transparent',
-              color: 'var(--dsw-alias-label-primary, var(--fleet-text))',
+              color: textPrimary,
               fontSize: 13.5,
               lineHeight: 1.4,
             }}
@@ -596,15 +1023,61 @@ export function FleetCommandPalette({
             style={{
               padding: '2px 6px',
               borderRadius: 5,
-              border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-              background: 'var(--fleet-bg-elev)',
-              color: 'var(--fleet-text-3)',
+              border: `1px solid ${borderSubtle}`,
+              background: elevBg,
+              color: textTertiary,
               fontSize: 10.5,
               fontFamily: 'var(--fleet-mono)',
             }}
           >
             ⌘K
           </kbd>
+        </div>
+
+        {/* Category Filter Strip */}
+        <div
+          className="dsh-fleet-palette-categories"
+          role="tablist"
+          aria-label="命令分类筛选"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+            padding: '6px 12px',
+            borderBottom: `1px solid ${borderSubtle}`,
+            background: elevBg,
+            flexShrink: 0,
+          }}
+        >
+          {CATEGORY_TABS.map((tab) => {
+            const selected = activeCategory === tab.key
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => {
+                  setActiveCategory(tab.key)
+                  setActiveIndex(0)
+                  inputRef.current?.focus()
+                }}
+                style={{
+                  padding: '3px 9px',
+                  borderRadius: 6,
+                  border: `1px solid ${selected ? accentColor : borderSubtle}`,
+                  background: selected ? activeItemBg : surfaceBg,
+                  color: selected ? accentColor : textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: selected ? 600 : 500,
+                  cursor: 'pointer',
+                  lineHeight: 1.35,
+                }}
+              >
+                {tab.label}
+              </button>
+            )
+          })}
         </div>
 
         {/* Sticky-Grouped Scrollable Results */}
@@ -617,6 +1090,7 @@ export function FleetCommandPalette({
             minHeight: 0,
             overflowY: 'auto',
             padding: '4px 6px 8px',
+            background: surfaceBg,
           }}
         >
           {filtered.flat.length === 0 ? (
@@ -626,10 +1100,10 @@ export function FleetCommandPalette({
                 padding: '32px 16px',
                 textAlign: 'center',
                 fontSize: 12.5,
-                color: 'var(--fleet-text-3)',
+                color: textTertiary,
               }}
             >
-              未找到匹配「{query}」的会话、Worktree、主机或命令
+              未找到匹配「{query}」的会话、监控视角、Worktree 或快捷操作
             </div>
           ) : (
             filtered.groups.map((grp) => (
@@ -643,8 +1117,8 @@ export function FleetCommandPalette({
                     padding: '6px 9px 4px',
                     fontSize: 11,
                     fontWeight: 600,
-                    color: 'var(--fleet-text-3)',
-                    background: 'var(--dsw-specific-menu, var(--fleet-menu-bg, var(--fleet-card, #ffffff)))',
+                    color: textTertiary,
+                    background: surfaceBg,
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
@@ -680,10 +1154,8 @@ export function FleetCommandPalette({
                         padding: '7px 9px',
                         borderRadius: 7,
                         border: 'none',
-                        background: isActive
-                          ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 11%, transparent)'
-                          : 'transparent',
-                        color: 'var(--dsw-alias-label-primary, var(--fleet-text))',
+                        background: isActive ? activeItemBg : surfaceBg,
+                        color: textPrimary,
                         textAlign: 'left',
                         cursor: 'pointer',
                       }}
@@ -716,12 +1188,17 @@ export function FleetCommandPalette({
                               <span>{item.machine}</span>
                             </span>
                           )}
+                          {item.synced && item.engine && (
+                            <span className="dsh-fleet-pill" style={{ fontSize: 10, padding: '0 5px' }}>
+                              {String(item.engine).toUpperCase()}
+                            </span>
+                          )}
                         </div>
                         {item.subtitle && (
                           <div
                             style={{
                               fontSize: 11.5,
-                              color: 'var(--fleet-text-2)',
+                              color: textSecondary,
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
                               whiteSpace: 'nowrap',
@@ -733,10 +1210,25 @@ export function FleetCommandPalette({
                       </div>
                       <span
                         className="dsh-fleet-num"
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, fontSize: 11, color: 'var(--fleet-text-3)' }}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, fontSize: 11, color: textTertiary }}
                       >
                         {item.status && <span className={STATUS_DOT[item.status] || STATUS_DOT.idle} />}
                         {item.elapsed && <span>{item.elapsed}</span>}
+                        {item.shortcut && (
+                          <kbd
+                            style={{
+                              padding: '1px 5px',
+                              borderRadius: 4,
+                              border: `1px solid ${borderSubtle}`,
+                              background: elevBg,
+                              color: textTertiary,
+                              fontSize: 10,
+                              fontFamily: 'var(--fleet-mono)',
+                            }}
+                          >
+                            {item.shortcut}
+                          </kbd>
+                        )}
                         {item.badge && (
                           <span className="dsh-fleet-pill dsh-fleet-pill--stale">{item.badge}</span>
                         )}
@@ -758,10 +1250,10 @@ export function FleetCommandPalette({
             justifyContent: 'space-between',
             gap: 10,
             padding: '7px 13px',
-            borderTop: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-            background: 'var(--fleet-bg-elev)',
+            borderTop: `1px solid ${borderSubtle}`,
+            background: elevBg,
             fontSize: 11,
-            color: 'var(--fleet-text-3)',
+            color: textTertiary,
             flexShrink: 0,
           }}
         >
@@ -779,3 +1271,5 @@ export function FleetCommandPalette({
 
   return canPortal ? createPortal(modal, getPortalRoot()) : modal
 }
+
+export { FleetCommandPalette as CommandPalette }
