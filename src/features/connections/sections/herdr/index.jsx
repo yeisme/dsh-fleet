@@ -21,8 +21,7 @@ export function HerdrSection({ sessions = [], onAction = null }) {
         <div className="connections-head-copy">
           <IconTile icon={IconTerminalSquare} tone="blue" size={32} />
           <div>
-            <p className="connections-eyebrow">SECTION 1</p>
-            <h2 id="connections-herdr-title">本机 Herdr 多 Session 矩阵</h2>
+            <h2 id="connections-herdr-title">Herdr 守护进程</h2>
             <p className="connections-muted">发现的会话只显示元数据和能力，不显示 pane 内容。</p>
           </div>
         </div>

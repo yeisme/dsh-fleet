@@ -132,10 +132,10 @@ const LENS_TABS = [
 ]
 
 const STATUS_COLORS = {
-  working: 'var(--dsw-alias-state-business-primary, var(--fleet-c-working, #0A84FF))',
-  blocked: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, var(--fleet-c-blocked, #FF9F0A)))',
-  done: 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #30D158))',
-  stalled: 'var(--dsw-alias-state-error-primary, var(--fleet-c-error, #FF453A))',
+  working: 'var(--fl-tone-working, var(--fleet-c-working, #0A84FF))',
+  blocked: 'var(--fl-tone-blocked, var(--fleet-c-blocked, #FF9F0A))',
+  done: 'var(--fl-tone-done, var(--fleet-c-success, #30D158))',
+  stalled: 'var(--fl-tone-stalled, var(--fleet-c-error, #FF453A))',
   idle: 'var(--fleet-c-idle, #8e8e93)',
   shell: 'var(--fleet-c-idle, #8e8e93)',
   offline: 'var(--fleet-c-idle, #8e8e93)',
@@ -207,12 +207,11 @@ function worktreeLabelFor(pane) {
 }
 
 function edgeStroke(status, highlighted) {
+  if (highlighted) return 'var(--fl-accent, var(--fleet-accent, #007AFF))'
   if (status === 'blocked') return STATUS_COLORS.blocked
   if (status === 'stalled') return STATUS_COLORS.stalled
-  if (highlighted) return 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
   if (status === 'working') return STATUS_COLORS.working
-  if (status === 'done') return STATUS_COLORS.done
-  return 'var(--dsw-alias-border-l2, var(--fleet-border-strong, rgba(128, 128, 128, 0.24)))'
+  return 'var(--fl-edge-strong, var(--fleet-border-strong, rgba(128, 128, 128, 0.24)))'
 }
 
 function bezierPath(x1, y1, x2, y2) {
@@ -889,7 +888,7 @@ export function TopologyView({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <IconTile tone="indigo" size={26}>
+            <IconTile tone="blue" size={26}>
               <IconNetwork size={14} />
             </IconTile>
             <strong style={{ fontSize: 14.5, fontWeight: 630, letterSpacing: '-0.01em' }}>
@@ -906,8 +905,8 @@ export function TopologyView({
               alignItems: 'center',
               gap: 2,
               padding: 3,
-              borderRadius: 10,
-              border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+              borderRadius: 'var(--fl-r-md, 8px)',
+              border: '1px solid var(--fl-edge, var(--fleet-border))',
               background: 'var(--fl-bg-panel-solid, var(--fleet-bg-elev))',
             }}
           >
@@ -927,13 +926,13 @@ export function TopologyView({
                     alignItems: 'center',
                     gap: 5,
                     padding: '4.5px 10.5px',
-                    borderRadius: 7,
-                    border: active ? '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))' : '0.5px solid transparent',
+                    borderRadius: 'var(--fl-r-sm, 6px)',
+                    border: active ? '1px solid var(--fl-edge, var(--fleet-border))' : '1px solid transparent',
                     background: active ? 'var(--fleet-bg)' : 'transparent',
                     color: active ? 'var(--fleet-text)' : 'var(--fleet-text-2)',
                     fontSize: 12,
                     fontWeight: active ? 600 : 480,
-                    boxShadow: active ? '0 1px 4px rgba(0, 0, 0, 0.10)' : 'none',
+                    boxShadow: active ? '0 1px 3px rgba(0, 0, 0, 0.08)' : 'none',
                     cursor: 'pointer',
                     whiteSpace: 'nowrap',
                     transition: 'background 140ms ease, color 140ms ease, box-shadow 140ms ease',
@@ -1010,8 +1009,6 @@ export function TopologyView({
             <IconSearch size={12} />
             <span>快速定位 ⌘F</span>
           </button>
-
-          <span className="dsh-fleet-topology-hint">单击节点弹出详情 · 双击进入工作台</span>
         </div>
       </div>
 
@@ -1113,20 +1110,20 @@ export function TopologyView({
                 position: 'relative',
                 height: 'clamp(560px, calc(100vh - 220px), 780px)',
                 minHeight: 540,
-                borderRadius: 14,
-                border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+                borderRadius: 'var(--fl-r-lg, 12px)',
+                border: '1px solid var(--fl-edge, var(--fleet-border))',
                 backgroundColor: 'var(--fleet-bg-elev)',
-                backgroundImage: 'radial-gradient(color-mix(in srgb, var(--fleet-text-3) 26%, transparent) 1px, transparent 1px)',
+                backgroundImage: 'radial-gradient(color-mix(in srgb, var(--fleet-text-3) 22%, transparent) 1px, transparent 1px)',
                 backgroundSize: '22px 22px',
                 backgroundPosition: '0 0',
                 overflow: 'hidden',
                 contain: 'layout paint',
                 cursor: isPanning ? 'grabbing' : 'grab',
                 userSelect: isPanning ? 'none' : 'auto',
-                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+                boxShadow: 'var(--fl-inset-top, none)',
               }}
             >
-              {/* Floating macOS Glass Pan & Zoom Toolbar */}
+              {/* Floating Pan & Zoom Toolbar */}
               <div
                 className="dsh-fleet-topology-zoombar"
                 data-topology-interactive="true"
@@ -1141,10 +1138,10 @@ export function TopologyView({
                   alignItems: 'center',
                   gap: 3,
                   padding: '4px 6px',
-                  borderRadius: 11,
-                  border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border-strong))',
+                  borderRadius: 'var(--fl-r-md, 8px)',
+                  border: '1px solid var(--fl-edge-strong, var(--fleet-border-strong))',
                   background: 'var(--fl-bg-popover-solid, var(--fleet-bg))',
-                  boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 6px 20px rgba(0, 0, 0, 0.12)',
+                  boxShadow: 'var(--fl-inset-top, none), 0 6px 18px rgba(0, 0, 0, 0.12)',
                 }}
               >
                 <button
@@ -1278,8 +1275,8 @@ export function TopologyView({
                       (activeMachine && edge.machine === activeMachine)
                     )
                     const stroke = edgeStroke(edge.status, highlighted)
-                    const opacity = dimmed ? 0.11 : (highlighted ? 0.94 : (edge.active ? 0.72 : 0.44))
-                    const strokeWidth = highlighted ? 2.0 : (edge.active ? 1.45 : 1.05)
+                    const opacity = dimmed ? 0.12 : (highlighted ? 0.92 : (edge.active ? 0.68 : 0.42))
+                    const strokeWidth = highlighted ? 1.75 : 1
                     const d = bezierPath(edge.x1, edge.y1, edge.x2, edge.y2)
                     const isFlowing = !dimmed && edge.status === 'working'
 
@@ -1298,15 +1295,15 @@ export function TopologyView({
                             d={d}
                             fill="none"
                             stroke={stroke}
-                            strokeWidth={highlighted ? 2.15 : 1.65}
-                            strokeOpacity={0.92}
+                            strokeWidth={highlighted ? 1.85 : 1.25}
+                            strokeOpacity={0.88}
                             strokeDasharray="6 9"
                             strokeLinecap="round"
                             className="dsh-fleet-edge-flow"
                           />
                         )}
-                        <circle cx={edge.x1} cy={edge.y1} r={highlighted ? 2.7 : 2.1} fill={stroke} fillOpacity={opacity} />
-                        <circle cx={edge.x2} cy={edge.y2} r={highlighted ? 2.7 : 2.1} fill={stroke} fillOpacity={opacity} />
+                        <circle cx={edge.x1} cy={edge.y1} r={highlighted ? 2.5 : 1.75} fill={stroke} fillOpacity={opacity} />
+                        <circle cx={edge.x2} cy={edge.y2} r={highlighted ? 2.5 : 1.75} fill={stroke} fillOpacity={opacity} />
                       </g>
                     )
                   })}
@@ -1351,9 +1348,9 @@ export function TopologyView({
                             flexDirection: 'column',
                             gap: 9,
                             padding: '10px 11px',
-                            borderRadius: 13,
-                            border: '0.5px dashed var(--dsw-alias-border-l2, var(--fleet-border-strong))',
-                            background: 'color-mix(in srgb, var(--fleet-bg) 48%, transparent)',
+                            borderRadius: 'var(--fl-r-lg, 12px)',
+                            border: '1px dashed var(--fl-edge-strong, var(--fleet-border-strong))',
+                            background: 'var(--fl-bg-sheet-solid, var(--fleet-bg-elev))',
                             opacity: groupDimmed ? 0.3 : 1,
                             transition: 'opacity 150ms ease',
                           }}
@@ -1371,7 +1368,7 @@ export function TopologyView({
                             }}
                           >
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                              <IconTile tone={group.isRemote ? 'indigo' : 'teal'} size={20}>
+                              <IconTile tone={group.isRemote ? 'blue' : 'teal'} size={20}>
                                 <IconServer size={11} />
                               </IconTile>
                               <span>{group.label}</span>
@@ -1558,18 +1555,18 @@ const WorkspaceTopologyCard = memo(function WorkspaceTopologyCard({
         gap: 7,
         width: '100%',
         padding: '11px 12px',
-        borderRadius: 12,
-        border: `0.5px solid ${
+        borderRadius: 'var(--fl-r-lg, 12px)',
+        border: `1px solid ${
           selected
-            ? 'var(--fleet-border-selected)'
+            ? 'var(--fl-accent, var(--fleet-border-selected))'
             : hasBlocked
               ? `color-mix(in srgb, ${STATUS_COLORS.blocked} 48%, transparent)`
-              : 'var(--dsw-alias-border-l2, var(--fleet-border-strong))'
+              : 'var(--fl-edge, var(--fleet-border-strong))'
         }`,
         background: selected
-          ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 10%, var(--fleet-bg))'
-          : 'color-mix(in srgb, var(--fleet-bg) 96%, var(--fleet-bg-elev))',
-        boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 10px rgba(0, 0, 0, 0.05)',
+          ? 'color-mix(in srgb, var(--fl-accent, #007aff) 8%, var(--fl-bg-panel-solid, var(--fleet-bg)))'
+          : 'var(--fl-bg-panel-solid, var(--fleet-bg))',
+        boxShadow: 'var(--fl-inset-top, none)',
         color: 'var(--fleet-text)',
         textAlign: 'left',
         cursor: 'pointer',
@@ -1578,7 +1575,7 @@ const WorkspaceTopologyCard = memo(function WorkspaceTopologyCard({
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-        <IconTile tone={ws.isRemote ? 'indigo' : 'blue'} size={24}>
+        <IconTile tone={ws.isRemote ? 'teal' : 'blue'} size={24}>
           <IconFolderOpen size={13} />
         </IconTile>
         <strong
@@ -1612,7 +1609,7 @@ const WorkspaceTopologyCard = memo(function WorkspaceTopologyCard({
         style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, color: 'var(--fleet-text-2)' }}
       >
         {ws.working > 0 && <span style={{ color: STATUS_COLORS.working }}>运行 {ws.working}</span>}
-        {ws.blocked > 0 && <span style={{ color: STATUS_COLORS.blocked }}>待审 {ws.blocked}</span>}
+        {ws.blocked > 0 && <span style={{ color: STATUS_COLORS.blocked }}>待审批 {ws.blocked}</span>}
         {ws.done > 0 && <span style={{ color: STATUS_COLORS.done }}>完成 {ws.done}</span>}
         {ws.stalled > 0 && <span style={{ color: STATUS_COLORS.stalled }}>停滞 {ws.stalled}</span>}
         {ws.working === 0 && ws.blocked === 0 && ws.done === 0 && ws.stalled === 0 && (
@@ -1691,13 +1688,13 @@ const SwarmWorkerTopologyCard = memo(function SwarmWorkerTopologyCard({
           gap: 5,
           width: '100%',
           padding: '10px 11px',
-          borderRadius: 12,
+          borderRadius: 'var(--fl-r-lg, 12px)',
           border: inspected
-            ? '1px solid var(--fleet-border-selected)'
-            : `0.5px solid color-mix(in srgb, ${swColor} 42%, var(--fleet-border))`,
+            ? '1px solid var(--fl-accent, var(--fleet-border-selected))'
+            : '1px solid var(--fl-edge, var(--fleet-border))',
           borderLeft: `3px solid ${swColor}`,
-          background: 'color-mix(in srgb, var(--fleet-bg) 96%, var(--fleet-bg-elev))',
-          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 10px rgba(0, 0, 0, 0.05)',
+          background: 'var(--fl-bg-panel-solid, var(--fleet-bg))',
+          boxShadow: 'var(--fl-inset-top, none)',
           color: 'var(--fleet-text)',
           textAlign: 'left',
           cursor: 'pointer',
@@ -1831,7 +1828,7 @@ const AgentTopologyCard = memo(function AgentTopologyCard({
   const unread = isUnread(pane, seen)
   const readOnly = pane.writable === false
   const highlighted = inspected || selected
-  const tileTone = bot ? 'violet' : toneInfo.iconTone
+  const tileTone = bot ? 'teal' : toneInfo.iconTone
 
   return (
     <WithTaskHover
@@ -1877,19 +1874,19 @@ const AgentTopologyCard = memo(function AgentTopologyCard({
           flexDirection: 'column',
           gap: 7,
           padding: '11px 12px',
-          borderRadius: 12,
+          borderRadius: 'var(--fl-r-lg, 12px)',
           border: highlighted
-            ? '1px solid var(--fleet-border-selected)'
-            : `0.5px solid color-mix(in srgb, ${borderAccent} 36%, var(--dsw-alias-border-l2, var(--fleet-border)))`,
+            ? '1px solid var(--fl-accent, var(--fleet-border-selected))'
+            : '1px solid var(--fl-edge, var(--fleet-border))',
           borderLeft: `3px solid ${borderAccent}`,
           background: inspected
-            ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 10%, var(--fleet-bg))'
+            ? 'color-mix(in srgb, var(--fl-accent, #007aff) 8%, var(--fl-bg-panel-solid, var(--fleet-bg)))'
             : selected
-              ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 6%, var(--fleet-bg))'
-              : 'color-mix(in srgb, var(--fleet-bg) 96%, var(--fleet-bg-elev))',
+              ? 'color-mix(in srgb, var(--fl-accent, #007aff) 4%, var(--fl-bg-panel-solid, var(--fleet-bg)))'
+              : 'var(--fl-bg-panel-solid, var(--fleet-bg))',
           boxShadow: inspected
-            ? 'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 24%, transparent), 0 6px 20px rgba(0, 0, 0, 0.10)'
-            : 'inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 10px rgba(0, 0, 0, 0.05)',
+            ? 'var(--fl-inset-top, none), 0 0 0 2px color-mix(in srgb, var(--fl-accent, #007aff) 22%, transparent)'
+            : 'var(--fl-inset-top, none)',
           color: 'var(--fleet-text)',
           cursor: 'pointer',
           opacity: dimmed ? 0.28 : 1,

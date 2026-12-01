@@ -52,8 +52,7 @@ export function BotsSection({ bots = [], onRegister, onSaveRule, onTestNotificat
         <div className="connections-head-copy">
           <IconTile icon={IconBot} tone="emerald" size={32} />
           <div>
-            <p className="connections-eyebrow">SECTION 4</p>
-            <h2 id="connections-bots-title">External Bots 与离屏通知规则</h2>
+            <h2 id="connections-bots-title">外部 Bot 与通知</h2>
             <p className="connections-muted">凭据只写不读。外发预览只包含隐私白名单字段。</p>
           </div>
         </div>
@@ -62,16 +61,20 @@ export function BotsSection({ bots = [], onRegister, onSaveRule, onTestNotificat
       <div className="connections-list">
         {bots.length === 0 ? (
           <p className="connections-empty">暂无外部 Bot</p>
-        ) : bots.map((bot) => (
-          <article className="connections-row" key={bot.id}>
-            <IconTile icon={IconBot} tone={bot.status === 'ready' ? 'emerald' : 'slate'} size={22} />
-            <span className={`connections-status-dot connections-status-dot--${bot.status === 'ready' ? 'ok' : 'warn'}`} />
-            <strong>{bot.name || bot.id}</strong>
-            <span className="connections-chip">{bot.kind || 'webhook'}</span>
-            <span>{bot.status || 'unknown'}</span>
-            <span>{bot.hasToken ? 'hasSecret: true' : 'hasSecret: false'}</span>
-          </article>
-        ))}
+        ) : (
+          <div className="connections-group">
+            {bots.map((bot) => (
+              <article className="connections-row" key={bot.id}>
+                <IconTile icon={IconBot} tone={bot.status === 'ready' ? 'emerald' : 'slate'} size={22} />
+                <span className={`connections-status-dot connections-status-dot--${bot.status === 'ready' ? 'ok' : 'warn'}`} />
+                <strong>{bot.name || bot.id}</strong>
+                <span className="connections-chip">{bot.kind || 'webhook'}</span>
+                <span>{bot.status || 'unknown'}</span>
+                <span>{bot.hasToken ? 'hasSecret: true' : 'hasSecret: false'}</span>
+              </article>
+            ))}
+          </div>
+        )}
       </div>
       <BotConnectSheet onRegister={onRegister} />
       <NotifyRuleEditor onSave={onSaveRule} onTest={onTestNotification} />

@@ -1047,6 +1047,117 @@ export function FleetNativeSessionView({ sessionId: propSessionId, useSession, o
 
 /* ------------------------------------------------------------------- FleetNativeComposer */
 
+export const DEFAULT_AUTO_ACTIVATE_DELAYS = Object.freeze([0, 60, 180, 360])
+
+const FLEET_TAB_PATTERN = /herdr\s*\/\s*acp|fleet-session/i
+
+export function isFleetTabActiveInDom(doc = globalThis.document) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return false
+  try {
+    const selectedTabs = doc.querySelectorAll('[role="tab"][aria-selected="true"]')
+    for (const tab of selectedTabs) {
+      const label = `${tab.textContent || ''} ${tab.getAttribute?.('data-tab-id') || ''} ${tab.id || ''}`
+      if (FLEET_TAB_PATTERN.test(label)) return true
+    }
+    const activeView = doc.querySelector?.('[data-fleet-native-view]')
+    if (activeView) {
+      const rects = typeof activeView.getClientRects === 'function' ? activeView.getClientRects() : null
+      if (rects && rects.length > 0) return true
+    }
+  } catch { /* ignore DOM errors in non-browser envs */ }
+  return false
+}
+
+export function isNonFleetTabTarget(target) {
+  if (!target || typeof target.closest !== 'function') return false
+  const tab = target.closest('[role="tab"], [role="tablist"] button')
+  if (!tab) return false
+  const label = `${tab.textContent || ''} ${tab.getAttribute?.('data-tab-id') || ''} ${tab.id || ''}`
+  return !FLEET_TAB_PATTERN.test(label)
+}
+
+export function createAutoActivateGuard({
+  sessionId,
+  activate,
+  delays = DEFAULT_AUTO_ACTIVATE_DELAYS,
+  isFleetTabActive = null,
+  schedule = setTimeout,
+  cancelSchedule = clearTimeout,
+} = {}) {
+  let cancelled = false
+  let userCancelled = false
+  let satisfied = false
+  const timers = new Set()
+
+  const clearTimers = () => {
+    for (const handle of timers) {
+      try { cancelSchedule(handle) } catch { /* ignore */ }
+    }
+    timers.clear()
+  }
+
+  const cancelByUser = () => {
+    userCancelled = true
+    cancelled = true
+    clearTimers()
+  }
+
+  const stop = () => {
+    cancelled = true
+    clearTimers()
+  }
+
+  const attempt = () => {
+    if (cancelled || userCancelled || satisfied || !sessionId) {
+      clearTimers()
+      return false
+    }
+    if (typeof isFleetTabActive === 'function' && isFleetTabActive(sessionId)) {
+      satisfied = true
+      clearTimers()
+      return false
+    }
+    activate?.(sessionId)
+    if (typeof isFleetTabActive === 'function' && isFleetTabActive(sessionId)) {
+      satisfied = true
+      clearTimers()
+    }
+    return true
+  }
+
+  const start = () => {
+    if (cancelled || userCancelled || satisfied || !sessionId) return api
+    const list = Array.isArray(delays) ? delays : DEFAULT_AUTO_ACTIVATE_DELAYS
+    for (const rawDelay of list) {
+      if (cancelled || userCancelled || satisfied) break
+      const delay = Math.max(0, Number(rawDelay) || 0)
+      if (delay === 0) {
+        attempt()
+        if (cancelled || userCancelled || satisfied) break
+      } else {
+        let handle = null
+        handle = schedule(() => {
+          timers.delete(handle)
+          attempt()
+        }, delay)
+        timers.add(handle)
+      }
+    }
+    return api
+  }
+
+  const api = {
+    start,
+    stop,
+    cancelByUser,
+    isCancelled: () => cancelled,
+    isUserCancelled: () => userCancelled,
+    isSatisfied: () => satisfied,
+    pendingCount: () => timers.size,
+  }
+  return api
+}
+
 function SlashCommandIcon({ icon, size = 14 }) {
   if (icon === 'diff') return <IconDiff size={size} style={{ color: ACCENT }} />
   if (icon === 'terminal') return <IconTerminal size={size} style={{ color: WORKING }} />
@@ -1093,11 +1204,24 @@ export function FleetNativeComposer({ matched, sessionId, onOpenOfficialTerminal
 
   useEffect(() => {
     if (!bridgedSessionId || !binding) return undefined
-    onActivateFleetView?.(bridgedSessionId)
-    const timer = setTimeout(() => {
-      onActivateFleetView?.(bridgedSessionId)
-    }, 80)
-    return () => clearTimeout(timer)
+    const doc = globalThis.document
+    const guard = createAutoActivateGuard({
+      sessionId: bridgedSessionId,
+      activate: (id) => onActivateFleetView?.(id),
+      delays: DEFAULT_AUTO_ACTIVATE_DELAYS,
+      isFleetTabActive: () => isFleetTabActiveInDom(doc),
+    })
+    const onPointerDown = (event) => {
+      if (isNonFleetTabTarget(event?.target)) {
+        guard.cancelByUser()
+      }
+    }
+    doc?.addEventListener?.('pointerdown', onPointerDown, true)
+    guard.start()
+    return () => {
+      guard.stop()
+      doc?.removeEventListener?.('pointerdown', onPointerDown, true)
+    }
   }, [bridgedSessionId, Boolean(binding)])
 
   useEffect(() => () => {

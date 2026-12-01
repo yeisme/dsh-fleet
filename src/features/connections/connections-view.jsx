@@ -11,7 +11,7 @@ import { ToolchainSection } from './sections/toolchain/index.jsx'
 
 const SECTION_ICON_META = {
   'workspace-sync': { icon: IconSlidersHorizontal, tone: 'blue' },
-  acp: { icon: IconRadio, tone: 'violet' },
+  acp: { icon: IconRadio, tone: 'teal' },
   herdr: { icon: IconTerminalSquare, tone: 'blue' },
   bots: { icon: IconBot, tone: 'emerald' },
   toolchain: { icon: IconSlidersHorizontal, tone: 'amber' },
@@ -40,7 +40,7 @@ export function ConnectionsView({ state = null, machines = null, bots = null, tr
     test: (payload) => payload?.confirm === true ? actionResult(client.notify.sendTestNotification(payload)).then((result) => { setFeedback(result?.ok === false ? result.message || '测试通知失败' : 'Fleet 测试通知已发送'); return result }) : Promise.resolve({ ok: false, reason: 'confirm-required' }),
   }
   return <div className={'connections-hub ' + (compact ? 'connections-hub--compact' : '')} data-connections-hub="2.0">
-    <aside className="connections-sidebar" aria-label="引擎与同步分区"><div className="connections-sidebar-title"><div className="connections-sidebar-brand"><IconTile icon={IconSlidersHorizontal} tone="blue" size={26} /><div><span className="connections-eyebrow">SYSTEM SETTINGS</span><strong>引擎与同步中心</strong></div></div></div>
+    <aside className="connections-sidebar" aria-label="引擎与同步分区"><div className="connections-sidebar-title"><div className="connections-sidebar-brand"><IconTile icon={IconSlidersHorizontal} tone="blue" size={26} /><strong>引擎与同步</strong></div></div>
       {CONNECTION_SECTIONS.map((item) => { const meta = SECTION_ICON_META[item.id] || { icon: IconSlidersHorizontal, tone: 'slate' }; const active = section === item.id; return <button key={item.id} type="button" className={'connections-sidebar-item' + (active ? ' connections-sidebar-item--active' : '')} onClick={() => setSection(item.id)}><IconTile icon={meta.icon} tone={active ? meta.tone : 'slate'} size={22} /><span className="connections-sidebar-label">{item.label}</span><b>{sectionCount[item.id] || 0}</b></button> })}
     </aside>
     <main className="connections-main">{feedback && <div className="connections-feedback" role="status">{feedback}</div>}

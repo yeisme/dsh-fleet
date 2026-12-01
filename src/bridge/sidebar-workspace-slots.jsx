@@ -43,7 +43,30 @@ export function FleetSidebarSessionTrailing({ sessionId }) {
 export function FleetSidebarSessionHover({ sessionId }) {
   const binding = useFleetBinding(sessionId)
   if (!binding) return null
-  return <div className="dsh-fleet-root" style={{ height: 'auto', width: 'auto', overflow: 'visible', background: SOLID_POPOVER, border: '1px solid ' + BORDER_SUBTLE, borderRadius: 9, padding: 10, minWidth: 220, color: TEXT_PRIMARY, boxShadow: '0 8px 24px rgba(0,0,0,.18)' }}><div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600 }}><AgentGlyph kind={binding.agentKind} size={14} /><span>{binding.engine === 'acp' ? 'ACP' : 'Herdr'}</span><StatusDot status={binding.status} /></div>{binding.branch && <div style={{ marginTop: 7, fontSize: 11, color: TEXT_SECONDARY }}>分支 {binding.branch}</div>}{binding.worktree && <div style={{ marginTop: 3, fontSize: 11, color: TEXT_SECONDARY, overflowWrap: 'anywhere' }}>Worktree {binding.worktree}</div>}{binding.summary && <div style={{ marginTop: 7, fontSize: 12, lineHeight: 1.4 }}>{binding.summary}</div>}</div>
+  return (
+    <div
+      data-fleet-sidebar-hover={binding.sessionId}
+      style={{
+        background: 'transparent',
+        border: 'none',
+        boxShadow: 'none',
+        padding: '2px 0',
+        minWidth: 200,
+        color: 'inherit',
+        fontSize: 12,
+        lineHeight: 1.45,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+        <AgentGlyph kind={binding.agentKind} size={14} />
+        <span>{binding.engine === 'acp' ? 'ACP' : 'Herdr'}</span>
+        <StatusDot status={binding.status} />
+      </div>
+      {binding.branch && <div style={{ marginTop: 5, fontSize: 11, opacity: 0.72 }}>分支 {binding.branch}</div>}
+      {binding.worktree && <div style={{ marginTop: 2, fontSize: 11, opacity: 0.72, overflowWrap: 'anywhere' }}>Worktree {binding.worktree}</div>}
+      {binding.summary && <div style={{ marginTop: 6, fontSize: 12, lineHeight: 1.4 }}>{binding.summary}</div>}
+    </div>
+  )
 }
 
 export function FleetSidebarSessionMenuItem({ sessionId, onOpenInFleet, onOpenTerminal }) {

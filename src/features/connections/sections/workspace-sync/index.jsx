@@ -172,7 +172,7 @@ export function WorkspaceSyncSection({
   return (
     <section className="connections-section" aria-labelledby="connections-workspace-sync-title">
       <header className="connections-section-head">
-        <div className="connections-head-copy"><IconTile icon={IconEye} tone="blue" size={32} /><div><p className="connections-eyebrow">SECTION 1</p><h2 id="connections-workspace-sync-title">工作区同步与隐藏</h2><p className="connections-muted">DSH 左侧工作区默认同步策略。隐藏仅影响 DSH 左侧栏展示，不会终止后台进程。</p></div></div>
+        <div className="connections-head-copy"><IconTile icon={IconEye} tone="blue" size={32} /><div><h2 id="connections-workspace-sync-title">工作区同步与隐藏</h2><p className="connections-muted">DSH 左侧工作区默认同步策略。隐藏仅影响 DSH 左侧栏展示，不会终止后台进程。</p></div></div>
         <button type="button" className="connections-primary" onClick={() => void save()} disabled={busy}><IconRefresh size={12} /><span>{busy ? '保存中' : '保存策略'}</span></button>
       </header>
       <div className="connections-form connections-sync-form">
@@ -244,7 +244,7 @@ export function WorkspaceSyncSection({
         </div>
       </div>
 
-      <div className="connections-card"><div className="connections-card-title"><IconEye size={13} /><span>已隐藏项目 / 会话</span></div>{hidden.length === 0 ? <p className="connections-empty">暂无隐藏项目或会话</p> : <div className="connections-hidden-list">{hidden.map((item) => <div className="connections-row" key={item.kind + ':' + item.key}><strong>{item.key}</strong><span className="connections-chip">{item.kind === 'session' ? '会话' : '项目'}</span><button type="button" className="connections-link" onClick={() => onUnhide?.(item)}>一键恢复</button></div>)}</div>}</div>
+      <div className="connections-card"><div className="connections-card-title"><IconEye size={13} /><span>已隐藏项目 / 会话</span></div>{hidden.length === 0 ? <p className="connections-empty">暂无隐藏项目或会话</p> : <div className="connections-group connections-hidden-list">{hidden.map((item) => <div className="connections-row" key={item.kind + ':' + item.key}><strong>{item.key}</strong><span className="connections-chip">{item.kind === 'session' ? '会话' : '项目'}</span><button type="button" className="connections-link" onClick={() => onUnhide?.(item)}>一键恢复</button></div>)}</div>}</div>
     </section>
   )
 }

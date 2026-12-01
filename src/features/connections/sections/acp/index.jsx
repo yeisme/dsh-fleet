@@ -185,10 +185,9 @@ export function AcpSection({
     <section className="connections-section" aria-labelledby="connections-acp-title">
       <header className="connections-section-head">
         <div className="connections-head-copy">
-          <IconTile icon={IconRadio} tone="violet" size={32} />
+          <IconTile icon={IconRadio} tone="teal" size={32} />
           <div>
-            <p className="connections-eyebrow">SECTION 2</p>
-            <h2 id="connections-acp-title">ACP Agent 引擎</h2>
+            <h2 id="connections-acp-title">ACP 引擎</h2>
             <p className="connections-muted">ACP 默认启用，自动探测本机 CLI。命令以宿主用户权限启动。</p>
           </div>
         </div>
@@ -206,37 +205,44 @@ export function AcpSection({
         <>
           <div className="connections-list">
             <h3 className="connections-subheading">自动探测到的本机 CLI</h3>
-            {launchable.length === 0 ? (
+            {launchable.length === 0 && templates.length === 0 ? (
               <p className="connections-empty">未在本机 PATH 检出内置 ACP CLI，可使用下方自定义命令接入。</p>
-            ) : launchable.map((item) => (
-              <article key={item.id || item.command || item.name} className="connections-row">
-                <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
-                <strong>{item.name || item.command || item.id}</strong>
-                <code>{Array.isArray(item.argv) ? item.argv.join(' ') : (item.command || '')}</code>
-                <span className="connections-chip">已安装</span>
-                <button
-                  type="button"
-                  className="connections-link"
-                  onClick={() => onConnect?.({
-                    presetId: item.id,
-                    argv: item.argv || [item.command || item.name],
-                    cwd: item.cwd || '~',
-                    env: item.env || {},
-                    confirm: true,
-                  })}
-                >
-                  一键启动
-                </button>
-              </article>
-            ))}
-            {templates.map((item) => (
-              <article key={item.id || item.name} className="connections-row" style={{ opacity: 0.72 }}>
-                <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
-                <strong>{item.name || item.id}</strong>
-                <code>{Array.isArray(item.argv) ? item.argv.join(' ') : ''}</code>
-                <span className="connections-chip">未安装</span>
-              </article>
-            ))}
+            ) : (
+              <div className="connections-group">
+                {launchable.length === 0 && (
+                  <p className="connections-empty">未在本机 PATH 检出内置 ACP CLI，可使用下方自定义命令接入。</p>
+                )}
+                {launchable.map((item) => (
+                  <article key={item.id || item.command || item.name} className="connections-row">
+                    <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
+                    <strong>{item.name || item.command || item.id}</strong>
+                    <code>{Array.isArray(item.argv) ? item.argv.join(' ') : (item.command || '')}</code>
+                    <span className="connections-chip">已安装</span>
+                    <button
+                      type="button"
+                      className="connections-link"
+                      onClick={() => onConnect?.({
+                        presetId: item.id,
+                        argv: item.argv || [item.command || item.name],
+                        cwd: item.cwd || '~',
+                        env: item.env || {},
+                        confirm: true,
+                      })}
+                    >
+                      一键启动
+                    </button>
+                  </article>
+                ))}
+                {templates.map((item) => (
+                  <article key={item.id || item.name} className="connections-row" style={{ opacity: 0.72 }}>
+                    <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
+                    <strong>{item.name || item.id}</strong>
+                    <code>{Array.isArray(item.argv) ? item.argv.join(' ') : ''}</code>
+                    <span className="connections-chip">未安装</span>
+                  </article>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="connections-list">
@@ -267,66 +273,70 @@ export function AcpSection({
             )}
             {historySessions.length === 0 ? (
               <p className="connections-empty">暂无 ACP 会话</p>
-            ) : historySessions.map((session) => {
-              const sessionId = session.id || session.paneId || session.sessionId
-              const running = isSessionRunning(session)
-              const busy = resumingId === sessionId
-              const glyphKind = session.agent?.kind || session.agentKind || session.kind || session.presetId || session.agent || session.command || session.label || session.name || 'acp'
-              const title = session.title || session.name || session.presetId || sessionId
-              const presetLabel = session.presetId && session.presetId !== title ? session.presetId : null
-              const shortCwd = formatShortCwd(session.cwd)
-              const countLabel = formatCounts(session)
-              const meta = statusMeta(session)
-              return (
-                <article
-                  key={sessionId}
-                  className="connections-row"
-                  data-acp-session-id={sessionId}
-                  data-acp-running={running ? 'true' : 'false'}
-                  style={{ justifyContent: 'space-between', background: 'var(--fl-bg-panel-solid)' }}
-                >
-                  <div className="connections-head-copy" style={{ alignItems: 'center', minWidth: 0, flex: '1 1 240px' }}>
-                    <AgentGlyph kind={glyphKind} size={18} />
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                      <div className="connections-chips" style={{ gap: 6 }}>
-                        <strong>{title}</strong>
-                        {presetLabel && <span className="connections-chip">{presetLabel}</span>}
-                      </div>
-                      <div className="connections-chips" style={{ gap: 8 }}>
-                        <code title={session.cwd || ''}>{shortCwd}</code>
-                        <span className="connections-muted">{countLabel}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="connections-row-actions">
-                    <span className={meta.pillClass}>
-                      <span className={meta.dotClass} style={{ marginRight: 5 }} />
-                      {meta.label}
-                    </span>
-                    {running && (
-                      <button
-                        type="button"
-                        className="connections-link"
-                        disabled={Boolean(resumingId)}
-                        onClick={() => openSession(session)}
-                      >
-                        <IconEye size={12} />
-                        <span>查看会话</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className={running ? 'connections-link' : 'connections-primary'}
-                      disabled={Boolean(resumingId)}
-                      onClick={() => { void handleResume(session) }}
+            ) : (
+              <div className="connections-group">
+                {historySessions.map((session) => {
+                  const sessionId = session.id || session.paneId || session.sessionId
+                  const running = isSessionRunning(session)
+                  const busy = resumingId === sessionId
+                  const glyphKind = session.agent?.kind || session.agentKind || session.kind || session.presetId || session.agent || session.command || session.label || session.name || 'acp'
+                  const title = session.title || session.name || session.presetId || sessionId
+                  const presetLabel = session.presetId && session.presetId !== title ? session.presetId : null
+                  const shortCwd = formatShortCwd(session.cwd)
+                  const countLabel = formatCounts(session)
+                  const meta = statusMeta(session)
+                  return (
+                    <article
+                      key={sessionId}
+                      className="connections-row"
+                      data-acp-session-id={sessionId}
+                      data-acp-running={running ? 'true' : 'false'}
+                      style={{ justifyContent: 'space-between' }}
                     >
-                      <IconHistory size={12} />
-                      <span>{busy ? '恢复中…' : '恢复会话'}</span>
-                    </button>
-                  </div>
-                </article>
-              )
-            })}
+                      <div className="connections-head-copy" style={{ alignItems: 'center', minWidth: 0, flex: '1 1 240px' }}>
+                        <AgentGlyph kind={glyphKind} size={18} />
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+                          <div className="connections-chips" style={{ gap: 6 }}>
+                            <strong>{title}</strong>
+                            {presetLabel && <span className="connections-chip">{presetLabel}</span>}
+                          </div>
+                          <div className="connections-chips" style={{ gap: 8 }}>
+                            <code title={session.cwd || ''}>{shortCwd}</code>
+                            <span className="connections-muted">{countLabel}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="connections-row-actions">
+                        <span className={meta.pillClass}>
+                          <span className={meta.dotClass} style={{ marginRight: 5 }} />
+                          {meta.label}
+                        </span>
+                        {running && (
+                          <button
+                            type="button"
+                            className="connections-link"
+                            disabled={Boolean(resumingId)}
+                            onClick={() => openSession(session)}
+                          >
+                            <IconEye size={12} />
+                            <span>查看会话</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className={running ? 'connections-link' : 'connections-primary'}
+                          disabled={Boolean(resumingId)}
+                          onClick={() => { void handleResume(session) }}
+                        >
+                          <IconHistory size={12} />
+                          <span>{busy ? '恢复中…' : '恢复会话'}</span>
+                        </button>
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+            )}
           </div>
 
           <form className="connections-form connections-acp-form" onSubmit={submit}>

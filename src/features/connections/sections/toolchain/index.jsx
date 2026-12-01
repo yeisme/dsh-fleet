@@ -22,8 +22,7 @@ export function ToolchainSection({ tools = [], capabilities = {}, blueprints = [
         <div className="connections-head-copy">
           <IconTile icon={IconSlidersHorizontal} tone="amber" size={32} />
           <div>
-            <p className="connections-eyebrow">SECTION 5</p>
-            <h2 id="connections-toolchain-title">工具链体检与编队蓝图库</h2>
+            <h2 id="connections-toolchain-title">工具链与编队蓝图</h2>
             <p className="connections-muted">检测结果缓存，蓝图导入经过结构校验且成员不超过 12 个。</p>
           </div>
         </div>
@@ -63,14 +62,18 @@ export function ToolchainSection({ tools = [], capabilities = {}, blueprints = [
       </div>
       <div className="connections-blueprints">
         <div className="connections-card-title"><IconLayers size={13} /><span>编队蓝图库</span></div>
-        {blueprints.map((blueprint) => (
-          <article className="connections-row" key={blueprint.id}>
-            <IconTile icon={IconLayers} tone="indigo" size={20} />
-            <strong>{blueprint.name}</strong>
-            <span className="connections-chip">{blueprint.members?.length ?? blueprint.steps?.length ?? 0} 个成员</span>
-            <button type="button" className="connections-link" onClick={() => onApply?.({ blueprint, dryRun: true })}>预演应用</button>
-          </article>
-        ))}
+        {blueprints.length > 0 && (
+          <div className="connections-group">
+            {blueprints.map((blueprint) => (
+              <article className="connections-row" key={blueprint.id}>
+                <IconTile icon={IconLayers} tone="teal" size={20} />
+                <strong>{blueprint.name}</strong>
+                <span className="connections-chip">{blueprint.members?.length ?? blueprint.steps?.length ?? 0} 个成员</span>
+                <button type="button" className="connections-link" onClick={() => onApply?.({ blueprint, dryRun: true })}>预演应用</button>
+              </article>
+            ))}
+          </div>
+        )}
         <label className="connections-link connections-upload-btn">
           <IconPlus size={12} />
           <span>导入 JSON 蓝图</span>
