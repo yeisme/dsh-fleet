@@ -9,7 +9,7 @@ import {
 } from '../../bridge/fleet-bridge-store.js'
 import { connectionClient, unwrapItems } from './api.js'
 import { CONNECTION_SECTIONS } from './model.js'
-import { WorkspaceSyncSection } from './sections/workspace-sync/index.jsx'
+import { WorkspaceSyncSection, extractCleanupCounts } from './sections/workspace-sync/index.jsx'
 import { HerdrSection } from './sections/herdr/index.jsx'
 import { AcpSection } from './sections/acp/index.jsx'
 import { BotsSection } from './sections/bots/index.jsx'
@@ -97,8 +97,7 @@ export function ConnectionsView({
       setFeedback(res?.message || res?.reason || '清理工作区失败')
       return res
     }
-    const deletedWs = Number(res.deletedWorkspaces ?? res.removedWorkspaces ?? 0) || 0
-    const archivedSess = Number(res.archivedSessions ?? res.cleanedSessions ?? 0) || 0
+    const { deletedWorkspaces: deletedWs, archivedSessions: archivedSess } = extractCleanupCounts(res)
     setFeedback(`已清理 ${deletedWs} 个空工作区，归档 ${archivedSess} 个失效会话`)
     void syncResource.refresh()
     void refreshBridgeBindings({ reconcile: false })
@@ -141,7 +140,7 @@ export function ConnectionsView({
     <main className="connections-main">{feedback && <div className="connections-feedback" role="status">{feedback}</div>}
       {section === 'workspace-sync' && <div aria-label="工作区同步与隐藏"><WorkspaceSyncSection prefs={syncResource.data?.prefs} api={client} transport={transport} baseUrl={baseUrl} onLoad={() => syncResource.refresh()} onSave={(prefs) => client.workspaceSync.savePrefs(prefs).then(() => syncResource.refresh())} onUnhide={(item) => client.workspaceSync.unhideItem(item).then(() => syncResource.refresh())} onCleanup={handleCleanupWorkspaces} /></div>}
       {section === 'herdr' && <HerdrSection sessions={fallbackSessions} onAction={(action, session) => actionResult(action === 'reconnect' ? (onReconnectMachine ? onReconnectMachine(session.key) : client.machines.reconnectMachine({ label: session.key, confirm: true })) : client.machines.setHerdrSessionIncluded({ key: session.key, included: action === 'include', confirm: true }))} />}
-      {section === 'acp' && <div aria-label="ACP Agent 引擎"><AcpSection enabled={acpResource.data?.enabled !== false} sessions={unwrapItems(acpResource.data, ['sessions'])} persisted={unwrapItems(acpResource.data, ['persisted'])} presets={unwrapItems(acpResource.data, ['presets'])} available={unwrapItems(acpResource.data, ['available', 'commands', 'cli'])} defaultCwd={defaultWorkspaceCwd} api={client} transport={transport} baseUrl={baseUrl} onToggle={(enabled) => client.acp.connectAcp({ enabled, confirm: true })} onConnect={handleConnectAcp} onSelectPane={onSelectPane} onOpenSession={handleOpenAcpSession} onRefresh={() => acpResource.refresh()} /></div>}
+      {section === 'acp' && <div aria-label="ACP Agent 引擎"><AcpSection enabled={acpResource.data?.enabled !== false} sessions={unwrapItems(acpResource.data, ['sessions'])} persisted={unwrapItems(acpResource.data, ['persisted'])} presets={unwrapItems(acpResource.data, ['presets'])} available={unwrapItems(acpResource.data, ['available', 'commands', 'cli'])} defaultCwd={defaultWorkspaceCwd} api={client} transport={transport} baseUrl={baseUrl} onToggle={(enabled) => client.acp.connectAcp({ enabled, confirm: true })} onConnect={handleConnectAcp} onSelectPane={onSelectPane} onOpenSession={handleOpenAcpSession} onRefresh={() => { void acpResource.refresh(); void refreshBridgeBindings({ reconcile: false }) }} /></div>}
       {section === 'bots' && <BotsSection bots={botList} onRegister={notifyActions.register} onSaveRule={notifyActions.saveRule} onTestNotification={notifyActions.test} />}
       {section === 'toolchain' && <ToolchainSection tools={unwrapItems(toolResource.data, ['tools'])} capabilities={capabilities} blueprints={unwrapItems(blueprintResource.data, ['blueprints'])} onProbe={(payload) => client.cicd.probeToolchain(payload).then(() => toolResource.refresh())} onApply={(payload) => payload?.dryRun ? setFeedback('蓝图预演已生成，请确认后应用') : client.blueprints.applyBlueprint({ ...payload, confirm: true })} />}
     </main>

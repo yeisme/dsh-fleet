@@ -10,6 +10,7 @@ import {
   IconRadio,
   IconShield,
   IconSpinner,
+  IconStop,
   IconTile,
 } from '../../../../ui/primitives/icons.jsx'
 import { AgentGlyph } from '../../../../fleet/icons.jsx'
@@ -93,6 +94,7 @@ function mergeSessionItems(sessions = [], persisted = []) {
         messageCount: Number.isFinite(existing.messageCount) ? existing.messageCount : (item.messageCount ?? 0),
         turnCount: Number.isFinite(existing.turnCount) ? existing.turnCount : (item.turnCount ?? 0),
         presetId: existing.presetId ?? item.presetId ?? null,
+        runtime: existing.runtime ?? item.runtime ?? null,
       })
     } else {
       byKey.set(key, { ...item, running: false, persisted: true })
@@ -154,6 +156,7 @@ export function AcpSection({
   onToggle,
   onConnect,
   onResume,
+  onStop,
   onSelectPane,
   onOpenSession,
   onRefresh,
@@ -165,6 +168,7 @@ export function AcpSection({
   const [launchError, setLaunchError] = useState(null)
   const [showUninstalled, setShowUninstalled] = useState(false)
   const [resumingId, setResumingId] = useState(null)
+  const [stoppingId, setStoppingId] = useState(null)
   const [resumeError, setResumeError] = useState(null)
   const cwdDirtyRef = useRef(false)
 
@@ -243,7 +247,7 @@ export function AcpSection({
 
   async function handleResume(session) {
     const sessionId = session?.id || session?.paneId || session?.sessionId
-    if (!sessionId || resumingId) return
+    if (!sessionId || resumingId || stoppingId) return
     setResumingId(sessionId)
     setResumeError(null)
     try {
@@ -267,6 +271,32 @@ export function AcpSection({
       setResumeError(`无法恢复会话「${title}」：${String(error?.message || error || '恢复请求异常')}`)
     } finally {
       setResumingId(null)
+    }
+  }
+
+  async function handleStop(session) {
+    const sessionId = session?.id || session?.paneId || session?.sessionId
+    if (!sessionId || stoppingId || resumingId) return
+    setStoppingId(sessionId)
+    setResumeError(null)
+    try {
+      const result = typeof onStop === 'function'
+        ? await onStop(session)
+        : (typeof resolvedApi?.acp?.disconnectAcp === 'function'
+          ? await resolvedApi.acp.disconnectAcp(sessionId)
+          : { ok: false, reason: 'unsupported', message: '当前后端暂不支持停止 ACP 会话' })
+      if (!result || result.ok === false) {
+        const title = session.title || session.name || session.presetId || sessionId
+        const detail = result?.message || result?.error?.message || (typeof result?.error === 'string' ? result.error : '') || result?.reason || '停止 ACP 会话失败'
+        setResumeError(`无法停止会话「${title}」：${detail}`)
+        return
+      }
+      onRefresh?.()
+    } catch (error) {
+      const title = session.title || session.name || session.presetId || sessionId
+      setResumeError(`无法停止会话「${title}」：${String(error?.message || error || '停止请求异常')}`)
+    } finally {
+      setStoppingId(null)
     }
   }
 
@@ -428,10 +458,15 @@ export function AcpSection({
                 {historySessions.map((session) => {
                   const sessionId = session.id || session.paneId || session.sessionId
                   const running = isSessionRunning(session)
-                  const busy = resumingId === sessionId
+                  const resuming = resumingId === sessionId
+                  const stopping = stoppingId === sessionId
+                  const actionBusy = Boolean(resumingId || stoppingId)
                   const glyphKind = session.agent?.kind || session.agentKind || session.kind || session.presetId || session.agent || session.command || session.label || session.name || 'acp'
                   const title = session.title || session.name || session.presetId || sessionId
                   const presetLabel = session.presetId && session.presetId !== title ? session.presetId : null
+                  const runtimeChip = [session.runtime?.model, session.runtime?.mode]
+                    .filter((part) => typeof part === 'string' && part.trim() !== '')
+                    .join(' · ')
                   const shortCwd = formatShortCwd(session.cwd)
                   const countLabel = formatCounts(session)
                   const meta = statusMeta(session)
@@ -449,6 +484,9 @@ export function AcpSection({
                           <div className="connections-chips" style={{ gap: 6 }}>
                             <strong>{title}</strong>
                             {presetLabel && <span className="connections-chip">{presetLabel}</span>}
+                            {runtimeChip && (
+                              <span className="connections-chip" data-acp-runtime-chip="true">{runtimeChip}</span>
+                            )}
                           </div>
                           <div className="connections-chips" style={{ gap: 8 }}>
                             <code title={session.cwd || ''}>{shortCwd}</code>
@@ -461,26 +499,40 @@ export function AcpSection({
                           <span className={meta.dotClass} style={{ marginRight: 5 }} />
                           {meta.label}
                         </span>
-                        {running && (
+                        {running ? (
+                          <>
+                            <button
+                              type="button"
+                              className="connections-link"
+                              disabled={actionBusy}
+                              onClick={() => openSession(session)}
+                            >
+                              <IconEye size={12} />
+                              <span>查看会话</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="connections-link"
+                              data-acp-stop-btn={sessionId}
+                              disabled={actionBusy}
+                              onClick={() => { void handleStop(session) }}
+                            >
+                              {stopping ? <IconSpinner size={12} className="dsh-fleet-spin" /> : <IconStop size={12} />}
+                              <span>{stopping ? '停止中…' : '停止'}</span>
+                            </button>
+                          </>
+                        ) : (
                           <button
                             type="button"
-                            className="connections-link"
-                            disabled={Boolean(resumingId)}
-                            onClick={() => openSession(session)}
+                            className="connections-primary"
+                            data-acp-resume-btn={sessionId}
+                            disabled={actionBusy}
+                            onClick={() => { void handleResume(session) }}
                           >
-                            <IconEye size={12} />
-                            <span>查看会话</span>
+                            {resuming ? <IconSpinner size={12} className="dsh-fleet-spin" /> : <IconHistory size={12} />}
+                            <span>{resuming ? '恢复中…' : '恢复会话'}</span>
                           </button>
                         )}
-                        <button
-                          type="button"
-                          className={running ? 'connections-link' : 'connections-primary'}
-                          disabled={Boolean(resumingId)}
-                          onClick={() => { void handleResume(session) }}
-                        >
-                          <IconHistory size={12} />
-                          <span>{busy ? '恢复中…' : '恢复会话'}</span>
-                        </button>
                       </div>
                     </article>
                   )

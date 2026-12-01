@@ -5,6 +5,7 @@ import { getSharedFleetStore } from '../fleet/store-client.js'
 const FILTERS = new Set(['all', 'dsh', 'herdr', 'acp'])
 const DEFAULT_FILTER = Object.freeze({ engineFilter: 'all', activeOnly: false, hideShells: false })
 const FLEET_BRIDGE_ID_RE = /^fleet-(herdr|acp)-/i
+const FRESH_SPAWN_GRACE_MS = 8000
 const api = createFleetApiClient()
 const serverBindings = new Map()
 const bindings = new Map()
@@ -12,6 +13,7 @@ const archivedBindings = new Map()
 const knownBindings = new Map()
 const descriptorCache = new Map()
 const panes = new Map()
+const freshSpawns = new Map()
 const hiddenSessions = new Set()
 const hiddenWorkspaces = new Set()
 const sessionTabs = new Map()
@@ -26,6 +28,33 @@ let serverLoadPending = null
 let serverLoadInitiated = false
 let serverBindingsLoaded = false
 let bridgeNavigator = null
+let bridgeNativeDshStarter = null
+
+function markFreshSpawn(sessionId, paneId = null, pane = null, ttlMs = FRESH_SPAWN_GRACE_MS) {
+  const id = String(sessionId ?? '').trim()
+  if (!id) return
+  freshSpawns.set(id, {
+    expiresAt: Date.now() + Math.max(0, Number(ttlMs) || FRESH_SPAWN_GRACE_MS),
+    paneId: paneId ? String(paneId) : null,
+    pane: pane && typeof pane === 'object' ? pane : null,
+  })
+}
+
+function isFreshSpawnSession(sessionId, now = Date.now()) {
+  const id = String(sessionId ?? '').trim()
+  if (!id) return false
+  const entry = freshSpawns.get(id)
+  if (!entry) return false
+  if (now > entry.expiresAt) {
+    freshSpawns.delete(id)
+    return false
+  }
+  return true
+}
+
+function hasLoadedLiveSnapshot() {
+  return Boolean(sharedSnapshot && (Array.isArray(sharedSnapshot?.state?.panes) || Array.isArray(sharedSnapshot?.panes)))
+}
 
 export function isFleetBridgeSessionId(sessionId) {
   return typeof sessionId === 'string' && FLEET_BRIDGE_ID_RE.test(sessionId.trim())
@@ -167,12 +196,15 @@ function normalizeServerBinding(raw) {
     pane: livePane ?? {
       id: paneId,
       paneId,
+      source: engine,
+      engine,
       cwd,
       workspaceLabel: raw.workspaceTitle ?? '',
       title: raw.title ?? paneId,
       status,
       agent: { kind: raw.agentKind || engine, name: raw.title || paneId, display: raw.title || paneId },
-      writable: raw.hidden !== true && !isOfflineStatus(status),
+      ...(raw.runtimeMeta && typeof raw.runtimeMeta === 'object' ? { runtime: raw.runtimeMeta } : {}),
+      writable: raw.hidden !== true && raw.running !== false && !isOfflineStatus(status),
     },
   }
 }
@@ -194,14 +226,28 @@ function rebuildActivePanesSnapshot() {
 function rebuildBindings() {
   bindings.clear()
   archivedBindings.clear()
+  const now = Date.now()
+  const snapshotLoaded = hasLoadedLiveSnapshot()
   for (const [id, raw] of serverBindings) {
     const merged = normalizeServerBinding(raw)
     if (!merged) continue
     knownBindings.set(id, merged)
     const hasLivePane = panes.has(merged.paneId)
+    const isFreshSpawn = isFreshSpawnSession(id, now)
     const isHidden = raw?.hidden === true || hiddenSessions.has(id)
-    if (isHidden || (!hasLivePane && isOfflineStatus(raw?.status))) {
-      archivedBindings.set(id, { ...merged, hidden: isHidden, bridgeState: 'offline' })
+    const isOfflineServerBinding = !hasLivePane && !isFreshSpawn && (
+      raw?.running === false
+      || isOfflineStatus(raw?.status)
+      || (snapshotLoaded && merged.engine === 'acp')
+    )
+    if (isHidden || isOfflineServerBinding) {
+      archivedBindings.set(id, {
+        ...merged,
+        hidden: isHidden,
+        active: false,
+        bridgeState: 'offline',
+        pane: merged.pane ? { ...merged.pane, writable: false } : merged.pane,
+      })
       continue
     }
     bindings.set(id, { ...merged, bridgeState: 'live' })
@@ -287,7 +333,23 @@ function applySnapshot(snapshot) {
     const paneId = pane?.id === undefined || pane?.id === null ? null : String(pane.id)
     if (paneId) panes.set(paneId, pane)
   }
+  const now = Date.now()
+  for (const [sid, entry] of freshSpawns) {
+    if (!entry || now > entry.expiresAt) {
+      freshSpawns.delete(sid)
+      continue
+    }
+    if (entry.paneId && panes.has(entry.paneId)) {
+      freshSpawns.delete(sid)
+    } else if (entry.paneId && entry.pane) {
+      panes.set(entry.paneId, entry.pane)
+    }
+  }
   rebuildBindings()
+}
+
+export function applySharedSnapshotForTest(snapshot) {
+  applySnapshot(snapshot)
 }
 
 function ensureSharedSubscription() {
@@ -386,6 +448,8 @@ export function getBridgeSessionDescriptor(sessionId) {
     pane: known?.pane ?? {
       id: paneId,
       paneId,
+      source: engine,
+      engine,
       cwd,
       title,
       status: bridgeState === 'hydrating' ? 'idle' : 'offline',
@@ -435,6 +499,24 @@ export function requestBridgeOpenSession(sessionId) {
   if (!id || typeof bridgeNavigator !== 'function') return false
   try {
     void bridgeNavigator(id)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function registerBridgeNativeDshStarter(starterFn) {
+  bridgeNativeDshStarter = typeof starterFn === 'function' ? starterFn : null
+  return () => {
+    if (bridgeNativeDshStarter === starterFn) bridgeNativeDshStarter = null
+  }
+}
+
+export function requestBridgeStartNativeDsh(cwd = '') {
+  if (typeof bridgeNativeDshStarter !== 'function') return false
+  try {
+    const clean = typeof cwd === 'string' ? cwd.trim() : ''
+    void bridgeNativeDshStarter(clean)
     return true
   } catch {
     return false
@@ -642,11 +724,28 @@ export async function spawnBridgedSession(opts = {}, { client = api } = {}) {
   if (response?.ok !== false && sessionId !== null && sessionId !== undefined) {
     const id = String(sessionId)
     hiddenSessions.delete(id)
+    const livePaneCandidate = response?.pane && typeof response.pane === 'object'
+      ? response.pane
+      : (response?.session && typeof response.session === 'object' && (response.session.agent || response.session.runtime || response.session.paneId)
+        ? response.session
+        : null)
+    const paneId = String(response?.binding?.paneId ?? livePaneCandidate?.id ?? response?.session?.id ?? response?.paneId ?? id)
+    if (livePaneCandidate) {
+      const normalizedPane = { ...livePaneCandidate, id: paneId, paneId }
+      panes.set(paneId, normalizedPane)
+      markFreshSpawn(id, paneId, normalizedPane)
+    } else {
+      markFreshSpawn(id, paneId, null)
+    }
     if (response?.binding) {
-      serverBindings.set(id, { ...response.binding, hidden: false })
+      serverBindings.set(id, {
+        ...response.binding,
+        running: true,
+        hidden: false,
+        ...(livePaneCandidate?.runtime ? { runtimeMeta: livePaneCandidate.runtime } : {}),
+      })
       rebuildBindings()
     } else {
-      const paneId = String(response?.pane?.id ?? response?.session?.id ?? response?.paneId ?? id)
       serverBindings.set(id, {
         sessionId: id,
         paneId,
@@ -657,7 +756,9 @@ export async function spawnBridgedSession(opts = {}, { client = api } = {}) {
         title: response?.title ?? response?.session?.title ?? response?.pane?.title ?? opts.title ?? opts.presetId ?? paneId,
         agentKind: response?.agentKind ?? response?.session?.agentKind ?? response?.pane?.agentKind ?? opts.agentKind ?? opts.presetId ?? engine,
         status: response?.status ?? response?.session?.status ?? response?.pane?.status ?? 'idle',
+        running: true,
         hidden: false,
+        ...(livePaneCandidate?.runtime ? { runtimeMeta: livePaneCandidate.runtime } : {}),
       })
       rebuildBindings()
     }
@@ -689,11 +790,37 @@ export async function resumeBridgedSession(sessionId, { descriptor = null, clien
         }
       }
       hiddenSessions.delete(id)
+      const resumedPaneId = String(res.pane?.id || res.session?.id || desc.paneId || targetId)
+      const livePane = res.pane && typeof res.pane === 'object'
+        ? { ...res.pane, id: resumedPaneId, paneId: resumedPaneId }
+        : (res.session && typeof res.session === 'object'
+          ? {
+              ...res.session,
+              id: resumedPaneId,
+              paneId: resumedPaneId,
+              source: 'acp',
+              engine: 'acp',
+              cwd: res.session.cwd || desc.cwd || desc.workspacePath || '',
+              title: res.session.title || desc.title || id,
+              status: res.session.status || 'idle',
+              agent: res.session.agent || {
+                kind: res.session.agentKind || desc.agentKind || 'acp',
+                name: res.session.title || desc.title || id,
+                display: res.session.title || desc.title || id,
+                session: { kind: res.session.agentKind || desc.agentKind || 'acp', source: 'acp' },
+              },
+              writable: true,
+            }
+          : null)
+      if (livePane) {
+        panes.set(resumedPaneId, livePane)
+      }
+      markFreshSpawn(id, resumedPaneId, livePane)
       const prev = serverBindings.get(id) || {}
       serverBindings.set(id, {
         ...prev,
         sessionId: id,
-        paneId: res.session?.id || desc.paneId || targetId,
+        paneId: resumedPaneId,
         runtime: 'acp',
         engine: 'acp',
         cwd: res.session?.cwd || desc.cwd || desc.workspacePath || '',
@@ -701,7 +828,9 @@ export async function resumeBridgedSession(sessionId, { descriptor = null, clien
         title: res.session?.title || desc.title || id,
         agentKind: res.session?.agentKind || desc.agentKind || 'acp',
         status: res.session?.status || 'idle',
+        running: true,
         hidden: false,
+        ...(livePane?.runtime ? { runtimeMeta: livePane.runtime } : {}),
       })
       rebuildBindings()
       notifyBridgeSessionUpdated(id)
@@ -732,15 +861,172 @@ export async function resumeBridgedSession(sessionId, { descriptor = null, clien
   return { ...spawnRes, ok: true, spawned: true }
 }
 
-export function sendBridgedPrompt(sessionId, text) {
-  const binding = getRawBindingForSession(sessionId)
-  if (!binding || !String(text ?? '').trim()) return Promise.resolve({ ok: false, reason: 'unknown-session' })
-  return Promise.resolve(api.panes.act({ pane: binding.paneId, verb: 'prompt', text: String(text) }))
-    .then((res) => {
-      notifyBridgeSessionUpdated(sessionId)
-      return res
+function patchOptimisticRuntime(prevRuntime, payload, nextRuntime) {
+  if (nextRuntime && typeof nextRuntime === 'object') {
+    return { ...(prevRuntime && typeof prevRuntime === 'object' ? prevRuntime : {}), ...nextRuntime }
+  }
+  const base = prevRuntime && typeof prevRuntime === 'object' ? { ...prevRuntime } : {}
+  if (payload?.modelId) {
+    base.currentModelId = String(payload.modelId)
+    if (base.models && typeof base.models === 'object' && !Array.isArray(base.models)) {
+      base.models = { ...base.models, currentModelId: String(payload.modelId) }
+    }
+  }
+  if (payload?.modeId) {
+    base.currentModeId = String(payload.modeId)
+    if (base.modes && typeof base.modes === 'object' && !Array.isArray(base.modes)) {
+      base.modes = { ...base.modes, currentModeId: String(payload.modeId) }
+    }
+  }
+  if (payload?.configId && payload?.value !== undefined) {
+    if (Array.isArray(base.configOptions)) {
+      base.configOptions = base.configOptions.map((opt) => (
+        opt && opt.id === payload.configId ? { ...opt, currentValue: payload.value } : opt
+      ))
+    }
+    if (payload.configId === base.modelConfigId || payload.configId === 'model') {
+      base.currentModelId = String(payload.value)
+    } else if (payload.configId === base.modeConfigId || payload.configId === 'mode') {
+      base.currentModeId = String(payload.value)
+    }
+  }
+  return base
+}
+
+export async function setBridgedAcpConfig(sessionId, payload = {}, { client = api } = {}) {
+  const id = String(sessionId ?? '').trim()
+  const binding = getRawBindingForSession(id) ?? getBridgeSessionDescriptor(id)
+  if (!id || !binding) {
+    return { ok: false, reason: 'unknown-session', message: '未找到对应的 ACP 会话' }
+  }
+  if (typeof client?.acp?.setAcpConfig !== 'function') {
+    return { ok: false, reason: 'unsupported', message: '当前后端暂不支持切换 ACP 配置' }
+  }
+  const targetId = binding.paneId || binding.sessionId
+  try {
+    const res = await client.acp.setAcpConfig(targetId, payload)
+    if (!res || res.ok === false) {
+      return {
+        ...(res && typeof res === 'object' ? res : {}),
+        ok: false,
+        reason: res?.reason || 'config-update-failed',
+        message: res?.message || res?.error?.message || (typeof res?.error === 'string' ? res.error : '') || res?.reason || '切换 ACP 配置失败',
+      }
+    }
+    const existingPane = panes.get(targetId) ?? binding.pane
+    const mergedRuntime = patchOptimisticRuntime(existingPane?.runtime, payload, res.runtime)
+    if (existingPane) {
+      const updatedPane = {
+        ...existingPane,
+        runtime: mergedRuntime,
+        ...(Number.isFinite(res.revision) ? { revision: res.revision } : {}),
+      }
+      panes.set(targetId, updatedPane)
+      const fresh = freshSpawns.get(id)
+      if (fresh) fresh.pane = updatedPane
+    }
+    if (serverBindings.has(id)) {
+      serverBindings.set(id, { ...serverBindings.get(id), runtimeMeta: mergedRuntime })
+    }
+    rebuildBindings()
+    notifyBridgeSessionUpdated(id)
+    if (client === api) {
+      try { void getSharedFleetStore().refresh?.() } catch { /* ignore */ }
+    }
+    return { ...res, ok: true, runtime: mergedRuntime }
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error?.reason || error?.code || 'bridge-unavailable',
+      message: String(error?.message || error || '切换 ACP 配置失败'),
+    }
+  }
+}
+
+export async function stopBridgedAcpSession(sessionId, { client = api } = {}) {
+  const id = String(sessionId ?? '').trim()
+  const binding = getRawBindingForSession(id) ?? getBridgeSessionDescriptor(id)
+  if (!id || !binding) {
+    return { ok: false, reason: 'unknown-session', message: '未找到对应的 ACP 会话' }
+  }
+  if (typeof client?.acp?.disconnectAcp !== 'function') {
+    return { ok: false, reason: 'unsupported', message: '当前后端暂不支持停止 ACP 会话' }
+  }
+  const targetId = binding.paneId || binding.sessionId
+  try {
+    const res = await client.acp.disconnectAcp(targetId)
+    if (!res || res.ok === false) {
+      return {
+        ...(res && typeof res === 'object' ? res : {}),
+        ok: false,
+        reason: res?.reason || 'disconnect-failed',
+        message: res?.message || res?.error?.message || (typeof res?.error === 'string' ? res.error : '') || res?.reason || '停止 ACP 会话失败',
+      }
+    }
+    freshSpawns.delete(id)
+    panes.delete(targetId)
+    const prev = serverBindings.get(id) || {
+      sessionId: id,
+      paneId: targetId,
+      runtime: 'acp',
+      engine: 'acp',
+      title: binding.title,
+      cwd: binding.cwd,
+      workspacePath: binding.workspacePath,
+      agentKind: binding.agentKind,
+    }
+    serverBindings.set(id, {
+      ...prev,
+      running: false,
+      status: 'stopped',
+      hidden: prev.hidden === true,
     })
-    .catch(() => ({ ok: false, reason: 'bridge-unavailable' }))
+    rebuildBindings()
+    notifyBridgeSessionUpdated(id)
+    if (client === api) {
+      void loadServerBindings({ reconcile: false })
+      try { void getSharedFleetStore().refresh?.() } catch { /* ignore */ }
+    }
+    return { ...res, ok: true, disconnected: res.disconnected !== false, sessionId: id }
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error?.reason || error?.code || 'bridge-unavailable',
+      message: String(error?.message || error || '停止 ACP 会话失败'),
+    }
+  }
+}
+
+export function sendBridgedPrompt(sessionId, text, { client = api } = {}) {
+  const binding = getRawBindingForSession(sessionId)
+  if (!binding || !String(text ?? '').trim()) {
+    return Promise.resolve({
+      ok: false,
+      reason: !binding ? 'unknown-session' : 'empty-prompt',
+      message: !binding ? '当前桥接会话已离线或不可用' : '请输入要发送的内容',
+    })
+  }
+  if (typeof client?.panes?.act !== 'function') {
+    return Promise.resolve({ ok: false, reason: 'bridge-unavailable', message: '发送通道当前不可用' })
+  }
+  return Promise.resolve(client.panes.act({ pane: binding.paneId, verb: 'prompt', text: String(text) }))
+    .then((res) => {
+      if (res && res.ok === false) {
+        return {
+          ...res,
+          ok: false,
+          reason: res.reason || 'send-failed',
+          message: res.message || res.error?.message || (typeof res.error === 'string' ? res.error : '') || res.reason || '发送失败，请重试',
+        }
+      }
+      notifyBridgeSessionUpdated(sessionId)
+      return res ?? { ok: true }
+    })
+    .catch((err) => ({
+      ok: false,
+      reason: err?.reason || err?.code || 'bridge-unavailable',
+      message: String(err?.message || err || '发送失败，请重试'),
+    }))
 }
 
 export function interruptBridgedSession(sessionId) {
@@ -945,16 +1231,19 @@ export function resetBridgeStoreForTest() {
   knownBindings.clear()
   descriptorCache.clear()
   panes.clear()
+  freshSpawns.clear()
   hiddenSessions.clear()
   hiddenWorkspaces.clear()
   sessionTabs.clear()
   sessionRefreshSeqs.clear()
   sessionHandlers.clear()
   filterState = { ...DEFAULT_FILTER }
+  sharedSnapshot = null
   serverLoadPending = null
   serverLoadInitiated = false
   serverBindingsLoaded = false
   bridgeNavigator = null
+  bridgeNativeDshStarter = null
   activePanesSnapshot = Object.freeze([])
   setFilterAttribute(filterState)
   emit()

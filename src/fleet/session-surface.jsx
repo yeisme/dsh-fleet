@@ -191,16 +191,23 @@ export function OvisApprovalCard({ approval, busy = false, onApprove, onDeny, on
   )
 }
 
+export function isAcpSurfacePane(pane) {
+  if (!pane || typeof pane !== 'object') return false
+  return (
+    pane.source === 'acp'
+    || pane.engine === 'acp'
+    || pane.transport === 'acp'
+    || pane.agent?.session?.source === 'acp'
+    || String(pane.id ?? '').startsWith('acp:')
+  )
+}
+
 function sourceLabel(pane, frames) {
   const acp = (Array.isArray(frames) ? frames : []).some((frame) => {
     const kind = String(frame?.kind || frame?.type || '').toLowerCase()
     return kind === 'approval' || kind === 'permissionrequest' || kind === 'permission_request'
   })
-  const source = acp
-    || pane?.source === 'acp'
-    || pane?.transport === 'acp'
-    || pane?.engine === 'acp'
-    || pane?.agent?.session?.source === 'acp'
+  const source = acp || isAcpSurfacePane(pane)
     ? 'ACP'
     : 'Herdr'
   const kind = pane?.agent?.kind || pane?.kind || pane?.agentKind || 'session'
@@ -237,7 +244,9 @@ export function SessionSurface({
   onRefresh = null,
   hideTopBar = false,
 }) {
-  const tab = normalizeSurfaceTab(activeTab)
+  const isAcpSession = isAcpSurfacePane(pane)
+  const rawTab = normalizeSurfaceTab(activeTab)
+  const tab = isAcpSession && rawTab === 'terminal' ? 'transcript' : rawTab
   const [mountedTabs, setMountedTabs] = useState(() => new Set([tab]))
   const [approvalSubmitting, setApprovalSubmitting] = useState(false)
   const approval = useMemo(() => extractPendingApproval(pane, frames), [pane, frames])
@@ -282,7 +291,13 @@ export function SessionSurface({
       : undefined)
 
   const isApprovalBusy = Boolean(approvalBusy || approvalSubmitting)
-  const changeTab = (next) => onTabChange?.(normalizeSurfaceTab(next))
+  const changeTab = (next) => {
+    const normalized = normalizeSurfaceTab(next)
+    onTabChange?.(isAcpSession && normalized === 'terminal' ? 'transcript' : normalized)
+  }
+  const acpRuntimeLabel = isAcpSession
+    ? [pane?.runtime?.model, pane?.runtime?.mode].filter((part) => typeof part === 'string' && part.trim() !== '').join(' · ')
+    : ''
   const renderContext = {
     pane,
     frames,
@@ -316,10 +331,32 @@ export function SessionSurface({
       {!hideTopBar && (
         <header className="fl-session-surface-topbar" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 14px', borderBottom: '1px solid var(--fleet-border)', background: 'var(--fleet-bg)', flex: '0 0 auto' }}>
           <span className="fl-session-surface-engine" style={{ fontSize: 12, fontWeight: 600, color: 'var(--fleet-text)' }}>{sourceLabel(pane, frames)}</span>
+          {acpRuntimeLabel && (
+            <span
+              className="fl-session-surface-runtime"
+              data-session-runtime-badge="true"
+              title={acpRuntimeLabel}
+              style={{
+                fontSize: 11,
+                padding: '2px 7px',
+                borderRadius: 6,
+                background: 'var(--fleet-bg-subtle)',
+                color: 'var(--fleet-text-2)',
+                maxWidth: 260,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {acpRuntimeLabel}
+            </span>
+          )}
           {(pane?.branch || pane?.worktree) && <span style={{ fontSize: 11, padding: '2px 7px', borderRadius: 6, background: 'var(--fleet-bg-subtle)', color: 'var(--fleet-text-2)' }}>{pane.branch || pane.worktree}</span>}
           <nav className="fl-session-surface-tabs" role="tablist" aria-label="会话表面" style={{ display: 'inline-flex', alignItems: 'center', gap: 2, padding: 2, borderRadius: 9, background: 'var(--fleet-bg-subtle)', marginLeft: 'auto' }}>
             <button type="button" role="tab" aria-selected={tab === 'transcript'} style={tabBtnStyle(tab === 'transcript')} onClick={() => changeTab('transcript')}>对话</button>
-            <button type="button" role="tab" aria-selected={tab === 'terminal'} style={tabBtnStyle(tab === 'terminal')} onClick={() => changeTab('terminal')}>真终端 {approval ? '·' : ''}</button>
+            {!isAcpSession && (
+              <button type="button" role="tab" aria-selected={tab === 'terminal'} style={tabBtnStyle(tab === 'terminal')} onClick={() => changeTab('terminal')}>真终端 {approval ? '·' : ''}</button>
+            )}
             <button type="button" role="tab" aria-selected={tab === 'diff'} style={tabBtnStyle(tab === 'diff')} onClick={() => changeTab('diff')}>Diff {diffCount ? `·${diffCount}` : ''}</button>
           </nav>
           {typeof onJumpToFleet === 'function' && <button type="button" className="dsh-fleet-ghost-btn" onClick={() => onJumpToFleet(pane)}>在舰队中定位</button>}
@@ -343,7 +380,7 @@ export function SessionSurface({
             {typeof renderTranscript === 'function' ? renderTranscript(renderContext) : children}
           </div>
         )}
-        {mountedTabs.has('terminal') && (
+        {!isAcpSession && mountedTabs.has('terminal') && (
           <div className="fl-session-surface-terminal" style={{ display: tab === 'terminal' ? 'flex' : 'none', flexDirection: 'column', minHeight: 0, flex: '1 1 auto', height: '100%' }}>
             {approval && (
               <div style={{ padding: '4px 12px 0' }}>

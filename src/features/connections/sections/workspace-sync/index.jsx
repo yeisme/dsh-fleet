@@ -30,6 +30,32 @@ const ENGINE_FILTERS = [
 const EMPTY = { enabled: true, syncMode: 'active-24h', hideShells: true, hideDormantHours: 24, engineFilter: 'all', activeOnly: false, hiddenWorkspaces: [], hiddenSessions: [], includedWorkspaces: [] }
 const finite = (v) => typeof v === 'number' && Number.isFinite(v)
 
+function resolveCleanupCount(numField, arrField) {
+  if (typeof numField === 'number' && Number.isFinite(numField)) return Math.max(0, numField)
+  if (typeof numField === 'string' && numField.trim() !== '' && Number.isFinite(Number(numField))) {
+    return Math.max(0, Number(numField))
+  }
+  if (Array.isArray(arrField)) return arrField.length
+  if (typeof arrField === 'number' && Number.isFinite(arrField)) return Math.max(0, arrField)
+  if (typeof arrField === 'string' && arrField.trim() !== '' && Number.isFinite(Number(arrField))) {
+    return Math.max(0, Number(arrField))
+  }
+  return 0
+}
+
+export function extractCleanupCounts(res) {
+  if (!res || typeof res !== 'object') return { deletedWorkspaces: 0, archivedSessions: 0 }
+  const deletedWorkspaces = resolveCleanupCount(
+    res.removedCount ?? res.deletedWorkspaces,
+    res.removedWorkspaces,
+  )
+  const archivedSessions = resolveCleanupCount(
+    res.archivedCount ?? res.cleanedSessions,
+    res.archivedSessions,
+  )
+  return { deletedWorkspaces, archivedSessions }
+}
+
 export function summarizeSyncDiagnostics(diagnostics = null) {
   const cacheStats = diagnostics?.cacheStats ?? diagnostics?.cache ?? null
   const schedulerStats = diagnostics?.schedulerStats ?? diagnostics?.scheduler ?? null
@@ -188,8 +214,7 @@ export function WorkspaceSyncSection({
         setCleanupError(String(res?.message || res?.reason || '清理空工作区失败'))
         return
       }
-      const deletedWorkspaces = Number(res.deletedWorkspaces ?? res.removedWorkspaces ?? 0) || 0
-      const archivedSessions = Number(res.archivedSessions ?? res.cleanedSessions ?? 0) || 0
+      const { deletedWorkspaces, archivedSessions } = extractCleanupCounts(res)
       setCleanupFeedback(`已清理 ${deletedWorkspaces} 个空工作区，归档 ${archivedSessions} 个失效会话`)
     } catch (error) {
       setCleanupError(String(error?.message || error || '清理空工作区失败'))
