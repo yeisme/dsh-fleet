@@ -33,13 +33,26 @@ const READ_CACHE_TTLS = Object.freeze({
   frames: { ttlMs: 1500, swrMs: 5000 },
   screen: { ttlMs: 1200, swrMs: 4000 },
   filePreview: { ttlMs: 8000, swrMs: 30000 },
+  acpCatalog: { ttlMs: 15000, swrMs: 60000 },
+  workspaceSyncBindings: { ttlMs: 5000, swrMs: 30000 },
 })
+
+const STREAM_BACKOFF_BASE_MS = 500
+const STREAM_BACKOFF_MAX_MS = 15000
+const STREAM_BACKOFF_JITTER_MS = 250
 
 export class HttpAdapter {
   constructor({
     baseUrl = resolveFleetBase(),
     fetchImpl = globalThis.fetch?.bind(globalThis),
     EventSourceImpl = globalThis.EventSource,
+    documentImpl = globalThis?.document ?? null,
+    random = Math.random,
+    setTimeoutImpl = globalThis.setTimeout?.bind(globalThis),
+    clearTimeoutImpl = globalThis.clearTimeout?.bind(globalThis),
+    backoffBaseMs = STREAM_BACKOFF_BASE_MS,
+    backoffMaxMs = STREAM_BACKOFF_MAX_MS,
+    backoffJitterMs = STREAM_BACKOFF_JITTER_MS,
     cache = null,
     cacheOptions = undefined,
   } = {}) {
@@ -47,9 +60,26 @@ export class HttpAdapter {
     this.baseUrl = resolveFleetBase(baseUrl)
     this._fetch = fetchImpl
     this._EventSource = EventSourceImpl
+    this._document = documentImpl
+    this._random = typeof random === 'function' ? random : Math.random
+    this._setTimeout = typeof setTimeoutImpl === 'function'
+      ? setTimeoutImpl
+      : (typeof globalThis.setTimeout === 'function' ? globalThis.setTimeout.bind(globalThis) : null)
+    this._clearTimeout = typeof clearTimeoutImpl === 'function'
+      ? clearTimeoutImpl
+      : (typeof globalThis.clearTimeout === 'function' ? globalThis.clearTimeout.bind(globalThis) : null)
+    this._backoffBaseMs = Number.isFinite(backoffBaseMs) && backoffBaseMs >= 0 ? backoffBaseMs : STREAM_BACKOFF_BASE_MS
+    this._backoffMaxMs = Number.isFinite(backoffMaxMs) && backoffMaxMs >= this._backoffBaseMs ? backoffMaxMs : STREAM_BACKOFF_MAX_MS
+    this._backoffJitterMs = Number.isFinite(backoffJitterMs) && backoffJitterMs >= 0 ? backoffJitterMs : STREAM_BACKOFF_JITTER_MS
     this._listeners = new Set()
     this._stream = null
     this._state = null
+    this._lastEventId = null
+    this._reconnectAttempt = 0
+    this._reconnectTimer = null
+    this._visibilityHandler = null
+    this._wasHidden = false
+    this._disposed = false
     this.cache = cache instanceof ClientRequestCache ? cache : new ClientRequestCache(cacheOptions)
   }
 
@@ -65,9 +95,84 @@ export class HttpAdapter {
     return this.cache.stats()
   }
 
-  openStream() {
+  openStream({ lastEventId = this._lastEventId } = {}) {
     if (typeof this._EventSource !== 'function') return null
-    return new this._EventSource(`${this.baseUrl}/stream?delta=1&planets=1`)
+    const params = new URLSearchParams({ delta: '1', planets: '1' })
+    if (lastEventId !== null && lastEventId !== undefined && String(lastEventId).trim() !== '') {
+      params.set('lastEventId', String(lastEventId).trim())
+    }
+    return new this._EventSource(`${this.baseUrl}/stream?${params.toString()}`)
+  }
+
+  _recordEventId(event) {
+    const raw = event?.lastEventId
+    if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+      this._lastEventId = String(raw).trim()
+    }
+  }
+
+  _computeReconnectDelayMs(attempt = this._reconnectAttempt) {
+    const exp = Math.min(this._backoffMaxMs, this._backoffBaseMs * (2 ** Math.min(Math.max(0, attempt), 10)))
+    const rand = Math.max(0, Math.min(1, Number(this._random()) || 0))
+    const jitter = Math.floor(rand * this._backoffJitterMs)
+    return exp + jitter
+  }
+
+  _clearReconnectTimer() {
+    if (this._reconnectTimer !== null) {
+      if (typeof this._clearTimeout === 'function') {
+        try { this._clearTimeout(this._reconnectTimer) } catch { /* ignore */ }
+      }
+      this._reconnectTimer = null
+    }
+  }
+
+  _scheduleReconnect() {
+    if (this._disposed || this._listeners.size === 0 || this._reconnectTimer !== null) return
+    if (typeof this._setTimeout !== 'function') return
+    const delay = this._computeReconnectDelayMs(this._reconnectAttempt)
+    this._reconnectAttempt += 1
+    this._reconnectTimer = this._setTimeout(() => {
+      this._reconnectTimer = null
+      if (this._disposed || this._listeners.size === 0) return
+      this._openStream()
+    }, delay)
+    this._reconnectTimer?.unref?.()
+  }
+
+  _attachVisibilityListener() {
+    if (this._visibilityHandler || !this._document || typeof this._document.addEventListener !== 'function') return
+    this._visibilityHandler = () => {
+      if (this._disposed) return
+      const hidden = this._document.visibilityState === 'hidden' || this._document.hidden === true
+      if (hidden) {
+        this._wasHidden = true
+        return
+      }
+      if (this._listeners.size === 0) return
+      const returningFromSleep = this._wasHidden
+      this._wasHidden = false
+      this._reconnectAttempt = 0
+      const streamClosed = !this._stream || this._stream.readyState === 2
+      if (streamClosed || returningFromSleep) {
+        this._clearReconnectTimer()
+        if (streamClosed) {
+          this._closeStream()
+          this._openStream()
+        }
+        void this.getState().then((s) => {
+          if (!this._disposed && s && s.ok === true && this._listeners.size > 0) this._notify(s)
+        }).catch(() => {})
+      }
+    }
+    this._document.addEventListener('visibilitychange', this._visibilityHandler)
+  }
+
+  _detachVisibilityListener() {
+    if (this._visibilityHandler && this._document && typeof this._document.removeEventListener === 'function') {
+      try { this._document.removeEventListener('visibilitychange', this._visibilityHandler) } catch { /* ignore */ }
+    }
+    this._visibilityHandler = null
   }
 
   _notify(state) {
@@ -99,9 +204,30 @@ export class HttpAdapter {
   }
 
   _openStream() {
-    if (this._stream || typeof this._EventSource !== 'function') return
-    const es = this.openStream()
+    if (this._disposed || this._stream || typeof this._EventSource !== 'function') return
+    this._clearReconnectTimer()
+    const es = this.openStream({ lastEventId: this._lastEventId })
+    if (!es) return
+    this._stream = es
+
+    const onOpen = () => {
+      if (this._stream !== es) return
+      this._reconnectAttempt = 0
+    }
+    const onError = () => {
+      if (this._stream !== es) return
+      this._closeStream()
+      this._scheduleReconnect()
+    }
+    es.onopen = onOpen
+    es.onerror = onError
+    es.addEventListener?.('open', onOpen)
+    es.addEventListener?.('error', onError)
+
     es.addEventListener('state', (event) => {
+      if (this._stream !== es) return
+      this._recordEventId(event)
+      this._reconnectAttempt = 0
       try {
         const parsed = JSON.parse(event.data)
         if (parsed && parsed.ok === true) {
@@ -111,10 +237,13 @@ export class HttpAdapter {
       } catch { /* ignore malformed SSE payload */ }
     })
     es.addEventListener?.('delta', (event) => {
+      if (this._stream !== es) return
+      this._recordEventId(event)
+      this._reconnectAttempt = 0
       try {
         const delta = JSON.parse(event.data)
         if (!this._state || delta?.baseRevision !== this._state.revision) {
-          void this.getState().then((state) => { if (state?.ok === true) this._notify(state) }).catch(() => {})
+          void this.getState().then((state) => { if (!this._disposed && state?.ok === true) this._notify(state) }).catch(() => {})
           return
         }
         if (
@@ -138,12 +267,18 @@ export class HttpAdapter {
       } catch { /* ignore malformed SSE payload */ }
     })
     es.addEventListener?.('planets', (event) => {
+      if (this._stream !== es) return
+      this._recordEventId(event)
+      this._reconnectAttempt = 0
       try {
         const planets = JSON.parse(event.data)
         this._notify({ ...this._state, planetaryState: planets, planets, ok: true })
       } catch { /* ignore malformed SSE payload */ }
     })
     es.addEventListener?.('planets-delta', (event) => {
+      if (this._stream !== es) return
+      this._recordEventId(event)
+      this._reconnectAttempt = 0
       try {
         const delta = JSON.parse(event.data)
         const previous = this._state?.planetaryState || { projects: [], links: [], hosts: [] }
@@ -154,37 +289,47 @@ export class HttpAdapter {
         this._notify({ ...this._state, planetaryState: planets, planets, ok: true })
       } catch { /* ignore malformed SSE payload */ }
     })
-    this._stream = es
   }
 
   _closeStream() {
     if (!this._stream) return
-    try { this._stream.close() } catch { /* ignore */ }
+    const current = this._stream
     this._stream = null
+    try { current.onopen = null } catch { /* ignore */ }
+    try { current.onerror = null } catch { /* ignore */ }
+    try { current.close() } catch { /* ignore */ }
   }
 
   subscribe(listener) {
+    this._disposed = false
     this._listeners.add(listener)
     if (this._state) listener(this._state)
     if (this._listeners.size === 1) {
+      this._attachVisibilityListener()
       this._openStream()
       if (!this._state) {
         void this.getState().then((s) => {
-          if (s && s.ok === true && this._listeners.size > 0) this._notify(s)
+          if (!this._disposed && s && s.ok === true && this._listeners.size > 0) this._notify(s)
         }).catch(() => {})
       }
     }
     return () => {
       this._listeners.delete(listener)
-      if (this._listeners.size === 0) this._closeStream()
+      if (this._listeners.size === 0) {
+        this._clearReconnectTimer()
+        this._closeStream()
+        this._detachVisibilityListener()
+      }
     }
   }
 
   reconnect() {
+    this._reconnectAttempt = 0
+    this._clearReconnectTimer()
     this._closeStream()
-    if (this._listeners.size > 0) this._openStream()
+    if (!this._disposed && this._listeners.size > 0) this._openStream()
     return this.getState().then((s) => {
-      if (s && s.ok === true) this._notify(s)
+      if (!this._disposed && s && s.ok === true) this._notify(s)
       return s
     })
   }
@@ -870,11 +1015,73 @@ export class HttpAdapter {
 
   async getAcp() { return await this._json(this.baseUrl + '/acp/sessions') }
   async listAcp() { return await this.getAcp() }
-  async connectAcp(body = {}) { return await this._json(this.baseUrl + '/acp/sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) }) }
-  async disconnectAcp(id) { return await this._json(this.baseUrl + '/acp/sessions/' + encodeURIComponent(id), { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }) }) }
-  async getAcpPresets() { return await this._json(this.baseUrl + '/acp/presets') }
-  async getAcpCatalog() { return await this._json(this.baseUrl + '/acp/catalog') }
-  async saveAcpProfile(profile) { return await this._json(this.baseUrl + '/acp/profiles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...profile, confirm: true }) }) }
+  async connectAcp(body = {}) {
+    const res = await this._json(this.baseUrl + '/acp/sessions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) })
+    if (res?.ok === true) this.cache.invalidate({ tag: 'workspace-sync:bindings' })
+    return res
+  }
+  async disconnectAcp(id) {
+    const res = await this._json(this.baseUrl + '/acp/sessions/' + encodeURIComponent(id), { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }) })
+    if (res?.ok === true) this.cache.invalidate({ tag: 'workspace-sync:bindings' })
+    return res
+  }
+  async getAcpPresets(options = {}) {
+    const opts = isPlainObject(options) ? options : {}
+    const qs = opts.refresh ? '?refresh=1' : ''
+    return await this._json(this.baseUrl + '/acp/presets' + qs)
+  }
+  async getAcpCatalog(options = {}) {
+    const opts = isPlainObject(options) ? options : {}
+    const refresh = Boolean(opts.refresh || opts.force)
+    const qs = refresh ? '?refresh=1' : ''
+    return await this._cachedJson('acp:catalog', `${this.baseUrl}/acp/catalog${qs}`, {
+      ...READ_CACHE_TTLS.acpCatalog,
+      ns: 'acp',
+      tags: ['acp', 'acp:catalog'],
+      scope: opts.scope ?? 'acp',
+      force: refresh,
+      signal: opts.signal ?? null,
+    })
+  }
+  async getAcpRemoteSessions(options = {}) {
+    const opts = isPlainObject(options) ? options : {}
+    const params = new URLSearchParams()
+    if (opts.presetId) params.set('presetId', String(opts.presetId))
+    if (opts.profileId) params.set('profileId', String(opts.profileId))
+    if (opts.cwd) params.set('cwd', String(opts.cwd))
+    if (opts.cursor) params.set('cursor', String(opts.cursor))
+    if (opts.sessionId) params.set('sessionId', String(opts.sessionId))
+    const qs = params.toString()
+    return await this._json(`${this.baseUrl}/acp/remote-sessions${qs ? `?${qs}` : ''}`)
+  }
+  async getAcpPresetEnv(presetId) {
+    return await this._json(`${this.baseUrl}/acp/presets/${encodeURIComponent(String(presetId ?? ''))}/env`)
+  }
+  async saveAcpPresetEnv(presetId, payload = {}) {
+    const body = isPlainObject(payload) ? payload : {}
+    const res = await this._json(`${this.baseUrl}/acp/presets/${encodeURIComponent(String(presetId ?? ''))}/env`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, confirm: true }),
+    })
+    this.cache.invalidate({ tag: 'acp:catalog' })
+    return res
+  }
+  async deleteAcpPresetEnv(presetId, payload = {}) {
+    const body = isPlainObject(payload) ? payload : {}
+    const res = await this._json(`${this.baseUrl}/acp/presets/${encodeURIComponent(String(presetId ?? ''))}/env`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, confirm: true }),
+    })
+    this.cache.invalidate({ tag: 'acp:catalog' })
+    return res
+  }
+  async saveAcpProfile(profile) {
+    const res = await this._json(this.baseUrl + '/acp/profiles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...profile, confirm: true }) })
+    this.cache.invalidate({ tag: 'acp:catalog' })
+    return res
+  }
   async getAcpFrames(sessionId, opts = {}) {
     const params = new URLSearchParams()
     if (opts?.limit !== undefined && opts?.limit !== null) params.set('limit', String(opts.limit))
@@ -921,21 +1128,63 @@ export class HttpAdapter {
     if (res?.ok === true) {
       this.cache.invalidate({ ns: 'frames' })
       this.cache.invalidate({ ns: 'telemetry' })
+      this.cache.invalidate({ tag: 'workspace-sync:bindings' })
     }
     return res
   }
   async getWorkspaceSyncPrefs() { return await this._json(this.baseUrl + '/workspace-sync/prefs') }
-  async saveWorkspaceSyncPrefs(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/prefs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }
-  async hideWorkspaceSyncItem(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/hide', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }
-  async unhideWorkspaceSyncItem(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/unhide', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) }
-  async getWorkspaceSyncBindings() { return await this._json(this.baseUrl + '/workspace-sync/bindings') }
-  async reconcileWorkspaceSync() { return await this._json(this.baseUrl + '/workspace-sync/reconcile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) }) }
-  async spawnWorkspaceSession(body = {}) { return await this._json(this.baseUrl + '/workspace-sync/spawn', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) }) }
-  async cleanupWorkspaces() { return await this._json(this.baseUrl + '/workspace-sync/cleanup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }) }) }
+  async saveWorkspaceSyncPrefs(body = {}) {
+    const res = await this._json(this.baseUrl + '/workspace-sync/prefs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    this.cache.invalidate({ ns: 'workspace-sync' })
+    return res
+  }
+  async hideWorkspaceSyncItem(body = {}) {
+    const res = await this._json(this.baseUrl + '/workspace-sync/hide', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    this.cache.invalidate({ ns: 'workspace-sync' })
+    return res
+  }
+  async unhideWorkspaceSyncItem(body = {}) {
+    const res = await this._json(this.baseUrl + '/workspace-sync/unhide', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    this.cache.invalidate({ ns: 'workspace-sync' })
+    return res
+  }
+  async getWorkspaceSyncBindings(options = {}) {
+    const opts = isPlainObject(options) ? options : {}
+    return await this._cachedJson('workspace-sync:bindings', `${this.baseUrl}/workspace-sync/bindings`, {
+      ...READ_CACHE_TTLS.workspaceSyncBindings,
+      ns: 'workspace-sync',
+      tags: ['workspace-sync', 'workspace-sync:bindings'],
+      scope: opts.scope ?? 'workspace-sync',
+      force: Boolean(opts.force),
+      signal: opts.signal ?? null,
+    })
+  }
+  async reconcileWorkspaceSync() {
+    const res = await this._json(this.baseUrl + '/workspace-sync/reconcile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) })
+    this.cache.invalidate({ ns: 'workspace-sync' })
+    return res
+  }
+  async spawnWorkspaceSession(body = {}) {
+    const res = await this._json(this.baseUrl + '/workspace-sync/spawn', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) })
+    this.cache.invalidate({ ns: 'workspace-sync' })
+    return res
+  }
+  async cleanupWorkspaces() {
+    const res = await this._json(this.baseUrl + '/workspace-sync/cleanup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }) })
+    this.cache.invalidate({ ns: 'workspace-sync' })
+    return res
+  }
 
   close() {
     this._listeners.clear()
+    this._clearReconnectTimer()
     this._closeStream()
+    this._detachVisibilityListener()
     this.cache.cancelAll()
+  }
+
+  dispose() {
+    this._disposed = true
+    this.close()
   }
 }
