@@ -40,6 +40,7 @@ import {
   hideBridgedSession,
   hideBridgedWorkspace,
   isFleetBridgeSessionId,
+  registerBridgeNativeDshStarter,
   registerBridgeNavigator,
 } from './bridge/fleet-bridge-store.js'
 
@@ -482,25 +483,141 @@ function registerFleet(ctx) {
         setTimeout(() => activateFleetView(id), 250)
       } catch { /* timers optional */ }
     }
+    const startNativeDshSession = (cwd = '') => {
+      try {
+        const layout = layoutService ?? safeProp(scope, 'layout')
+        if (typeof layout?.selectPanel === 'function') {
+          if (typeof layout.getSelectedPanel !== 'function' || layout.getSelectedPanel() != null) {
+            layout.selectPanel(null)
+          }
+        }
+      } catch { /* dismissing global panel is optional */ }
+      try {
+        const uiWs = uiWorkspaceService ?? safeProp(scope, 'uiWorkspace') ?? safeProp(ctx, 'uiWorkspace')
+        if (typeof uiWs?.startSession !== 'function') return
+        const target = typeof cwd === 'string' ? cwd.trim().replace(/\/+$/, '') : ''
+        const wsSvc = workspacesService ?? safeProp(scope, 'workspaces') ?? safeProp(ctx, 'workspaces')
+        const wsItems = Array.isArray(wsSvc?.list?.getSnapshot?.()?.items) ? wsSvc.list.getSnapshot().items : []
+        let matchedWs = null
+        if (target && wsItems.length > 0) {
+          matchedWs = wsItems.find((w) => {
+            const wp = typeof w?.path === 'string' ? w.path.trim().replace(/\/+$/, '') : ''
+            return wp && wp === target
+          }) ?? null
+          if (!matchedWs) {
+            let bestLen = -1
+            for (const w of wsItems) {
+              const wp = typeof w?.path === 'string' ? w.path.trim().replace(/\/+$/, '') : ''
+              if (wp && target.startsWith(`${wp}/`) && wp.length > bestLen) {
+                bestLen = wp.length
+                matchedWs = w
+              }
+            }
+          }
+        }
+        if (matchedWs?.id) uiWs.startSession(matchedWs.id)
+        else uiWs.startSession()
+      } catch { /* host uiWorkspace.startSession is optional */ }
+    }
     try {
       scope.effect?.(() => registerBridgeNavigator(openBridgedSession), 'fleet: register bridge navigator')
+      scope.effect?.(() => registerBridgeNativeDshStarter(startNativeDshSession), 'fleet: register bridge native dsh starter')
     } catch { /* optional */ }
+    const BLOCKED_HOME_CONTAINERS = new Set([
+      'workspace', 'workspaces', 'projects', 'repos', 'code', 'dev', 'desktop', 'documents', 'downloads',
+    ])
+    const isBlockedContainerPath = (value) => {
+      const clean = typeof value === 'string' ? value.trim().replace(/\/+$/, '') : ''
+      if (!clean || clean === '/' || !clean.startsWith('/')) return true
+      const segs = clean.split('/').filter(Boolean)
+      if (segs.length === 0) return true
+      if (
+        (segs[0] === 'tmp' && segs.length === 1)
+        || (segs[0] === 'private' && segs[1] === 'tmp' && segs.length === 2)
+        || (segs[0] === 'var' && segs[1] === 'tmp' && segs.length === 2)
+        || (segs[0] === 'private' && segs[1] === 'var' && segs[2] === 'tmp' && segs.length === 3)
+      ) return true
+      if (segs.length === 1 && (segs[0] === 'Users' || segs[0] === 'home' || segs[0] === 'root')) return true
+      if ((segs[0] === 'Users' || segs[0] === 'home') && segs.length === 2) return true
+      if ((segs[0] === 'Users' || segs[0] === 'home') && segs.length === 3 && BLOCKED_HOME_CONTAINERS.has(segs[2].toLowerCase())) {
+        return true
+      }
+      return false
+    }
     const resolveSessionCwd = (sessionId) => {
-      const validPath = (value) => (typeof value === 'string' && value.trim().startsWith('/') ? value.trim() : '')
+      const validPath = (value) => {
+        const clean = typeof value === 'string' ? value.trim() : ''
+        if (!clean.startsWith('/') || clean.includes('\n') || isBlockedContainerPath(clean)) return ''
+        return clean
+      }
+      const readDomActiveWorkspacePath = () => {
+        const doc = globalThis.document
+        if (!doc || typeof doc.querySelector !== 'function') return ''
+        const prioritySelectors = [
+          '[data-selected-workspace-path]',
+          '[aria-selected="true"][data-workspace-path]',
+          '[data-active="true"][data-workspace-path]',
+          '[data-workspace-path]',
+          '[data-cwd]',
+        ]
+        for (const selector of prioritySelectors) {
+          const el = doc.querySelector(selector)
+          if (!el) continue
+          const candidate = validPath(
+            el.getAttribute?.('data-selected-workspace-path')
+            || el.getAttribute?.('data-workspace-path')
+            || el.getAttribute?.('data-cwd'),
+          )
+          if (candidate) return candidate
+        }
+        const titled = doc.querySelectorAll?.('[aria-selected="true"][title^="/"], [data-active="true"][title^="/"], button[title^="/"]')
+        if (titled) {
+          for (const el of titled) {
+            const candidate = validPath(el?.getAttribute?.('title'))
+            if (candidate && candidate.split('/').filter(Boolean).length >= 2) return candidate
+          }
+        }
+        return ''
+      }
       try {
         const sessSvc = clientSessionsService ?? sessionsService ?? safeProp(scope, 'sessions') ?? safeProp(ctx, 'sessions')
+        const wsSvc = workspacesService ?? safeProp(scope, 'workspaces') ?? safeProp(ctx, 'workspaces')
+        const uiWs = uiWorkspaceService ?? safeProp(scope, 'uiWorkspace') ?? safeProp(ctx, 'uiWorkspace')
+        const wsSnap = wsSvc?.list?.getSnapshot?.()
+        const wsItems = Array.isArray(wsSnap?.items) ? wsSnap.items : []
+        const listSnap = sessSvc?.list?.getSnapshot?.()
+        const byId = listSnap?.byId && typeof listSnap.byId === 'object' ? listSnap.byId : null
+
         if (sessionId) {
           const snap = sessSvc?.binding?.(sessionId)?.session?.getSnapshot?.()
           const direct = validPath(snap?.cwd || snap?.header?.cwd)
           if (direct) return direct
-        }
-        const listSnap = sessSvc?.list?.getSnapshot?.()
-        const byId = listSnap?.byId && typeof listSnap.byId === 'object' ? listSnap.byId : null
-        if (byId) {
-          if (sessionId) {
+          if (byId) {
             const fromRow = validPath(byId[sessionId]?.cwd)
             if (fromRow) return fromRow
           }
+          const owner = wsItems.find((w) => Array.isArray(w?.sessionIds) && w.sessionIds.includes(sessionId) && validPath(w?.path))
+          if (owner) return validPath(owner.path)
+        } else {
+          const selectedWsId = wsSnap?.selectedId
+            ?? wsSnap?.activeId
+            ?? (typeof uiWs?.getSelectedWorkspaceId === 'function' ? uiWs.getSelectedWorkspaceId() : null)
+            ?? (typeof uiWs?.getActiveWorkspaceId === 'function' ? uiWs.getActiveWorkspaceId() : null)
+            ?? safeProp(uiWs, 'selectedWorkspaceId')
+            ?? safeProp(uiWs, 'activeWorkspaceId')
+            ?? safeProp(wsSvc, 'selectedId')
+            ?? safeProp(wsSvc, 'activeId')
+          if (selectedWsId) {
+            const selectedWs = wsItems.find((w) => w?.id === selectedWsId && validPath(w?.path))
+            if (selectedWs) return validPath(selectedWs.path)
+          }
+          const flaggedWs = wsItems.find((w) => (w?.selected === true || w?.active === true || w?.isSelected === true || w?.isActive === true) && validPath(w?.path))
+          if (flaggedWs) return validPath(flaggedWs.path)
+          const domPath = readDomActiveWorkspacePath()
+          if (domPath) return domPath
+        }
+
+        if (byId) {
           const ids = Array.isArray(listSnap?.ids) ? listSnap.ids : Object.keys(byId)
           let fallbackCwd = ''
           let bestUpdated = -1
@@ -517,31 +634,10 @@ function registerFleet(ctx) {
           }
           if (fallbackCwd) return fallbackCwd
         }
-        const wsSvc = workspacesService ?? safeProp(scope, 'workspaces') ?? safeProp(ctx, 'workspaces')
-        const wsItems = Array.isArray(wsSvc?.list?.getSnapshot?.()?.items) ? wsSvc.list.getSnapshot().items : []
-        if (sessionId) {
-          const owner = wsItems.find((w) => Array.isArray(w?.sessionIds) && w.sessionIds.includes(sessionId) && validPath(w?.path))
-          if (owner) return validPath(owner.path)
-        }
         const activeWs = wsItems.find((w) => validPath(w?.path))
         if (activeWs) return validPath(activeWs.path)
-        const doc = globalThis.document
-        if (doc && typeof doc.querySelector === 'function') {
-          const picker = doc.querySelector('[data-workspace-path], [data-selected-workspace-path], [data-cwd]')
-          const pickerPath = validPath(
-            picker?.getAttribute?.('data-workspace-path')
-            || picker?.getAttribute?.('data-selected-workspace-path')
-            || picker?.getAttribute?.('data-cwd'),
-          )
-          if (pickerPath) return pickerPath
-          const titled = doc.querySelectorAll?.('[aria-selected="true"][title^="/"], [data-active="true"][title^="/"], button[title^="/"]')
-          if (titled) {
-            for (const el of titled) {
-              const candidate = validPath(el?.getAttribute?.('title'))
-              if (candidate && !candidate.includes('\n') && candidate.split('/').filter(Boolean).length >= 2) return candidate
-            }
-          }
-        }
+        const domFallback = readDomActiveWorkspacePath()
+        if (domFallback) return domFallback
       } catch {
         return ''
       }
@@ -597,6 +693,7 @@ function registerFleet(ctx) {
     }, (props) => React.createElement(FleetModelEngineOptions, {
       ...props,
       cwd: props.cwd || props.workspacePath || props.path || '',
+      onSelectNativeDsh: startNativeDshSession,
       onOpenedSession: (sessionId) => {
         void openBridgedSession(sessionId)
       },

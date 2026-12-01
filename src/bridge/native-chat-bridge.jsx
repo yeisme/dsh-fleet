@@ -16,7 +16,9 @@ import {
   IconAlert,
   IconArrowUp,
   IconAt,
+  IconCheck,
   IconCheckCircle,
+  IconChevronDown,
   IconChevronRight,
   IconClose,
   IconDiff,
@@ -50,6 +52,7 @@ import {
   registerBridgeSessionHandlers,
   requestBridgeOpenInFleet,
   requestBridgeOpenSession,
+  requestBridgeStartNativeDsh,
   respondBridgedApproval,
   resumeBridgedSession,
   sendBridgedPrompt,
@@ -58,7 +61,8 @@ import {
   useBridgeSessionDescriptor,
   useBridgeSessionRefreshSeq,
 } from './fleet-bridge-store.js'
-import { setBridgeActiveTab } from './fleet-bridge-store.js'
+import { setBridgeActiveTab, setBridgedAcpConfig } from './fleet-bridge-store.js'
+import { FleetModelEngineOptions } from './model-engine-options.jsx'
 
 const PANEL_BG = 'var(--fleet-bg)'
 const ELEV_BG = 'var(--fleet-bg-elev)'
@@ -574,6 +578,123 @@ export function buildStructuredTranscript(frames, fallbackSummary = '') {
   return items
 }
 
+/* ------------------------------------------------------------------- Pure Runtime Option Extraction */
+
+function normalizeFlatOptions(rawList, defaultGroup = '') {
+  const out = []
+  const seen = new Set()
+  const walk = (items, currentGroup) => {
+    if (!Array.isArray(items)) return
+    for (const entry of items) {
+      if (!entry || typeof entry !== 'object') continue
+      if (Array.isArray(entry.options)) {
+        const nextGroup = String(entry.name ?? entry.label ?? entry.group ?? '').trim() || currentGroup
+        walk(entry.options, nextGroup)
+        continue
+      }
+      const value = String(entry.value ?? entry.modelId ?? entry.modeId ?? entry.id ?? '').trim()
+      if (!value || seen.has(value)) continue
+      seen.add(value)
+      const label = String(entry.label ?? entry.name ?? value).trim() || value
+      const description = typeof entry.description === 'string' ? entry.description.trim() : ''
+      const group = String(entry.group ?? currentGroup ?? '').trim()
+      out.push({
+        value,
+        label,
+        ...(description ? { description } : {}),
+        ...(group ? { group } : {}),
+      })
+    }
+  }
+  walk(rawList, defaultGroup)
+  return out
+}
+
+export function extractRuntimeOptions(runtime) {
+  if (!runtime || typeof runtime !== 'object') {
+    return {
+      currentModelId: '',
+      currentModelLabel: '',
+      currentModeId: '',
+      currentModeLabel: '',
+      modelConfigId: null,
+      modeConfigId: null,
+      modelOptions: [],
+      modeOptions: [],
+    }
+  }
+
+  const configOptions = Array.isArray(runtime.configOptions) ? runtime.configOptions : []
+  const rawModelCfg = configOptions.find((o) => o && typeof o === 'object' && (o.category === 'model' || o.id === 'model')) || null
+  const rawModeCfg = configOptions.find((o) => o && typeof o === 'object' && (o.category === 'mode' || o.id === 'mode')) || null
+
+  const modelConfigId = runtime.modelConfigId
+    ? String(runtime.modelConfigId)
+    : (rawModelCfg?.id ? String(rawModelCfg.id) : null)
+  const modeConfigId = runtime.modeConfigId
+    ? String(runtime.modeConfigId)
+    : (rawModeCfg?.id ? String(rawModeCfg.id) : null)
+
+  let modelOptions = []
+  if (Array.isArray(runtime.modelOptions) && runtime.modelOptions.length > 0) {
+    modelOptions = normalizeFlatOptions(runtime.modelOptions)
+  } else if (rawModelCfg && Array.isArray(rawModelCfg.options) && rawModelCfg.options.length > 0) {
+    modelOptions = normalizeFlatOptions(rawModelCfg.options)
+  } else if (runtime.models) {
+    const rawModels = Array.isArray(runtime.models)
+      ? runtime.models
+      : (Array.isArray(runtime.models.availableModels) ? runtime.models.availableModels : [])
+    modelOptions = normalizeFlatOptions(rawModels)
+  }
+
+  let modeOptions = []
+  if (Array.isArray(runtime.modeOptions) && runtime.modeOptions.length > 0) {
+    modeOptions = normalizeFlatOptions(runtime.modeOptions)
+  } else if (rawModeCfg && Array.isArray(rawModeCfg.options) && rawModeCfg.options.length > 0) {
+    modeOptions = normalizeFlatOptions(rawModeCfg.options)
+  } else if (runtime.modes) {
+    const rawModes = Array.isArray(runtime.modes)
+      ? runtime.modes
+      : (Array.isArray(runtime.modes.availableModes) ? runtime.modes.availableModes : [])
+    modeOptions = normalizeFlatOptions(rawModes)
+  }
+
+  const currentModelId = String(
+    runtime.currentModelId
+    ?? rawModelCfg?.currentValue
+    ?? runtime.models?.currentModelId
+    ?? runtime.models?.current
+    ?? runtime.models?.modelId
+    ?? '',
+  ).trim()
+
+  const currentModeId = String(
+    runtime.currentModeId
+    ?? rawModeCfg?.currentValue
+    ?? runtime.modes?.currentModeId
+    ?? runtime.modes?.current
+    ?? runtime.modes?.modeId
+    ?? '',
+  ).trim()
+
+  const matchedModel = currentModelId ? modelOptions.find((opt) => opt.value === currentModelId) : null
+  const matchedMode = currentModeId ? modeOptions.find((opt) => opt.value === currentModeId) : null
+
+  const currentModelLabel = String(matchedModel?.label ?? runtime.model ?? currentModelId ?? '').trim()
+  const currentModeLabel = String(matchedMode?.label ?? runtime.mode ?? currentModeId ?? '').trim()
+
+  return {
+    currentModelId,
+    currentModelLabel,
+    currentModeId,
+    currentModeLabel,
+    modelConfigId,
+    modeConfigId,
+    modelOptions,
+    modeOptions,
+  }
+}
+
 /* ------------------------------------------------------------------- Live Bridge Data Hook */
 
 export const BRIDGE_HYDRATION_TIMEOUT_MS = 2500
@@ -598,6 +719,7 @@ function useBridgeData(sessionId, binding, { pollEnabled = true, skipFetch = fal
   const [screenData, setScreenData] = useState(null)
   const refreshSeq = useBridgeSessionRefreshSeq(sessionId)
   const inFlightRef = useRef(false)
+  const queuedForceRef = useRef(false)
   const mountedRef = useRef(true)
   const reqSeqRef = useRef(0)
 
@@ -614,14 +736,19 @@ function useBridgeData(sessionId, binding, { pollEnabled = true, skipFetch = fal
       }
       return
     }
-    if (inFlightRef.current && !force) return
+    if (inFlightRef.current) {
+      if (force) queuedForceRef.current = true
+      return
+    }
     inFlightRef.current = true
+    queuedForceRef.current = false
     const mySeq = ++reqSeqRef.current
     try {
       const opts = force ? { force: true } : undefined
+      const shouldFetchScreen = pollEnabled && binding?.engine !== 'acp'
       const [frameResult, screenResult] = await Promise.all([
         getBridgeFrames(sessionId, opts),
-        pollEnabled ? getBridgeScreen(sessionId, opts) : Promise.resolve(null),
+        shouldFetchScreen ? getBridgeScreen(sessionId, opts) : Promise.resolve(null),
       ])
       if (!mountedRef.current || mySeq !== reqSeqRef.current) return
       const nextFrames = Array.isArray(frameResult?.frames)
@@ -637,6 +764,10 @@ function useBridgeData(sessionId, binding, { pollEnabled = true, skipFetch = fal
       /* keep last good frames on transient offline */
     } finally {
       inFlightRef.current = false
+      if (mountedRef.current && queuedForceRef.current) {
+        queuedForceRef.current = false
+        void fetchBridgeData({ force: true })
+      }
     }
   }, [sessionId, binding, pollEnabled, skipFetch])
 
@@ -647,10 +778,11 @@ function useBridgeData(sessionId, binding, { pollEnabled = true, skipFetch = fal
       return
     }
     if (skipFetch) return
-    void fetchBridgeData({ force: refreshSeq > 0 })
+    const shouldForce = refreshSeq > 0 || (binding?.pane?.revision ?? 0) > 0
+    void fetchBridgeData({ force: shouldForce })
   }, [sessionId, binding?.paneId, binding?.pane?.revision, binding?.status, binding?.bridgeState, refreshSeq, skipFetch, fetchBridgeData])
 
-  const pollMs = binding?.status === 'working' || binding?.status === 'blocked' ? 1800 : 4000
+  const pollMs = binding?.status === 'working' || binding?.status === 'blocked' ? 2500 : 6000
   useAdaptiveInterval(
     () => { void fetchBridgeData({ force: true }) },
     pollMs,
@@ -1495,6 +1627,327 @@ function HighlightedLabel({ text, query }) {
   )
 }
 
+export function BridgeRuntimeSelector({
+  bridgedSessionId,
+  binding,
+  open = false,
+  onOpenChange,
+  onNotice,
+  onError,
+  onOpenSession,
+  onSetAcpConfig = setBridgedAcpConfig,
+  onStartNativeDsh = requestBridgeStartNativeDsh,
+  apiClient,
+}) {
+  const [modelFilter, setModelFilter] = useState('')
+  const [busyTarget, setBusyTarget] = useState(null)
+  const [configError, setConfigError] = useState('')
+  const wrapRef = useRef(null)
+
+  const isAcp = binding?.engine === 'acp'
+  const agentKind = binding?.agentKind || binding?.pane?.agent?.kind || binding?.engine || 'default'
+  const runtimeOpts = useMemo(
+    () => (isAcp ? extractRuntimeOptions(binding?.pane?.runtime) : extractRuntimeOptions(null)),
+    [isAcp, binding?.pane?.runtime],
+  )
+
+  useEffect(() => {
+    if (!open) {
+      setModelFilter('')
+      setConfigError('')
+    }
+  }, [open, bridgedSessionId])
+
+  useEffect(() => {
+    if (!open) return undefined
+    const doc = globalThis.document
+    if (!doc) return undefined
+    const onPointerDown = (event) => {
+      if (wrapRef.current && wrapRef.current.contains(event.target)) return
+      onOpenChange?.(false)
+    }
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        onOpenChange?.(false)
+      }
+    }
+    doc.addEventListener?.('pointerdown', onPointerDown, true)
+    doc.addEventListener?.('keydown', onKeyDown, true)
+    return () => {
+      doc.removeEventListener?.('pointerdown', onPointerDown, true)
+      doc.removeEventListener?.('keydown', onKeyDown, true)
+    }
+  }, [open, onOpenChange])
+
+  const filteredModels = useMemo(() => {
+    const q = modelFilter.trim().toLowerCase()
+    if (!q) return runtimeOpts.modelOptions
+    return runtimeOpts.modelOptions.filter((opt) => (
+      opt.label.toLowerCase().includes(q)
+      || opt.value.toLowerCase().includes(q)
+      || (opt.group && opt.group.toLowerCase().includes(q))
+      || (opt.description && opt.description.toLowerCase().includes(q))
+    ))
+  }, [runtimeOpts.modelOptions, modelFilter])
+
+  const groupedModels = useMemo(() => {
+    const hasGroups = filteredModels.some((opt) => Boolean(opt.group))
+    if (!hasGroups) return [{ group: '', items: filteredModels }]
+    const map = new Map()
+    for (const opt of filteredModels) {
+      const key = opt.group || '其他'
+      if (!map.has(key)) map.set(key, [])
+      map.get(key).push(opt)
+    }
+    return [...map.entries()].map(([group, items]) => ({ group, items }))
+  }, [filteredModels])
+
+  const handleSelectMode = async (opt) => {
+    if (!opt || busyTarget) return
+    setBusyTarget(`mode:${opt.value}`)
+    setConfigError('')
+    try {
+      const payload = runtimeOpts.modeConfigId
+        ? { configId: runtimeOpts.modeConfigId, value: opt.value }
+        : { modeId: opt.value }
+      const res = await onSetAcpConfig(bridgedSessionId, payload)
+      if (!res || res.ok === false) {
+        setConfigError(String(res?.message || res?.reason || '切换模式失败'))
+        return
+      }
+      onNotice?.(`已切换模式为 ${opt.label}`)
+    } catch (error) {
+      setConfigError(String(error?.message || error || '切换模式失败'))
+    } finally {
+      setBusyTarget(null)
+    }
+  }
+
+  const handleSelectModel = async (opt) => {
+    if (!opt || busyTarget) return
+    setBusyTarget(`model:${opt.value}`)
+    setConfigError('')
+    try {
+      const payload = runtimeOpts.modelConfigId
+        ? { configId: runtimeOpts.modelConfigId, value: opt.value }
+        : { modelId: opt.value }
+      const res = await onSetAcpConfig(bridgedSessionId, payload)
+      if (!res || res.ok === false) {
+        setConfigError(String(res?.message || res?.reason || '切换模型失败'))
+        return
+      }
+      onNotice?.(`已切换模型为 ${opt.label}`)
+      onOpenChange?.(false)
+    } catch (error) {
+      setConfigError(String(error?.message || error || '切换模型失败'))
+    } finally {
+      setBusyTarget(null)
+    }
+  }
+
+  const triggerLabel = isAcp
+    ? (runtimeOpts.currentModelLabel || binding?.title || (agentKind === 'default' ? 'ACP' : agentKind))
+    : (agentKind === 'default' ? 'herdr' : agentKind)
+  const triggerMode = isAcp ? runtimeOpts.currentModeLabel : ''
+  const targetCwd = binding?.cwd || binding?.workspacePath || binding?.pane?.cwd || ''
+
+  return (
+    <div ref={wrapRef} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+      <button
+        type="button"
+        data-fleet-runtime-trigger="true"
+        className={'dsh-fleet-bridge-runtime-btn' + (open ? ' is-open' : '')}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={isAcp ? [triggerLabel, triggerMode].filter(Boolean).join(' · ') : `Herdr · ${triggerLabel}`}
+        onClick={() => onOpenChange?.(!open)}
+      >
+        <AgentGlyph kind={agentKind} size={13} />
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{triggerLabel}</span>
+        {triggerMode && (
+          <span style={{ padding: '1px 5px', borderRadius: 4, background: SUBTLE_BG, color: TEXT_2, fontSize: 10.5, flexShrink: 0 }}>
+            {triggerMode}
+          </span>
+        )}
+        {busyTarget
+          ? <IconSpinner size={11} className="dsh-fleet-spin" style={{ color: ACCENT, flexShrink: 0 }} />
+          : <IconChevronDown size={11} style={{ color: TEXT_3, flexShrink: 0 }} />}
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          aria-label="模型、模式与运行引擎"
+          data-fleet-runtime-menu="true"
+          className="dsh-fleet-bridge-runtime-menu"
+        >
+          {configError && (
+            <div
+              role="alert"
+              data-fleet-runtime-error="true"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                margin: '4px 4px 6px',
+                padding: '6px 9px',
+                borderRadius: 8,
+                border: '1px solid ' + ERROR,
+                background: ELEV_BG,
+                color: TEXT,
+                fontSize: 12,
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <IconAlert size={12} style={{ color: ERROR, flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{configError}</span>
+              </span>
+              <button
+                type="button"
+                aria-label="关闭配置错误提示"
+                onClick={() => setConfigError('')}
+                style={{ border: 0, background: 'transparent', color: TEXT_2, cursor: 'pointer', display: 'inline-flex', padding: 2, flexShrink: 0 }}
+              >
+                <IconClose size={11} />
+              </button>
+            </div>
+          )}
+
+          {isAcp ? (
+            <>
+              {runtimeOpts.modeOptions.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '2px 2px 6px' }} data-fleet-acp-modes="true">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 6px', fontSize: 11, fontWeight: 500, color: TEXT_3 }}>模式</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: '0 4px' }} role="group" aria-label="ACP 模式">
+                    {runtimeOpts.modeOptions.map((opt) => {
+                      const active = opt.value === runtimeOpts.currentModeId
+                        || (!runtimeOpts.currentModeId && opt.label === runtimeOpts.currentModeLabel)
+                      const itemBusy = busyTarget === `mode:${opt.value}`
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          data-fleet-acp-mode={opt.value}
+                          disabled={Boolean(busyTarget)}
+                          className={'fl-br-p' + (active ? ' is-active' : '')}
+                          title={opt.description || opt.label}
+                          onClick={() => void handleSelectMode(opt)}
+                        >
+                          {itemBusy && <IconSpinner size={10} className="dsh-fleet-spin" />}
+                          <span>{opt.label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {runtimeOpts.modelOptions.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '2px 2px 6px' }} data-fleet-acp-models="true">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 6px', fontSize: 11, fontWeight: 500, color: TEXT_3 }}>
+                    <span>模型</span>
+                    {runtimeOpts.modelOptions.length > 8 && (
+                      <span className="dsh-fleet-num">{filteredModels.length}/{runtimeOpts.modelOptions.length}</span>
+                    )}
+                  </div>
+                  {runtimeOpts.modelOptions.length > 8 && (
+                    <input
+                      type="text"
+                      value={modelFilter}
+                      onChange={(event) => setModelFilter(event.target.value)}
+                      placeholder="筛选模型…"
+                      aria-label="筛选模型"
+                      className="fl-br-q"
+                      style={{
+                        width: 'calc(100% - 8px)',
+                        margin: '0 4px 4px',
+                        padding: '5px 8px',
+                        border: '1px solid ' + BORDER,
+                        borderRadius: 7,
+                        background: INPUT_BG,
+                        color: TEXT,
+                        font: 'inherit',
+                        fontSize: 12,
+                        outline: 'none',
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                  )}
+                  <div style={{ maxHeight: 190, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 1 }} role="group" aria-label="ACP 模型">
+                    {filteredModels.length === 0 ? (
+                      <div style={{ padding: '8px', fontSize: 11.5, color: TEXT_3 }}>未找到匹配模型</div>
+                    ) : (
+                      groupedModels.map((bucket) => (
+                        <div key={bucket.group || '__flat'}>
+                          {bucket.group && (
+                            <div style={{ padding: '5px 8px 2px', fontSize: 10.5, fontWeight: 600, color: TEXT_3 }}>{bucket.group}</div>
+                          )}
+                          {bucket.items.map((opt) => {
+                            const active = opt.value === runtimeOpts.currentModelId
+                              || (!runtimeOpts.currentModelId && opt.label === runtimeOpts.currentModelLabel)
+                            const itemBusy = busyTarget === `model:${opt.value}`
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                role="menuitemradio"
+                                aria-checked={active}
+                                data-fleet-acp-model={opt.value}
+                                disabled={Boolean(busyTarget)}
+                                className={'fl-br-r' + (active ? ' is-active' : '')}
+                                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, textAlign: 'left' }}
+                                title={opt.description || opt.value}
+                                onClick={() => void handleSelectModel(opt)}
+                              >
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: 1 }}>{opt.label}</span>
+                                <span style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+                                  {itemBusy ? (
+                                    <IconSpinner size={12} className="dsh-fleet-spin" style={{ color: ACCENT }} />
+                                  ) : active ? (
+                                    <IconCheck size={13} style={{ color: ACCENT }} />
+                                  ) : null}
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            <div style={{ padding: '6px 8px 4px', fontSize: 11, color: TEXT_3 }}>
+              Herdr TUI 托管会话 · 可切换或新开其他运行引擎
+            </div>
+          )}
+
+          <FleetModelEngineOptions
+            sessionId={bridgedSessionId}
+            cwd={targetCwd}
+            isBridged
+            dismiss={() => onOpenChange?.(false)}
+            reportFailure={(msg) => onError?.(String(msg || '切换运行引擎失败'))}
+            onOpenedSession={(nextSid, res) => {
+              if (typeof onOpenSession === 'function') onOpenSession(nextSid, res)
+              else requestBridgeOpenSession(nextSid)
+            }}
+            onSelectNativeDsh={(cwdArg) => {
+              onStartNativeDsh(cwdArg)
+            }}
+            apiClient={apiClient}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function FleetNativeComposer({
   matched,
   sessionId,
@@ -1502,6 +1955,10 @@ export function FleetNativeComposer({
   onActivateFleetView,
   onOpenInFleet,
   onOpenSession,
+  onSendPrompt = sendBridgedPrompt,
+  onSetAcpConfig = setBridgedAcpConfig,
+  onStartNativeDsh = requestBridgeStartNativeDsh,
+  apiClient,
 }) {
   useEffect(() => { ensureFleetStyles() }, [])
   const targetSessionId = sessionId ?? matched?.sessionId ?? ''
@@ -1516,6 +1973,8 @@ export function FleetNativeComposer({
 
   const [value, setValue] = useState('')
   const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState('')
+  const [runtimeMenuOpen, setRuntimeMenuOpen] = useState(false)
   const [focused, setFocused] = useState(false)
   const [slashTrigger, setSlashTrigger] = useState(null)
   const [mentionTrigger, setMentionTrigger] = useState(null)
@@ -1533,6 +1992,8 @@ export function FleetNativeComposer({
 
   useEffect(() => {
     setRecoverError('')
+    setSendError('')
+    setRuntimeMenuOpen(false)
   }, [bridgedSessionId, effectiveState])
 
   useEffect(() => {
@@ -1870,6 +2331,7 @@ export function FleetNativeComposer({
   }
 
   const openQuickTrigger = (sigil) => {
+    setRuntimeMenuOpen(false)
     const el = textareaRef.current
     const cursor = el?.selectionStart ?? value.length
     if (sigil === '/' && slashOpen) {
@@ -1916,17 +2378,30 @@ export function FleetNativeComposer({
       }
     }
     setSending(true)
+    setSendError('')
     setSlashTrigger(null)
     setMentionTrigger(null)
+    setRuntimeMenuOpen(false)
     try {
-      await sendBridgedPrompt(bridgedSessionId, text)
-      setValue('')
+      const res = await onSendPrompt(bridgedSessionId, text)
+      if (res && res.ok !== false) {
+        setValue('')
+      } else {
+        setSendError(String(res?.message || res?.reason || '发送失败，请重试'))
+      }
+    } catch (error) {
+      setSendError(String(error?.message || error || '发送失败，请重试'))
     } finally {
       setSending(false)
     }
   }
 
   const handleKeyDown = (event) => {
+    if (event.key === 'Escape' && runtimeMenuOpen) {
+      event.preventDefault()
+      setRuntimeMenuOpen(false)
+      return
+    }
     if (popoverOpen) {
       if (event.key === 'ArrowDown') {
         event.preventDefault()
@@ -2167,6 +2642,39 @@ export function FleetNativeComposer({
           </div>
         )}
 
+        {sendError && (
+          <div
+            role="alert"
+            data-fleet-send-error="true"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              marginBottom: 6,
+              padding: '6px 10px',
+              borderRadius: 8,
+              border: '1px solid ' + ERROR,
+              background: ELEV_BG,
+              color: TEXT,
+              fontSize: 12,
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <IconAlert size={13} style={{ color: ERROR, flexShrink: 0 }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{sendError}</span>
+            </span>
+            <button
+              type="button"
+              aria-label="关闭发送错误提示"
+              onClick={() => setSendError('')}
+              style={{ border: 0, background: 'transparent', color: TEXT_2, cursor: 'pointer', display: 'inline-flex', padding: 2, flexShrink: 0 }}
+            >
+              <IconClose size={12} />
+            </button>
+          </div>
+        )}
+
         <textarea
           ref={textareaRef}
           value={value}
@@ -2179,6 +2687,7 @@ export function FleetNativeComposer({
           onChange={(event) => {
             const nextVal = event.target.value
             setValue(nextVal)
+            if (sendError) setSendError('')
             updateTriggers(nextVal, event.target.selectionStart ?? nextVal.length)
           }}
           onSelect={(event) => {
@@ -2248,6 +2757,24 @@ export function FleetNativeComposer({
             >
               <IconTerminal size={13} />
             </button>
+            <BridgeRuntimeSelector
+              bridgedSessionId={bridgedSessionId}
+              binding={binding}
+              open={runtimeMenuOpen}
+              onOpenChange={(nextOpen) => {
+                setRuntimeMenuOpen(Boolean(nextOpen))
+                if (nextOpen) {
+                  setSlashTrigger(null)
+                  setMentionTrigger(null)
+                }
+              }}
+              onNotice={flashNotice}
+              onError={(msg) => setSendError(String(msg || '操作失败'))}
+              onOpenSession={onOpenSession}
+              onSetAcpConfig={onSetAcpConfig}
+              onStartNativeDsh={onStartNativeDsh}
+              apiClient={apiClient}
+            />
             <button
               type="button"
               disabled={sending || !value.trim()}

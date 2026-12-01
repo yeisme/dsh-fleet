@@ -28,6 +28,32 @@ const FALLBACK_ACP_PRESET = Object.freeze({
   isFallback: true,
 })
 
+export const HERDR_AGENT_STORAGE_KEY = 'dsh-fleet:herdr-agent-kind'
+export const HERDR_QUICK_AGENTS = Object.freeze([
+  Object.freeze({ kind: 'claude', label: 'Claude' }),
+  Object.freeze({ kind: 'codex', label: 'Codex' }),
+  Object.freeze({ kind: 'agy', label: 'AGY' }),
+])
+const VALID_HERDR_AGENTS = new Set(['claude', 'codex', 'agy'])
+
+function readStoredHerdrAgent() {
+  try {
+    const raw = globalThis.localStorage?.getItem?.(HERDR_AGENT_STORAGE_KEY)
+    const clean = String(raw ?? '').trim().toLowerCase()
+    return VALID_HERDR_AGENTS.has(clean) ? clean : ''
+  } catch {
+    return ''
+  }
+}
+
+function writeStoredHerdrAgent(kind) {
+  try {
+    if (VALID_HERDR_AGENTS.has(kind)) {
+      globalThis.localStorage?.setItem?.(HERDR_AGENT_STORAGE_KEY, kind)
+    }
+  } catch { /* localStorage is optional */ }
+}
+
 const ROOT_STYLE = {
   height: 'auto',
   width: '100%',
@@ -219,7 +245,9 @@ export function FleetModelEngineOptions({
   reportFailure,
   sessionId = '',
   cwd = '',
+  isBridged = false,
   onOpenedSession,
+  onSelectNativeDsh,
   apiClient,
   spawnSession = spawnBridgedSession,
 }) {
@@ -227,11 +255,12 @@ export function FleetModelEngineOptions({
   const bridgePane = useBridgePane(sessionId)
   const bridgeDescriptor = useBridgeSessionDescriptor(sessionId)
   const activeBinding = visibleBinding ?? (sessionId ? getBindingForSession(sessionId) : null) ?? bridgeDescriptor
-  const isNativeDsh = !activeBinding && !bridgePane
+  const isNativeDsh = !isBridged && !activeBinding && !bridgePane
 
   const [acpPresets, setAcpPresets] = useState([FALLBACK_ACP_PRESET])
   const [busyKey, setBusyKey] = useState(null)
   const [highlightedKey, setHighlightedKey] = useState(null)
+  const [selectedHerdrAgent, setSelectedHerdrAgent] = useState(() => readStoredHerdrAgent())
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -272,6 +301,18 @@ export function FleetModelEngineOptions({
   const handleSelectDsh = () => {
     if (disabled) return
     dismiss?.()
+    if (!isNativeDsh && typeof onSelectNativeDsh === 'function') {
+      onSelectNativeDsh(cwd)
+    }
+  }
+
+  const handleSelectHerdrChip = (event, kind) => {
+    event?.stopPropagation?.()
+    event?.preventDefault?.()
+    if (disabled || !VALID_HERDR_AGENTS.has(kind)) return
+    setSelectedHerdrAgent(kind)
+    writeStoredHerdrAgent(kind)
+    void handleSpawn(`herdr:${kind}`, { engine: 'herdr', agentKind: kind, cwd })
   }
 
   const handleSpawn = async (rowKey, payload) => {
@@ -320,6 +361,7 @@ export function FleetModelEngineOptions({
           checked={isNativeDsh}
           glyphKind="dsh"
           label="DSH 原生"
+          subtitle={!isNativeDsh && typeof onSelectNativeDsh === 'function' ? '同工作区新建原生对话' : undefined}
           disabled={disabled}
           highlighted={highlightedKey === 'dsh'}
           onHighlight={setHighlightedKey}
@@ -352,19 +394,57 @@ export function FleetModelEngineOptions({
             />
           )
         })}
-        <EngineMenuRow
-          rowKey="herdr"
-          role="menuitem"
-          glyphKind="herdr"
-          label="Herdr 新开 Pane"
-          subtitle="当前工作区新建交互终端/Agent"
-          busy={busyKey === 'herdr'}
-          disabled={disabled}
-          highlighted={highlightedKey === 'herdr'}
-          onHighlight={setHighlightedKey}
-          dataEngine="herdr"
-          onClick={() => void handleSpawn('herdr', { engine: 'herdr', cwd })}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <EngineMenuRow
+            rowKey="herdr"
+            role="menuitem"
+            glyphKind="herdr"
+            label="Herdr 新开 Pane"
+            subtitle="当前工作区新建交互终端/Agent"
+            tag={selectedHerdrAgent ? (HERDR_QUICK_AGENTS.find((a) => a.kind === selectedHerdrAgent)?.label || selectedHerdrAgent) : null}
+            busy={busyKey === 'herdr'}
+            disabled={disabled}
+            highlighted={highlightedKey === 'herdr'}
+            onHighlight={setHighlightedKey}
+            dataEngine="herdr"
+            onClick={() => void handleSpawn('herdr', {
+              engine: 'herdr',
+              ...(selectedHerdrAgent ? { agentKind: selectedHerdrAgent } : {}),
+              cwd,
+            })}
+          />
+          <div
+            data-fleet-herdr-chips="true"
+            role="group"
+            aria-label="Herdr Agent 快捷启动"
+            style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '0 8px 4px 32px', flexWrap: 'wrap' }}
+          >
+            {HERDR_QUICK_AGENTS.map((agent) => {
+              const isSelected = selectedHerdrAgent === agent.kind
+              const chipBusy = busyKey === `herdr:${agent.kind}`
+              return (
+                <span
+                  key={agent.kind}
+                  role="button"
+                  tabIndex={disabled ? -1 : 0}
+                  aria-disabled={disabled || undefined}
+                  aria-pressed={isSelected}
+                  data-fleet-herdr-agent={agent.kind}
+                  className={'fl-hc' + (isSelected ? ' is-active' : '')}
+                  onClick={(event) => handleSelectHerdrChip(event, agent.kind)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') handleSelectHerdrChip(event, agent.kind)
+                  }}
+                >
+                  {chipBusy
+                    ? <IconSpinner size={10} className="dsh-fleet-spin" />
+                    : <AgentGlyph kind={agent.kind} size={11} />}
+                  <span>{agent.label}</span>
+                </span>
+              )
+            })}
+          </div>
+        </div>
       </div>
     </div>
   )
