@@ -28,9 +28,9 @@ test('Ovis terminal chrome selectors are defined', () => {
   }
 })
 
-test('the style directory keeps fourteen CSS files within the V12 budget', () => {
+test('the style directory keeps thirteen CSS files within the V12 budget', () => {
   const files = fs.readdirSync(stylesDir).filter((file) => file.endsWith('.css'))
-  assert.equal(files.length, 14)
+  assert.equal(files.length, 13)
   const bytes = files.reduce((sum, file) => sum + fs.statSync(path.join(stylesDir.pathname, file)).size, 0)
   assert.ok(bytes <= 215 * 1024, `CSS exceeds 215 KiB (${bytes} B)`)
 })

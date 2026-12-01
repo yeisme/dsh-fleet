@@ -38,7 +38,6 @@ export function FleetPluginConfig({
   form = null,
   transport = null,
   onOpenFleet = null,
-  onOpenSshTerminal = null,
   baseUrl = '',
 }) {
   useEffect(() => { ensureFleetStyles() }, [])
@@ -170,9 +169,8 @@ export function FleetPluginConfig({
         machines={machines}
         bots={botPanes}
         transport={transport}
-        baseUrl={apiBase}
+        baseUrl={baseUrl}
         onRefreshMachines={() => machineResource.refresh()}
-        onOpenSshTerminal={onOpenSshTerminal}
         onOpenFleet={onOpenFleet}
         compact
       />

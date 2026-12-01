@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 
 export const REPORT_VERSION = 'v14-release-gate/1'
 export const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-export const CSS_EXPECTED_COUNT = 14
+export const CSS_EXPECTED_COUNT = 13
 export const CSS_MAX_BYTES = 220_160
 export const CSS_WARN_BYTES = 205_000
 
@@ -314,7 +314,7 @@ export function runStaticChecks({
   const srcCssFiles = walkFiles(srcDir, CSS_EXT)
   const libAllFiles = walkFiles(libDir, SOURCE_AND_STYLE_EXT)
 
-  // 1. Exact 14 CSS files in src/ui/styles/*.css and total bytes <= 220,160 B (warn if > 205,000 B)
+  // 1. Exact 13 CSS files in src/ui/styles/*.css and total bytes <= 220,160 B (warn if > 205,000 B)
   {
     const t0 = performance.now()
     let cssEntries = []

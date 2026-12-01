@@ -2381,7 +2381,6 @@ export function FleetView({
         onClearCache={() => { void handleClearCache() }}
         onSyncWorkspaces={() => { void handleSyncWorkspaces() }}
         onOpenConnections={() => setPageView('connections')}
-        onOpenSsh={(machine) => onOpenSshTerminal?.(machine)}
         onOpenSpawn={() => {
           setBotDrawerOpen(false)
           setMachinesDrawerOpen(false)

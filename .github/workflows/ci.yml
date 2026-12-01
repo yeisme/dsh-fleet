@@ -1,4 +1,4 @@
-# The client bundle uses five devDependencies. Install the frozen lockfile before validation.
+# The client bundle uses four devDependencies. Install the frozen lockfile before validation.
 name: CI
 
 on:
