@@ -1432,6 +1432,8 @@ export const AGENT_GLYPH_KINDS = Object.freeze([
   'aider',
   'goose',
   'qwen',
+  'kimi',
+  'copilot',
 ])
 
 const AGENT_GLYPH_PALETTE = {
@@ -1450,6 +1452,8 @@ const AGENT_GLYPH_PALETTE = {
   aider: { primary: '#22C55E', from: '#4ADE80', to: '#16A34A', soft: 'rgba(34, 197, 94, 0.20)' },
   goose: { primary: '#F59E0B', from: '#FBBF24', to: '#D97706', soft: 'rgba(245, 158, 11, 0.22)' },
   qwen: { primary: '#6366F1', from: '#818CF8', to: '#4F46E5', soft: 'rgba(99, 102, 241, 0.22)' },
+  kimi: { primary: '#0EA5E9', from: '#38BDF8', to: '#6366F1', soft: 'rgba(14, 165, 233, 0.20)' },
+  copilot: { primary: '#8B5CF6', from: '#A78BFA', to: '#3B82F6', soft: 'rgba(139, 92, 246, 0.20)' },
   default: { primary: '#8E8E93', from: '#AEAEB2', to: '#636366', soft: 'rgba(142, 142, 147, 0.18)' },
 }
 
@@ -1469,6 +1473,8 @@ export function resolveAgentGlyphKind(kind, isBot = false) {
   if (raw === 'aider' || raw.startsWith('aider')) return 'aider'
   if (raw === 'goose' || raw === 'block-goose' || raw.startsWith('goose')) return 'goose'
   if (raw === 'qwen' || raw === 'tongyi' || raw.startsWith('qwen')) return 'qwen'
+  if (raw === 'kimi' || raw === 'moonshot' || raw.startsWith('kimi')) return 'kimi'
+  if (raw === 'copilot' || raw === 'github-copilot' || raw.startsWith('copilot')) return 'copilot'
   if (
     raw === 'shell' ||
     raw === 'sh' ||
@@ -1725,6 +1731,23 @@ function renderGlyphMark(resolved, gradRef, pal) {
           <path d="M8 2.05L12.75 4.8V10.3L8 13.05L3.25 10.3V4.8Z" fill={pal.soft} stroke={gradRef} strokeWidth="1.55" />
           <path d="M8 5.15L10.3 7.55L8 9.95L5.7 7.55Z" fill={gradRef} stroke="none" />
           <path d="M9.6 9.55L13.5 13.45" stroke={gradRef} strokeWidth="1.75" />
+        </g>
+      )
+
+    case 'kimi':
+      return (
+        <g strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="8" cy="8" r="5.5" fill={pal.soft} stroke={gradRef} strokeWidth="1.45" />
+          <path d="M5.8 5.2v5.6M5.8 8l4.4-2.8M7.5 7.1l2.9 3.7" stroke={gradRef} strokeWidth="1.55" fill="none" />
+        </g>
+      )
+
+    case 'copilot':
+      return (
+        <g strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.5" y="4.5" width="11" height="7" rx="3.2" fill={pal.soft} stroke={gradRef} strokeWidth="1.45" />
+          <circle cx="6.2" cy="8" r="1.15" fill={gradRef} stroke="none" />
+          <circle cx="9.8" cy="8" r="1.15" fill={gradRef} stroke="none" />
         </g>
       )
 

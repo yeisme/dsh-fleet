@@ -4,18 +4,22 @@
  */
 
 export const FLEET_LLM_PROVIDERS = Object.freeze([
+  'acp-claude',
+  'acp-codex',
   'acp-opencode',
-  'acp-gemini',
   'acp-dsh',
+  'acp-custom',
   'fleet-herdr',
 ])
 
 const PROVIDER_SET = new Set(FLEET_LLM_PROVIDERS)
 
 const PROVIDER_DISPLAY_NAMES = Object.freeze({
+  'acp-claude': 'Claude Code (ACP)',
+  'acp-codex': 'Codex (ACP)',
   'acp-opencode': 'OpenCode (ACP)',
-  'acp-gemini': 'Gemini CLI (ACP)',
   'acp-dsh': 'DSH (ACP)',
+  'acp-custom': 'ACP Agent',
   'fleet-herdr': 'Herdr Agents',
 })
 
@@ -67,7 +71,7 @@ function matchModeCandidate(modes, candidates) {
  * Resolve the DSH LLM provider route for a bridged Fleet session.
  *
  * @param {object} [input]
- * @returns {'acp-opencode' | 'acp-gemini' | 'acp-dsh' | 'fleet-herdr'}
+ * @returns {'acp-claude' | 'acp-codex' | 'acp-opencode' | 'acp-dsh' | 'acp-custom' | 'fleet-herdr'}
  */
 export function resolveFleetProviderRoute(input = {}) {
   const explicit = text(input?.provider)
@@ -90,10 +94,11 @@ export function resolveFleetProviderRoute(input = {}) {
     .join(' ')
     .toLowerCase()
 
+  if (hints.includes('claude')) return 'acp-claude'
+  if (hints.includes('codex')) return 'acp-codex'
   if (hints.includes('opencode')) return 'acp-opencode'
-  if (hints.includes('gemini')) return 'acp-gemini'
   if (hints.includes('dsh') || hints.includes('deepseek')) return 'acp-dsh'
-  if (runtime === 'acp') return 'acp-dsh'
+  if (runtime === 'acp' || hints.includes('acp')) return 'acp-custom'
   return 'fleet-herdr'
 }
 
@@ -134,13 +139,19 @@ export function resolveDefaultModelForBinding(binding = {}, runtimeMeta = null) 
     const normalizedKind = kind === 'herdr' ? 'agent' : kind
     return { provider, model: `herdr/${normalizedKind}` }
   }
+  if (provider === 'acp-claude') {
+    return { provider, model: 'claude/default' }
+  }
+  if (provider === 'acp-codex') {
+    return { provider, model: 'codex/default' }
+  }
   if (provider === 'acp-opencode') {
     return { provider, model: 'opencode/default' }
   }
-  if (provider === 'acp-gemini') {
-    return { provider, model: 'gemini/default' }
+  if (provider === 'acp-dsh') {
+    return { provider, model: 'dsh-acp/default' }
   }
-  return { provider, model: 'dsh-acp/default' }
+  return { provider, model: 'acp/default' }
 }
 
 /**
@@ -155,6 +166,9 @@ export function dshPlanToAcpMode({ active, providerRoute = '', availableModes = 
   const route = text(providerRoute).toLowerCase()
 
   if (active) {
+    if (route === 'acp-codex') {
+      return matchModeCandidate(modes, ['plan', 'read-only', 'readonly']) ?? 'read-only'
+    }
     const matched = matchModeCandidate(modes, ['plan', 'planning', 'architect'])
     if (matched) return matched
     return 'plan'
@@ -162,15 +176,18 @@ export function dshPlanToAcpMode({ active, providerRoute = '', availableModes = 
 
   // Exiting plan mode: choose the execution/build/default mode for this provider.
   const current = text(currentModeId).toLowerCase()
-  if (current && !/\bplan\b/i.test(current) && modes.some((m) => m.value.toLowerCase() === current)) {
+  if (current && !/\bplan\b/i.test(current) && current !== 'read-only' && modes.some((m) => m.value.toLowerCase() === current)) {
     return modes.find((m) => m.value.toLowerCase() === current).value
   }
 
+  if (route === 'acp-claude') {
+    return matchModeCandidate(modes, ['default', 'acceptEdits', 'accept-edits', 'code', 'build']) ?? 'default'
+  }
+  if (route === 'acp-codex') {
+    return matchModeCandidate(modes, ['auto', 'workspace-write', 'default', 'on-request']) ?? 'auto'
+  }
   if (route === 'acp-opencode') {
     return matchModeCandidate(modes, ['build', 'code', 'default', 'agent']) ?? 'build'
-  }
-  if (route === 'acp-gemini') {
-    return matchModeCandidate(modes, ['default', 'autoEdit', 'auto_edit', 'yolo', 'code']) ?? 'default'
   }
   if (route === 'acp-dsh') {
     return matchModeCandidate(modes, ['default', 'build', 'code', 'agent']) ?? 'default'
@@ -205,17 +222,30 @@ export function dshPermissionToAcpMode({ preset, providerRoute = '', availableMo
   const modes = normalizeModeList(availableModes)
   const route = text(providerRoute).toLowerCase()
 
-  if (route === 'acp-gemini') {
+  if (route === 'acp-claude') {
     if (key === 'danger-full-access') {
-      return matchModeCandidate(modes, ['yolo', 'danger-full-access', 'full-access', 'bypass']) ?? 'yolo'
+      return matchModeCandidate(modes, ['bypassPermissions', 'bypass-permissions', 'dontAsk', 'dont-ask', 'danger-full-access', 'full-access']) ?? 'bypassPermissions'
     }
     if (key === 'auto') {
-      return matchModeCandidate(modes, ['autoEdit', 'auto_edit', 'auto-edit', 'auto']) ?? 'autoEdit'
+      return matchModeCandidate(modes, ['acceptEdits', 'accept-edits', 'autoEdit', 'auto']) ?? 'acceptEdits'
     }
     if (key === 'read-only') {
       return matchModeCandidate(modes, ['plan', 'read-only', 'readonly']) ?? 'plan'
     }
     return matchModeCandidate(modes, ['default', 'workspace-write', 'ask']) ?? 'default'
+  }
+
+  if (route === 'acp-codex') {
+    if (key === 'danger-full-access') {
+      return matchModeCandidate(modes, ['full-access', 'danger-full-access', 'never', 'bypass']) ?? 'full-access'
+    }
+    if (key === 'auto') {
+      return matchModeCandidate(modes, ['auto', 'on-request', 'workspace-write', 'default']) ?? 'auto'
+    }
+    if (key === 'read-only') {
+      return matchModeCandidate(modes, ['read-only', 'readonly', 'plan']) ?? 'read-only'
+    }
+    return matchModeCandidate(modes, ['auto', 'workspace-write', 'default']) ?? 'auto'
   }
 
   if (route === 'acp-opencode') {
@@ -225,13 +255,13 @@ export function dshPermissionToAcpMode({ preset, providerRoute = '', availableMo
     return matchModeCandidate(modes, ['build', 'default', 'code']) ?? 'build'
   }
 
-  // Generic / acp-dsh
+  // Generic / acp-dsh / acp-custom
   if (key === 'danger-full-access') {
-    return matchModeCandidate(modes, ['danger-full-access', 'yolo', 'full-access', 'bypass', 'build', 'default'])
+    return matchModeCandidate(modes, ['danger-full-access', 'full-access', 'bypassPermissions', 'bypass', 'yolo', 'build', 'default'])
       ?? (route === 'acp-dsh' ? 'danger-full-access' : 'default')
   }
   if (key === 'auto') {
-    return matchModeCandidate(modes, ['auto', 'autoEdit', 'auto_edit', 'default'])
+    return matchModeCandidate(modes, ['auto', 'acceptEdits', 'autoEdit', 'auto_edit', 'default'])
       ?? (route === 'acp-dsh' ? 'auto' : 'default')
   }
   if (key === 'read-only') {
@@ -268,10 +298,26 @@ export function acpModeToDshPermission({
   if (/(?:^|-)plan(?:ning)?(?:$|-)/.test(normalized)) {
     return { preset: null, planActive: true }
   }
-  if (normalized === 'yolo' || normalized.includes('danger-full-access') || normalized.includes('full-access') || normalized.includes('bypass')) {
+  if (
+    normalized === 'yolo'
+    || normalized === 'dontask'
+    || normalized === 'dont-ask'
+    || normalized === 'bypasspermissions'
+    || normalized === 'bypass-permissions'
+    || normalized.includes('danger-full-access')
+    || normalized.includes('full-access')
+    || normalized.includes('bypass')
+  ) {
     return { preset: pickPreset('danger-full-access', 'workspace-write'), planActive: false }
   }
-  if (normalized === 'autoedit' || normalized === 'auto-edit' || normalized === 'auto') {
+  if (
+    normalized === 'acceptedits'
+    || normalized === 'accept-edits'
+    || normalized === 'autoedit'
+    || normalized === 'auto-edit'
+    || normalized === 'auto'
+    || normalized === 'on-request'
+  ) {
     return { preset: pickPreset('auto', 'workspace-write'), planActive: false }
   }
   if (normalized === 'read-only' || normalized === 'readonly') {

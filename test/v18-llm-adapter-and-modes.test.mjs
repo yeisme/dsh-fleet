@@ -56,11 +56,13 @@ function createSimpleSession(id, ctx) {
 }
 
 describe('V18 Mode Bridge Pure Contracts', () => {
-  it('resolves provider routes and default models accurately across OpenCode, Gemini, DSH ACP, and Herdr', () => {
-    assert.deepEqual(FLEET_LLM_PROVIDERS, ['acp-opencode', 'acp-gemini', 'acp-dsh', 'fleet-herdr'])
+  it('resolves provider routes and default models accurately across Claude, Codex, OpenCode, DSH ACP, custom ACP, and Herdr', () => {
+    assert.deepEqual(FLEET_LLM_PROVIDERS, ['acp-claude', 'acp-codex', 'acp-opencode', 'acp-dsh', 'acp-custom', 'fleet-herdr'])
+    assert.equal(resolveFleetProviderRoute({ runtime: 'acp', presetId: 'claude-acp' }), 'acp-claude')
+    assert.equal(resolveFleetProviderRoute({ runtime: 'acp', presetId: 'codex-acp' }), 'acp-codex')
     assert.equal(resolveFleetProviderRoute({ runtime: 'acp', presetId: 'opencode-acp' }), 'acp-opencode')
-    assert.equal(resolveFleetProviderRoute({ runtime: 'acp', agentKind: 'gemini' }), 'acp-gemini')
     assert.equal(resolveFleetProviderRoute({ runtime: 'acp', command: '/usr/local/bin/dsh' }), 'acp-dsh')
+    assert.equal(resolveFleetProviderRoute({ runtime: 'acp', presetId: 'cursor-acp', agentKind: 'cursor' }), 'acp-custom')
     assert.equal(resolveFleetProviderRoute({ runtime: 'herdr', agentKind: 'codex' }), 'fleet-herdr')
 
     assert.deepEqual(
@@ -74,35 +76,47 @@ describe('V18 Mode Bridge Pure Contracts', () => {
       ),
       { provider: 'acp-opencode', model: 'anthropic/claude-sonnet-4' },
     )
+    assert.equal(fleetProviderDisplayInfo('acp-claude').name, 'Claude Code (ACP)')
+    assert.equal(fleetProviderDisplayInfo('acp-codex').name, 'Codex (ACP)')
     assert.equal(fleetProviderDisplayInfo('acp-opencode').name, 'OpenCode (ACP)')
   })
 
-  it('maps DSH plan/mode <-> ACP modes cleanly for OpenCode, Gemini, and DSH ACP', () => {
+  it('maps DSH plan/mode <-> ACP modes cleanly for OpenCode, Claude, Codex, and DSH ACP', () => {
     const opencodeModes = [{ value: 'Build', label: 'Build' }, { value: 'Plan', label: 'Plan' }]
     assert.equal(dshPlanToAcpMode({ active: true, providerRoute: 'acp-opencode', availableModes: opencodeModes }), 'Plan')
     assert.equal(dshPlanToAcpMode({ active: false, providerRoute: 'acp-opencode', availableModes: opencodeModes }), 'Build')
 
-    const geminiModes = ['default', 'autoEdit', 'yolo', 'plan']
-    assert.equal(dshPlanToAcpMode({ active: true, providerRoute: 'acp-gemini', availableModes: geminiModes }), 'plan')
-    assert.equal(dshPlanToAcpMode({ active: false, providerRoute: 'acp-gemini', availableModes: geminiModes }), 'default')
+    const claudeModes = ['default', 'acceptEdits', 'bypassPermissions', 'plan']
+    assert.equal(dshPlanToAcpMode({ active: true, providerRoute: 'acp-claude', availableModes: claudeModes }), 'plan')
+    assert.equal(dshPlanToAcpMode({ active: false, providerRoute: 'acp-claude', availableModes: claudeModes }), 'default')
+
+    const codexModes = ['read-only', 'auto', 'full-access']
+    assert.equal(dshPlanToAcpMode({ active: true, providerRoute: 'acp-codex', availableModes: codexModes }), 'read-only')
+    assert.equal(dshPlanToAcpMode({ active: false, providerRoute: 'acp-codex', availableModes: codexModes }), 'auto')
 
     assert.deepEqual(acpModeToDshPlan({ modeId: 'Plan' }), { active: true })
     assert.deepEqual(acpModeToDshPlan({ modeId: 'Build' }), { active: false })
-    assert.deepEqual(acpModeToDshPlan({ modeId: 'yolo' }), { active: false })
+    assert.deepEqual(acpModeToDshPlan({ modeId: 'bypassPermissions' }), { active: false })
     assert.equal(acpModeToDshPlan({}), null)
   })
 
   it('maps DSH permission/preset <-> ACP modes and approval outcomes (failing closed on unavailable)', () => {
-    const geminiModes = ['default', 'autoEdit', 'yolo', 'plan']
-    assert.equal(dshPermissionToAcpMode({ preset: 'danger-full-access', providerRoute: 'acp-gemini', availableModes: geminiModes }), 'yolo')
-    assert.equal(dshPermissionToAcpMode({ preset: 'auto', providerRoute: 'acp-gemini', availableModes: geminiModes }), 'autoEdit')
-    assert.equal(dshPermissionToAcpMode({ preset: 'workspace-write', providerRoute: 'acp-gemini', availableModes: geminiModes }), 'default')
-    assert.equal(dshPermissionToAcpMode({ preset: 'read-only', providerRoute: 'acp-gemini', availableModes: geminiModes }), 'plan')
-    assert.equal(dshPermissionToAcpMode({ preset: 'custom', providerRoute: 'acp-gemini', availableModes: geminiModes }), null)
+    const claudeModes = ['default', 'acceptEdits', 'bypassPermissions', 'plan']
+    assert.equal(dshPermissionToAcpMode({ preset: 'danger-full-access', providerRoute: 'acp-claude', availableModes: claudeModes }), 'bypassPermissions')
+    assert.equal(dshPermissionToAcpMode({ preset: 'auto', providerRoute: 'acp-claude', availableModes: claudeModes }), 'acceptEdits')
+    assert.equal(dshPermissionToAcpMode({ preset: 'workspace-write', providerRoute: 'acp-claude', availableModes: claudeModes }), 'default')
+    assert.equal(dshPermissionToAcpMode({ preset: 'read-only', providerRoute: 'acp-claude', availableModes: claudeModes }), 'plan')
+    assert.equal(dshPermissionToAcpMode({ preset: 'custom', providerRoute: 'acp-claude', availableModes: claudeModes }), null)
 
-    assert.deepEqual(acpModeToDshPermission({ modeId: 'yolo' }), { preset: 'danger-full-access', planActive: false })
-    assert.deepEqual(acpModeToDshPermission({ modeId: 'autoEdit', availablePresets: ['workspace-write', 'danger-full-access'] }), { preset: 'workspace-write', planActive: false })
-    assert.deepEqual(acpModeToDshPermission({ modeId: 'autoEdit', availablePresets: ['workspace-write', 'auto'] }), { preset: 'auto', planActive: false })
+    const codexModes = ['read-only', 'auto', 'full-access']
+    assert.equal(dshPermissionToAcpMode({ preset: 'danger-full-access', providerRoute: 'acp-codex', availableModes: codexModes }), 'full-access')
+    assert.equal(dshPermissionToAcpMode({ preset: 'auto', providerRoute: 'acp-codex', availableModes: codexModes }), 'auto')
+    assert.equal(dshPermissionToAcpMode({ preset: 'read-only', providerRoute: 'acp-codex', availableModes: codexModes }), 'read-only')
+
+    assert.deepEqual(acpModeToDshPermission({ modeId: 'bypassPermissions' }), { preset: 'danger-full-access', planActive: false })
+    assert.deepEqual(acpModeToDshPermission({ modeId: 'full-access' }), { preset: 'danger-full-access', planActive: false })
+    assert.deepEqual(acpModeToDshPermission({ modeId: 'acceptEdits', availablePresets: ['workspace-write', 'danger-full-access'] }), { preset: 'workspace-write', planActive: false })
+    assert.deepEqual(acpModeToDshPermission({ modeId: 'acceptEdits', availablePresets: ['workspace-write', 'auto'] }), { preset: 'auto', planActive: false })
     assert.deepEqual(acpModeToDshPermission({ modeId: 'plan' }), { preset: null, planActive: true })
 
     assert.deepEqual(dshApprovalOutcomeToAcpDecision('allowed-once'), { decision: 'allow_once' })
@@ -136,7 +150,7 @@ describe('V18 FleetBridgeLlmAdapter', () => {
     }
 
     const reg = registerFleetBridgeLlmAdapter(ctx, { llm: mockLlm })
-    assert.deepEqual(reg.registeredProviders, ['acp-opencode', 'acp-gemini', 'fleet-herdr'])
+    assert.deepEqual(reg.registeredProviders, ['acp-claude', 'acp-codex', 'acp-opencode', 'acp-custom', 'fleet-herdr'])
     const adapter = reg.adapter
 
     // 3. Feed 86 discovered OpenCode models -> global listModels stays concise (<= 6), emits llm/models-updated
@@ -162,8 +176,8 @@ describe('V18 FleetBridgeLlmAdapter', () => {
     assert.deepEqual(resolvedDiscovered.inputModalities, ['text', 'image'])
     assert.equal(resolvedDiscovered.context.contextWindow, 128000)
 
-    const resolvedArbitrary = await adapter.resolveModel('acp-gemini', 'gemini-3-experimental')
-    assert.equal(resolvedArbitrary.id, 'gemini-3-experimental')
+    const resolvedArbitrary = await adapter.resolveModel('acp-claude', 'claude-sonnet-4-5')
+    assert.equal(resolvedArbitrary.id, 'claude-sonnet-4-5')
     assert.deepEqual(resolvedArbitrary.inputModalities, ['text', 'image'])
 
     // 5. prepareCall resolves model and stream() throws descriptive error if called directly

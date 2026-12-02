@@ -20,8 +20,8 @@ export const DEFAULT_TEAM_BLUEPRINTS = Object.freeze([
     description: 'DSH 原生 Lead 负责拆解调度，ACP 编码与调研并行推进，Herdr 独立审校。',
     members: [
       { id: 'lead', name: 'DSH 原生 Lead', role: 'lead', runtime: 'dsh-native', engineKind: 'dsh' },
-      { id: 'coder', name: 'OpenCode 编码手', role: 'teammate', runtime: 'acp', engineKind: 'opencode' },
-      { id: 'researcher', name: 'Gemini 调研手', role: 'teammate', runtime: 'acp', engineKind: 'gemini' },
+      { id: 'coder', name: 'Codex ACP 编码手', role: 'teammate', runtime: 'acp', engineKind: 'codex' },
+      { id: 'researcher', name: 'Claude Code ACP 调研手', role: 'teammate', runtime: 'acp', engineKind: 'claude' },
       { id: 'reviewer', name: 'Herdr 审校', role: 'teammate', runtime: 'herdr', engineKind: 'claude' },
     ],
   },

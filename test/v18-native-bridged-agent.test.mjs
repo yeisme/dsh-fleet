@@ -790,7 +790,7 @@ describe('V18 Native Bridged Agent & SessionEventMirror', () => {
     // Both bridged agents registered in ctx.agents and LLM providers registered in ctx.llm
     assert.ok(host.agents.get(herdrSid))
     assert.ok(host.agents.get(acpSid))
-    assert.deepEqual(host.llm.listProviders().map((p) => p.id), ['acp-opencode', 'acp-gemini', 'acp-dsh', 'fleet-herdr'])
+    assert.deepEqual(host.llm.listProviders().map((p) => p.id), ['acp-claude', 'acp-codex', 'acp-opencode', 'acp-dsh', 'acp-custom', 'fleet-herdr'])
 
     // Both sessions have initial model/selection matching their provider route
     const herdrSel = host.sessions.get(herdrSid).snapshotEvents().find((e) => e.type === 'model/selection')

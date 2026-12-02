@@ -9,7 +9,7 @@
 ## 核心能力
 
 - **原生 DSH 工作区聚合同步（Workspace Sync）**：将本机/远程 Herdr 与 ACP 会话自动同步进 DSH 原生侧栏工作区，点击即可在原生对话界面内无缝接管，支持在**连接管理**中一键隐藏/恢复工作区或单个会话。
-- **模型菜单统一引擎切换**：在 DSH 原生对话模型选择器（`conversation.input.model.options`）内直接切换 `DSH 原生`、已安装的 `ACP Agent`（OpenCode / Gemini CLI / DSH ACP 等）或 `Herdr 新开 Pane`，无需离开当前工作区。
+- **模型菜单统一引擎切换**：在 DSH 原生对话模型选择器（`conversation.input.model.options`）与输入栏 Dock 快捷切换器内直接切换 `DSH 原生`、`ACP Agent`（Claude Code / Codex / OpenCode / DSH ACP 及 Cursor / Pi / Goose / Qwen / Kimi / Copilot 等扩展生态，支持同会话上下文续接）或 `Herdr 新开 Pane`，无需离开当前工作区。
 - **真实 ACP（Agent Client Protocol）与外部 Bot SDK**：原生驱动标准 JSON-RPC ACP 子进程（会话复用、流式消息、结构化工具调用与权限审批），并提供对外 [`lib/sdk/bot-client.js`](lib/sdk/bot-client.js) 与 [`examples/demo-bot.mjs`](examples/demo-bot.mjs)。
 - **60fps Ovis 真终端（PTY）**：基于 xterm.js 与本地 PTY Bridge 的低延迟交互终端，支持多 Shell 标签页、热切换保活与一键审批卡片，与对话流/Diff 视图同屏联动。
 - **4 视角监控大盘（Monitor）**：集成「总览 / 性能与缓存 / 成本与效能 / 交付与追踪」4 个专业视角，涵盖活跃项目矩阵、多级 SWR 缓存与舱壁并发诊断、FinOps Token/Prompt Cache 瀑布图与 OpenTelemetry Turn 追踪。

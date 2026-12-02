@@ -542,31 +542,31 @@ describe('V18 ACP Unified Frame Pipeline, onStreamEvent, Multimodal, Resume/List
     const root = makeTmp('v18-acp-discovery-')
     const binDir = join(root, 'bin')
     mkdirSync(binDir, { recursive: true })
-    const geminiBin = join(binDir, 'gemini')
-    writeFileSync(geminiBin, '#!/bin/sh\n')
-    chmodSync(geminiBin, 0o755)
+    const claudeBin = join(binDir, 'claude-agent-acp')
+    writeFileSync(claudeBin, '#!/bin/sh\n')
+    chmodSync(claudeBin, 0o755)
 
     const profilesPath = join(root, 'acp-agents.json')
     let clock = 100_000
     const cacheHub = new CacheHub({ now: () => clock })
-    const secretValue = 'AIzaSySUPER_SECRET_GEMINI_KEY_999888'
+    const secretValue = 'sk-ant-SUPER_SECRET_CLAUDE_KEY_999888'
 
     // Save preset env override and verify strict 0o600 mode
-    const saved = savePresetEnv('gemini-acp', { GEMINI_API_KEY: secretValue }, { profilesPath, cacheHub })
+    const saved = savePresetEnv('claude-acp', { ANTHROPIC_API_KEY: secretValue }, { profilesPath, cacheHub })
     assert.equal(saved.ok, true)
     assert.equal(saved.configured, true)
-    assert.deepEqual(saved.envKeys, ['GEMINI_API_KEY'])
+    assert.deepEqual(saved.envKeys, ['ANTHROPIC_API_KEY'])
     assert.equal(JSON.stringify(saved).includes(secretValue), false, 'savePresetEnv must never echo secrets')
 
     const mode = statSync(profilesPath).mode & 0o777
     assert.equal(mode, 0o600, `expected acp-agents.json mode 0o600, got 0o${mode.toString(8)}`)
 
-    // Public API redacts, internal includeSecrets returns raw value for spawn
-    const redacted = loadPresetEnv('gemini-acp', { profilesPath })
+    // Public API redacts, internal includeSecrets returns raw value for spawn (including legacy alias claude-code-acp)
+    const redacted = loadPresetEnv('claude-acp', { profilesPath })
     assert.equal(redacted.configured, true)
-    assert.deepEqual(redacted.envKeys, ['GEMINI_API_KEY'])
+    assert.deepEqual(redacted.envKeys, ['ANTHROPIC_API_KEY'])
     assert.equal(JSON.stringify(redacted).includes(secretValue), false)
-    assert.equal(loadPresetEnv('gemini-acp', { profilesPath, includeSecrets: true }).GEMINI_API_KEY, secretValue)
+    assert.equal(loadPresetEnv('claude-code-acp', { profilesPath, includeSecrets: true }).ANTHROPIC_API_KEY, secretValue)
 
     // Verify HTTP routes NEVER leak raw secret values
     const acpMod = createAcpModule({ profilesPath, historyDir: join(root, 'hist'), cacheHub })
@@ -577,21 +577,21 @@ describe('V18 ACP Unified Frame Pipeline, onStreamEvent, Multimodal, Resume/List
     })
 
     const envGetRes = mockRes()
-    await router.dispatch(mockReq('GET', '/plugin/fleet/acp/presets/gemini-acp/env'), envGetRes)
+    await router.dispatch(mockReq('GET', '/plugin/fleet/acp/presets/claude-acp/env'), envGetRes)
     assert.equal(envGetRes.statusCode, 200)
     assert.equal(envGetRes.json().configured, true)
-    assert.deepEqual(envGetRes.json().envKeys, ['GEMINI_API_KEY'])
+    assert.deepEqual(envGetRes.json().envKeys, ['ANTHROPIC_API_KEY'])
     assert.equal(envGetRes.chunks.join('').includes(secretValue), false)
 
     const catHttpRes = mockRes()
     await router.dispatch(mockReq('GET', '/plugin/fleet/acp/catalog'), catHttpRes)
     assert.equal(catHttpRes.statusCode, 200)
     assert.equal(catHttpRes.chunks.join('').includes(secretValue), false)
-    assert.equal(catHttpRes.json().presets.find((p) => p.id === 'gemini-acp').configured, true)
+    assert.equal(catHttpRes.json().presets.find((p) => p.id === 'claude-acp').configured, true)
 
     // Internal resolveConfig merges secret env for spawn
-    const spawnCfg = acpMod.resolveConfig({ presetId: 'gemini-acp', path: binDir })
-    assert.equal(spawnCfg.env?.GEMINI_API_KEY, secretValue)
+    const spawnCfg = acpMod.resolveConfig({ presetId: 'claude-acp', path: binDir })
+    assert.equal(spawnCfg.env?.ANTHROPIC_API_KEY, secretValue)
 
     // Verify CacheHub 30s SWR: accessSync called ONCE across repeated getAcpCatalog calls!
     invalidateAcpCatalogCache({ cacheHub })
@@ -602,7 +602,7 @@ describe('V18 ACP Unified Frame Pipeline, onStreamEvent, Multimodal, Resume/List
     }
 
     const c1 = getAcpCatalog({ path: binDir, profilesPath, cacheHub, accessSyncFn: spyAccessSync })
-    assert.equal(c1.presets.find((p) => p.id === 'gemini-acp').available, true)
+    assert.equal(c1.presets.find((p) => p.id === 'claude-acp').available, true)
     const callsAfterFirstScan = scanCalls
     assert.ok(callsAfterFirstScan > 0, 'first catalog call should scan PATH')
 
@@ -632,7 +632,7 @@ describe('V18 ACP Unified Frame Pipeline, onStreamEvent, Multimodal, Resume/List
     getAcpCatalog({ path: binDir, profilesPath, cacheHub, accessSyncFn: spyAccessSync })
     assert.ok(scanCalls > callsBeforeMut, 'saveAcpProfile must invalidate catalog cache')
 
-    const deleted = deletePresetEnv('gemini-acp', { profilesPath, cacheHub })
+    const deleted = deletePresetEnv('claude-acp', { profilesPath, cacheHub })
     assert.equal(deleted.deleted, true)
     assert.equal(deleted.configured, false)
     assert.ok(getAcpCatalogCacheStats({ cacheHub }).hits >= 5)

@@ -1169,6 +1169,11 @@ export class HttpAdapter {
     this.cache.invalidate({ ns: 'workspace-sync' })
     return res
   }
+  async switchWorkspaceEngine(body = {}) {
+    const res = await this._json(this.baseUrl + '/workspace-sync/switch-engine', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) })
+    this.cache.invalidate({ ns: 'workspace-sync' })
+    return res
+  }
   async cleanupWorkspaces() {
     const res = await this._json(this.baseUrl + '/workspace-sync/cleanup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }) })
     this.cache.invalidate({ ns: 'workspace-sync' })

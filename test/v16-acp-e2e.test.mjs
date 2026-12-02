@@ -368,13 +368,18 @@ describe('V16 ACP Runtime & ProviderRegistry E2E', () => {
     assert.equal(acpModule.listPersisted().find((p) => p.id === s1.id)?.presetId, 'opencode-acp')
   })
 
-  it('LINK #3: gemini-acp uses --acp, searchPath covers launchd dirs, and profilesPath dynamically honors DSH_HOME', () => {
-    const geminiBuiltin = BUILTIN_PRESETS.find((entry) => entry.id === 'gemini-acp')
-    assert.ok(geminiBuiltin)
-    assert.deepEqual(geminiBuiltin.argv, ['gemini', '--acp'])
+  it('LINK #3: claude-acp & codex-acp are builtin presets (gemini-acp removed), searchPath covers launchd dirs, and profilesPath dynamically honors DSH_HOME', () => {
+    assert.equal(BUILTIN_PRESETS.find((entry) => entry.id === 'gemini-acp'), undefined)
+    const claudeBuiltin = BUILTIN_PRESETS.find((entry) => entry.id === 'claude-acp')
+    const codexBuiltin = BUILTIN_PRESETS.find((entry) => entry.id === 'codex-acp')
+    assert.ok(claudeBuiltin)
+    assert.ok(codexBuiltin)
+    assert.deepEqual(claudeBuiltin.argv, ['claude-agent-acp'])
+    assert.deepEqual(codexBuiltin.argv, ['codex-acp'])
 
     const presets = discoverAcpPresets({ path: '' })
-    assert.deepEqual(presets.find((entry) => entry.id === 'gemini-acp')?.argv, ['gemini', '--acp'])
+    assert.ok(presets.find((entry) => entry.id === 'claude-acp'))
+    assert.ok(presets.find((entry) => entry.id === 'codex-acp'))
 
     const fakeHome = '/tmp/v16-fake-home'
     const dirs = getAcpSearchDirs({ path: '/custom/bin', home: fakeHome, execPath: '/opt/node/bin/node' })

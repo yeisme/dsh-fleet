@@ -45,7 +45,7 @@ function runtimeMeta(member) {
   const raw = String(member?.runtime || member?.engineKind || '').toLowerCase()
   if (raw === 'dsh-subagent' || raw === 'subagent') return { label: 'DSH 子代理', tone: 'fl-team-cy', kind: 'sub' }
   if (raw === 'dsh-native' || raw === 'dsh') return { label: 'DSH 原生', tone: 'fl-team-ac', kind: 'dsh' }
-  if (raw === 'acp' || raw === 'opencode' || raw === 'gemini') return { label: 'ACP', tone: 'fl-team-tl', kind: 'acp' }
+  if (raw === 'acp' || raw === 'opencode' || raw === 'claude-acp' || raw === 'codex-acp' || raw.endsWith('-acp')) return { label: 'ACP', tone: 'fl-team-tl', kind: 'acp' }
   const pid = String(member?.paneId || member?.id || '')
   if (pid.startsWith('dsh:')) return member?.role === 'teammate' ? { label: 'DSH 子代理', tone: 'fl-team-cy', kind: 'sub' } : { label: 'DSH 原生', tone: 'fl-team-ac', kind: 'dsh' }
   if (pid.startsWith('acp:')) return { label: 'ACP', tone: 'fl-team-tl', kind: 'acp' }

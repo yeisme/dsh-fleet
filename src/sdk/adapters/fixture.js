@@ -408,12 +408,12 @@ const FIXTURE_TEAM_BLUEPRINTS = Object.freeze([
   Object.freeze({
     id: 'fullstack-squad',
     name: '全栈混编小队',
-    description: 'DSH 原生 Lead 统筹拆解，OpenCode ACP 编写核心实现，Gemini ACP 并行调研，Herdr 执行代码审校。',
+    description: 'DSH 原生 Lead 统筹拆解，Codex ACP 编写核心实现，Claude Code ACP 并行调研，Herdr 执行代码审校。',
     worktreeRecommended: true,
     members: Object.freeze([
       Object.freeze({ name: 'lead', label: 'DSH 原生 Lead', role: 'lead', runtime: 'dsh-native', engineKind: 'dsh', defaultWriteScopes: Object.freeze(['docs/', 'README.md']) }),
-      Object.freeze({ name: 'coder', label: 'OpenCode ACP 编码手', role: 'teammate', runtime: 'acp', engineKind: 'opencode', presetId: 'opencode', defaultWriteScopes: Object.freeze(['src/', 'lib/']) }),
-      Object.freeze({ name: 'researcher', label: 'Gemini ACP 调研手', role: 'teammate', runtime: 'acp', engineKind: 'gemini', presetId: 'gemini', defaultWriteScopes: Object.freeze(['docs/research/']) }),
+      Object.freeze({ name: 'coder', label: 'Codex ACP 编码手', role: 'teammate', runtime: 'acp', engineKind: 'codex', presetId: 'codex-acp', defaultWriteScopes: Object.freeze(['src/', 'lib/']) }),
+      Object.freeze({ name: 'researcher', label: 'Claude Code ACP 调研手', role: 'teammate', runtime: 'acp', engineKind: 'claude', presetId: 'claude-acp', defaultWriteScopes: Object.freeze(['docs/research/']) }),
       Object.freeze({ name: 'reviewer', label: 'Herdr 审校', role: 'teammate', runtime: 'herdr', engineKind: 'claude', defaultWriteScopes: Object.freeze(['test/']) }),
     ]),
   }),
@@ -423,7 +423,7 @@ const FIXTURE_TEAM_BLUEPRINTS = Object.freeze([
     description: 'OpenCode ACP 负责功能改动与测试修复，Herdr Claude 实时把关代码质量与边界条件。',
     worktreeRecommended: true,
     members: Object.freeze([
-      Object.freeze({ name: 'coder', label: 'OpenCode ACP 编码手', role: 'lead', runtime: 'acp', engineKind: 'opencode', presetId: 'opencode', defaultWriteScopes: Object.freeze(['src/', 'lib/']) }),
+      Object.freeze({ name: 'coder', label: 'OpenCode ACP 编码手', role: 'lead', runtime: 'acp', engineKind: 'opencode', presetId: 'opencode-acp', defaultWriteScopes: Object.freeze(['src/', 'lib/']) }),
       Object.freeze({ name: 'reviewer', label: 'Herdr Claude 审校', role: 'teammate', runtime: 'herdr', engineKind: 'claude', defaultWriteScopes: Object.freeze(['test/']) }),
     ]),
   }),
@@ -435,7 +435,7 @@ const FIXTURE_TEAM_BLUEPRINTS = Object.freeze([
     members: Object.freeze([
       Object.freeze({ name: 'lead', label: 'DSH 原生 Lead', role: 'lead', runtime: 'dsh-native', engineKind: 'dsh', defaultWriteScopes: Object.freeze(['docs/']) }),
       Object.freeze({ name: 'researcher-a', label: '并行调研专家 A', role: 'teammate', runtime: 'dsh-subagent', engineKind: 'dsh-subagent', defaultWriteScopes: Object.freeze(['docs/research-a/']) }),
-      Object.freeze({ name: 'researcher-b', label: '并行调研专家 B', role: 'teammate', runtime: 'acp', engineKind: 'gemini', presetId: 'gemini', defaultWriteScopes: Object.freeze(['docs/research-b/']) }),
+      Object.freeze({ name: 'researcher-b', label: '并行调研专家 B', role: 'teammate', runtime: 'acp', engineKind: 'claude', presetId: 'claude-acp', defaultWriteScopes: Object.freeze(['docs/research-b/']) }),
     ]),
   }),
 ])

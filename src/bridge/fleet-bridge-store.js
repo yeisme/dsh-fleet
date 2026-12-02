@@ -115,16 +115,21 @@ export function extractRuntimeOptions(runtime) {
       currentModelLabel: '',
       currentModeId: '',
       currentModeLabel: '',
+      currentThoughtLevel: '',
+      currentThoughtLabel: '',
       modelConfigId: null,
       modeConfigId: null,
+      thoughtLevelConfigId: null,
       modelOptions: [],
       modeOptions: [],
+      thoughtLevelOptions: [],
     }
   }
 
   const configOptions = Array.isArray(runtime.configOptions) ? runtime.configOptions : []
   const rawModelCfg = configOptions.find((o) => o && typeof o === 'object' && (o.category === 'model' || o.id === 'model')) || null
   const rawModeCfg = configOptions.find((o) => o && typeof o === 'object' && (o.category === 'mode' || o.id === 'mode')) || null
+  const rawThoughtCfg = configOptions.find((o) => o && typeof o === 'object' && (o.category === 'thought_level' || ['thought_level', 'reasoning_effort', 'reasoning', 'effort'].includes(String(o.id ?? '').toLowerCase()))) || null
 
   const modelConfigId = runtime.modelConfigId
     ? String(runtime.modelConfigId)
@@ -132,6 +137,9 @@ export function extractRuntimeOptions(runtime) {
   const modeConfigId = runtime.modeConfigId
     ? String(runtime.modeConfigId)
     : (rawModeCfg?.id ? String(rawModeCfg.id) : null)
+  const thoughtLevelConfigId = runtime.thoughtLevelConfigId
+    ? String(runtime.thoughtLevelConfigId)
+    : (rawThoughtCfg?.id ? String(rawThoughtCfg.id) : null)
 
   let modelOptions = []
   if (Array.isArray(runtime.modelOptions) && runtime.modelOptions.length > 0) {
@@ -175,21 +183,40 @@ export function extractRuntimeOptions(runtime) {
     ?? '',
   ).trim()
 
+  let thoughtLevelOptions = []
+  if (Array.isArray(runtime.thoughtLevelOptions) && runtime.thoughtLevelOptions.length > 0) {
+    thoughtLevelOptions = normalizeFlatOptions(runtime.thoughtLevelOptions)
+  } else if (rawThoughtCfg && Array.isArray(rawThoughtCfg.options) && rawThoughtCfg.options.length > 0) {
+    thoughtLevelOptions = normalizeFlatOptions(rawThoughtCfg.options)
+  }
+
+  const currentThoughtLevel = String(
+    runtime.currentThoughtLevel
+    ?? rawThoughtCfg?.currentValue
+    ?? '',
+  ).trim()
+
   const matchedModel = currentModelId ? modelOptions.find((opt) => opt.value === currentModelId) : null
   const matchedMode = currentModeId ? modeOptions.find((opt) => opt.value === currentModeId) : null
+  const matchedThought = currentThoughtLevel ? thoughtLevelOptions.find((opt) => opt.value === currentThoughtLevel) : null
 
   const currentModelLabel = String(matchedModel?.label ?? runtime.model ?? currentModelId ?? '').trim()
   const currentModeLabel = String(matchedMode?.label ?? runtime.mode ?? currentModeId ?? '').trim()
+  const currentThoughtLabel = String(matchedThought?.label ?? runtime.thoughtLevel ?? currentThoughtLevel ?? '').trim()
 
   return {
     currentModelId,
     currentModelLabel,
     currentModeId,
     currentModeLabel,
+    currentThoughtLevel,
+    currentThoughtLabel,
     modelConfigId,
     modeConfigId,
+    thoughtLevelConfigId,
     modelOptions,
     modeOptions,
+    thoughtLevelOptions,
   }
 }
 
@@ -903,6 +930,46 @@ export async function spawnBridgedSession(opts = {}, { client = api } = {}) {
     }
   }
   return { ...response, sessionId: sessionId === null || sessionId === undefined ? null : String(sessionId) }
+}
+
+export async function switchBridgedSessionEngine(opts = {}, { client = api } = {}) {
+  const engine = String(opts.engine ?? opts.engineType ?? 'acp').toLowerCase()
+  const mode = opts.mode === 'fresh' ? 'fresh' : 'handoff'
+  let response
+  try {
+    if (typeof client?.workspaceSync?.switchEngine === 'function') {
+      response = await client.workspaceSync.switchEngine({
+        ...opts,
+        engine,
+        mode,
+        confirm: true,
+      })
+      if (response?.ok === false && (response.reason === 'unsupported' || response.reason === 'host-unavailable')) {
+        return await spawnBridgedSession(opts, { client })
+      }
+    } else {
+      return await spawnBridgedSession(opts, { client })
+    }
+  } catch (error) {
+    return { ok: false, reason: 'switch-failed', message: String(error?.message ?? error) }
+  }
+  const sessionId = responseSessionId(response) ?? (opts.sessionId ? String(opts.sessionId) : null)
+  if (response?.ok !== false && sessionId) {
+    hiddenSessions.delete(sessionId)
+    if (response?.binding) {
+      serverBindings.set(sessionId, {
+        ...response.binding,
+        running: true,
+        hidden: false,
+      })
+      rebuildBindings()
+    }
+    if (client === api) {
+      void loadServerBindings({ reconcile: false })
+      try { void getSharedFleetStore().refresh?.() } catch { /* ignore */ }
+    }
+  }
+  return { ...response, sessionId }
 }
 
 export async function resumeBridgedSession(sessionId, { descriptor = null, client = api } = {}) {

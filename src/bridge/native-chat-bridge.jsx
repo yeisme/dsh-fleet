@@ -13,6 +13,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { InteractiveTui } from '../fleet/interactive-tui.jsx'
 import {
   AgentGlyph,
+  IconChevronDown,
   IconGitBranch,
   IconMessage,
   IconPin,
@@ -23,6 +24,7 @@ import {
   IconTrash,
   IconWifiOff,
 } from '../ui/primitives/icons.jsx'
+import { createFleetApiClient } from '../sdk/fleet-api-client.js'
 import { ensureFleetStyles } from '../ui/styles/index.js'
 import {
   extractRuntimeOptions,
@@ -34,6 +36,7 @@ import {
   requestBridgeOpenInFleet,
   requestBridgeOpenSession,
   resumeBridgedSession,
+  switchBridgedSessionEngine,
   useBridgePane,
   useBridgeSessionDescriptor,
   useFleetBinding,
@@ -44,17 +47,18 @@ export { extractRuntimeOptions }
 export const BRIDGE_HYDRATION_TIMEOUT_MS = 2500
 
 const AGENT_LABELS = Object.freeze({
-  opencode: 'OpenCode',
-  gemini: 'Gemini',
-  dsh: 'DSH ACP',
-  claude: 'Claude',
+  claude: 'Claude Code',
   codex: 'Codex',
+  opencode: 'OpenCode',
+  dsh: 'DSH ACP',
   agy: 'AGY',
   pi: 'Pi',
   cursor: 'Cursor',
   aider: 'Aider',
   goose: 'Goose',
   qwen: 'Qwen',
+  kimi: 'Kimi',
+  copilot: 'Copilot',
 })
 
 export function resolveBridgeGlyphKind(binding) {
@@ -62,21 +66,24 @@ export function resolveBridgeGlyphKind(binding) {
   const engine = String(binding.engine || binding.engineType || '').toLowerCase()
   const raw = String(binding.agentKind || binding.pane?.agent?.kind || binding.pane?.agentKind || '').trim().toLowerCase()
   if (raw && raw !== 'default' && raw !== 'custom') {
-    if (raw.includes('opencode') || raw.includes('open-code')) return 'opencode'
-    if (raw.includes('gemini')) return 'gemini'
-    if (raw === 'dsh' || raw.startsWith('dsh-') || raw.includes('deepseek')) return 'dsh'
     if (raw.includes('claude')) return 'claude'
     if (raw.includes('codex')) return 'codex'
+    if (raw.includes('opencode') || raw.includes('open-code')) return 'opencode'
+    if (raw === 'dsh' || raw.startsWith('dsh-') || raw.includes('deepseek')) return 'dsh'
     if (raw.includes('agy')) return 'agy'
     if (raw === 'pi' || raw.startsWith('pi-')) return 'pi'
     if (raw.includes('cursor')) return 'cursor'
     if (raw.includes('aider')) return 'aider'
     if (raw.includes('goose')) return 'goose'
     if (raw.includes('qwen')) return 'qwen'
+    if (raw.includes('kimi')) return 'kimi'
+    if (raw.includes('copilot')) return 'copilot'
+    if (raw.includes('gemini')) return 'gemini'
   }
   const sid = String(binding.sessionId || '').toLowerCase()
+  if (sid.includes('claude')) return 'claude'
+  if (sid.includes('codex')) return 'codex'
   if (sid.includes('opencode')) return 'opencode'
-  if (sid.includes('gemini')) return 'gemini'
   if (sid.includes('dsh')) return 'dsh'
   return engine === 'herdr' ? 'herdr' : 'acp'
 }
@@ -92,7 +99,6 @@ export function formatBridgeRuntimeLabel(binding) {
     return 'Herdr'
   }
   if (glyph === 'opencode') return 'OpenCode'
-  if (glyph === 'gemini') return 'Gemini'
   if (glyph === 'dsh') return 'DSH ACP'
   if (glyph && AGENT_LABELS[glyph]) return `${AGENT_LABELS[glyph]} ACP`
   return 'ACP'
@@ -150,6 +156,10 @@ export function FleetBridgeInputDock({
 
   const [busyAction, setBusyAction] = useState('')
   const [actionError, setActionError] = useState('')
+  const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [switchMode, setSwitchMode] = useState('handoff')
+  const [switchPresets, setSwitchPresets] = useState([])
+  const [handoffNotice, setHandoffNotice] = useState('')
 
   useEffect(() => {
     ensureFleetStyles()
@@ -158,7 +168,22 @@ export function FleetBridgeInputDock({
   useEffect(() => {
     setActionError('')
     setBusyAction('')
+    setSwitcherOpen(false)
   }, [sessionId])
+
+  useEffect(() => {
+    if (!switcherOpen) return undefined
+    let cancelled = false
+    const client = createFleetApiClient()
+    if (typeof client?.acp?.listAcp === 'function') {
+      Promise.resolve(client.acp.listAcp()).then((res) => {
+        if (cancelled) return
+        const list = Array.isArray(res?.presets) ? res.presets : (Array.isArray(res?.catalog) ? res.catalog : [])
+        setSwitchPresets(list.filter((p) => p && p.available !== false))
+      }).catch(() => {})
+    }
+    return () => { cancelled = true }
+  }, [switcherOpen])
 
   useEffect(() => {
     if (typeof onActiveSessionChange === 'function') {
@@ -191,7 +216,40 @@ export function FleetBridgeInputDock({
   const runtimeLabel = formatBridgeRuntimeLabel(active)
   const branchBadge = formatBridgeBranchBadge(active)
   const modeBadge = isAcp ? (runtimeOpts?.currentModeLabel || '') : ''
+  const thoughtBadge = isAcp ? (runtimeOpts?.currentThoughtLabel || '') : ''
   const dotTone = statusDotTone(active.status ?? pane?.status)
+
+  const handleQuickSwitch = async (preset) => {
+    if (!preset || busyAction) return
+    setBusyAction(`switch:${preset.id}`)
+    setActionError('')
+    try {
+      const res = await switchBridgedSessionEngine({
+        sessionId,
+        engine: 'acp',
+        presetId: preset.id,
+        agentKind: preset.kind,
+        cwd: active.cwd || active.workspacePath || '',
+        mode: switchMode,
+      })
+      if (!res || res.ok === false) {
+        setActionError(String(res?.message || res?.reason || '切换运行引擎失败'))
+        return
+      }
+      setSwitcherOpen(false)
+      if (res.sessionId && res.sessionId !== sessionId) {
+        requestBridgeOpenSession(res.sessionId)
+      } else {
+        const label = preset.name?.replace(/\s*\(ACP\)\s*$/i, '') || preset.id
+        setHandoffNotice(switchMode === 'handoff' ? `已切换至 ${label} · 上下文已续接` : `已切换至 ${label}`)
+        setTimeout(() => setHandoffNotice(''), 3500)
+      }
+    } catch (error) {
+      setActionError(String(error?.message || error || '切换运行引擎失败'))
+    } finally {
+      setBusyAction('')
+    }
+  }
 
   const handleLocate = () => {
     if (typeof onOpenInFleet === 'function') {
@@ -323,11 +381,83 @@ export function FleetBridgeInputDock({
       data-fleet-bridge-state="live"
       data-fleet-engine={active.engine}
     >
-      <div className="fl-bd-left">
+      <div className="fl-bd-left" style={{ overflow: switcherOpen ? 'visible' : 'hidden' }}>
         <span className={`fl-bd-dot fl-bd-dot--${dotTone}`} aria-hidden="true" />
-        <span className="fl-bd-pill" data-fleet-dock-runtime="true">
-          <AgentGlyph kind={glyphKind} size={12} />
-          <span>{runtimeLabel}</span>
+        <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+          <button
+            type="button"
+            className="fl-bd-pill"
+            data-fleet-dock-runtime="true"
+            aria-expanded={switcherOpen}
+            title="点击切换当前会话的运行 Agent"
+            style={{ cursor: 'pointer' }}
+            onClick={() => setSwitcherOpen((v) => !v)}
+          >
+            <AgentGlyph kind={glyphKind} size={12} />
+            <span>{runtimeLabel}</span>
+            <IconChevronDown size={10} />
+          </button>
+          {switcherOpen && (
+            <div
+              role="menu"
+              data-fleet-dock-switcher="true"
+              style={{
+                position: 'absolute',
+                bottom: 'calc(100% + 6px)',
+                left: 0,
+                zIndex: 40,
+                width: 248,
+                padding: 6,
+                border: '1px solid var(--fl-edge-strong)',
+                borderRadius: 10,
+                background: 'var(--fl-bg-panel-solid, var(--fl-bg-panel))',
+                boxShadow: '0 8px 24px rgba(0,0,0,.18)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 6px 4px', borderBottom: '1px solid var(--fl-edge)', fontSize: 11, color: 'var(--fl-text-2)' }}>
+                <span>切换 Agent</span>
+                <span style={{ display: 'inline-flex', gap: 2, padding: 2, borderRadius: 6, background: 'var(--fl-bg-sheet)' }}>
+                  <button
+                    type="button"
+                    style={{ border: 0, borderRadius: 4, padding: '2px 6px', background: switchMode === 'handoff' ? 'var(--fl-bg-canvas)' : 'transparent', color: switchMode === 'handoff' ? 'var(--fl-text-1)' : 'var(--fl-text-2)', font: '500 10.5px inherit', cursor: 'pointer' }}
+                    onClick={() => setSwitchMode('handoff')}
+                  >
+                    续接
+                  </button>
+                  <button
+                    type="button"
+                    style={{ border: 0, borderRadius: 4, padding: '2px 6px', background: switchMode === 'fresh' ? 'var(--fl-bg-canvas)' : 'transparent', color: switchMode === 'fresh' ? 'var(--fl-text-1)' : 'var(--fl-text-2)', font: '500 10.5px inherit', cursor: 'pointer' }}
+                    onClick={() => setSwitchMode('fresh')}
+                  >
+                    新开
+                  </button>
+                </span>
+              </div>
+              {switchPresets.length === 0 ? (
+                <div className="fl-bd-note" style={{ padding: '4px 6px' }}>正在加载可用 ACP Agent…</div>
+              ) : switchPresets.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  role="menuitem"
+                  className="fl-br-r"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => void handleQuickSwitch(preset)}
+                >
+                  <AgentGlyph kind={preset.kind || preset.id} size={13} />
+                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {preset.name}
+                  </span>
+                  {preset.launchMode === 'npx' && (
+                    <span className="fl-bd-chip" style={{ fontSize: 10 }}>npx</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
         </span>
         {branchBadge && (
           <span className="fl-bd-chip" data-fleet-dock-branch="true" title={active.worktree || branchBadge}>
@@ -339,6 +469,14 @@ export function FleetBridgeInputDock({
           <span className="fl-bd-chip fl-bd-chip--mode" data-fleet-dock-mode="true" title={`ACP 模式: ${modeBadge}`}>
             <span>{modeBadge}</span>
           </span>
+        )}
+        {thoughtBadge && (
+          <span className="fl-bd-chip" data-fleet-dock-thought="true" title={`推理强度: ${thoughtBadge}`}>
+            <span>{thoughtBadge}</span>
+          </span>
+        )}
+        {handoffNotice && (
+          <span className="fl-bd-note" role="status" data-fleet-dock-handoff-notice="true">{handoffNotice}</span>
         )}
       </div>
       <div className="fl-bd-actions">

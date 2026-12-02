@@ -69,9 +69,10 @@ describe('V14 Native Chat Parity (Track B1)', () => {
     assert.equal(bridgeMod.FleetNativeSessionView, undefined)
 
     assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'acp', agentKind: 'opencode' }), 'OpenCode')
-    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'acp', agentKind: 'gemini' }), 'Gemini')
+    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'acp', agentKind: 'claude' }), 'Claude Code ACP')
+    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'acp', agentKind: 'codex' }), 'Codex ACP')
     assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'acp', agentKind: 'dsh' }), 'DSH ACP')
-    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'herdr', agentKind: 'claude' }), 'Herdr · Claude')
+    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'herdr', agentKind: 'claude' }), 'Herdr · Claude Code')
     assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'herdr', agentKind: 'codex' }), 'Herdr · Codex')
     assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'herdr', agentKind: 'agy' }), 'Herdr · AGY')
     assert.equal(bridgeMod.formatBridgeBranchBadge({ branch: 'feat/v18', cwd: '/ws/repo' }), 'feat/v18')

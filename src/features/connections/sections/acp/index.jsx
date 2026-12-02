@@ -370,7 +370,9 @@ export function AcpSection({
                         <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
                         <strong>{item.name || item.command || item.id}</strong>
                         <code>{Array.isArray(item.argv) ? item.argv.join(' ') : (item.command || '')}</code>
-                        <span className="connections-chip">已安装</span>
+                        <span className="connections-chip" data-acp-launch-mode={item.launchMode || 'binary'}>
+                          {item.launchMode === 'npx' ? 'npx 就绪' : '已安装'}
+                        </span>
                         <button
                           type="button"
                           className="connections-link"
@@ -379,7 +381,7 @@ export function AcpSection({
                           onClick={() => {
                             void launchAcp(rowKey, {
                               presetId: item.id,
-                              argv: item.argv || [item.command || item.name],
+                              argv: item.launchMode === 'npx' && Array.isArray(item.npxArgv) ? item.npxArgv : (item.argv || [item.command || item.name]),
                               cwd: targetCwd,
                               env: item.env || {},
                               confirm: true,
@@ -409,14 +411,43 @@ export function AcpSection({
                     </div>
                     {showUninstalled && (
                       <div className="connections-group" data-acp-uninstalled-list="true">
-                        {templates.map((item) => (
-                          <article key={item.id || item.name} className="connections-row" style={{ opacity: 0.72 }}>
-                            <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
-                            <strong>{item.name || item.id}</strong>
-                            <code>{Array.isArray(item.argv) ? item.argv.join(' ') : ''}</code>
-                            <span className="connections-chip">未安装</span>
-                          </article>
-                        ))}
+                        {templates.map((item) => {
+                          const rowKey = item.id || item.name
+                          const canNpxTry = item.launchMode === 'npx-template' && Array.isArray(item.npxArgv)
+                          const targetCwd = cwd.trim() || item.cwd || defaultCwd || '~'
+                          return (
+                            <article key={rowKey} className="connections-row" style={{ opacity: 0.82 }}>
+                              <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
+                              <strong>{item.name || item.id}</strong>
+                              <code>{item.installHint || (Array.isArray(item.argv) ? item.argv.join(' ') : '')}</code>
+                              {Array.isArray(item.envHints) && item.envHints.length > 0 && (
+                                <span className="connections-chip" title={`推荐环境变量: ${item.envHints.join(', ')}`}>
+                                  {item.envHints[0]}
+                                </span>
+                              )}
+                              <span className="connections-chip">{canNpxTry ? 'npx 可试用' : '未安装'}</span>
+                              {canNpxTry && (
+                                <button
+                                  type="button"
+                                  className="connections-link"
+                                  data-acp-launch-btn={rowKey}
+                                  disabled={Boolean(launchingKey)}
+                                  onClick={() => {
+                                    void launchAcp(rowKey, {
+                                      presetId: item.id,
+                                      argv: item.npxArgv,
+                                      cwd: targetCwd,
+                                      env: item.env || {},
+                                      confirm: true,
+                                    }, item.name || item.id)
+                                  }}
+                                >
+                                  <span>npx 启动</span>
+                                </button>
+                              )}
+                            </article>
+                          )
+                        })}
                       </div>
                     )}
                   </div>

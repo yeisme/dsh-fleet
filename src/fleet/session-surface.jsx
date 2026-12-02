@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { AgentTranscript } from './agent-transcript.jsx'
 import { InteractiveTui } from './interactive-tui.jsx'
 
 export function normalizeSurfaceTab(tab) {
@@ -377,7 +378,16 @@ export function SessionSurface({
                 />
               </div>
             )}
-            {typeof renderTranscript === 'function' ? renderTranscript(renderContext) : children}
+            {typeof renderTranscript === 'function'
+              ? renderTranscript(renderContext)
+              : (children ?? (
+                <AgentTranscript
+                  frames={frames}
+                  status={pane?.status}
+                  workingSince={pane?.stateSince ?? null}
+                  onOpenFile={onOpenFile}
+                />
+              ))}
           </div>
         )}
         {!isAcpSession && mountedTabs.has('terminal') && (
