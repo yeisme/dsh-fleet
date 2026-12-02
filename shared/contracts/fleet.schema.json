@@ -128,6 +128,18 @@
         },
         "source": {
           "type": "string"
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parentSessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -351,6 +363,73 @@
         "behind": {
           "type": "integer",
           "minimum": 0
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime": {
+          "type": [
+            "string",
+            "object",
+            "null"
+          ]
+        },
+        "plan": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "availableCommands": {
+          "type": "array"
+        },
+        "pendingElicitation": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "authMethods": {
+          "type": "array"
+        },
+        "authRequired": {
+          "type": "boolean"
+        },
+        "parentSessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rootSessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subagentPath": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "teamId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "teamRole": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
