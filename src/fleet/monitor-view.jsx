@@ -94,6 +94,7 @@ import {
   IconWaterfall,
 } from './icons.jsx'
 import { NodeDetailSheet } from './node-detail-sheet.jsx'
+import { TrajectoryComparePanel } from '../features/teams/trajectory-compare.jsx'
 
 const WINDOW_MS_DEFAULT = 3_600_000
 const SERIES_BUCKETS = 30
@@ -1584,6 +1585,7 @@ export function MonitorView({
   onRefreshTelemetry,
   section: sectionProp = undefined,
   initialSection = 'overview',
+  initialDeliveryMode = 'waterfall',
   WaterfallComponent = null,
 }) {
   const controlledRaw = perspective !== undefined ? perspective : sectionProp
@@ -1604,6 +1606,7 @@ export function MonitorView({
   )
 
   const [heroMode, setHeroMode] = useState('matrix') // 'matrix' | 'donut'
+  const [deliveryMode, setDeliveryMode] = useState(() => (initialDeliveryMode === 'timetravel' ? 'timetravel' : 'waterfall'))
   const [engineFilter, setEngineFilter] = useState('all') // 'all' | 'dsh' | 'acp' | 'herdr' | 'remote' | 'bot'
   const [eventFilter, setEventFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState(null)
@@ -2007,6 +2010,33 @@ export function MonitorView({
       setDiagNotice('已生成 OTel JSON')
     }
   }, [transport, effectiveWaterfall, now])
+
+  const handleWaterfallCheckpoint = useCallback(async (track) => {
+    if (!track || typeof transport?.createCheckpoint !== 'function') return
+    const pane = track.paneId ? model.paneById.get(track.paneId) : null
+    try {
+      const res = await transport.createCheckpoint({
+        sessionId: track.sessionId || track.paneId || track.id,
+        paneId: track.paneId || track.id,
+        cwd: pane?.cwd || track.cwd || '',
+        step: Array.isArray(track.spans) ? track.spans.length : 0,
+      })
+      if (res && res.ok !== false) setDiagNotice('已创建 Git 快照')
+    } catch { /* ignore */ }
+  }, [transport, model.paneById])
+
+  const handleWaterfallFork = useCallback(async (track) => {
+    if (!track || typeof transport?.forkSessionAtStep !== 'function') return
+    try {
+      const res = await transport.forkSessionAtStep({
+        sessionId: track.sessionId || track.paneId || track.id,
+        boundarySeq: Array.isArray(track.spans) ? track.spans.length : 0,
+        label: track.label || undefined,
+      })
+      const childId = res?.childSessionId || res?.sessionId
+      if (res && res.ok !== false && childId) openNativeChat(childId)
+    } catch { /* ignore */ }
+  }, [transport, openNativeChat])
 
   const handleInspectPane = useCallback(
     (paneOrId) => {
@@ -2602,27 +2632,66 @@ export function MonitorView({
       {/* Perspective 4: 交付与追踪 (delivery) */}
       {activePerspective === 'delivery' && (
         <>
-          <SectionCard icon={IconWaterfall} tone="teal" title="跨代理轨迹与异常" meta={`${effectiveWaterfall.tracks.length} 轨迹 · ${effectiveAnomalies.length} 异常`}>
-            {WaterfallComponent ? (
-              <WaterfallComponent
-                waterfall={effectiveWaterfall}
-                anomalies={effectiveAnomalies}
-                loading={waterfallLoading}
-                onOpenNativeChat={openNativeChat}
-                onExportOtel={handleExportOtel}
-                compact={false}
-              />
-            ) : (
-              <BuiltinMultiAgentWaterfall
-                waterfall={effectiveWaterfall}
-                anomalies={effectiveAnomalies}
-                loading={waterfallLoading}
-                onOpenNativeChat={openNativeChat}
-                onExportOtel={handleExportOtel}
-                compact={false}
-              />
-            )}
-          </SectionCard>
+          <div className="fl-tt-subbar" data-delivery-subswitch="true">
+            <div className="dsh-fleet-mac-segmented dsh-fleet-mac-segmented--sm" role="tablist" aria-label="交付与追踪子视图">
+              <button
+                type="button"
+                role="tab"
+                data-delivery-tab="waterfall"
+                aria-selected={deliveryMode === 'waterfall'}
+                className={`dsh-fleet-mac-seg-btn ${deliveryMode === 'waterfall' ? 'dsh-fleet-mac-seg-btn--active' : ''}`}
+                onClick={() => setDeliveryMode('waterfall')}
+              >
+                <IconWaterfall size={11} />
+                <span>轨迹瀑布</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-delivery-tab="timetravel"
+                aria-selected={deliveryMode === 'timetravel'}
+                className={`dsh-fleet-mac-seg-btn ${deliveryMode === 'timetravel' ? 'dsh-fleet-mac-seg-btn--active' : ''}`}
+                onClick={() => setDeliveryMode('timetravel')}
+              >
+                <IconGitMerge size={11} />
+                <span>双轨迹对比与时间旅行</span>
+              </button>
+            </div>
+            {diagNotice && <span className="dsh-fleet-pill" role="status">{diagNotice}</span>}
+          </div>
+
+          {deliveryMode === 'timetravel' ? (
+            <TrajectoryComparePanel
+              transport={transport}
+              tracks={effectiveWaterfall.tracks}
+              panes={model.agentPanes}
+              onOpenNativeChat={openNativeChat}
+            />
+          ) : (
+            <>
+              <SectionCard icon={IconWaterfall} tone="teal" title="跨代理轨迹与异常" meta={`${effectiveWaterfall.tracks.length} 轨迹 · ${effectiveAnomalies.length} 异常`}>
+                {WaterfallComponent ? (
+                  <WaterfallComponent
+                    waterfall={effectiveWaterfall}
+                    anomalies={effectiveAnomalies}
+                    loading={waterfallLoading}
+                    onOpenNativeChat={openNativeChat}
+                    onExportOtel={handleExportOtel}
+                    onCheckpoint={typeof transport?.createCheckpoint === 'function' ? handleWaterfallCheckpoint : null}
+                    onFork={typeof transport?.forkSessionAtStep === 'function' ? handleWaterfallFork : null}
+                    compact={false}
+                  />
+                ) : (
+                  <BuiltinMultiAgentWaterfall
+                    waterfall={effectiveWaterfall}
+                    anomalies={effectiveAnomalies}
+                    loading={waterfallLoading}
+                    onOpenNativeChat={openNativeChat}
+                    onExportOtel={handleExportOtel}
+                    compact={false}
+                  />
+                )}
+              </SectionCard>
 
           <SectionCard
             icon={IconWaterfall}
@@ -2826,6 +2895,8 @@ export function MonitorView({
               </div>
             )}
           </SectionCard>
+            </>
+          )}
         </>
       )}
 

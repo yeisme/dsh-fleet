@@ -7,6 +7,7 @@ import {
   IconEye,
   IconHistory,
   IconLink,
+  IconLock,
   IconRadio,
   IconShield,
   IconSpinner,
@@ -143,6 +144,18 @@ function resolveInitialAcpCwd(defaultCwd = '') {
   return direct || '~'
 }
 
+function extractAuthMethods(item) {
+  const raw = item?.authMethods ?? item?.runtime?.authMethods ?? []
+  if (!Array.isArray(raw)) return []
+  return raw
+    .map((m) => (typeof m === 'string'
+      ? { id: m, name: m }
+      : (m && typeof m === 'object'
+        ? { ...m, id: String(m.id ?? m.methodId ?? m.name ?? ''), name: String(m.name ?? m.label ?? m.id ?? '登录') }
+        : null)))
+    .filter((m) => m && m.id)
+}
+
 export function AcpSection({
   enabled = true,
   sessions = [],
@@ -155,6 +168,7 @@ export function AcpSection({
   baseUrl = '',
   onToggle,
   onConnect,
+  onAuthenticate,
   onResume,
   onStop,
   onSelectPane,
@@ -169,6 +183,8 @@ export function AcpSection({
   const [showUninstalled, setShowUninstalled] = useState(false)
   const [resumingId, setResumingId] = useState(null)
   const [stoppingId, setStoppingId] = useState(null)
+  const [authBusyId, setAuthBusyId] = useState(null)
+  const [authNotice, setAuthNotice] = useState(null)
   const [resumeError, setResumeError] = useState(null)
   const cwdDirtyRef = useRef(false)
 
@@ -274,6 +290,55 @@ export function AcpSection({
     }
   }
 
+  async function handleAuthenticate(target, isSession = false) {
+    const methods = extractAuthMethods(target)
+    const primary = methods[0] || null
+    const key = String(target?.id || target?.paneId || target?.sessionId || target?.name || 'auth')
+    if (authBusyId) return
+    setAuthBusyId(key)
+    setAuthNotice(null)
+    setResumeError(null)
+    try {
+      if (typeof onAuthenticate === 'function') {
+        const res = await onAuthenticate(target, primary)
+        if (res && res.ok === false) {
+          setResumeError(String(res.message || res.reason || 'ACP 认证失败'))
+          return
+        }
+        setAuthNotice(String(res?.hint || `已完成「${target?.name || target?.title || key}」认证`))
+        onRefresh?.()
+        return
+      }
+      const authFn = transport?.authenticateAcpSession ?? resolvedApi?.acp?.authenticateAcpSession
+      if (isSession && typeof authFn === 'function') {
+        const res = await authFn.call(transport?.authenticateAcpSession ? transport : resolvedApi.acp, key, {
+          ...(primary?.id ? { methodId: primary.id } : {}),
+        })
+        if (!res || res.ok === false) {
+          setResumeError(String(res?.message || res?.hint || res?.reason || 'ACP 会话认证失败'))
+          return
+        }
+        setAuthNotice(String(res.hint || `会话「${target?.title || key}」认证成功`))
+        onRefresh?.()
+        return
+      }
+      if (primary?.command) {
+        try { await globalThis.navigator?.clipboard?.writeText?.(primary.command) } catch { /* ignore */ }
+        setAuthNotice(`请在终端运行认证命令（已复制）：${primary.command}`)
+      } else if (primary?.url) {
+        setAuthNotice(`请访问认证地址：${primary.url}`)
+      } else if (Array.isArray(primary?.envVars) && primary.envVars.length > 0) {
+        setAuthNotice(`请配置环境变量：${primary.envVars.join(', ')}`)
+      } else {
+        setAuthNotice(`已就绪认证方式：${primary?.name || '终端认证'}`)
+      }
+    } catch (error) {
+      setResumeError(String(error?.message || error || 'ACP 认证请求异常'))
+    } finally {
+      setAuthBusyId(null)
+    }
+  }
+
   async function handleStop(session) {
     const sessionId = session?.id || session?.paneId || session?.sessionId
     if (!sessionId || stoppingId || resumingId) return
@@ -353,6 +418,27 @@ export function AcpSection({
                 </button>
               </div>
             )}
+            {authNotice && (
+              <div
+                className="connections-callout"
+                role="status"
+                data-acp-auth-notice="true"
+                style={{ justifyContent: 'space-between', background: 'var(--fl-bg-sheet-solid)' }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <IconLock size={14} />
+                  <span>{authNotice}</span>
+                </span>
+                <button
+                  type="button"
+                  className="connections-link"
+                  aria-label="关闭认证提示"
+                  onClick={() => setAuthNotice(null)}
+                >
+                  <IconClose size={12} />
+                </button>
+              </div>
+            )}
             {launchable.length === 0 && templates.length === 0 ? (
               <p className="connections-empty">未在本机 PATH 检出内置 ACP CLI，可使用下方自定义命令接入。</p>
             ) : (
@@ -364,13 +450,30 @@ export function AcpSection({
                   {launchable.map((item) => {
                     const rowKey = item.id || item.command || item.name
                     const rowBusy = launchingKey === rowKey
+                    const authMethods = extractAuthMethods(item)
+                    const authBusy = authBusyId === rowKey
                     const targetCwd = cwd.trim() || item.cwd || defaultCwd || '~'
                     return (
                       <article key={rowKey} className="connections-row" data-acp-cli-row={rowKey}>
                         <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
                         <strong>{item.name || item.command || item.id}</strong>
                         <code>{Array.isArray(item.argv) ? item.argv.join(' ') : (item.command || '')}</code>
-                        <span className="connections-chip">已安装</span>
+                        <span className="connections-chip" data-acp-launch-mode={item.launchMode || 'binary'}>
+                          {item.launchMode === 'npx' ? 'npx 就绪' : '已安装'}
+                        </span>
+                        {authMethods.length > 0 && (
+                          <button
+                            type="button"
+                            className="connections-link"
+                            data-acp-preset-auth-btn={rowKey}
+                            disabled={Boolean(authBusyId)}
+                            title={authMethods.map((m) => m.name).join(' / ')}
+                            onClick={() => { void handleAuthenticate(item, false) }}
+                          >
+                            {authBusy ? <IconSpinner size={12} className="dsh-fleet-spin" /> : <IconLock size={12} />}
+                            <span>终端认证</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="connections-link"
@@ -379,7 +482,7 @@ export function AcpSection({
                           onClick={() => {
                             void launchAcp(rowKey, {
                               presetId: item.id,
-                              argv: item.argv || [item.command || item.name],
+                              argv: item.launchMode === 'npx' && Array.isArray(item.npxArgv) ? item.npxArgv : (item.argv || [item.command || item.name]),
                               cwd: targetCwd,
                               env: item.env || {},
                               confirm: true,
@@ -409,14 +512,43 @@ export function AcpSection({
                     </div>
                     {showUninstalled && (
                       <div className="connections-group" data-acp-uninstalled-list="true">
-                        {templates.map((item) => (
-                          <article key={item.id || item.name} className="connections-row" style={{ opacity: 0.72 }}>
-                            <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
-                            <strong>{item.name || item.id}</strong>
-                            <code>{Array.isArray(item.argv) ? item.argv.join(' ') : ''}</code>
-                            <span className="connections-chip">未安装</span>
-                          </article>
-                        ))}
+                        {templates.map((item) => {
+                          const rowKey = item.id || item.name
+                          const canNpxTry = item.launchMode === 'npx-template' && Array.isArray(item.npxArgv)
+                          const targetCwd = cwd.trim() || item.cwd || defaultCwd || '~'
+                          return (
+                            <article key={rowKey} className="connections-row" style={{ opacity: 0.82 }}>
+                              <AgentGlyph kind={item.kind || item.id || item.binary || item.command || item.label || item.name} size={18} />
+                              <strong>{item.name || item.id}</strong>
+                              <code>{item.installHint || (Array.isArray(item.argv) ? item.argv.join(' ') : '')}</code>
+                              {Array.isArray(item.envHints) && item.envHints.length > 0 && (
+                                <span className="connections-chip" title={`推荐环境变量: ${item.envHints.join(', ')}`}>
+                                  {item.envHints[0]}
+                                </span>
+                              )}
+                              <span className="connections-chip">{canNpxTry ? 'npx 可试用' : '未安装'}</span>
+                              {canNpxTry && (
+                                <button
+                                  type="button"
+                                  className="connections-link"
+                                  data-acp-launch-btn={rowKey}
+                                  disabled={Boolean(launchingKey)}
+                                  onClick={() => {
+                                    void launchAcp(rowKey, {
+                                      presetId: item.id,
+                                      argv: item.npxArgv,
+                                      cwd: targetCwd,
+                                      env: item.env || {},
+                                      confirm: true,
+                                    }, item.name || item.id)
+                                  }}
+                                >
+                                  <span>npx 启动</span>
+                                </button>
+                              )}
+                            </article>
+                          )
+                        })}
                       </div>
                     )}
                   </div>
@@ -470,6 +602,9 @@ export function AcpSection({
                   const shortCwd = formatShortCwd(session.cwd)
                   const countLabel = formatCounts(session)
                   const meta = statusMeta(session)
+                  const sessionAuthMethods = extractAuthMethods(session)
+                  const needsAuth = Boolean(session.authRequired || session.runtime?.authRequired || sessionAuthMethods.length > 0)
+                  const authBusy = authBusyId === sessionId
                   return (
                     <article
                       key={sessionId}
@@ -499,6 +634,19 @@ export function AcpSection({
                           <span className={meta.dotClass} style={{ marginRight: 5 }} />
                           {meta.label}
                         </span>
+                        {needsAuth && (
+                          <button
+                            type="button"
+                            className="connections-link"
+                            data-acp-session-auth-btn={sessionId}
+                            disabled={actionBusy || Boolean(authBusyId)}
+                            title={sessionAuthMethods.map((m) => m.name).join(' / ') || '终端认证'}
+                            onClick={() => { void handleAuthenticate(session, true) }}
+                          >
+                            {authBusy ? <IconSpinner size={12} className="dsh-fleet-spin" /> : <IconLock size={12} />}
+                            <span>{session.authRequired || session.runtime?.authRequired ? '登录' : '终端认证'}</span>
+                          </button>
+                        )}
                         {running ? (
                           <>
                             <button

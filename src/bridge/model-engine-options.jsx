@@ -13,10 +13,59 @@ import {
 } from './fleet-bridge-store.js'
 import { setBridgedAcpConfig } from './fleet-bridge-store.js'
 
+const SPEED_LABEL_MAP = Object.freeze({
+  fast: '极速',
+  standard: '标准',
+  normal: '标准',
+  default: '标准',
+  thorough: '深度',
+  deep: '深度',
+})
+
+export function formatSpeedLabel(value, rawLabel = '') {
+  const key = String(value ?? '').trim().toLowerCase()
+  const label = String(rawLabel ?? '').trim()
+  if (SPEED_LABEL_MAP[key] && (!label || label.toLowerCase() === key)) {
+    return SPEED_LABEL_MAP[key]
+  }
+  return label || SPEED_LABEL_MAP[key] || String(value ?? '').trim()
+}
+
+export function extractSpeedOptions(runtime) {
+  if (!runtime || typeof runtime !== 'object') {
+    return { currentSpeed: '', currentSpeedLabel: '', speedConfigId: null, speedOptions: [] }
+  }
+  const configOptions = Array.isArray(runtime.configOptions) ? runtime.configOptions : []
+  const rawSpeedCfg = configOptions.find(
+    (o) => o && typeof o === 'object' && (o.category === 'speed' || String(o.id ?? '').toLowerCase() === 'speed'),
+  ) || null
+  const speedConfigId = runtime.speedConfigId
+    ? String(runtime.speedConfigId)
+    : (rawSpeedCfg?.id ? String(rawSpeedCfg.id) : null)
+  const rawList = Array.isArray(runtime.speedOptions) && runtime.speedOptions.length > 0
+    ? runtime.speedOptions
+    : (Array.isArray(rawSpeedCfg?.options) ? rawSpeedCfg.options : [])
+  const seen = new Set()
+  const speedOptions = []
+  for (const entry of rawList) {
+    if (!entry) continue
+    const val = typeof entry === 'string'
+      ? entry.trim()
+      : String(entry.value ?? entry.id ?? entry.name ?? '').trim()
+    if (!val || seen.has(val)) continue
+    seen.add(val)
+    const rawLabel = typeof entry === 'string' ? '' : String(entry.label ?? entry.name ?? '')
+    speedOptions.push({ value: val, label: formatSpeedLabel(val, rawLabel) })
+  }
+  const currentSpeed = String(runtime.speed ?? runtime.currentSpeed ?? rawSpeedCfg?.currentValue ?? '').trim()
+  const matched = currentSpeed ? speedOptions.find((o) => o.value === currentSpeed) : null
+  const currentSpeedLabel = matched?.label || (currentSpeed ? formatSpeedLabel(currentSpeed) : '')
+  return { currentSpeed, currentSpeedLabel, speedConfigId, speedOptions }
+}
+
 const KNOWN_PRESET_GLYPHS = new Set([
   'dsh',
   'opencode',
-  'gemini',
   'herdr',
   'acp',
   'claude',
@@ -27,6 +76,9 @@ const KNOWN_PRESET_GLYPHS = new Set([
   'aider',
   'goose',
   'qwen',
+  'kimi',
+  'copilot',
+  'gemini',
 ])
 
 const FALLBACK_ACP_PRESET = Object.freeze({
@@ -140,6 +192,8 @@ export function resolvePresetGlyphKind(preset) {
     if (raw.includes('aider')) return 'aider'
     if (raw.includes('goose')) return 'goose'
     if (raw.includes('qwen')) return 'qwen'
+    if (raw.includes('kimi')) return 'kimi'
+    if (raw.includes('copilot')) return 'copilot'
     if (raw === 'pi' || raw.startsWith('pi-')) return 'pi'
   }
   return 'acp'
@@ -169,6 +223,7 @@ export function normalizeInstalledAcpPresets(payload) {
       name: String(entry.name || id).trim(),
       kind: resolvePresetGlyphKind(entry),
       argv: argv && argv.length > 0 ? argv : undefined,
+      launchMode: entry.launchMode || 'binary',
       isFallback: false,
     })
   }
@@ -313,10 +368,19 @@ export function FleetModelEngineOptions({
     () => (isActiveAcp ? extractRuntimeOptions(rawRuntime) : null),
     [isActiveAcp, rawRuntime],
   )
+  const speedInfo = useMemo(
+    () => (isActiveAcp ? extractSpeedOptions(rawRuntime) : { currentSpeed: '', currentSpeedLabel: '', speedConfigId: null, speedOptions: [] }),
+    [isActiveAcp, rawRuntime],
+  )
   const showAcpRuntimeSection = Boolean(
     isActiveAcp
     && runtimeOpts
-    && (runtimeOpts.modelOptions.length > 0 || runtimeOpts.modeOptions.length > 0),
+    && (
+      runtimeOpts.modelOptions.length > 0
+      || runtimeOpts.modeOptions.length > 0
+      || runtimeOpts.thoughtLevelOptions?.length > 0
+      || speedInfo.speedOptions.length > 0
+    ),
   )
 
   const [acpPresets, setAcpPresets] = useState([FALLBACK_ACP_PRESET])
@@ -402,7 +466,11 @@ export function FleetModelEngineOptions({
     setConfigError('')
     const payload = kind === 'mode'
       ? (runtimeOpts?.modeConfigId ? { configId: runtimeOpts.modeConfigId, value } : { modeId: value })
-      : (runtimeOpts?.modelConfigId ? { configId: runtimeOpts.modelConfigId, value } : { modelId: value })
+      : kind === 'speed'
+        ? { speed: value }
+        : kind === 'thought'
+          ? (runtimeOpts?.thoughtLevelConfigId ? { configId: runtimeOpts.thoughtLevelConfigId, value } : { thoughtLevel: value })
+          : (runtimeOpts?.modelConfigId ? { configId: runtimeOpts.modelConfigId, value } : { modelId: value })
     try {
       const client = apiClient ?? createFleetApiClient()
       const res = typeof onSetAcpConfig === 'function'
@@ -490,6 +558,63 @@ export function FleetModelEngineOptions({
                     disabled={disabled}
                     className={'fl-br-p' + (isActive ? ' is-active' : '')}
                     onClick={() => void handleAcpConfigChange('mode', opt.value)}
+                  >
+                    {itemBusy && <IconSpinner size={10} className="dsh-fleet-spin" />}
+                    <span>{opt.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          {speedInfo.speedOptions.length > 0 && (
+            <div
+              role="group"
+              aria-label="ACP 速度模式"
+              data-fleet-acp-speeds="true"
+              style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, padding: '2px 8px 4px' }}
+            >
+              <span style={{ fontSize: 11, color: 'var(--fleet-text-3)', marginRight: 2 }}>速度</span>
+              {speedInfo.speedOptions.map((opt) => {
+                const isActive = opt.value === speedInfo.currentSpeed
+                const itemBusy = configBusyKey === `speed:${opt.value}`
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isActive}
+                    data-fleet-acp-speed={opt.value}
+                    disabled={disabled}
+                    className={'fl-br-p' + (isActive ? ' is-active' : '')}
+                    onClick={() => void handleAcpConfigChange('speed', opt.value)}
+                  >
+                    {itemBusy && <IconSpinner size={10} className="dsh-fleet-spin" />}
+                    <span>{opt.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          {runtimeOpts.thoughtLevelOptions?.length > 0 && (
+            <div
+              role="group"
+              aria-label="ACP 推理强度"
+              data-fleet-acp-thought-levels="true"
+              style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: '2px 6px 4px' }}
+            >
+              {runtimeOpts.thoughtLevelOptions.map((opt) => {
+                const isActive = opt.value === runtimeOpts.currentThoughtLevel
+                const itemBusy = configBusyKey === `thought:${opt.value}`
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isActive}
+                    data-fleet-acp-thought={opt.value}
+                    disabled={disabled}
+                    className={'fl-br-p' + (isActive ? ' is-active' : '')}
+                    onClick={() => void handleAcpConfigChange('thought', opt.value)}
                   >
                     {itemBusy && <IconSpinner size={10} className="dsh-fleet-spin" />}
                     <span>{opt.label}</span>
