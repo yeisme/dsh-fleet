@@ -23,6 +23,7 @@ import {
   createSpawnDomain,
   createStateDomain,
   createStreamDomain,
+  createTeamsDomain,
   createTelemetryDomain,
   createWorkspaceSyncDomain,
   createWorktreesDomain,
@@ -41,6 +42,7 @@ export function createFleetApiClient({ adapter = new HttpAdapter() } = {}) {
     machines: createMachinesDomain(adapter), bots: createBotsDomain(adapter), acp: createAcpDomain(adapter),
     notify: createNotifyDomain(adapter), cicd: createCicdDomain(adapter), blueprints: createBlueprintsDomain(adapter),
     workspaceSync: createWorkspaceSyncDomain(adapter), conflicts: createConflictsDomain(adapter),
+    teams: createTeamsDomain(adapter),
   }
 }
 
