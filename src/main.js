@@ -781,11 +781,46 @@ function registerFleet(ctx) {
     bridgeEffect('fleet: register sidebar footer filter action', 'sidebar.footer.action', {
       name: 'sidebar.footer.action', id: 'fleet-sidebar-footer-filter', order: 20,
     }, () => React.createElement(FleetWorkspaceFilterAction, { onOpenSyncHub: openSyncHub, placement: 'up' }))
+    const insertTextIntoComposer = (sid, text) => {
+      const snippet = String(text ?? '')
+      if (!snippet) return
+      try {
+        const sessSvc = clientSessionsService ?? sessionsService ?? safeProp(scope, 'sessions') ?? safeProp(ctx, 'sessions')
+        const convSvc = conversationService ?? safeProp(scope, 'conversation') ?? safeProp(ctx, 'conversation')
+        const binding = sid ? sessSvc?.binding?.(sid) : null
+        const inputHandle = binding?.ctx ? convSvc?.input?.for?.(binding.ctx) : null
+        if (typeof inputHandle?.insertText === 'function') {
+          inputHandle.insertText(snippet)
+          return
+        }
+        if (typeof inputHandle?.setDraft === 'function') {
+          inputHandle.setDraft(snippet)
+          return
+        }
+      } catch { /* fall through to DOM / clipboard */ }
+      try {
+        const doc = globalThis.document
+        const ta = doc?.querySelector?.('textarea:not([disabled]):not([readonly])')
+        if (ta && typeof ta.focus === 'function') {
+          ta.focus()
+          const setter = Object.getOwnPropertyDescriptor(globalThis.HTMLTextAreaElement?.prototype ?? {}, 'value')?.set
+          const nextVal = `${snippet}${ta.value || ''}`
+          if (setter) setter.call(ta, nextVal)
+          else ta.value = nextVal
+          ta.dispatchEvent(new Event('input', { bubbles: true }))
+          return
+        }
+      } catch { /* fall through to clipboard */ }
+      try {
+        void globalThis.navigator?.clipboard?.writeText?.(snippet)
+      } catch { /* ignore */ }
+    }
     bridgeEffect('fleet: register native bridge input dock', 'conversation.input.dock', {
       name: 'conversation.input.dock', id: 'fleet-bridge-dock', order: 10,
       inject: (sessionId) => ({ sessionId }),
     }, (props) => React.createElement(FleetBridgeInputDock, {
       ...props,
+      onInsertText: (text) => insertTextIntoComposer(props.sessionId, text),
       onOpenInFleet: openBridgeInFleet,
       onOpenTerminalTab: (sid) => openHerdrTerminalTab(sid || props.sessionId),
       onActiveSessionChange: (sid, desc) => {

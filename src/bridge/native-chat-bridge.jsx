@@ -46,12 +46,12 @@ import {
   requestBridgeOpenInFleet,
   requestBridgeOpenSession,
   resumeBridgedSession,
-  setBridgedAcpConfig,
   switchBridgedSessionEngine,
   useBridgePane,
   useBridgeSessionDescriptor,
   useFleetBinding,
 } from './fleet-bridge-store.js'
+import { setBridgedAcpConfig } from './fleet-bridge-store.js'
 import { extractSpeedOptions } from './model-engine-options.jsx'
 
 export { extractRuntimeOptions }
