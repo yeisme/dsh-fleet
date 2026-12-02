@@ -1191,6 +1191,44 @@ export class HttpAdapter {
       signal: opts.signal ?? null,
     })
   }
+  async saveWorkspaceTag(tag = {}) {
+    const res = await this._json(this.baseUrl + '/workspace-sync/tags', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'upsert', tag }),
+    })
+    this.cache.invalidate({ ns: 'workspace-sync' })
+    return res
+  }
+  async deleteWorkspaceTag(tagId) {
+    const id = isPlainObject(tagId) ? (tagId.tagId ?? tagId.id) : tagId
+    const res = await this._json(this.baseUrl + '/workspace-sync/tags', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'delete', tagId: id }),
+    })
+    this.cache.invalidate({ ns: 'workspace-sync' })
+    return res
+  }
+  async updateWorkspaceMeta(kindOrBody, key, patch) {
+    const body = isPlainObject(kindOrBody) ? kindOrBody : { kind: kindOrBody, key, patch }
+    const res = await this._json(this.baseUrl + '/workspace-sync/meta', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    this.cache.invalidate({ ns: 'workspace-sync' })
+    return res
+  }
+  async batchWorkspaceSync(body = {}) {
+    const res = await this._json(this.baseUrl + '/workspace-sync/batch', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...body, confirm: true }),
+    })
+    this.cache.invalidate({ ns: 'workspace-sync' })
+    return res
+  }
   async reconcileWorkspaceSync() {
     const res = await this._json(this.baseUrl + '/workspace-sync/reconcile', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) })
     this.cache.invalidate({ ns: 'workspace-sync' })
