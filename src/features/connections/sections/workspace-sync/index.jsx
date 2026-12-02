@@ -13,7 +13,10 @@ import {
   IconTrash,
 } from '../../../../ui/primitives/icons.jsx'
 import { AppleSelect } from '../../../../ui/primitives/apple-select.jsx'
+import { DshSwitch } from '../../../../ui/dsh-bridge.jsx'
+import { setEngineSyncToggle } from '../../../../bridge/fleet-bridge-store.js'
 import { connectionClient } from '../../api.js'
+import { WorkspaceManager } from './workspace-manager.jsx'
 
 const SYNC_MODES = [
   { value: 'active-24h', label: '仅活跃 24h' },
@@ -27,7 +30,46 @@ const ENGINE_FILTERS = [
   { value: 'acp', label: 'ACP' },
 ]
 
-const EMPTY = { enabled: true, syncMode: 'active-24h', hideShells: true, hideDormantHours: 24, engineFilter: 'all', activeOnly: false, hiddenWorkspaces: [], hiddenSessions: [], includedWorkspaces: [] }
+const EMPTY = {
+  enabled: true,
+  syncMode: 'active-24h',
+  hideShells: true,
+  hideDormantHours: 24,
+  engineFilter: 'all',
+  activeOnly: false,
+  syncAcp: true,
+  syncHerdr: true,
+  hiddenWorkspaces: [],
+  hiddenSessions: [],
+  includedWorkspaces: [],
+}
+
+function SyncEngineSwitch({ label, checked, onChange, testId }) {
+  const fallback = (
+    <input
+      type="checkbox"
+      checked={checked}
+      aria-label={label}
+      onChange={(event) => onChange(event.target.checked)}
+    />
+  )
+  return (
+    <label
+      className="connections-checkbox"
+      data-sync-switch={testId}
+      style={{ display: 'inline-flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
+    >
+      <DshSwitch
+        checked={checked}
+        onCheckedChange={(next) => onChange(Boolean(next))}
+        onChange={(next) => onChange(typeof next === 'boolean' ? next : Boolean(next?.target?.checked))}
+        aria-label={label}
+        fallback={fallback}
+      />
+      <span>{label}</span>
+    </label>
+  )
+}
 const finite = (v) => typeof v === 'number' && Number.isFinite(v)
 
 function resolveCleanupCount(numField, arrField) {
@@ -126,6 +168,7 @@ export function WorkspaceSyncSection({
   const [liveDiagnostics, setLiveDiagnostics] = useState(null)
   const [diagBusy, setDiagBusy] = useState(false)
   const [diagStatus, setDiagStatus] = useState('')
+  const [catalogData, setCatalogData] = useState({ workspaceCatalog: null, bindings: [] })
 
   const api = useMemo(() => {
     if (externalApi && typeof externalApi === 'object') return externalApi
@@ -136,8 +179,23 @@ export function WorkspaceSyncSection({
     }
   }, [externalApi, transport, baseUrl])
 
+  const loadCatalog = useCallback(async () => {
+    const fn = api?.workspaceSync?.getBindings
+    if (typeof fn !== 'function') return
+    try {
+      const res = await fn()
+      if (res && res.ok !== false) {
+        setCatalogData({
+          workspaceCatalog: Array.isArray(res.workspaceCatalog) ? res.workspaceCatalog : null,
+          bindings: Array.isArray(res.bindings) ? res.bindings : [],
+        })
+      }
+    } catch { /* ignore when backend bindings endpoint is unavailable */ }
+  }, [api])
+
   useEffect(() => { if (prefs) setDraft({ ...EMPTY, ...prefs }) }, [prefs])
   useEffect(() => { if (!prefs) void onLoad?.() }, [])
+  useEffect(() => { void loadCatalog() }, [loadCatalog])
 
   const loadDiagnostics = useCallback(async () => {
     if (typeof onRefreshDiagnostics === 'function') {
@@ -232,7 +290,7 @@ export function WorkspaceSyncSection({
   return (
     <section className="connections-section" aria-labelledby="connections-workspace-sync-title">
       <header className="connections-section-head">
-        <div className="connections-head-copy"><IconTile icon={IconEye} tone="blue" size={32} /><div><h2 id="connections-workspace-sync-title">工作区同步与隐藏</h2><p className="connections-muted">DSH 左侧工作区默认同步策略。隐藏仅影响 DSH 左侧栏展示，不会终止后台进程。</p></div></div>
+        <div className="connections-head-copy"><IconTile icon={IconEye} tone="blue" size={32} /><div><h2 id="connections-workspace-sync-title">工作区同步与管理</h2><p className="connections-muted">聚合管理 ACP 与 Herdr 工作区、标签库及工作区同步与隐藏策略。隐藏仅影响 DSH 左侧栏展示，不会终止后台进程。</p></div></div>
         <div className="connections-actions">
           <button type="button" className="connections-link" data-workspace-sync-cleanup="true" onClick={() => void handleCleanup()} disabled={cleanupBusy}>
             {cleanupBusy ? <IconSpinner size={12} className="dsh-fleet-spin" /> : <IconTrash size={12} />}
@@ -241,11 +299,40 @@ export function WorkspaceSyncSection({
           <button type="button" className="connections-primary" onClick={() => void save()} disabled={busy}><IconRefresh size={12} /><span>{busy ? '保存中' : '保存策略'}</span></button>
         </div>
       </header>
+
+      {/* Aggregated Workspace & Tag Management Workbench */}
+      <WorkspaceManager
+        catalog={catalogData.workspaceCatalog}
+        bindings={catalogData.bindings}
+        prefs={draft}
+        api={api}
+        onRefresh={() => { void loadCatalog(); void onLoad?.() }}
+        onUnhide={onUnhide}
+      />
+
       <div className="connections-form connections-sync-form">
         <label>同步策略<AppleSelect value={draft.syncMode} onChange={(value) => patch({ syncMode: value })} ariaLabel="同步策略" options={SYNC_MODES} /></label>
         <label>引擎筛选<AppleSelect value={draft.engineFilter} onChange={(value) => patch({ engineFilter: value })} ariaLabel="引擎筛选" options={ENGINE_FILTERS} /></label>
         <label>闲置阈值（小时）<input type="number" min="0" value={draft.hideDormantHours} onChange={(event) => patch({ hideDormantHours: Number(event.target.value) })} /></label>
         <label className="connections-checkbox"><input type="checkbox" checked={draft.enabled !== false} onChange={(event) => patch({ enabled: event.target.checked })} />启用工作区同步</label>
+        <SyncEngineSwitch
+          label="同步 ACP 工作区"
+          testId="sync-acp"
+          checked={draft.syncAcp !== false}
+          onChange={(next) => {
+            patch({ syncAcp: next })
+            setEngineSyncToggle('acp', next, { persist: false })
+          }}
+        />
+        <SyncEngineSwitch
+          label="同步 Herdr 工作区"
+          testId="sync-herdr"
+          checked={draft.syncHerdr !== false}
+          onChange={(next) => {
+            patch({ syncHerdr: next })
+            setEngineSyncToggle('herdr', next, { persist: false })
+          }}
+        />
         <label className="connections-checkbox"><input type="checkbox" checked={draft.hideShells !== false} onChange={(event) => patch({ hideShells: event.target.checked })} />默认隐藏纯 Shell</label>
         <label className="connections-checkbox"><input type="checkbox" checked={draft.activeOnly === true} onChange={(event) => patch({ activeOnly: event.target.checked })} />仅展示活跃面板</label>
       </div>
