@@ -365,19 +365,19 @@ describe('V22 Lane 3: fleet-bridge-store tags, filters & optimistic actions', ()
     })
 
     // Create custom tag and apply it
-    const created = await createSyncTag({ id: 'custom-urgent', label: '紧急修复', color: 'rose' })
+    const created = await createSyncTag({ id: 'custom-urgent', label: '紧急修复', color: 'rose' }, { client: null })
     assert.equal(created.ok, true)
-    await toggleWorkspaceTag('/work/beta', 'custom-urgent')
+    await toggleWorkspaceTag('/work/beta', 'custom-urgent', { client: null })
     setTagFilter(['custom-urgent'], { persist: false })
     assert.equal(getSessionTags('fleet-acp-1').some((t) => t.id === 'custom-urgent'), true)
 
     // Delete cascades out of workspaceMeta and tagFilter
-    await deleteSyncTag('custom-urgent')
+    await deleteSyncTag('custom-urgent', { client: null })
     assert.equal(getWorkspaceSyncPrefs().tags.some((t) => t.id === 'custom-urgent'), false)
     assert.equal(getWorkspaceMeta('/work/beta').tagIds.includes('custom-urgent'), false)
 
     // Pinning + status filter + sidebar counts
-    await toggleWorkspacePin('/work/beta')
+    await toggleWorkspacePin('/work/beta', { client: null })
     assert.equal(isSessionPinned('fleet-acp-1'), true)
     setStatusFilter('pinned', { persist: false })
     assert.equal(doesSessionMatchFilters('fleet-acp-1').matchStatus, true)

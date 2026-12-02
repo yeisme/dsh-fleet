@@ -34,7 +34,9 @@ import { resolveNativeSessionIdForPane } from './fleet/pane-helpers.js'
 import { getSharedFleetStore } from './fleet/store-client.js'
 import { FleetBridgeInputDock, FleetHerdrTerminalView } from './bridge/native-chat-bridge.jsx'
 import { FleetModelEngineOptions } from './bridge/model-engine-options.jsx'
-import { FleetSidebarSessionHover, FleetSidebarSessionLeading, FleetSidebarSessionMenuItem, FleetSidebarSessionTrailing, FleetWorkspaceFilterAction } from './bridge/sidebar-workspace-slots.jsx'
+import { installModelDirectoryBridge } from './bridge/model-directory-bridge.js'
+import { registerAcpSlashTrigger } from './bridge/acp-slash-trigger.js'
+import { FleetSidebarSessionHover, FleetSidebarSessionLeading, FleetSidebarSessionMenuItem, FleetSidebarSessionTrailing, FleetViewOptionsIntegrator } from './bridge/sidebar-workspace-slots.jsx'
 import {
   findBridgeSessionIdByPaneId,
   getBindingForSession,
@@ -775,12 +777,9 @@ function registerFleet(ctx) {
       onOpenInFleet: openBridgeInFleet,
       onOpenTerminal: openBridgeTerminal,
     }))
-    bridgeEffect('fleet: register workspace filter action', 'sidebar.panellist.actions', {
-      name: 'sidebar.panellist.actions', id: 'fleet-bridge-filter', order: 20,
-    }, () => React.createElement(FleetWorkspaceFilterAction, { onOpenSyncHub: openSyncHub, placement: 'down' }))
-    bridgeEffect('fleet: register sidebar footer filter action', 'sidebar.footer.action', {
-      name: 'sidebar.footer.action', id: 'fleet-sidebar-footer-filter', order: 20,
-    }, () => React.createElement(FleetWorkspaceFilterAction, { onOpenSyncHub: openSyncHub, placement: 'up' }))
+    bridgeEffect('fleet: register view options integrator overlay', 'shell.overlay', {
+      name: 'shell.overlay', id: 'fleet-view-options-integrator', order: 20,
+    }, () => React.createElement(FleetViewOptionsIntegrator, { onOpenSyncHub: openSyncHub }))
     const insertTextIntoComposer = (sid, text) => {
       const snippet = String(text ?? '')
       if (!snippet) return
@@ -841,6 +840,32 @@ function registerFleet(ctx) {
       },
     }))
   })
+
+  try {
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['modelDirectories'], (scope) => {
+        const dispose = installModelDirectoryBridge(scope)
+        if (typeof dispose === 'function') scope.effect?.(() => dispose, 'fleet: model directory per-session bridge')
+      })
+    } else if (ctx.modelDirectories) {
+      installModelDirectoryBridge(ctx)
+    }
+  } catch (error) {
+    console.warn('[dsh-fleet] optional modelDirectories bridge unavailable:', error)
+  }
+
+  try {
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['inputTriggers'], (scope) => {
+        const dispose = registerAcpSlashTrigger(scope)
+        if (typeof dispose === 'function') scope.effect?.(() => dispose, 'fleet: acp slash command trigger')
+      })
+    } else if (ctx.inputTriggers) {
+      registerAcpSlashTrigger(ctx)
+    }
+  } catch (error) {
+    console.warn('[dsh-fleet] optional inputTriggers bridge unavailable:', error)
+  }
 
   const registerWorkspaceContextMenu = (contextMenus, scope) => {
     try {

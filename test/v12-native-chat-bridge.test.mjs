@@ -11,7 +11,7 @@ describe('V12 native Chat bridge', () => {
     const bridge = await import('../src/bridge/fleet-bridge-store.js')
     assert.equal(bridge.getBindingForSession('missing-session'), null)
     assert.deepEqual(bridge.setBridgeFilterState({ engineFilter: 'herdr', activeOnly: true, hideShells: true }), {
-      engineFilter: 'herdr', activeOnly: true, hideShells: true,
+      engineFilter: 'herdr', activeOnly: true, hideShells: true, statusFilter: 'all', tagFilter: [], syncAcp: true, syncHerdr: true,
     })
     assert.equal(bridge.getBindingForSession('missing-session'), null)
     assert.doesNotThrow(() => bridge.setBridgeFilterState({ engineFilter: 'invalid' }))

@@ -269,44 +269,41 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
     assert.ok(injectedStyles.length > 0, 'ensureFleetStyles() must inject styles on mount')
     await flushMicrotasks()
 
-    // Re-render after listAcp() resolves
+    // Re-render after listAcp() resolves: V22 renders a single 34px `运行引擎` trigger row
+    // opening a body-portaled `<DshMenu>` so ModelSelect's 360px container never clips bottom buttons.
     const tree = harness.render(FleetModelEngineOptions, baseProps)
     assert.equal(tree.props.className, 'dsh-fleet-root')
     assert.equal(tree.props.style.height, 'auto')
     assert.equal(tree.props.style.width, '100%')
     assert.equal(tree.props.style.overflow, 'visible')
     assert.equal(tree.props.style.background, 'transparent')
-    assert.ok(extractText(tree).includes('运行引擎'), 'section title 运行引擎 must render')
+    assert.ok(extractText(tree).includes('运行引擎'), 'trigger row 运行引擎 must render')
 
-    const buttons = collectNodes(tree, (n) => n.type === 'button')
-    assert.equal(buttons.length, 5, 'should render DSH + 3 installed ACP presets + Herdr')
+    const engineTrigger = collectNodes(tree, (n) => n.type === 'button' && n.props?.['data-fleet-engine-trigger'] === 'true')[0]
+    assert.ok(engineTrigger, '运行引擎 trigger button must render')
+    assert.ok(extractText(engineTrigger).includes('DSH 原生'))
 
-    // 1. DSH 原生 row
-    const dshBtn = buttons.find((b) => b.props['data-fleet-engine'] === 'dsh')
+    // Open fallback menu (in headless test without DshMenu primitive)
+    engineTrigger.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
+    const openTree = harness.render(FleetModelEngineOptions, baseProps)
+    const buttons = collectNodes(openTree, (n) => n.type === 'button')
+
+    // 1. DSH 原生 item
+    const dshBtn = buttons.find((b) => b.props['data-fleet-menu-item'] === 'dsh')
     assert.ok(dshBtn)
-    assert.equal(dshBtn.props.role, 'menuitemradio')
-    assert.equal(dshBtn.props['aria-checked'], true)
     assert.ok(extractText(dshBtn).includes('DSH 原生'))
-    const dshGlyph = collectNodes(dshBtn, (n) => n.type === 'svg' && n.props['data-agent-glyph'] === 'dsh')
-    assert.equal(dshGlyph.length, 1, 'DSH row must render dsh AgentGlyph')
-    const dshCheck = collectNodes(dshBtn, (n) => n.props?.['data-fleet-engine-check'] === 'true')
-    assert.equal(dshCheck.length, 1, 'DSH row must show active check on non-bridged session')
     dshBtn.props.onClick()
     assert.equal(dismissed.length, 1, 'clicking DSH 原生 must call dismiss()')
 
-    // 2. Installed ACP rows
-    const acpButtons = buttons.filter((b) => b.props['data-fleet-engine'] === 'acp')
+    // Re-open menu for ACP preset click
+    engineTrigger.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
+    const openTree2 = harness.render(FleetModelEngineOptions, baseProps)
+    const acpButtons = collectNodes(openTree2, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('acp:'))
     assert.equal(acpButtons.length, 3, 'only available=true ACP presets should render')
     assert.deepEqual(
-      acpButtons.map((b) => b.props['data-fleet-preset']),
-      ['opencode-acp', 'gemini-acp', 'dsh-acp'],
+      acpButtons.map((b) => b.props['data-fleet-menu-item']),
+      ['acp:opencode-acp', 'acp:gemini-acp', 'acp:dsh-acp'],
     )
-    for (const [idx, expectedGlyph] of [[0, 'opencode'], [1, 'gemini'], [2, 'dsh']]) {
-      const btn = acpButtons[idx]
-      assert.ok(extractText(btn).includes('已安装'), 'installed ACP row must show 已安装 tag')
-      const glyph = collectNodes(btn, (n) => n.type === 'svg' && n.props['data-agent-glyph'] === expectedGlyph)
-      assert.equal(glyph.length, 1, `preset #${idx} must render ${expectedGlyph} AgentGlyph`)
-    }
 
     // Click OpenCode (ACP)
     acpButtons[0].props.onClick()
@@ -321,18 +318,15 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
     assert.equal(opened.length, 1)
     assert.equal(opened[0].sid, 'acp:opencode-acp')
 
-    // 3. Herdr 新开 Pane row
-    const herdrBtn = buttons.find((b) => b.props['data-fleet-engine'] === 'herdr')
+    // 3. Herdr 终端 items inside engine submenu
+    engineTrigger.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
+    const openTree3 = harness.render(FleetModelEngineOptions, baseProps)
+    const herdrBtn = collectNodes(openTree3, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('herdr:'))[0]
     assert.ok(herdrBtn)
-    const herdrText = extractText(herdrBtn)
-    assert.ok(herdrText.includes('Herdr 新开 Pane'))
-    assert.ok(herdrText.includes('当前工作区新建交互终端/Agent'))
-    const herdrGlyph = collectNodes(herdrBtn, (n) => n.type === 'svg' && n.props['data-agent-glyph'] === 'herdr')
-    assert.equal(herdrGlyph.length, 1, 'Herdr row must render herdr AgentGlyph')
-
     herdrBtn.props.onClick()
     await flushMicrotasks()
-    assert.deepEqual(spawnCalls[1], { engine: 'herdr', cwd: '/workspace/demo' })
+    assert.equal(spawnCalls[1].engine, 'herdr')
+    assert.equal(spawnCalls[1].cwd, '/workspace/demo')
     assert.equal(dismissed.length, 3, 'successful Herdr spawn must call dismiss()')
     assert.equal(opened.length, 2)
     assert.equal(opened[1].sid, 'herdr:pane-42')
@@ -361,12 +355,13 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
     harness.render(FleetModelEngineOptions, props)
     await flushMicrotasks()
     const tree = harness.render(FleetModelEngineOptions, props)
-    const acpButtons = collectNodes(tree, (n) => n.type === 'button' && n.props['data-fleet-engine'] === 'acp')
+    const trigger = collectNodes(tree, (n) => n.type === 'button' && n.props?.['data-fleet-engine-trigger'] === 'true')[0]
+    trigger.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
+    const openTree = harness.render(FleetModelEngineOptions, props)
+    const acpButtons = collectNodes(openTree, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('acp:'))
     assert.equal(acpButtons.length, 1, 'must render single fallback ACP Agent entry')
     assert.ok(extractText(acpButtons[0]).includes('ACP Agent'))
     assert.equal(extractText(acpButtons[0]).includes('已安装'), false, 'fallback entry should not claim 已安装')
-    const glyph = collectNodes(acpButtons[0], (n) => n.type === 'svg' && n.props['data-agent-glyph'] === 'acp')
-    assert.equal(glyph.length, 1, 'fallback ACP entry must render acp AgentGlyph')
 
     acpButtons[0].props.onClick()
     await flushMicrotasks()
@@ -397,17 +392,17 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
     }
     const lockedTree = harness.render(FleetModelEngineOptions, lockedProps)
     const lockedButtons = collectNodes(lockedTree, (n) => n.type === 'button')
-    assert.ok(lockedButtons.length >= 3)
+    assert.ok(lockedButtons.length >= 1)
     for (const btn of lockedButtons) {
       assert.equal(btn.props.disabled, true, 'all rows must be disabled when locked=true')
-      btn.props.onClick()
+      btn.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
     }
     await flushMicrotasks()
     assert.equal(dismissed.length, 0)
     assert.equal(spawnCount, 0)
     assert.equal(opened.length, 0)
 
-    // Case B: busy while spawn is pending disables all rows
+    // Case B: busy while spawn is pending disables trigger row
     let resolvePending
     const pendingProps = {
       ...lockedProps,
@@ -415,7 +410,10 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
       spawnSession: () => new Promise((resolve) => { resolvePending = resolve }),
     }
     const preBusyTree = harness.render(FleetModelEngineOptions, pendingProps)
-    const herdrPendingBtn = collectNodes(preBusyTree, (n) => n.type === 'button' && n.props['data-fleet-engine'] === 'herdr')[0]
+    const triggerBtn = collectNodes(preBusyTree, (n) => n.type === 'button' && n.props?.['data-fleet-engine-trigger'] === 'true')[0]
+    triggerBtn.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
+    const openPendingTree = harness.render(FleetModelEngineOptions, pendingProps)
+    const herdrPendingBtn = collectNodes(openPendingTree, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('herdr:'))[0]
     herdrPendingBtn.props.onClick()
     const busyTree = harness.render(FleetModelEngineOptions, pendingProps)
     for (const btn of collectNodes(busyTree, (n) => n.type === 'button')) {
@@ -432,8 +430,10 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
       locked: false,
       spawnSession: async () => ({ ok: false, message: 'ACP executable unavailable' }),
     }
+    const failTree0 = harness.render(FleetModelEngineOptions, failResultProps)
+    collectNodes(failTree0, (n) => n.type === 'button' && n.props?.['data-fleet-engine-trigger'] === 'true')[0].props.onClick?.({ stopPropagation() {}, preventDefault() {} })
     const failTree = harness.render(FleetModelEngineOptions, failResultProps)
-    const acpBtn = collectNodes(failTree, (n) => n.type === 'button' && n.props['data-fleet-engine'] === 'acp')[0]
+    const acpBtn = collectNodes(failTree, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('acp:'))[0]
     acpBtn.props.onClick()
     await flushMicrotasks()
     assert.deepEqual(failures, ['ACP executable unavailable'])
@@ -446,8 +446,10 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
       locked: false,
       spawnSession: async () => { throw new Error('herdr socket closed') },
     }
+    const throwTree0 = harness.render(FleetModelEngineOptions, throwProps)
+    collectNodes(throwTree0, (n) => n.type === 'button' && n.props?.['data-fleet-engine-trigger'] === 'true')[0].props.onClick?.({ stopPropagation() {}, preventDefault() {} })
     const throwTree = harness.render(FleetModelEngineOptions, throwProps)
-    const herdrBtn = collectNodes(throwTree, (n) => n.type === 'button' && n.props['data-fleet-engine'] === 'herdr')[0]
+    const herdrBtn = collectNodes(throwTree, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('herdr:'))[0]
     herdrBtn.props.onClick()
     await flushMicrotasks()
     assert.deepEqual(failures, ['ACP executable unavailable', 'herdr socket closed'])

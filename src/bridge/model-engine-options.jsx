@@ -3,11 +3,11 @@ import { createFleetApiClient } from '../sdk/fleet-api-client.js'
 import { DshMenu, DshSwitch } from '../ui/dsh-bridge.jsx'
 import { AgentGlyph, IconCheck, IconChevronRight, IconSpinner } from '../ui/primitives/icons.jsx'
 import { ensureFleetStyles } from '../ui/styles/index.js'
+import { setBridgedAcpConfig } from './fleet-bridge-store.js'
 import {
   extractRuntimeOptions,
   fetchBridgedAcpRuntime,
   getBindingForSession,
-  setBridgedAcpConfig,
   spawnBridgedSession,
   useBridgePane,
   useBridgeSessionDescriptor,

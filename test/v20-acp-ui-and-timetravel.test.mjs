@@ -313,33 +313,17 @@ describe('V20 ACP v2 Dock, ModelSelect Speed, ACP Auth, TrajectoryCompare & Moni
     assert.equal(tree1.props['data-fleet-bridge-dock'], 'true')
     assert.equal(tree1.props['data-fleet-bridge-state'], 'live')
     const txt1 = extractText(tree1)
-    assert.ok(txt1.includes('标准'), 'should render localized speed pill')
+    // V22 Option A slim dock delegates speed & slash commands to official ModelSelect & ctx.inputTriggers,
+    // while keeping plan checklist, auth CTA, elicitation Q&A, and quick checkpoint.
+    assert.equal(collectNodes(tree1, (n) => n.props?.['data-fleet-dock-speed'] === 'true').length, 0)
+    assert.equal(collectNodes(tree1, (n) => n.props?.['data-fleet-dock-commands'] === 'true').length, 0)
     assert.ok(txt1.includes('计划 1/3'), 'should render live plan checklist counter')
     assert.ok(txt1.includes('需认证 · 一键登录'), 'should render one-click auth CTA')
     assert.ok(txt1.includes('确认部署目标环境'), 'should render elicitation title')
     assert.ok(txt1.includes('提交回答') && txt1.includes('跳过'), 'should render elicitation submit/skip actions')
 
-    // 1. Speed pill click cycles standard -> thorough
-    const speedBtn = collectNodes(tree1, (n) => n.props?.['data-fleet-dock-speed'] === 'true')[0]
-    assert.ok(speedBtn)
-    await speedBtn.props.onClick()
-    await flushMicrotasks()
-    assert.deepEqual(plain(calls.speed), [{ id: 'acp:codex-v20', opts: { speed: 'thorough' } }])
-
-    // 2. Dynamic / commands popover inserts `/review ` into inputActions
-    const cmdBtn = collectNodes(tree1, (n) => n.props?.['data-fleet-dock-commands'] === 'true')[0]
-    assert.ok(cmdBtn)
-    cmdBtn.props.onClick()
-    const treeCmdOpen = harness.render(FleetBridgeInputDock, baseProps)
-    const cmdPopover = collectNodes(treeCmdOpen, (n) => n.props?.['data-fleet-dock-commands-popover'] === 'true')
-    assert.equal(cmdPopover.length, 1)
-    const reviewItem = collectNodes(treeCmdOpen, (n) => n.props?.['data-fleet-dock-cmd-item'] === 'review')[0]
-    assert.ok(reviewItem)
-    await reviewItem.props.onClick()
-    assert.deepEqual(plain(calls.inserted), ['/review '])
-
-    // 3. Plan checklist expands right above dock
-    const planToggle = collectNodes(treeCmdOpen, (n) => n.props?.['data-fleet-dock-plan-toggle'] === 'true')[0]
+    // 1. Plan checklist expands right above dock
+    const planToggle = collectNodes(tree1, (n) => n.props?.['data-fleet-dock-plan-toggle'] === 'true')[0]
     planToggle.props.onClick()
     const treePlanOpen = harness.render(FleetBridgeInputDock, baseProps)
     const planCard = collectNodes(treePlanOpen, (n) => n.props?.['data-fleet-dock-plan-card'] === 'true')[0]
@@ -347,13 +331,13 @@ describe('V20 ACP v2 Dock, ModelSelect Speed, ACP Auth, TrajectoryCompare & Moni
     const planItems = collectNodes(planCard, (n) => Boolean(n.props?.['data-plan-status']))
     assert.deepEqual(plain(planItems.map((i) => i.props['data-plan-status'])), ['completed', 'in_progress', 'pending'])
 
-    // 4. Auth login click calls transport.authenticateAcpSession
+    // 2. Auth login click calls transport.authenticateAcpSession
     const authBtn = collectNodes(treePlanOpen, (n) => n.props?.['data-fleet-dock-auth'] === 'true')[0]
     await authBtn.props.onClick()
     await flushMicrotasks()
     assert.deepEqual(plain(calls.auth), [{ id: 'acp:codex-v20', body: { methodId: 'chatgpt' } }])
 
-    // 5. Elicitation submit calls transport.respondAcpElicitation with structured content
+    // 3. Elicitation submit calls transport.respondAcpElicitation with structured content
     const submitBtn = collectNodes(treePlanOpen, (n) => n.props?.['data-fleet-elicitation-submit'] === 'true')[0]
     await submitBtn.props.onClick()
     await flushMicrotasks()
@@ -364,7 +348,7 @@ describe('V20 ACP v2 Dock, ModelSelect Speed, ACP Auth, TrajectoryCompare & Moni
     assert.equal(calls.elicit[0].body.content.env, 'staging')
     assert.equal(calls.elicit[0].body.content.dryRun, true)
 
-    // 6. Quick checkpoint pill creates checkpoint and displays 已打快照
+    // 4. Quick checkpoint pill creates checkpoint and displays 已打快照
     const cpBtn = collectNodes(treePlanOpen, (n) => n.props?.['data-fleet-dock-checkpoint'] === 'true')[0]
     await cpBtn.props.onClick()
     await flushMicrotasks()
@@ -375,12 +359,12 @@ describe('V20 ACP v2 Dock, ModelSelect Speed, ACP Auth, TrajectoryCompare & Moni
     harness.unmount()
   })
 
-  it('FleetModelEngineOptions renders inline 速度 pills alongside Build / Plan and sends { speed }', async () => {
+  it('FleetModelEngineOptions renders official 34px 速度 row and sends { speed }', async () => {
     const harness = createHookHarness()
     const { plugin } = loadBundle(modelCode, harness.seeds, { fileName: 'v20-model-speed.js' })
     const { FleetModelEngineOptions } = plugin
     const configCalls = []
-    const tree = harness.render(FleetModelEngineOptions, {
+    const props = {
       sessionId: 'fleet-acp-codex-1',
       cwd: '/repo/demo',
       matched: {
@@ -404,13 +388,14 @@ describe('V20 ACP v2 Dock, ModelSelect Speed, ACP Auth, TrajectoryCompare & Moni
       },
       onSetAcpConfig: async (sid, payload) => { configCalls.push({ sid, payload }); return { ok: true } },
       apiClient: { acp: { listAcp: async () => ({ ok: true, presets: [] }) } },
-    })
-
-    const speedGroup = collectNodes(tree, (n) => n.props?.['data-fleet-acp-speeds'] === 'true')[0]
-    assert.ok(speedGroup)
-    const speedTxt = extractText(speedGroup)
-    assert.ok(speedTxt.includes('极速') && speedTxt.includes('标准') && speedTxt.includes('深度'))
-    const fastBtn = collectNodes(speedGroup, (n) => n.props?.['data-fleet-acp-speed'] === 'fast')[0]
+    }
+    const tree = harness.render(FleetModelEngineOptions, props)
+    const speedTrigger = collectNodes(tree, (n) => n.type === 'button' && n.props?.['data-fleet-speed-row'] === 'menu')[0]
+    assert.ok(speedTrigger, '34px speed row trigger must render for >2 speed options')
+    speedTrigger.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
+    const openTree = harness.render(FleetModelEngineOptions, props)
+    const fastBtn = collectNodes(openTree, (n) => n.props?.['data-fleet-menu-item'] === 'fast')[0]
+    assert.ok(fastBtn)
     await fastBtn.props.onClick()
     await flushMicrotasks()
     assert.deepEqual(plain(configCalls), [{ sid: 'fleet-acp-codex-1', payload: { speed: 'fast' } }])

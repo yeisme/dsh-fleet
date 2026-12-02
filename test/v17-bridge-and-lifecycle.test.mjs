@@ -610,48 +610,16 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
     }
 
     const tree = harness.render(FleetModelEngineOptions, baseProps)
-    const acpSection = collectNodes(tree, (n) => n.props?.['data-fleet-acp-runtime-section'] === 'true')[0]
-    assert.ok(acpSection, '当前 ACP 运行配置 section must render for active ACP session')
-    assert.ok(extractText(acpSection).includes('当前 ACP 运行配置'))
-
-    // Mode pill click -> calls setAcpConfig with { configId: 'mode', value: 'plan' }
-    const planPill = collectNodes(acpSection, (n) => n.type === 'button' && n.props?.['data-fleet-acp-mode'] === 'plan')[0]
-    assert.ok(planPill)
-    planPill.props.onClick()
-    await flushMicrotasks()
-    assert.deepEqual(plain(configCalls[0]), { sid: 'custom-live-acp-1', payload: { configId: 'mode', value: 'plan' } })
-
-    // > 6 models shows filter input & grouped headers
-    const searchInput = collectNodes(acpSection, (n) => n.type === 'input' && n.props?.placeholder === '筛选模型…')[0]
-    assert.ok(searchInput, 'filter input must render when modelOptions.length > 6')
-    assert.ok(extractText(acpSection).includes('Fast'))
-    assert.ok(extractText(acpSection).includes('Pro'))
-
-    // Filter to Model 9
-    searchInput.props.onChange({ target: { value: 'Model 9' } })
-    const treeFiltered = harness.render(FleetModelEngineOptions, baseProps)
-    const modelButtons = collectNodes(treeFiltered, (n) => n.type === 'button' && Boolean(n.props?.['data-fleet-acp-model']))
-    assert.equal(modelButtons.length, 1)
-    assert.equal(modelButtons[0].props['data-fleet-acp-model'], 'model-9')
-
-    // Click model -> calls setAcpConfig with { configId: 'model', value: 'model-9' } and dismisses menu
-    modelButtons[0].props.onClick()
-    await flushMicrotasks()
-    assert.deepEqual(plain(configCalls[1]), { sid: 'custom-live-acp-1', payload: { configId: 'model', value: 'model-9' } })
-    assert.equal(dismissed.length, 1)
-
-    // Config switch failure renders inline error alert
-    nextConfigResult = { ok: false, reason: 'acp-rejected', message: '模型切换被拒绝' }
-    const treeBeforeErr = harness.render(FleetModelEngineOptions, baseProps)
-    collectNodes(treeBeforeErr, (n) => n.type === 'button' && n.props?.['data-fleet-acp-mode'] === 'build')[0].props.onClick()
-    await flushMicrotasks()
-    const treeErr = harness.render(FleetModelEngineOptions, baseProps)
-    const errAlert = collectNodes(treeErr, (n) => n.props?.['data-fleet-acp-config-error'] === 'true')[0]
-    assert.ok(errAlert, 'inline error alert must render when ACP config update fails')
-    assert.ok(extractText(errAlert).includes('模型切换被拒绝'))
+    // V22: bespoke 当前 ACP 运行配置 box & inline model search are removed in favor of official ModelSelect + model-directory-bridge.
+    assert.equal(collectNodes(tree, (n) => n.props?.['data-fleet-acp-runtime-section'] === 'true').length, 0)
+    assert.equal(collectNodes(tree, (n) => n.type === 'input').length, 0)
+    const trigger = collectNodes(tree, (n) => n.type === 'button' && n.props?.['data-fleet-engine-trigger'] === 'true')[0]
+    assert.ok(trigger, 'V22 single 34px 运行引擎 trigger row must render')
+    trigger.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
+    const openTree = harness.render(FleetModelEngineOptions, baseProps)
 
     // Click DSH 原生 -> invokes onSelectNativeDsh with cwd
-    const dshRow = collectNodes(treeErr, (n) => n.type === 'button' && n.props?.['data-fleet-engine'] === 'dsh')[0]
+    const dshRow = collectNodes(openTree, (n) => n.type === 'button' && n.props?.['data-fleet-menu-item'] === 'dsh')[0]
     assert.ok(dshRow)
     dshRow.props.onClick()
     assert.deepEqual(plain(nativeDshStarts), ['/workspace/dsh-fleet'])
@@ -659,7 +627,7 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
     harness.unmount()
   })
 
-  it('FleetModelEngineOptions supports Herdr Claude/Codex/AGY quick chips with localStorage persistence and DSH 原生 switching', async () => {
+  it('FleetModelEngineOptions supports Herdr Claude/Codex/AGY inside engine submenu and DSH 原生 switching', async () => {
     const storeMap = new Map()
     const mockLocalStorage = {
       getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
@@ -676,7 +644,6 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
 
     const spawns = []
     const nativeStarts = []
-    let stopPropCalled = 0
     const props1 = {
       sessionId: 'fleet-acp-demo-1',
       cwd: '/workspace/alpha',
@@ -692,31 +659,38 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
     }
 
     const tree1 = harness1.render(mod1.FleetModelEngineOptions, props1)
-    const chips = collectNodes(tree1, (n) => Boolean(n.props?.['data-fleet-herdr-agent']))
-    assert.deepEqual(chips.map((c) => c.props['data-fleet-herdr-agent']), ['claude', 'codex', 'agy'])
+    const trigger1 = collectNodes(tree1, (n) => n.type === 'button' && n.props?.['data-fleet-engine-trigger'] === 'true')[0]
+    trigger1.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
+    const openTree1 = harness1.render(mod1.FleetModelEngineOptions, props1)
+    const chips = collectNodes(openTree1, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('herdr:'))
+    assert.deepEqual(chips.map((c) => c.props['data-fleet-menu-item']), ['herdr:claude', 'herdr:codex', 'herdr:agy'])
 
-    // Click Claude chip -> stops propagation, persists localStorage, immediately spawns with agentKind: 'claude'
-    chips[0].props.onClick({ stopPropagation: () => { stopPropCalled += 1 }, preventDefault: () => {} })
+    // Click Herdr Claude item -> persists localStorage, immediately spawns with agentKind: 'claude'
+    chips[0].props.onClick({ stopPropagation() {}, preventDefault() {} })
     await flushMicrotasks()
-    assert.equal(stopPropCalled, 1)
     assert.equal(storeMap.get('dsh-fleet:herdr-agent-kind'), 'claude')
     assert.deepEqual(plain(spawns[0]), { engine: 'herdr', agentKind: 'claude', cwd: '/workspace/alpha' })
 
-    // Clicking DSH 原生 on a bridged session calls onSelectNativeDsh(cwd)
-    const dshBtn = collectNodes(tree1, (n) => n.type === 'button' && n.props?.['data-fleet-engine'] === 'dsh')[0]
+    // Re-open menu and click DSH 原生 on a bridged session -> calls onSelectNativeDsh(cwd)
+    trigger1.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
+    const openTree2 = harness1.render(mod1.FleetModelEngineOptions, props1)
+    const dshBtn = collectNodes(openTree2, (n) => n.type === 'button' && n.props?.['data-fleet-menu-item'] === 'dsh')[0]
     dshBtn.props.onClick()
     assert.deepEqual(plain(nativeStarts), ['/workspace/alpha'])
     harness1.unmount()
 
-    // Fresh mount restores 'claude' from localStorage -> clicking main Herdr row launches with agentKind: 'claude'
+    // Fresh mount restores 'claude' from localStorage -> clicking Herdr Claude in submenu launches with agentKind: 'claude'
     const harness2 = createHookHarness()
     const { plugin: mod2 } = loadBundle(modelSlotBundleCode, harness2.seeds, {
       fileName: 'v17-model-chips-2.js',
       document: createFakeDoc(),
       extraSandbox: { localStorage: mockLocalStorage },
     })
-    const tree2 = harness2.render(mod2.FleetModelEngineOptions, { ...props1, sessionId: 'dsh-native-1' })
-    const herdrRow = collectNodes(tree2, (n) => n.type === 'button' && n.props?.['data-fleet-engine'] === 'herdr')[0]
+    const props2 = { ...props1, sessionId: 'dsh-native-1' }
+    const tree2 = harness2.render(mod2.FleetModelEngineOptions, props2)
+    collectNodes(tree2, (n) => n.type === 'button' && n.props?.['data-fleet-engine-trigger'] === 'true')[0].props.onClick?.({ stopPropagation() {}, preventDefault() {} })
+    const openTree2b = harness2.render(mod2.FleetModelEngineOptions, props2)
+    const herdrRow = collectNodes(openTree2b, (n) => n.type === 'button' && n.props?.['data-fleet-menu-item'] === 'herdr:claude')[0]
     herdrRow.props.onClick()
     await flushMicrotasks()
     assert.deepEqual(plain(spawns[1]), { engine: 'herdr', agentKind: 'claude', cwd: '/workspace/alpha' })

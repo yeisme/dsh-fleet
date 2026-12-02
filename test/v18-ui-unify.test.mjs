@@ -460,8 +460,7 @@ describe('V18 Unified Native Chat UI & Default Lexical Composer Reuse', { skip: 
     assert.equal(acpTree.props['data-fleet-bridge-dock'], 'true')
     assert.equal(acpTree.props['data-fleet-bridge-state'], 'live')
     assert.ok(extractText(acpTree).includes('OpenCode'))
-    assert.ok(extractText(acpTree).includes('feat/v18'))
-    assert.ok(extractText(acpTree).includes('Plan'))
+    // V22 Option A slim dock removes duplicated mode pills (delegated to official PermissionSelect / PlanChip)
     assert.equal(collectNodes(acpTree, (n) => n.props?.['data-fleet-dock-terminal'] === 'true').length, 0, 'ACP dock must not show 终端 button')
     const acpLocateBtn = collectNodes(acpTree, (n) => n.props?.['data-fleet-dock-locate'] === 'true')[0]
     acpLocateBtn.props.onClick()
@@ -575,31 +574,41 @@ describe('V18 Unified Native Chat UI & Default Lexical Composer Reuse', { skip: 
     harness.unmount()
   })
 
-  it('FleetModelEngineOptions supports 86 searchable OpenCode models + Gemini modes inline, hidden on native DSH', async () => {
+  it('FleetModelEngineOptions stays compact (<=2 official 34px rows, zero bespoke ACP model box) while extractRuntimeOptions parses 86 OpenCode models + Gemini modes', async () => {
     const harness = createHookHarness()
     const { plugin } = loadBundle(modelSlotBundleCode, harness.seeds, {
       fileName: 'v18-model-options.js',
       document: createFakeDoc(),
     })
-    const { FleetModelEngineOptions } = plugin
+    const { FleetModelEngineOptions, extractRuntimeOptions } = plugin
 
-    // 1. Native DSH -> NO 当前 ACP 运行配置 section
+    // 1. Native DSH -> NO bespoke 当前 ACP 运行配置 section, renders single 运行引擎 row
     const nativeTree = harness.render(FleetModelEngineOptions, {
       sessionId: 'dsh-native-99',
       cwd: '/ws/demo',
       apiClient: { acp: { listAcp: async () => ({ ok: true, presets: [] }) } },
     })
     assert.equal(collectNodes(nativeTree, (n) => n.props?.['data-fleet-acp-runtime-section'] === 'true').length, 0)
-    assert.ok(extractText(nativeTree).includes('切换 / 新开运行引擎'))
+    assert.ok(extractText(nativeTree).includes('运行引擎'))
 
-    // 2. Active OpenCode ACP with 86 models across provider groups
+    // 2. Active OpenCode ACP with 86 models across provider groups -> delegated to official ModelSelect via model-directory-bridge
     const models86 = Array.from({ length: 86 }, (_, idx) => ({
       value: `provider-${idx % 4}/model-${idx + 1}`,
       label: idx === 72 ? 'DeepSeek V4.1 Flash Free' : `Model #${idx + 1}`,
       group: ['DeepSeek', 'OpenAI', 'Anthropic', 'Google'][idx % 4],
     }))
-    const configCalls = []
-    const acpProps = {
+    const parsedOpenCode = extractRuntimeOptions({
+      currentModelId: 'provider-0/model-1',
+      currentModeId: 'build',
+      modelConfigId: 'model',
+      modeConfigId: 'mode',
+      modelOptions: models86,
+      modeOptions: [{ value: 'build', label: 'Build' }, { value: 'plan', label: 'Plan' }],
+    })
+    assert.equal(parsedOpenCode.modelOptions.length, 86)
+    assert.equal(parsedOpenCode.modeOptions.length, 2)
+
+    const acpTree = harness.render(FleetModelEngineOptions, {
       sessionId: 'fleet-acp-opencode-86',
       cwd: '/ws/demo',
       matched: {
@@ -608,92 +617,35 @@ describe('V18 Unified Native Chat UI & Default Lexical Composer Reuse', { skip: 
         engine: 'acp',
         agentKind: 'opencode',
         bridgeState: 'live',
-        pane: {
-          id: 'acp:opencode-86',
-          runtime: {
-            currentModelId: 'provider-0/model-1',
-            currentModeId: 'build',
-            modelConfigId: 'model',
-            modeConfigId: 'mode',
-            modelOptions: models86,
-            modeOptions: [{ value: 'build', label: 'Build' }, { value: 'plan', label: 'Plan' }],
-          },
-        },
+        pane: { id: 'acp:opencode-86', runtime: { currentModelId: 'provider-0/model-1', modelOptions: models86 } },
       },
-      onSetAcpConfig: async (sid, payload) => { configCalls.push({ sid, payload }); return { ok: true } },
-      apiClient: { acp: { listAcp: async () => ({ ok: true, presets: [] }) } },
-    }
-    const acpTree = harness.render(FleetModelEngineOptions, acpProps)
-    assert.equal(collectNodes(acpTree, (n) => Boolean(n.props?.['data-fleet-acp-model'])).length, 86)
-
-    // Search input stops non-Escape keydown propagation and narrows 86 -> 1 match
-    const searchInput = collectNodes(acpTree, (n) => n.type === 'input' && n.props?.placeholder === '筛选模型…')[0]
-    let stopped = 0
-    searchInput.props.onKeyDown({ key: 'd', stopPropagation: () => { stopped += 1 } })
-    searchInput.props.onKeyDown({ key: 'Escape', stopPropagation: () => { stopped += 1 } })
-    assert.equal(stopped, 1, 'non-Escape typing must stop propagation; Escape must bubble to close menu')
-
-    searchInput.props.onChange({ target: { value: 'Flash Free' } })
-    const filteredTree = harness.render(FleetModelEngineOptions, acpProps)
-    const filteredBtns = collectNodes(filteredTree, (n) => Boolean(n.props?.['data-fleet-acp-model']))
-    assert.equal(filteredBtns.length, 1)
-    assert.equal(filteredBtns[0].props['data-fleet-acp-model'], 'provider-0/model-73')
-    filteredBtns[0].props.onClick()
-    await flushMicrotasks()
-    assert.deepEqual(plain(configCalls[0]), {
-      sid: 'fleet-acp-opencode-86',
-      payload: { configId: 'model', value: 'provider-0/model-73' },
-    })
-
-    // 3. Gemini CLI without configOptions falls back cleanly to { modeId } / { modelId }
-    const geminiHarness = createHookHarness()
-    const { plugin: gPlugin } = loadBundle(modelSlotBundleCode, geminiHarness.seeds, {
-      fileName: 'v18-gemini-options.js',
-      document: createFakeDoc(),
-    })
-    const geminiCalls = []
-    const gTree = geminiHarness.render(gPlugin.FleetModelEngineOptions, {
-      sessionId: 'fleet-acp-gemini-1',
-      cwd: '/ws/demo',
-      matched: {
-        sessionId: 'fleet-acp-gemini-1',
-        paneId: 'acp:gemini-1',
-        engine: 'acp',
-        agentKind: 'gemini',
-        bridgeState: 'live',
-        pane: {
-          id: 'acp:gemini-1',
-          runtime: {
-            models: {
-              currentModelId: 'gemini-2.5-pro',
-              availableModels: [
-                { modelId: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
-                { modelId: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
-              ],
-            },
-            modes: {
-              currentModeId: 'default',
-              availableModes: [
-                { id: 'default', name: 'Default' },
-                { id: 'autoEdit', name: 'Auto Edit' },
-                { id: 'yolo', name: 'YOLO' },
-                { id: 'plan', name: 'Plan' },
-              ],
-            },
-          },
-        },
-      },
-      onSetAcpConfig: async (_sid, payload) => { geminiCalls.push(payload); return { ok: true } },
       apiClient: { acp: { listAcp: async () => ({ ok: true, presets: [] }) } },
     })
-    collectNodes(gTree, (n) => n.props?.['data-fleet-acp-mode'] === 'autoEdit')[0].props.onClick()
-    await flushMicrotasks()
-    collectNodes(gTree, (n) => n.props?.['data-fleet-acp-model'] === 'gemini-2.5-flash')[0].props.onClick()
-    await flushMicrotasks()
-    assert.deepEqual(plain(geminiCalls), [{ modeId: 'autoEdit' }, { modelId: 'gemini-2.5-flash' }])
+    assert.equal(collectNodes(acpTree, (n) => Boolean(n.props?.['data-fleet-acp-model'])).length, 0, 'V22 delegates models to official ModelSelect')
+    assert.equal(collectNodes(acpTree, (n) => n.type === 'input').length, 0, 'V22 removes bespoke search box')
 
+    // 3. Gemini CLI runtime extraction preserves models & modes for model-directory-bridge / PermissionSelect
+    const parsedGemini = extractRuntimeOptions({
+      models: {
+        currentModelId: 'gemini-2.5-pro',
+        availableModels: [
+          { modelId: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+          { modelId: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
+        ],
+      },
+      modes: {
+        currentModeId: 'default',
+        availableModes: [
+          { id: 'default', name: 'Default' },
+          { id: 'autoEdit', name: 'Auto Edit' },
+          { id: 'yolo', name: 'YOLO' },
+          { id: 'plan', name: 'Plan' },
+        ],
+      },
+    })
+    assert.equal(parsedGemini.modelOptions.length, 2)
+    assert.equal(parsedGemini.modeOptions.length, 4)
     harness.unmount()
-    geminiHarness.unmount()
   })
 
   it('enforces all V18 CSS budget (13 files <= 198,000 B, 12d <= 4,100 B) and static hard rules', () => {
