@@ -34,21 +34,25 @@ import {
   IconGitBranch,
   IconLayout,
   IconLock,
+  IconMessage,
   IconPlay,
   IconServer,
   IconSplit,
   IconTerminal,
   IconTile,
+  IconWarningTriangle,
+  IconWorkflow,
   IconWorktree,
   IconZoom,
 } from './icons.jsx'
-import { classifyNodeTone } from './topology-helpers.js'
+import { engineMetaFor, isBotPane as isBotPaneHelper, isHerdrPane } from './pane-helpers.js'
+import { buildTeamDelegationTrees, classifyNodeTone } from './topology-helpers.js'
 
 const STATUS_COLORS = {
-  working: 'var(--dsw-alias-state-business-primary, var(--fleet-c-working, #0A84FF))',
-  blocked: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, var(--fleet-c-blocked, #FF9F0A)))',
-  done: 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #30D158))',
-  stalled: 'var(--dsw-alias-state-error-primary, var(--fleet-c-error, #FF453A))',
+  working: 'var(--fleet-c-working, #0A84FF)',
+  blocked: 'var(--fleet-c-blocked, #FF9F0A)',
+  done: 'var(--fleet-c-success, #30D158)',
+  stalled: 'var(--fleet-c-error, #FF453A)',
   idle: 'var(--fleet-c-idle, #8e8e93)',
   shell: 'var(--fleet-c-idle, #8e8e93)',
   offline: 'var(--fleet-c-idle, #8e8e93)',
@@ -187,7 +191,7 @@ function InlineEditableTitle({
           fontWeight: 580,
           padding: '1px 6px',
           borderRadius: 6,
-          border: '1px solid var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))',
+          border: '1px solid var(--fleet-accent, #0A84FF)',
           background: 'var(--fleet-bg)',
           color: 'var(--fleet-text)',
           outline: 'none',
@@ -628,7 +632,7 @@ export function WorktreeTreeView({
             onMouseEnter={() => setHoveredBranch(repoId)}
             style={{
               borderRadius: 14,
-              border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+              border: '0.5px solid var(--fleet-border)',
               background: 'var(--fl-bg-panel-solid, var(--fleet-bg))',
               boxShadow: '0 4px 16px rgba(0, 0, 0, 0.05)',
               overflow: 'hidden',
@@ -644,7 +648,7 @@ export function WorktreeTreeView({
                 gap: 10,
                 padding: '11px 14px',
                 background: 'color-mix(in srgb, var(--fleet-bg-elev) 78%, transparent)',
-                borderBottom: isCollapsed ? 'none' : '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+                borderBottom: isCollapsed ? 'none' : '0.5px solid var(--fleet-border)',
               }}
             >
               <button
@@ -716,8 +720,8 @@ export function WorktreeTreeView({
                     bottom: 20,
                     width: 1,
                     background: repoGuideActive
-                      ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
-                      : 'var(--dsw-alias-border-l2, var(--fleet-border-strong))',
+                      ? 'var(--fleet-accent, #0A84FF)'
+                      : 'var(--fleet-border-strong)',
                     transition: 'background 140ms ease',
                   }}
                 />
@@ -729,7 +733,7 @@ export function WorktreeTreeView({
                   const primaryPane = wt.panes.find((p) => p.agent !== null) || wt.panes[0] || null
                   const domStatus = dominantStatusOfRollup(wt.rollup)
                   const branchAccent = domStatus === 'idle'
-                    ? 'var(--dsw-alias-border-l2, var(--fleet-border-strong))'
+                    ? 'var(--fleet-border-strong)'
                     : STATUS_COLORS[domStatus]
 
                   return (
@@ -743,7 +747,7 @@ export function WorktreeTreeView({
                       style={{
                         position: 'relative',
                         borderRadius: 11,
-                        border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+                        border: '0.5px solid var(--fleet-border)',
                         borderLeft: `3px solid ${branchAccent}`,
                         background: 'color-mix(in srgb, var(--fleet-bg-elev) 76%, transparent)',
                         padding: '10px 12px',
@@ -763,8 +767,8 @@ export function WorktreeTreeView({
                           width: 11,
                           height: 1,
                           background: wtGuideActive || repoGuideActive
-                            ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
-                            : 'var(--dsw-alias-border-l2, var(--fleet-border-strong))',
+                            ? 'var(--fleet-accent, #0A84FF)'
+                            : 'var(--fleet-border-strong)',
                           transition: 'background 140ms ease',
                         }}
                       />
@@ -894,8 +898,8 @@ export function WorktreeTreeView({
                                 bottom: 12,
                                 width: 1,
                                 background: wtGuideActive
-                                  ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
-                                  : 'var(--dsw-alias-border-l2, var(--fleet-border))',
+                                  ? 'var(--fleet-accent, #0A84FF)'
+                                  : 'var(--fleet-border)',
                                 transition: 'background 140ms ease',
                               }}
                             />
@@ -949,14 +953,14 @@ export function WorktreeTreeView({
                                       borderRadius: 10,
                                       border: selected
                                         ? '1px solid var(--fleet-border-selected)'
-                                        : '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+                                        : '0.5px solid var(--fleet-border)',
                                       background: isInspected
-                                        ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 10%, var(--fleet-bg))'
+                                        ? 'color-mix(in srgb, var(--fleet-accent, #0A84FF) 10%, var(--fleet-bg))'
                                         : selected
-                                          ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 6%, var(--fleet-bg))'
+                                          ? 'color-mix(in srgb, var(--fleet-accent, #0A84FF) 6%, var(--fleet-bg))'
                                           : 'color-mix(in srgb, var(--fleet-bg) 88%, transparent)',
                                       boxShadow: isInspected
-                                        ? '0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 20%, transparent)'
+                                        ? '0 0 0 2px color-mix(in srgb, var(--fleet-accent, #0A84FF) 20%, transparent)'
                                         : 'inset 0 1px 0 rgba(255, 255, 255, 0.08)',
                                       cursor: 'pointer',
                                       transition: 'border-color 140ms ease, background 140ms ease',
@@ -971,8 +975,8 @@ export function WorktreeTreeView({
                                         width: 10,
                                         height: 1,
                                         background: wtGuideActive
-                                          ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
-                                          : 'var(--dsw-alias-border-l2, var(--fleet-border))',
+                                          ? 'var(--fleet-accent, #0A84FF)'
+                                          : 'var(--fleet-border)',
                                         transition: 'background 140ms ease',
                                       }}
                                     />
@@ -1006,6 +1010,9 @@ export function WorktreeTreeView({
                                         title={title}
                                         onStartRename={onRenamePane ? setEditingPaneId : null}
                                       />
+                                      <span className="dsh-fleet-pill" data-engine-badge={toneInfo.engineKind} style={{ fontSize: 10, padding: '0 6px' }}>
+                                        {toneInfo.engineLabel}
+                                      </span>
                                       {runtime?.model && (
                                         <span className="dsh-fleet-pill" style={{ fontSize: 10, fontFamily: 'var(--fleet-mono)' }}>
                                           {runtime.model}
@@ -1389,7 +1396,7 @@ export function TabSpatialBlueprint({
                 data-blueprint-tab={tab.tabId}
                 style={{
                   borderRadius: 14,
-                  border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+                  border: '0.5px solid var(--fleet-border)',
                   background: 'var(--fl-bg-panel-solid, var(--fleet-bg))',
                   boxShadow: '0 4px 16px rgba(0, 0, 0, 0.05)',
                   padding: '11px 12px 12px',
@@ -1440,7 +1447,7 @@ export function TabSpatialBlueprint({
                     width: '100%',
                     height: 186,
                     borderRadius: 10,
-                    border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+                    border: '0.5px solid var(--fleet-border)',
                     background: 'color-mix(in srgb, var(--fleet-bg-elev) 82%, transparent)',
                     overflow: 'hidden',
                   }}
@@ -1459,8 +1466,8 @@ export function TabSpatialBlueprint({
                           top: `${sp.pct.top}%`,
                           width: isVert ? 1 : `${sp.pct.width}%`,
                           height: isVert ? `${sp.pct.height}%` : 1,
-                          borderLeft: isVert ? '1px dashed var(--dsw-alias-border-l2, var(--fleet-border-strong))' : 'none',
-                          borderTop: !isVert ? '1px dashed var(--dsw-alias-border-l2, var(--fleet-border-strong))' : 'none',
+                          borderLeft: isVert ? '1px dashed var(--fleet-border-strong)' : 'none',
+                          borderTop: !isVert ? '1px dashed var(--fleet-border-strong)' : 'none',
                           pointerEvents: 'none',
                           zIndex: 1,
                         }}
@@ -1543,15 +1550,15 @@ export function TabSpatialBlueprint({
                               border: selected
                                 ? '1.5px solid var(--fleet-border-selected)'
                                 : isShell
-                                  ? '0.5px dashed var(--dsw-alias-border-l2, var(--fleet-border-strong))'
+                                  ? '0.5px dashed var(--fleet-border-strong)'
                                   : `0.5px solid color-mix(in srgb, ${accent} 44%, var(--fleet-border))`,
                               borderLeft: isShell
-                                ? '0.5px dashed var(--dsw-alias-border-l2, var(--fleet-border-strong))'
+                                ? '0.5px dashed var(--fleet-border-strong)'
                                 : `3px solid ${accent}`,
                               background: isInspected
-                                ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 12%, var(--fleet-bg))'
+                                ? 'color-mix(in srgb, var(--fleet-accent, #0A84FF) 12%, var(--fleet-bg))'
                                 : selected
-                                  ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 7%, var(--fleet-bg))'
+                                  ? 'color-mix(in srgb, var(--fleet-accent, #0A84FF) 7%, var(--fleet-bg))'
                                   : isShell
                                     ? 'color-mix(in srgb, var(--fleet-bg) 74%, transparent)'
                                     : 'color-mix(in srgb, var(--fleet-bg) 92%, transparent)',
@@ -1676,6 +1683,7 @@ export function TabSpatialBlueprint({
 export function HostHierarchyTree({
   panes = [],
   machines = [],
+  sshMux = null,
   now = Date.now(),
   selectedId = null,
   inspectedId = null,
@@ -2012,7 +2020,7 @@ export function HostHierarchyTree({
       className="dsh-fleet-host-tree dsh-fleet-tree-guides"
       role="tree"
       aria-label="主机层级结构树"
-      data-structure-lens="hierarchy"
+      data-structure-lens="hosts"
       onKeyDown={handleTreeKeyDown}
       onMouseLeave={() => setHoveredBranch(null)}
       style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
@@ -2050,7 +2058,13 @@ export function HostHierarchyTree({
           </span>
         </div>
 
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          {sshMux && typeof sshMux === 'object' && (
+            <span className="dsh-fleet-pill dsh-fleet-num" data-ssh-mux-status="true" style={{ fontSize: 10.5 }}>
+              SSH Mux · {sshMux.activeMasters ?? sshMux.masters ?? 0} 主连接
+              {sshMux.keepalive !== undefined ? (sshMux.keepalive ? ' · 保活开启' : ' · 保活关闭') : ''}
+            </span>
+          )}
           <button
             type="button"
             className={`dsh-fleet-btn dsh-fleet-btn--sm${!showShells ? ' dsh-fleet-btn--active' : ''}`}
@@ -2082,7 +2096,7 @@ export function HostHierarchyTree({
             onMouseEnter={() => setHoveredBranch(host.key)}
             style={{
               borderRadius: 14,
-              border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+              border: '0.5px solid var(--fleet-border)',
               background: 'var(--fl-bg-panel-solid, var(--fleet-bg))',
               boxShadow: '0 4px 16px rgba(0, 0, 0, 0.05)',
               overflow: 'hidden',
@@ -2109,7 +2123,7 @@ export function HostHierarchyTree({
                 gap: 10,
                 padding: '11px 14px',
                 border: 'none',
-                borderBottom: hostClosed ? 'none' : '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+                borderBottom: hostClosed ? 'none' : '0.5px solid var(--fleet-border)',
                 background: 'color-mix(in srgb, var(--fleet-bg-elev) 78%, transparent)',
                 color: 'var(--fleet-text)',
                 cursor: 'pointer',
@@ -2213,8 +2227,8 @@ export function HostHierarchyTree({
                             paddingLeft: 18,
                             marginLeft: 12,
                             borderLeft: `1px solid ${wsActive
-                              ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
-                              : 'var(--dsw-alias-border-l2, var(--fleet-border))'}`,
+                              ? 'var(--fleet-accent, #0A84FF)'
+                              : 'var(--fleet-border)'}`,
                             display: 'flex',
                             flexDirection: 'column',
                             gap: 7,
@@ -2285,8 +2299,8 @@ export function HostHierarchyTree({
                                       paddingLeft: 16,
                                       marginLeft: 10,
                                       borderLeft: `1px solid ${tabActive
-                                        ? 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
-                                        : 'var(--dsw-alias-border-l2, var(--fleet-border))'}`,
+                                        ? 'var(--fleet-accent, #0A84FF)'
+                                        : 'var(--fleet-border)'}`,
                                       display: 'flex',
                                       flexDirection: 'column',
                                       gap: 5,
@@ -2341,14 +2355,14 @@ export function HostHierarchyTree({
                                               borderRadius: 9,
                                               border: selected
                                                 ? '1px solid var(--fleet-border-selected)'
-                                                : '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+                                                : '0.5px solid var(--fleet-border)',
                                               background: isInspected
-                                                ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 10%, var(--fleet-bg))'
+                                                ? 'color-mix(in srgb, var(--fleet-accent, #0A84FF) 10%, var(--fleet-bg))'
                                                 : selected
-                                                  ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 6%, var(--fleet-bg))'
+                                                  ? 'color-mix(in srgb, var(--fleet-accent, #0A84FF) 6%, var(--fleet-bg))'
                                                   : 'color-mix(in srgb, var(--fleet-bg-elev) 76%, transparent)',
                                               boxShadow: isInspected
-                                                ? '0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 20%, transparent)'
+                                                ? '0 0 0 2px color-mix(in srgb, var(--fleet-accent, #0A84FF) 20%, transparent)'
                                                 : 'inset 0 1px 0 rgba(255, 255, 255, 0.06)',
                                               cursor: 'pointer',
                                               transition: 'border-color 140ms ease, background 140ms ease',
@@ -2384,6 +2398,9 @@ export function HostHierarchyTree({
                                                 title={title}
                                                 onStartRename={onRenamePane ? setEditingPaneId : null}
                                               />
+                                              <span className="dsh-fleet-pill" data-engine-badge={toneInfo.engineKind} style={{ fontSize: 10, padding: '0 6px' }}>
+                                                {toneInfo.engineLabel}
+                                              </span>
                                               {pane.branch && (
                                                 <span className="dsh-fleet-pill" style={{ fontFamily: 'var(--fleet-mono)', fontSize: 10 }}>
                                                   <IconGitBranch size={10} />
@@ -2428,6 +2445,282 @@ export function HostHierarchyTree({
           </div>
         )
       })}
+    </div>
+  )
+}
+
+/* ============================================================================
+ * 4. TeamDelegationTreeView (V19 编队委派树: Lead -> Subagents -> WriteScopes)
+ * ============================================================================ */
+
+function TeamMemberTreeNode({
+  node,
+  depth = 0,
+  now,
+  selectedId,
+  inspectedId,
+  overlapPaneIds,
+  onInspectPane,
+  onEnterPane,
+}) {
+  const pane = node.pane
+  const tone = node.tone || classifyNodeTone(pane, now)
+  const meta = engineMetaFor(pane)
+  const title = paneDisplayTitle(pane)
+  const brief = paneWorkBrief(pane)
+  const elapsed = finite(pane.stateSince) ? formatElapsed(Math.max(0, now - pane.stateSince)) : '—'
+  const writeScopes = Array.isArray(pane.writeScopes) ? pane.writeScopes.filter(Boolean) : []
+  const hasOverlap = overlapPaneIds.has(pane.id)
+  const isInspected = pane.id === inspectedId
+  const isSelected = pane.id === selectedId
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginLeft: depth > 0 ? 18 : 0 }}>
+      <div
+        role="treeitem"
+        tabIndex={0}
+        data-team-tree-node={pane.id}
+        data-engine-kind={meta.kind}
+        onClick={(e) => {
+          e.stopPropagation()
+          onInspectPane?.(pane)
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation()
+          onEnterPane?.(pane.id)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            if (isInspected) onEnterPane?.(pane.id)
+            else onInspectPane?.(pane)
+          }
+        }}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+          padding: '8px 10px',
+          borderRadius: 9,
+          border: isInspected || isSelected
+            ? '1px solid var(--fl-accent, var(--fleet-accent))'
+            : hasOverlap
+              ? '1px solid color-mix(in srgb, var(--fl-tone-conflict, #ff3b30) 55%, var(--fl-edge))'
+              : '1px solid var(--fl-edge, var(--fleet-border))',
+          borderLeft: `3px solid ${tone.color}`,
+          background: 'var(--fl-bg-panel-solid, var(--fleet-bg))',
+          cursor: 'pointer',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flexWrap: 'wrap' }}>
+          <AgentGlyph kind={pane.agent?.kind} isBot={isBotPaneHelper(pane)} isRemote={Boolean(pane.isRemote || paneMachineKey(pane) !== 'local')} size={14} />
+          <strong style={{ fontSize: 12.5, fontWeight: 620, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: '1 1 120px', minWidth: 0 }}>
+            {title}
+          </strong>
+          <span className="dsh-fleet-pill" data-engine-badge={meta.kind} style={{ fontSize: 10 }}>
+            {meta.label}
+          </span>
+          {pane.teamRole && (
+            <span className="dsh-fleet-pill" style={{ fontSize: 10 }}>
+              {pane.teamRole === 'lead' ? 'Lead' : pane.teamRole}
+            </span>
+          )}
+          {hasOverlap && (
+            <span className="dsh-fleet-pill dsh-fleet-pill--failed" style={{ fontSize: 10 }}>
+              <IconWarningTriangle size={10} />
+              <span>写范围冲突</span>
+            </span>
+          )}
+          <span className={tone.dotClass} title={tone.label} />
+          <span className="dsh-fleet-num" style={{ fontSize: 10.5, color: 'var(--fleet-text-3)' }}>
+            {elapsed}
+          </span>
+          <button
+            type="button"
+            className="dsh-fleet-btn dsh-fleet-btn--sm"
+            style={{ padding: '1px 7px', fontSize: 10.5 }}
+            onClick={(e) => {
+              e.stopPropagation()
+              onEnterPane?.(pane.id)
+            }}
+          >
+            <IconMessage size={10} />
+            <span>打开原生对话</span>
+          </button>
+        </div>
+
+        {brief && (
+          <div style={{ fontSize: 11.5, color: 'var(--fleet-text-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {brief}
+          </div>
+        )}
+
+        {writeScopes.length > 0 && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 10, color: 'var(--fleet-text-3)' }}>写范围:</span>
+            {writeScopes.map((sc) => (
+              <span key={sc} className={`dsh-fleet-pill${hasOverlap ? ' dsh-fleet-pill--failed' : ''}`} style={{ fontSize: 10, fontFamily: 'var(--fleet-mono)' }}>
+                {sc}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {Array.isArray(node.children) && node.children.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, borderLeft: '1px solid var(--fl-edge-strong, var(--fleet-border))', paddingLeft: 10 }}>
+          {node.children.map((child) => (
+            <TeamMemberTreeNode
+              key={child.pane.id}
+              node={child}
+              depth={depth + 1}
+              now={now}
+              selectedId={selectedId}
+              inspectedId={inspectedId}
+              overlapPaneIds={overlapPaneIds}
+              onInspectPane={onInspectPane}
+              onEnterPane={onEnterPane}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function TeamDelegationTreeView({
+  panes = [],
+  now = Date.now(),
+  selectedId = null,
+  inspectedId = null,
+  onInspectPane = null,
+  onEnterPane = null,
+  onSelectPane = null,
+}) {
+  const enterHandler = onEnterPane || onSelectPane
+  const inspectHandler = useCallback((pane) => {
+    if (!pane) return
+    if (typeof onInspectPane === 'function') onInspectPane(pane)
+    else enterHandler?.(pane.id)
+  }, [onInspectPane, enterHandler])
+
+  const { teams, standalone } = useMemo(
+    () => buildTeamDelegationTrees(panes, now),
+    [panes, now],
+  )
+
+  if (teams.length === 0 && standalone.length === 0) {
+    return (
+      <div className="dsh-fleet-empty dsh-fleet-structure-empty" data-structure-lens="teams">
+        <strong>暂无编队或委派树节点</strong>
+        <div style={{ fontSize: 12, color: 'var(--fleet-text-3)' }}>
+          启动 DSH 原生编队、子代理或跨引擎协同任务后，这里将按 Lead → Subagents → writeScopes 展示委派层级。
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className="dsh-fleet-team-tree"
+      role="tree"
+      aria-label="编队委派树"
+      data-structure-lens="teams"
+      style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+    >
+      {teams.map((team) => {
+        const overlapPaneIds = new Set()
+        for (const ov of team.writeScopeOverlaps) {
+          overlapPaneIds.add(ov.a)
+          overlapPaneIds.add(ov.b)
+        }
+        return (
+          <section
+            key={team.id}
+            data-team-tree-group={team.id}
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              padding: '11px 12px',
+              borderRadius: 'var(--fl-r-lg, 12px)',
+              border: team.writeScopeOverlaps.length > 0
+                ? '1px dashed var(--fl-tone-conflict, #ff3b30)'
+                : '1px dashed var(--fl-edge-strong, var(--fleet-border-strong))',
+              background: 'var(--fl-bg-sheet-solid, var(--fleet-bg-elev))',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <IconTile tone="blue" size={22}>
+                  <IconWorkflow size={12} />
+                </IconTile>
+                <strong style={{ fontSize: 13 }}>{team.name}</strong>
+                <span className="dsh-fleet-pill">{team.source === 'dsh-native' ? 'DSH 原生编队' : team.source === 'subagent-tree' ? '子代理委派树' : '跨引擎编队'}</span>
+              </span>
+              <span className="dsh-fleet-num" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--fleet-text-3)' }}>
+                <span>{team.members.length} 成员</span>
+                {team.writeScopeOverlaps.length > 0 && (
+                  <span className="dsh-fleet-pill dsh-fleet-pill--failed">
+                    {team.writeScopeOverlaps.length} 处写范围重叠
+                  </span>
+                )}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+              {team.roots.map((rootNode) => (
+                <TeamMemberTreeNode
+                  key={rootNode.pane.id}
+                  node={rootNode}
+                  depth={0}
+                  now={now}
+                  selectedId={selectedId}
+                  inspectedId={inspectedId}
+                  overlapPaneIds={overlapPaneIds}
+                  onInspectPane={inspectHandler}
+                  onEnterPane={enterHandler}
+                />
+              ))}
+            </div>
+          </section>
+        )
+      })}
+
+      {standalone.length > 0 && (
+        <section
+          data-team-tree-group="standalone"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            padding: '11px 12px',
+            borderRadius: 'var(--fl-r-lg, 12px)',
+            border: '1px solid var(--fl-edge, var(--fleet-border))',
+            background: 'var(--fl-bg-panel-solid, var(--fleet-bg))',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <strong style={{ fontSize: 12.5, color: 'var(--fleet-text-2)' }}>独立运行 Agent</strong>
+            <span className="dsh-fleet-pill dsh-fleet-num">{standalone.length}</span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {standalone.map((pane) => (
+              <TeamMemberTreeNode
+                key={pane.id}
+                node={{ pane, tone: classifyNodeTone(pane, now), children: [] }}
+                depth={0}
+                now={now}
+                selectedId={selectedId}
+                inspectedId={inspectedId}
+                overlapPaneIds={new Set()}
+                onInspectPane={inspectHandler}
+                onEnterPane={enterHandler}
+              />
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   )
 }

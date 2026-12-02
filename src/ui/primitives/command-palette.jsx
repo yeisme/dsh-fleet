@@ -39,6 +39,7 @@ import {
   IconSync,
   IconTerminal,
   IconWaterfall,
+  IconWorkflow,
   IconWorktree,
 } from './icons.jsx'
 
@@ -352,16 +353,6 @@ export function buildPaletteItems({
       actionType: 'rename-pane',
     },
     {
-      id: 'act:toggle-roster-mode',
-      group: 'actions',
-      groupLabel: '快捷操作',
-      title: '切换树状/注意力名册',
-      subtitle: '在注意力分组与交互式结构树之间切换左侧名册视图',
-      keywords: 'roster tree attention mode sidebar toggle 切换 树状 注意力 名册 结构树',
-      iconKind: 'layout',
-      actionType: 'toggle-roster-mode',
-    },
-    {
       id: 'act:refresh',
       group: 'actions',
       groupLabel: '快捷操作',
@@ -379,8 +370,8 @@ export function buildPaletteItems({
       id: 'view:monitor',
       group: 'views',
       groupLabel: '视图切换',
-      title: '监控大盘 (Mission Control)',
-      subtitle: '4 大视角可视化指挥舱、泳道、成本瀑布与实时事件流',
+      title: '监控大盘 (Monitor)',
+      subtitle: '4 大视角监控概览、分引擎筛选、跨代理轨迹与长连接健康',
       keywords: 'monitor charts telemetry sankey radar 监控 大盘 图表',
       iconKind: 'gauge',
       actionType: 'view',
@@ -390,29 +381,29 @@ export function buildPaletteItems({
       id: 'view:topology',
       group: 'views',
       groupLabel: '视图切换',
-      title: '多维结构与语义拓扑',
-      subtitle: '语义拓扑 · Worktree 树 · Tab 分屏蓝图 · 主机层级树',
-      keywords: 'topology graph worktree spatial blueprint hierarchy 拓扑 结构 蓝图',
+      title: '拓扑结构 (Topology)',
+      subtitle: '2D 语义画布 · 编队委派树 · Worktree 树 · 主机层级树',
+      keywords: 'topology graph worktree teams delegation hierarchy 拓扑 结构 编队',
       iconKind: 'layout',
       actionType: 'view',
       viewKey: 'topology',
     },
     {
-      id: 'view:workspace',
+      id: 'view:teams',
       group: 'views',
       groupLabel: '视图切换',
-      title: '协作工作台 (Workspace)',
-      subtitle: '名册、对话、零卡顿交互终端与 GitLens Diff',
-      keywords: 'workspace stage diff terminal chat 工作台 对话 终端',
-      iconKind: 'terminal',
+      title: '编队管理 (Teams)',
+      subtitle: '跨引擎 Agent 编队、共享任务板、写冲突检测与多代理轨迹瀑布',
+      keywords: 'teams squad swarm tasks orchestration 编队 团队 协作 任务板',
+      iconKind: 'workflow',
       actionType: 'view',
-      viewKey: 'workspace',
+      viewKey: 'teams',
     },
     {
       id: 'view:connections',
       group: 'views',
       groupLabel: '视图切换',
-      title: '连接管理中心 (Connections)',
+      title: '连接管理 (Connections)',
       subtitle: '本机 Herdr、ACP 引擎、SSH 远程主机诊断、外部 Bots 与 Git/CLI 状态',
       keywords: 'connections ssh machines remote bots git cli acp 连接 主机 远程',
       iconKind: 'server',
@@ -667,7 +658,7 @@ function PaletteItemIcon({ item }) {
     case 'gauge':
       return <IconGauge size={14} style={{ color: 'var(--fleet-c-blue, #007aff)' }} />
     case 'cpu':
-      return <IconCpu size={14} style={{ color: 'var(--fleet-c-indigo, #5856d6)' }} />
+      return <IconCpu size={14} style={{ color: 'var(--fleet-c-teal, #0891b2)' }} />
     case 'coins':
       return <IconCoins size={14} style={{ color: 'var(--fleet-c-amber, #ff9500)' }} />
     case 'waterfall':
@@ -690,8 +681,10 @@ function PaletteItemIcon({ item }) {
       return <IconTerminal size={14} style={{ color: 'var(--fl-accent, var(--fleet-accent))' }} />
     case 'folder':
       return <IconFolder size={14} style={{ color: 'var(--fl-tone-worktree, var(--fleet-c-teal, #30b0c7))' }} />
+    case 'workflow':
+      return <IconWorkflow size={14} style={{ color: 'var(--fl-accent, var(--fleet-accent))' }} />
     case 'worktree':
-      return <IconWorktree size={14} style={{ color: 'var(--fleet-c-violet, #af52de)' }} />
+      return <IconWorktree size={14} style={{ color: 'var(--fl-tone-worktree, #0891b2)' }} />
     case 'server':
       return <IconServer size={14} style={{ color: 'var(--fl-accent, var(--fleet-accent))' }} />
     default:
@@ -710,6 +703,7 @@ export function FleetCommandPalette({
   pendingApprovals = 0,
   now = Date.now(),
   onSelectPane,
+  onOpenNativeChat = null,
   onSwitchView,
   onSelectMonitorPerspective = null,
   onOpenApprovals = null,
@@ -790,10 +784,12 @@ export function FleetCommandPalette({
     onClose?.()
     switch (item.actionType) {
       case 'select-pane':
-        onSelectPane?.(item.pane.id)
+        if (typeof onOpenNativeChat === 'function') onOpenNativeChat(item.pane)
+        else onSelectPane?.(item.pane.id)
         break
       case 'select-session':
-        if (item.session?.paneId) onSelectPane?.(item.session.paneId)
+        if (typeof onOpenNativeChat === 'function') onOpenNativeChat(item.session || item.sessionId)
+        else if (item.session?.paneId) onSelectPane?.(item.session.paneId)
         else if (typeof onRunAction === 'function') onRunAction('select-session', item.session || item)
         else if (item.sessionId) onSelectPane?.(item.sessionId)
         break
@@ -867,6 +863,7 @@ export function FleetCommandPalette({
   }, [
     onClose,
     onSelectPane,
+    onOpenNativeChat,
     onSwitchView,
     onSelectMonitorPerspective,
     onOpenApprovals,

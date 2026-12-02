@@ -335,43 +335,8 @@ describe('ApprovalInboxModal, Roster Batch Control & FleetView Wiring', { skip: 
     assert.deepEqual(JSON.parse(JSON.stringify(herdrDeny.act)), { verb: 'keys', pane: 'w1:p2', keys: ['n'], expectRevision: 7 })
   })
 
-  it('bundles and validates Roster batch exports while preserving RosterRow memoization & windowing', () => {
-    const built = build(['--entry', path.join(ROOT, 'src/fleet/roster.jsx'), '--no-legacy'])
-    assert.equal(built.status, 0, built.stderr)
-    const { plugin: mod } = simulateLoader(built.code, makeSeedStubs(), { fileName: 'roster.js' })
-
-    assert.equal(typeof mod.Roster, 'function')
-    assert.equal(typeof mod.RosterRow, 'function')
-    assert.equal(mod.ROSTER_WINDOW_THRESHOLD, 48)
-    assert.equal(typeof mod.areRosterRowPropsEqual, 'function')
-    assert.equal(typeof mod.computeRosterWindow, 'function')
-    assert.equal(typeof mod.buildBatchPayload, 'function')
-
-    const baseProps = {
-      pane: { id: 'p1', status: 'working', revision: 1, title: 'A', stateSince: 1000, agent: { kind: 'claude' } },
-      selected: false,
-      pinned: false,
-      editing: false,
-      titleOverride: null,
-      inTree: false,
-      treeNodeId: null,
-      treeFocused: false,
-      batchMode: false,
-      batchSelected: false,
-      now: 2000,
-      seen: {},
-    }
-    assert.equal(mod.areRosterRowPropsEqual(baseProps, { ...baseProps }), true)
-    assert.equal(mod.areRosterRowPropsEqual(baseProps, { ...baseProps, batchMode: true }), false)
-    assert.equal(mod.areRosterRowPropsEqual(baseProps, { ...baseProps, batchMode: true, batchSelected: true }), false)
-
-    const payload = mod.buildBatchPayload('prompt', ['p1', 'p2', 'p1'], { text: '  run check  ' })
-    assert.deepEqual(JSON.parse(JSON.stringify(payload)), { action: 'prompt', paneIds: ['p1', 'p2'], confirm: true, text: 'run check' })
-  })
-
-  it('verifies UI wiring across approval-inbox.jsx, roster.jsx, and fleet-view-impl.jsx', () => {
+  it('verifies UI wiring across approval-inbox.jsx and fleet-view-impl.jsx', () => {
     const inboxSrc = fs.readFileSync(path.join(ROOT, 'src/fleet/approval-inbox.jsx'), 'utf8')
-    const rosterSrc = fs.readFileSync(path.join(ROOT, 'src/fleet/roster.jsx'), 'utf8')
     const viewSrc = fs.readFileSync(path.join(ROOT, 'src/app/fleet-view-impl.jsx'), 'utf8')
 
     // ApprovalInboxModal required elements & icons
@@ -392,23 +357,6 @@ describe('ApprovalInboxModal, Roster Batch Control & FleetView Wiring', { skip: 
       assert.ok(inboxSrc.includes(token), `approval-inbox.jsx must include ${token}`)
     }
 
-    // Roster multi-select batch control
-    for (const token of [
-      'IconCheck',
-      'IconQueue',
-      '批量',
-      '广播指令',
-      '批量中断',
-      '批量隐藏',
-      '取消',
-      'api?.batch?.runBatch',
-      'api?.workspaceSync?.hideItem',
-      'onBatchAction',
-      'onBatchHide',
-    ]) {
-      assert.ok(rosterSrc.includes(token), `roster.jsx must include ${token}`)
-    }
-
     // FleetView integration
     for (const token of [
       'ApprovalInboxModal',
@@ -417,8 +365,6 @@ describe('ApprovalInboxModal, Roster Batch Control & FleetView Wiring', { skip: 
       'data-fleet-approval-inbox-trigger',
       '⌘⇧A',
       'e.shiftKey',
-      'onBatchAction={handleBatchAction}',
-      'onBatchHide={handleBatchHide}',
       'onOpenDiff=',
     ]) {
       assert.ok(viewSrc.includes(token), `fleet-view-impl.jsx must include ${token}`)
@@ -441,7 +387,6 @@ describe('Track C Hard-Rule Compliance', () => {
       'src/sdk/fleet-api-client.js',
       'src/sdk/adapters/http.js',
       'src/fleet/approval-inbox.jsx',
-      'src/fleet/roster.jsx',
       'src/app/fleet-view-impl.jsx',
     ]
 

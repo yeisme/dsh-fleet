@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { HttpAdapter } from '../sdk/adapters/http.js'
 import { parseAnsi, spanToReactStyle } from './ansi.js'
-import { computeAutoFitMetrics, measureDisplayCols } from './composer-helpers.js'
+import { computeAutoFitMetrics, measureDisplayCols } from './pane-helpers.js'
 import {
   IconArrowDown,
   IconExternal,

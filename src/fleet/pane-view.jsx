@@ -1,33 +1,46 @@
 /**
- * Right Sidebar Pane, Tab Title, and Guide Launchpad Card for Fleet (V10R2):
- *  - `FleetPaneView`: full-height compact Agent/Bot command pane (`dsh-resource://fleet/pane/<paneId>`),
- *    featuring an attention-sorted Agent quick switcher, compact telemetry bar, inline assets drawer,
- *    quick interrupt & main-chat handoff controls, and full-height Stage with bottom-docked Composer.
- *  - `FleetPaneTitle`: 6px 4-state status dot + truncated name (<= 18 chars) + readonly/bot badge.
- *  - `FleetGuideCard`: macOS Sequoia glass launchpad card with live attention counters & top-3 quick-pin rows.
+ * Slim Right Sidebar Pin Pane, Tab Title, and Guide Launchpad Card for Fleet (V19):
+ *  - `FleetPaneView`: compact right-pane surface powered by `<SessionSurface />` (`terminal` / `diff`),
+ *    featuring an attention-sorted Agent quick switcher, prominent `打开原生对话` CTA,
+ *    compact telemetry micro-strip, inline assets drawer, quick interrupt & handoff controls.
+ *  - `FleetPaneTitle`: status dot + truncated name (<= 18 chars) + readonly indicator.
+ *  - `FleetGuideCard`: launchpad card with live attention counters & top-3 quick-pin rows.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatElapsed, isStalled, isUnread, sortByAttention } from '../../shared/fleet/attention.js'
 import {
+  findBridgeSessionIdByPaneId,
+  requestBridgeOpenSession,
+} from '../bridge/fleet-bridge-store.js'
+import { GitDiffView } from './diff-view.jsx'
+import { collectSessionAssets, decideOpenStrategy } from './file-link-helpers.js'
+import { FilePreviewWorkbench } from './file-preview-pane.jsx'
+import { extractRuntimeBadge, paneDisplayTitle, paneMachineKey } from './hover-card.jsx'
+import {
   AgentGlyph,
   FileTypeIcon,
   IconActivity,
-  IconAt,
   IconChevronDown,
+  IconDiff,
   IconExpand,
   IconEye,
   IconGitBranch,
   IconLayers,
+  IconMessage,
   IconStop,
   IconTerminal,
   IconTile,
   IconTransfer,
   IconZap,
 } from './icons.jsx'
-import { extractRuntimeBadge, paneDisplayTitle, paneMachineKey } from './hover-card.jsx'
-import { collectSessionAssets, decideOpenStrategy } from './file-link-helpers.js'
-import { FilePreviewWorkbench } from './file-preview-pane.jsx'
-import { Stage, formatHandoffContext } from './stage.jsx'
+import {
+  engineMetaFor,
+  formatHandoffContext,
+  isAcpPane,
+  isBotPane,
+  resolveNativeSessionIdForPane,
+} from './pane-helpers.js'
+import { SessionSurface } from './session-surface.jsx'
 import { useFleetStore } from './store-client.js'
 import { ensureFleetStyles } from './styles.js'
 
@@ -52,19 +65,6 @@ function clipTitle(text, max = 18) {
   return chars.length <= max ? chars.join('') : `${chars.slice(0, max).join('')}…`
 }
 
-function mergeFrames(existing, incoming, { prepend = false, reset = false } = {}) {
-  if (reset) return incoming
-  const seenIds = new Set()
-  const ordered = prepend ? [...incoming, ...existing] : [...existing, ...incoming]
-  const deduped = []
-  for (const frame of ordered) {
-    if (seenIds.has(frame.id)) continue
-    seenIds.add(frame.id)
-    deduped.push(frame)
-  }
-  return deduped
-}
-
 function statusDotClass(pane, seen, now) {
   if (!pane) return 'dsh-fleet-dot--idle'
   if (pane.agent === null || pane.agent === undefined) return 'dsh-fleet-dot--shell dsh-fleet-dot--idle'
@@ -74,10 +74,6 @@ function statusDotClass(pane, seen, now) {
   if (pane.status === 'working') return 'dsh-fleet-dot--working'
   if (pane.status === 'done') return 'dsh-fleet-dot--success'
   return 'dsh-fleet-dot--idle'
-}
-
-function isBotPane(pane) {
-  return Boolean(pane && (pane.id?.startsWith('bot:') || pane.workspaceId === 'bots'))
 }
 
 function extractContextPercent(pane, metrics) {
@@ -125,6 +121,7 @@ export function FleetPaneView({
   paneId,
   onOpenMain,
   onOpenPane,
+  onOpenNativeChat = null,
   onHandoffContinue,
   onRenamePane = null,
   onOpenOfficialTerminal = null,
@@ -137,22 +134,16 @@ export function FleetPaneView({
   const [activePaneId, setActivePaneId] = useState(paneId)
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [assetsDrawerOpen, setAssetsDrawerOpen] = useState(false)
-  const [paneMetrics, setPaneMetrics] = useState(null)
-  const [activeTab, setActiveTab] = useState('transcript')
+  const [surfaceMode, setSurfaceMode] = useState('terminal') // 'terminal' | 'diff'
   const [framesData, setFramesData] = useState(null)
-  const [framesLoading, setFramesLoading] = useState(false)
   const [screenData, setScreenData] = useState(null)
-  const [screenLoading, setScreenLoading] = useState(false)
   const [toast, setToast] = useState(null)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [previewMode, setPreviewMode] = useState('preview')
   const [previewTabs, setPreviewTabs] = useState([])
   const [activePreviewId, setActivePreviewId] = useState(null)
   const [diffFocusFile, setDiffFocusFile] = useState(null)
-  const [externalInsert, setExternalInsert] = useState(null)
   const [busyAct, setBusyAct] = useState(false)
-  const lastFetchedRef = useRef({ paneId: null, revision: null, cursorEnd: null })
-  const insertSeqRef = useRef(1)
   const barRef = useRef(null)
 
   useEffect(() => {
@@ -190,113 +181,61 @@ export function FleetPaneView({
     [panes, activePaneId, paneId],
   )
 
+  const paneIsAcp = isAcpPane(pane)
+  const effectiveSurfaceMode = paneIsAcp && surfaceMode === 'terminal' ? 'diff' : surfaceMode
+
   useEffect(() => {
     if (pane?.status === 'done' && pane.completionSeq > 0) {
       store.markSeen(pane.id, pane.completionSeq)
     }
   }, [pane?.id, pane?.status, pane?.completionSeq, store])
 
-  const paneHasAgent = Boolean(pane?.agent)
-
-  useEffect(() => {
-    if (!pane || !paneHasAgent) {
-      setFramesData(null)
-      lastFetchedRef.current = { paneId: null, revision: null, cursorEnd: null }
-      return undefined
-    }
-    let cancelled = false
-    const samePane = lastFetchedRef.current.paneId === pane.id
-    const sameRev = samePane && lastFetchedRef.current.revision === pane.revision
-    if (sameRev) return undefined
-
-    const afterCursor = samePane ? lastFetchedRef.current.cursorEnd : undefined
-    setFramesLoading(true)
-    transport.getFrames(pane.id, afterCursor ? { after: afterCursor } : { limit: 80 })
-      .then((res) => {
-        if (cancelled) return
-        if (res?.ok) {
-          setFramesData((prev) => {
-            if (!samePane || !prev || res.reset || res.source !== 'transcript') return res
-            return {
-              ...res,
-              frames: mergeFrames(prev.frames ?? [], res.frames ?? [], { reset: res.reset }),
-              cursor: {
-                start: prev.cursor?.start ?? res.cursor?.start ?? null,
-                end: res.cursor?.end ?? prev.cursor?.end ?? null,
-              },
-            }
-          })
-          lastFetchedRef.current = { paneId: pane.id, revision: pane.revision, cursorEnd: res.cursor?.end ?? afterCursor ?? null }
-        }
-      })
-      .catch(() => {})
-      .finally(() => { if (!cancelled) setFramesLoading(false) })
-
-    return () => { cancelled = true }
-  }, [pane?.id, pane?.revision, paneHasAgent, transport])
-
   const refreshScreen = useCallback(async () => {
-    if (!pane) return
-    setScreenLoading(true)
+    if (!pane || paneIsAcp) return
     try {
       const res = await transport.getScreen(pane.id)
       setScreenData(res)
     } catch {
       setScreenData(null)
-    } finally {
-      setScreenLoading(false)
     }
-  }, [pane?.id, transport])
+  }, [pane?.id, paneIsAcp, transport])
 
   useEffect(() => {
-    if (!pane) return undefined
-    const shouldPoll = activeTab === 'screen' || pane.status === 'blocked' || framesData?.source === 'screen'
-    if (!shouldPoll) {
-      if (paneHasAgent && pane.status !== 'offline') void refreshScreen()
+    if (!pane) {
+      setFramesData(null)
+      setScreenData(null)
       return undefined
     }
-    void refreshScreen()
-    const timer = setInterval(() => { void refreshScreen() }, 3000)
-    return () => clearInterval(timer)
-  }, [pane?.id, pane?.revision, pane?.status, paneHasAgent, activeTab, framesData?.source, refreshScreen])
-
-  const handleLoadEarlier = useCallback(async () => {
-    if (!pane || !framesData?.cursor?.start || framesLoading) return
-    setFramesLoading(true)
-    try {
-      const res = await transport.getFrames(pane.id, { before: framesData.cursor.start, limit: 80 })
-      if (res?.ok) {
-        setFramesData((prev) => ({
-          ...res,
-          frames: mergeFrames(prev?.frames ?? [], res.frames ?? [], { prepend: true }),
-          cursor: {
-            start: res.cursor?.start ?? prev?.cursor?.start ?? null,
-            end: prev?.cursor?.end ?? res.cursor?.end ?? null,
-          },
-        }))
-      }
-    } finally {
-      setFramesLoading(false)
+    let cancelled = false
+    if (typeof transport?.getFrames === 'function' && pane.agent !== null) {
+      transport.getFrames(pane.id, { limit: 40 })
+        .then((res) => { if (!cancelled && res?.ok) setFramesData(res) })
+        .catch(() => {})
     }
-  }, [pane?.id, framesData?.cursor?.start, framesLoading, transport])
+    if (!paneIsAcp && pane.status !== 'offline') {
+      void refreshScreen()
+    }
+    return () => { cancelled = true }
+  }, [pane?.id, pane?.revision, pane?.status, paneIsAcp, transport, refreshScreen])
+
+  const handleOpenNative = useCallback((targetPane = pane) => {
+    if (!targetPane) return
+    if (typeof onOpenNativeChat === 'function') {
+      onOpenNativeChat(targetPane)
+      return
+    }
+    const sid = resolveNativeSessionIdForPane(targetPane, findBridgeSessionIdByPaneId)
+    if (sid && requestBridgeOpenSession(sid)) return
+    setToast({ kind: 'info', text: '当前会话尚未桥接到 DSH 原生侧栏对话，可在「连接管理」同步。' })
+  }, [pane, onOpenNativeChat])
 
   const handleAct = useCallback(async (request) => {
     const res = await transport.act(request)
-    if (res?.ok) {
-      if (request.verb === 'answer' || request.verb === 'keys') void refreshScreen()
+    if (res?.ok && (request.verb === 'answer' || request.verb === 'keys')) {
+      void refreshScreen()
     }
     return res
   }, [transport, refreshScreen])
-
-  const handleAgentHandoff = useCallback(async (targetPaneId, text) => {
-    const res = await transport.act({ verb: 'prompt', pane: targetPaneId, text })
-    if (res?.ok) {
-      setToast({ kind: 'success', text: `已交接给 ${targetPaneId}`, targetPaneId })
-    } else {
-      setToast({ kind: 'error', text: res?.message || `交接失败：${res?.reason ?? 'unknown'}` })
-    }
-    return res
-  }, [transport])
 
   const handleContinue = useCallback((targetPane, frames) => {
     const contextText = formatHandoffContext(targetPane, frames)
@@ -317,10 +256,6 @@ export function FleetPaneView({
     if (typeof onOpenPane === 'function') onOpenPane(nextId)
   }, [onOpenPane])
 
-  const handleMetricsChange = useCallback((_, next) => {
-    setPaneMetrics(next)
-  }, [])
-
   const sessionAssets = useMemo(
     () => collectSessionAssets({ frames: framesData?.frames ?? [], screenText: screenData?.text ?? '' }),
     [framesData?.frames, screenData?.text],
@@ -333,7 +268,7 @@ export function FleetPaneView({
     const trigger = typeof req === 'object' && req ? req : { target: rawTarget, source: 'chat-link' }
     if (typeof transport?.resolveFile !== 'function' || typeof transport?.getFilePreview !== 'function') {
       setDiffFocusFile(rawTarget)
-      setActiveTab('diff')
+      setSurfaceMode('diff')
       return
     }
     const tempId = `compact:${rawTarget}`
@@ -348,12 +283,6 @@ export function FleetPaneView({
     })
     const res = await transport.resolveFile(pane.id, rawTarget, { hints: sessionAssets.slice(0, 20).map((a) => a.path) })
     if (!res?.ok || !res.resolved) {
-      if (res?.status === 404 && !res?.error) {
-        setPreviewOpen(false)
-        setDiffFocusFile(rawTarget)
-        setActiveTab('diff')
-        return
-      }
       setPreviewTabs((prev) => prev.map((t) => (t.id === tempId ? { ...t, loading: false, error: res?.message || '无法解析文件' } : t)))
       return
     }
@@ -381,22 +310,6 @@ export function FleetPaneView({
       }]
     })
   }, [pane, transport, sessionAssets])
-
-  const handleQuoteToComposer = useCallback((payload) => {
-    if (!payload?.file) return
-    const rangeLabel = payload.startLine
-      ? (payload.endLine && payload.endLine > payload.startLine ? `L${payload.startLine}-L${payload.endLine}` : `L${payload.startLine}`)
-      : ''
-    const refText = rangeLabel ? `@${payload.file}:${rangeLabel}` : `@${payload.file}`
-    setExternalInsert({
-      id: `pv-ins-${insertSeqRef.current++}`,
-      text: payload.code ? `${refText}\n\`\`\`\n${payload.code}\n\`\`\`\n` : `${refText} `,
-      focus: true,
-    })
-    setPreviewOpen(false)
-    setAssetsDrawerOpen(false)
-    setActiveTab('transcript')
-  }, [])
 
   if (!pane) {
     return (
@@ -432,13 +345,15 @@ export function FleetPaneView({
   }
 
   const title = paneDisplayTitle(pane)
-  const runtime = extractRuntimeBadge(pane, paneMetrics)
-  const contextPct = extractContextPercent(pane, paneMetrics)
-  const cachePct = extractCachePercent(pane, paneMetrics)
+  const runtime = extractRuntimeBadge(pane, pane.metrics)
+  const engineMeta = engineMetaFor(pane)
+  const contextPct = extractContextPercent(pane, pane.metrics)
+  const cachePct = extractCachePercent(pane, pane.metrics)
   const machine = paneMachineKey(pane)
   const isRemote = Boolean(pane.isRemote || machine !== 'local')
   const isBot = isBotPane(pane)
   const canInterrupt = Boolean(pane.writable && (pane.status === 'working' || pane.status === 'blocked'))
+  const originBase = (transport?.baseUrl || '').replace(/\/plugin\/fleet\/?$/, '')
 
   async function handleQuickInterrupt() {
     if (!canInterrupt || busyAct) return
@@ -470,7 +385,7 @@ export function FleetPaneView({
 
   return (
     <div className="dsh-fleet-root dsh-fleet-pane-compact">
-      {/* Unified Compact Top Command Strip */}
+      {/* Compact Command Strip */}
       <div className="dsh-fleet-pane-bar" ref={barRef}>
         <button
           type="button"
@@ -493,6 +408,37 @@ export function FleetPaneView({
         <div className="dsh-fleet-pane-actions">
           <button
             type="button"
+            className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
+            data-pane-action="open-native-chat"
+            onClick={() => handleOpenNative(pane)}
+            title="在 DSH 原生对话标签页中打开"
+            style={{ padding: '2px 8px', fontSize: 11 }}
+          >
+            <IconMessage size={11} />
+            <span>打开原生对话</span>
+          </button>
+          {!paneIsAcp && (
+            <button
+              type="button"
+              className={`dsh-fleet-ghost-btn ${effectiveSurfaceMode === 'terminal' ? 'dsh-fleet-ghost-btn--active' : ''}`}
+              onClick={() => setSurfaceMode('terminal')}
+              title="切换真终端"
+              aria-label="切换真终端"
+            >
+              <IconTerminal size={12} />
+            </button>
+          )}
+          <button
+            type="button"
+            className={`dsh-fleet-ghost-btn ${effectiveSurfaceMode === 'diff' ? 'dsh-fleet-ghost-btn--active' : ''}`}
+            onClick={() => setSurfaceMode('diff')}
+            title="切换代码 Diff"
+            aria-label="切换代码 Diff"
+          >
+            <IconDiff size={12} />
+          </button>
+          <button
+            type="button"
             className={`dsh-fleet-ghost-btn ${assetsDrawerOpen ? 'dsh-fleet-ghost-btn--active' : ''}`}
             onClick={() => setAssetsDrawerOpen((v) => !v)}
             title="本会话文件资产速览"
@@ -509,7 +455,7 @@ export function FleetPaneView({
               className="dsh-fleet-ghost-btn"
               disabled={busyAct}
               onClick={() => void handleQuickInterrupt()}
-              title="中断当前运行 (Ctrl+C)"
+              title="中断当前运行"
               aria-label="中断当前运行"
               style={{ color: 'var(--fleet-c-error)' }}
             >
@@ -530,15 +476,14 @@ export function FleetPaneView({
               type="button"
               className="dsh-fleet-ghost-btn"
               onClick={() => onOpenMain(pane.id)}
-              title="在全屏 Agent 舰队指挥部中打开"
-              aria-label="打开全屏指挥部"
+              title="打开 Agent 舰队主页面"
+              aria-label="打开舰队主页面"
             >
               <IconExpand size={12} />
             </button>
           )}
         </div>
 
-        {/* Attention-Sorted Agent Quick Switcher Menu */}
         {switcherOpen && (
           <div className="dsh-fleet-pane-menu" role="listbox" aria-label="快速切换 Agent">
             {orderedAgents.slice(0, 24).map((item) => {
@@ -572,6 +517,9 @@ export function FleetPaneView({
 
       {/* Compact Runtime Telemetry Micro-Strip */}
       <div className="dsh-fleet-pane-tele dsh-fleet-num">
+        <span className="dsh-fleet-pane-tele-item" title={engineMeta.label}>
+          {engineMeta.shortLabel}
+        </span>
         <span className="dsh-fleet-pane-tele-item" title={runtime?.label || pane.agent?.kind || 'shell'}>
           {runtime?.model || pane.agent?.display || pane.agent?.kind || 'Shell'}
         </span>
@@ -658,15 +606,6 @@ export function FleetPaneView({
                     <span className="dsh-fleet-ins-git-name">{item.name || item.path}</span>
                     {item.gitStatus && <span className="dsh-fleet-wt-git dsh-fleet-num">{item.gitStatus}</span>}
                   </button>
-                  <button
-                    type="button"
-                    className="dsh-fleet-ghost-btn"
-                    onClick={() => handleQuoteToComposer({ file: item.path, startLine: item.line ?? null, endLine: null, code: '' })}
-                    title={`引用 @${item.path}`}
-                    aria-label={`引用 ${item.name}`}
-                  >
-                    <IconAt size={11} />
-                  </button>
                 </div>
               ))}
             </div>
@@ -678,18 +617,6 @@ export function FleetPaneView({
         <div className={`dsh-fleet-toast dsh-fleet-toast--${toast.kind}`} role="status">
           <span>{toast.text}</span>
           <div className="dsh-fleet-toast-actions">
-            {toast.targetPaneId && typeof onOpenPane === 'function' && (
-              <button
-                type="button"
-                className="dsh-fleet-btn dsh-fleet-btn--sm"
-                onClick={() => {
-                  handleSwitchPane(toast.targetPaneId)
-                  setToast(null)
-                }}
-              >
-                打开目标
-              </button>
-            )}
             <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={() => setToast(null)}>
               关闭
             </button>
@@ -697,35 +624,35 @@ export function FleetPaneView({
         </div>
       )}
 
-      <Stage
+      {/* Slim SessionSurface: terminal / diff only */}
+      <SessionSurface
         pane={pane}
-        panes={panes}
-        now={now}
-        seen={seen}
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
-        framesData={framesData}
-        framesLoading={framesLoading}
-        onLoadEarlier={handleLoadEarlier}
+        frames={framesData?.frames ?? []}
         screenData={screenData}
-        screenLoading={screenLoading}
-        onRefreshScreen={refreshScreen}
-        onAct={handleAct}
-        onHandoff={handleAgentHandoff}
-        onHandoffContinue={handleContinue}
-        onMetricsChange={handleMetricsChange}
-        onRenamePane={onRenamePane || (typeof transport?.renamePane === 'function' ? (id, nextTitle) => transport.renamePane(id, nextTitle) : null)}
-        inspectorOpen={false}
-        onToggleInspector={null}
-        compact={true}
-        hideHeader={true}
-        onOpenMain={onOpenMain}
-        onOpenOfficialTerminal={onOpenOfficialTerminal}
-        onOpenFile={handleSmartOpenFile}
-        externalInsertProp={externalInsert}
-        diffFocusFileProp={diffFocusFile}
         transport={transport}
-        baseUrl={(transport?.baseUrl || '').replace(/\/plugin\/fleet\/?$/, '')}
+        baseUrl={originBase}
+        activeTab={effectiveSurfaceMode}
+        onTabChange={(next) => setSurfaceMode(next === 'diff' ? 'diff' : 'terminal')}
+        hostMode="right-pane"
+        hideTopBar={true}
+        onAnswer={(approval, decision) => handleAct({
+          verb: 'answer',
+          pane: pane.id,
+          text: decision,
+          expectRevision: approval?.revision ?? pane.revision,
+        })}
+        onOpenFile={handleSmartOpenFile}
+        onOpenOfficialTerminal={onOpenOfficialTerminal}
+        onRefresh={refreshScreen}
+        renderDiff={() => (
+          <GitDiffView
+            pane={pane}
+            transport={transport}
+            baseUrl={originBase}
+            focusFile={diffFocusFile}
+            onOpenFile={handleSmartOpenFile}
+          />
+        )}
       />
 
       {previewOpen && (
@@ -754,15 +681,16 @@ export function FleetPaneView({
           }}
           sessionAssets={sessionAssets}
           transport={transport}
-          originBase={(transport?.baseUrl || '').replace(/\/plugin\/fleet\/?$/, '')}
+          originBase={originBase}
           onOpenFile={handleSmartOpenFile}
           onOpenInDiff={(file) => {
             setPreviewOpen(false)
             setDiffFocusFile(file)
-            setActiveTab('diff')
+            setSurfaceMode('diff')
           }}
           onOpenDshFile={onOpenDshFile}
-          onQuoteToComposer={handleQuoteToComposer}
+          onOpenNativeChat={handleOpenNative}
+          onRenamePane={onRenamePane}
           compact={true}
           overlay={true}
           onClose={() => setPreviewOpen(false)}
@@ -791,7 +719,7 @@ export function FleetGuideCard({ onOpenMain, onOpenPane }) {
         <IconTile icon={IconActivity} tone={summary.blocked > 0 ? 'amber' : 'blue'} size={32} />
         <div style={{ minWidth: 0, flex: '1 1 auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
           <strong style={{ fontSize: 13.5, fontWeight: 640 }}>Agent 舰队</strong>
-          <span className="dsh-fleet-ins-hint">在右侧实时监控、审批并调度编码 Agent</span>
+          <span className="dsh-fleet-ins-hint">在右侧实时监控终端与 Diff，或一键切入原生对话</span>
         </div>
       </div>
 
@@ -837,7 +765,7 @@ export function FleetGuideCard({ onOpenMain, onOpenPane }) {
 
       <div style={{ display: 'flex', gap: 6 }}>
         <button type="button" className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm" style={{ flex: 1 }} onClick={() => onOpenMain?.()}>
-          打开全屏指挥部
+          打开 Agent 舰队
         </button>
         {topAgent && typeof onOpenPane === 'function' && (
           <button

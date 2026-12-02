@@ -31,23 +31,21 @@ test('session surface pure tab and approval contracts', async () => {
   }
 })
 
-test('session surface and Stage expose hot keep-alive and Ovis approval UI', () => {
+test('session surface and right-pane view expose hot keep-alive, Ovis approval UI, and native chat CTA', () => {
   const surface = read('src/fleet/session-surface.jsx')
-  const stage = read('src/fleet/stage.jsx')
+  const paneView = read('src/fleet/pane-view.jsx')
   assert.match(surface, /mountedTabs/)
   assert.match(surface, /display: tab === 'terminal' \? 'flex' : 'none'/)
   assert.match(surface, /<OvisApprovalCard/)
   assert.match(surface, /对话/)
   assert.match(surface, /真终端/)
   assert.match(surface, /Diff/)
-  assert.match(stage, /setMountedTabs\(new Set\(\['transcript'\]\)\)/)
-  assert.match(stage, /mountedTabs\.has\('screen'\)/)
-  assert.match(stage, /display: activeTab === 'screen' \? 'block' : 'none'/)
-  assert.match(stage, /<OvisApprovalCard/)
+  assert.match(paneView, /<SessionSurface/)
+  assert.match(paneView, /打开原生对话/)
 })
 
 test('fleet session surface keeps forbidden UI and network patterns out of touched files', () => {
-  for (const file of ['src/fleet/session-surface.jsx', 'src/fleet/stage.jsx']) {
+  for (const file of ['src/fleet/session-surface.jsx', 'src/fleet/pane-view.jsx']) {
     const source = read(file)
     assert.doesNotMatch(source, /backdropFilter/)
     assert.doesNotMatch(source, /fetch\(/)

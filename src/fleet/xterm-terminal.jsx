@@ -25,7 +25,7 @@ import {
   mapXtermDataToHerdrPayload,
   normalizeAnsiForXterm,
   parseOscColor,
-} from './composer-helpers.js'
+} from './pane-helpers.js'
 import {
   IconAlert,
   IconEye,

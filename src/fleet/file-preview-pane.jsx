@@ -38,10 +38,11 @@ import {
   IconFolder,
   IconInfoCircle,
   IconLayers,
+  IconMessage,
   IconRefresh,
   IconServer,
 } from './icons.jsx'
-import { Inspector } from './inspector.jsx'
+import { dotClassFor, engineMetaFor, formatTokensCompact, machineKeyOf, statusLabelFor } from './pane-helpers.js'
 
 const CATEGORY_LABELS = {
   modified: '已变更',
@@ -388,6 +389,7 @@ export function FilePreviewWorkbench({
   onOpenFile,
   onOpenInDiff = null,
   onOpenDshFile = null,
+  onOpenNativeChat = null,
   onQuoteToComposer = null,
   onAct,
   onRenamePane = null,
@@ -598,7 +600,7 @@ export function FilePreviewWorkbench({
   const alternatives = Array.isArray(activeTab?.alternatives) ? activeTab.alternatives : []
 
   return (
-    <aside className={rootClass} aria-label="文件与资产预览工作台" data-dsh-fleet-preview-workbench="">
+    <aside className={rootClass} aria-label="文件与资产预览面板" data-dsh-fleet-preview-workbench="">
       {/* Top 3-Segment Switcher (single-line icon tabs) */}
       <div className="dsh-fleet-wb-head">
         <div className="dsh-fleet-wb-seg" role="tablist" aria-label="右侧栏模式">
@@ -647,8 +649,8 @@ export function FilePreviewWorkbench({
               type="button"
               className={`dsh-fleet-ghost-btn ${expanded ? 'dsh-fleet-ghost-btn--active' : ''}`}
               onClick={onToggleExpand}
-              title={expanded ? '还原分屏宽度' : '放大预览工作台'}
-              aria-label={expanded ? '还原分屏宽度' : '放大预览工作台'}
+              title={expanded ? '还原分屏宽度' : '放大预览面板'}
+              aria-label={expanded ? '还原分屏宽度' : '放大预览面板'}
             >
               <IconExpand size={12} />
             </button>
@@ -658,7 +660,7 @@ export function FilePreviewWorkbench({
               type="button"
               className="dsh-fleet-ghost-btn"
               onClick={onClose}
-              title="关闭右侧工作台 (⌘] / Esc)"
+              title="关闭右侧面板 (Esc)"
               aria-label="关闭"
             >
               <IconClose size={13} />
@@ -851,20 +853,42 @@ export function FilePreviewWorkbench({
         />
       )}
 
-      {/* Mode 3: Session Inspector */}
+      {/* Mode 3: Compact Inline Session Metadata */}
       {mode === 'inspector' && !compact && (
-        <div className="dsh-fleet-wb-inspector-wrap">
-          {inspectorNode || (
-            <Inspector
-              pane={pane}
-              now={now}
-              metrics={metrics}
-              onAct={onAct}
-              onRenamePane={onRenamePane}
-              onClose={null}
-              embedded
-            />
-          )}
+        <div className="dsh-fleet-wb-inspector-wrap" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {inspectorNode || (pane ? (
+            <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span className={dotClassFor(pane, now)} />
+                <strong style={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                  {pane.sessionTitle || pane.title || pane.id}
+                </strong>
+                <span className="dsh-fleet-pill">{engineMetaFor(pane).label}</span>
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--fleet-text-2)', display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 10px' }}>
+                <span style={{ color: 'var(--fleet-text-3)' }}>状态</span>
+                <span>{statusLabelFor(pane, now)}</span>
+                <span style={{ color: 'var(--fleet-text-3)' }}>主机</span>
+                <span>{machineKeyOf(pane) === 'local' ? '本机' : machineKeyOf(pane)}</span>
+                {pane.branch && (<><span style={{ color: 'var(--fleet-text-3)' }}>分支</span><span style={{ fontFamily: 'var(--fleet-mono)' }}>{pane.branch}</span></>)}
+                {pane.cwd && (<><span style={{ color: 'var(--fleet-text-3)' }}>目录</span><span style={{ fontFamily: 'var(--fleet-mono)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pane.cwd}</span></>)}
+                {(metrics?.usage?.totalTokens ?? pane.metrics?.usage?.totalTokens) > 0 && (
+                  <>
+                    <span style={{ color: 'var(--fleet-text-3)' }}>Token</span>
+                    <span className="dsh-fleet-num">{formatTokensCompact(metrics?.usage?.totalTokens ?? pane.metrics?.usage?.totalTokens)}</span>
+                  </>
+                )}
+              </div>
+              {typeof onOpenNativeChat === 'function' && (
+                <button type="button" className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm" onClick={() => onOpenNativeChat(pane)}>
+                  <IconMessage size={11} />
+                  <span>打开原生对话</span>
+                </button>
+              )}
+            </section>
+          ) : (
+            <div className="dsh-fleet-preview-empty">暂无选中会话</div>
+          ))}
         </div>
       )}
     </aside>

@@ -26,8 +26,8 @@ describe('V12 Ovis terminal surface', () => {
     assert.match(xterm, /fallbackBg = isDarkHint \? '#0e1015' : '#ffffff'/)
   })
 
-  it('removes SSH terminal triggers from fleet panels and composer', async () => {
-    for (const path of ['src/fleet/inspector.jsx', 'src/fleet/node-detail-sheet.jsx', 'src/fleet/composer.jsx']) {
+  it('removes SSH terminal triggers from living fleet panels and pane view', async () => {
+    for (const path of ['src/fleet/node-detail-sheet.jsx', 'src/fleet/pane-view.jsx', 'src/fleet/file-preview-pane.jsx']) {
       const text = await source(path)
       assert.doesNotMatch(text, /onOpenSsh|SSH 终端|ssh-shell|\/ssh/)
     }

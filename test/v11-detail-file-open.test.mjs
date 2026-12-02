@@ -21,15 +21,14 @@ test('V11 shared detail renderer exposes ranked quick-file collection and rich i
   assert.equal(clean, 'source src/fleet/inspector.jsx:120')
 })
 
-test('V11 detail file open callback is wired through both views and Fleet handoff', () => {
-  for (const file of ['src/fleet/node-detail-sheet.jsx', 'src/fleet/inspector.jsx', 'src/fleet/topology-view.jsx', 'src/fleet/monitor-view.jsx', 'src/app/fleet-view-impl.jsx']) {
+test('V11 detail file open callback is wired through living views and Fleet handoff', () => {
+  for (const file of ['src/fleet/node-detail-sheet.jsx', 'src/fleet/topology-view.jsx', 'src/fleet/monitor-view.jsx', 'src/app/fleet-view-impl.jsx']) {
     const source = fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
     assert.match(source, /onOpenFile/)
   }
   const fleet = fs.readFileSync(new URL('../src/app/fleet-view-impl.jsx', import.meta.url), 'utf8')
-  assert.ok(fleet.includes("setRightPanelMode('preview')"))
-  assert.ok(fleet.includes("setPageView('workspace')"))
-  assert.ok(fleet.includes('setStageDiffFocusFile(target)'))
+  assert.ok(fleet.includes('onOpenDshFile(rawTarget)'))
+  assert.ok(fleet.includes('handleOpenNativeChat'))
   const sheet = fs.readFileSync(new URL('../src/fleet/node-detail-sheet.jsx', import.meta.url), 'utf8')
   assert.ok(sheet.includes('onOpenDiff(pane.id, target)'))
   assert.match(detailRender, /mode === 'raw'[\s\S]*?'\\n'/)

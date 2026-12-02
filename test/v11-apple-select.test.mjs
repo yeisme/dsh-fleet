@@ -6,10 +6,7 @@ const component = fs.readFileSync(new URL('../src/ui/primitives/apple-select.jsx
 const consumers = [
   '../src/app/fleet-view-impl.jsx',
   '../src/features/connections/sections/bots/index.jsx',
-  '../src/fleet/roster.jsx',
-  '../src/fleet/stage.jsx',
   '../src/fleet/echarts-suite.jsx',
-  '../src/fleet/inspector.jsx',
   '../src/fleet/plugin-config.jsx',
   '../src/fleet/charts.jsx',
 ]

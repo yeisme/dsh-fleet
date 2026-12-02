@@ -172,8 +172,8 @@ const tooltipBoxStyle = {
   pointerEvents: 'none',
   padding: '7px 10px',
   borderRadius: 8,
-  border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border-strong, rgba(0, 0, 0, 0.14)))',
-  background: 'var(--fleet-menu-bg, var(--dsw-specific-menu, var(--fleet-card, #ffffff)))',
+  border: '0.5px solid var(--fleet-border-strong, rgba(0, 0, 0, 0.14))',
+  background: 'var(--fl-bg-popover-solid, var(--fleet-card, #ffffff))',
   color: CHART_COLORS.textPrimary,
   boxShadow: '0 6px 18px rgba(0, 0, 0, 0.12)',
   fontSize: 11.5,
@@ -1566,7 +1566,7 @@ export function FleetSwimlaneChart({
             仅看活跃 ({activeCount})
           </button>
           <span style={{ fontSize: 10.5, color: CHART_COLORS.textTertiary }}>
-            显示 {visibleEntries.length}/{filteredEntries.length} 条 · 点击行进入工作台
+            显示 {visibleEntries.length}/{filteredEntries.length} 条 · 点击行打开原生对话
           </span>
         </div>
       </div>
@@ -2614,10 +2614,10 @@ const HEATMAP_ROWS = [
 
 function heatmapColorFor(ratio, isZero) {
   if (isZero || ratio <= 0) return 'color-mix(in srgb, var(--fleet-text, #888) 6%, var(--fleet-bg, #fff))'
-  if (ratio < 0.25) return 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 22%, var(--fleet-bg))'
-  if (ratio < 0.5) return 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 45%, var(--fleet-bg))'
-  if (ratio < 0.78) return 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #3964fe) 72%, var(--fleet-bg))'
-  return 'var(--dsw-alias-state-business-primary, #3964fe)'
+  if (ratio < 0.25) return 'color-mix(in srgb, var(--fleet-accent, #007aff) 22%, var(--fleet-bg))'
+  if (ratio < 0.5) return 'color-mix(in srgb, var(--fleet-accent, #007aff) 45%, var(--fleet-bg))'
+  if (ratio < 0.78) return 'color-mix(in srgb, var(--fleet-accent, #007aff) 72%, var(--fleet-bg))'
+  return 'var(--fleet-accent, #007aff)'
 }
 
 export function ActivityHeatmapChart({
@@ -2715,7 +2715,7 @@ export function ActivityHeatmapChart({
                 rx={3}
                 fill={band.start === 0 || band.start === 18
                   ? 'var(--fleet-bg-subtle, rgba(0, 0, 0, 0.04))'
-                  : 'color-mix(in srgb, var(--dsw-alias-state-warning-primary, #ff9f0a) 8%, transparent)'}
+                  : 'color-mix(in srgb, var(--fleet-c-blocked, #ff9f0a) 8%, transparent)'}
               />
               <text
                 x={x + w / 2}
@@ -2811,7 +2811,7 @@ export function ActivityHeatmapChart({
                 height: 11,
                 borderRadius: 3,
                 background: heatmapColorFor(r, i === 0),
-                border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+                border: '0.5px solid var(--fleet-border)',
               }}
             />
           ))}
@@ -2842,10 +2842,10 @@ export function ActivityHeatmapChart({
  * ============================================================================ */
 
 const TOOL_CATEGORY_META = [
-  { key: 'read', label: 'Read 读取', short: 'Read', color: 'var(--dsw-alias-chart-system, #3964fe)' },
-  { key: 'edit', label: 'Edit 编辑', short: 'Edit', color: 'var(--dsw-alias-state-success-primary, #30d158)' },
-  { key: 'bash', label: 'Bash 执行', short: 'Bash', color: 'var(--dsw-alias-state-warning-primary, #ff9f0a)' },
-  { key: 'search', label: 'Search 检索', short: 'Search', color: 'var(--dsw-alias-chart-messages, #0ea5e9)' },
+  { key: 'read', label: 'Read 读取', short: 'Read', color: 'var(--fleet-accent, #007aff)' },
+  { key: 'edit', label: 'Edit 编辑', short: 'Edit', color: 'var(--fleet-c-success, #30d158)' },
+  { key: 'bash', label: 'Bash 执行', short: 'Bash', color: 'var(--fleet-c-blocked, #ff9f0a)' },
+  { key: 'search', label: 'Search 检索', short: 'Search', color: 'var(--fleet-c-teal, #0ea5e9)' },
   { key: 'mcp', label: 'MCP 集成', short: 'MCP', color: 'var(--fleet-c-teal, #0891B2)' },
   { key: 'other', label: 'Other 其它', short: 'Other', color: 'var(--fleet-c-idle, #8e8e93)' },
 ]
