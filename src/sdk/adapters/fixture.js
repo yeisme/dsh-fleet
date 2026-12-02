@@ -605,6 +605,197 @@ function fixtureHydrateTeam(team, nowMs) {
   return { conflicts, unlocked }
 }
 
+function makeBuiltinBots(nowMs) {
+  const bots = [
+    {
+      id: 'bot:ci-guard',
+      rawId: 'ci-guard',
+      online: true,
+      stale: false,
+      lastHeartbeatAt: nowMs - 6_000,
+      ttlMs: 60_000,
+      hasCallback: true,
+      frameCount: 4,
+      description: 'CI/CD 门禁与发布审批机器人，支持交互卡片审批与构建日志回流。',
+      avatarTone: 'indigo',
+      commands: [
+        { name: '/ping', description: '检查 CI Bot 连通性' },
+        { name: '/status', description: '查看流水线队列与最近构建' },
+        { name: '/rerun', description: '重试失败的门禁步骤' },
+      ],
+      boundTeamIds: ['team-fleet-1'],
+      pane: {
+        id: 'bot:ci-guard',
+        workspaceId: 'bots',
+        tabId: 'bot:ci-guard',
+        workspaceLabel: 'Agent Bots',
+        tabLabel: 'CI Guard',
+        title: 'CI Guard 门禁机器人',
+        cwd: '~/demo/work/dsh-fleet',
+        focused: false,
+        agent: {
+          kind: 'ci-bot',
+          name: 'ci-guard',
+          display: 'CI Guard · 门禁机器人',
+          session: { kind: 'ci-bot', source: 'dynamic' },
+          interactiveReady: true,
+        },
+        status: 'blocked',
+        stalled: false,
+        completionSeq: 12,
+        stateChangeSeq: 19,
+        stateSince: nowMs - 45_000,
+        outputAt: nowMs - 6_000,
+        revision: 28,
+        summary: '等待生产发布审批：v22b-im-protocol (#418)',
+        summarySource: 'transcript',
+        writable: true,
+        writableReason: null,
+        checks: { ...NO_CHECKS, steps: [] },
+      },
+    },
+    {
+      id: 'bot:release-helper',
+      rawId: 'release-helper',
+      online: true,
+      stale: false,
+      lastHeartbeatAt: nowMs - 14_000,
+      ttlMs: 60_000,
+      hasCallback: true,
+      frameCount: 3,
+      description: '变更日志与多端发布助手，可自动汇总 Diff 与测试报告。',
+      avatarTone: 'emerald',
+      commands: [
+        { name: '/ping', description: '检查发布助手延迟' },
+        { name: '/status', description: '查看当前待发版本清单' },
+        { name: '/help', description: '查看可用发布指令' },
+      ],
+      boundTeamIds: ['team-dsh-1', 'team-fleet-1'],
+      pane: {
+        id: 'bot:release-helper',
+        workspaceId: 'bots',
+        tabId: 'bot:release-helper',
+        workspaceLabel: 'Agent Bots',
+        tabLabel: 'Release Helper',
+        title: '发布助手 Bot',
+        cwd: '~/demo/work/dsh-fleet',
+        focused: false,
+        agent: {
+          kind: 'release-bot',
+          name: 'release-helper',
+          display: 'Release Helper · 发布助手',
+          session: { kind: 'release-bot', source: 'dynamic' },
+          interactiveReady: true,
+        },
+        status: 'idle',
+        stalled: false,
+        completionSeq: 8,
+        stateChangeSeq: 11,
+        stateSince: nowMs - 120_000,
+        outputAt: nowMs - 14_000,
+        revision: 16,
+        summary: '已生成 V22-B 变更摘要与回归清单',
+        summarySource: 'transcript',
+        writable: true,
+        writableReason: null,
+        checks: { ...NO_CHECKS, steps: [] },
+      },
+    },
+  ]
+
+  const frames = {
+    'bot:ci-guard': [
+      {
+        kind: 'text',
+        id: 'ci-f1',
+        role: 'assistant',
+        text: '已收到 `v22b-lane1-backend` 推送，全量单测与路由冲突检查已完成。',
+        at: nowMs - 180_000,
+        attachments: [
+          {
+            kind: 'file',
+            path: 'lib/fleet/team-orchestrator.js',
+            title: 'team-orchestrator.js',
+            subtitle: 'lib/fleet · +218 -14',
+            added: 218,
+            removed: 14,
+          },
+        ],
+      },
+      {
+        kind: 'text',
+        id: 'ci-f2',
+        role: 'user',
+        text: '/status',
+        at: nowMs - 120_000,
+      },
+      {
+        kind: 'text',
+        id: 'ci-f3',
+        role: 'assistant',
+        text: '当前 19/19 项契约与协议测试通过，等待确认是否放行预发布环境。',
+        at: nowMs - 90_000,
+      },
+      {
+        kind: 'card',
+        id: 'ci-card-1',
+        tone: 'warning',
+        title: '生产发布门禁审批 · Build #418',
+        summary: '所有自动化单测与静态规则均已通过，请确认是否继续部署至 Staging 3082。',
+        fields: [
+          { label: '分支', value: 'v22b-lane1-backend' },
+          { label: '测试结果', value: '100% PASS (42/42)' },
+          { label: '变更文件', value: '8 个核心文件' },
+          { label: '触发人', value: 'DSH 原生 Lead' },
+        ],
+        actions: [
+          { id: 'approve', label: '批准发布', style: 'primary' },
+          { id: 'reject', label: '退回修改', style: 'danger' },
+        ],
+        resolvedAction: null,
+        at: nowMs - 45_000,
+      },
+    ],
+    'bot:release-helper': [
+      {
+        kind: 'text',
+        id: 'rel-f1',
+        role: 'assistant',
+        text: '已根据最近 4 次提交整理好 V22-B 协同协议更新摘要。',
+        at: nowMs - 300_000,
+        attachments: [
+          {
+            kind: 'diff',
+            path: 'lib/api/routes/bots.js',
+            title: 'bots.js',
+            subtitle: 'lib/api/routes · +96 -4',
+            added: 96,
+            removed: 4,
+          },
+        ],
+      },
+      {
+        kind: 'card',
+        id: 'rel-card-1',
+        tone: 'success',
+        title: '变更日志草稿已就绪',
+        summary: '包含 Team 多目标 @提及、@bot 跨通道路由、消息转任务与交互卡片协议。',
+        fields: [
+          { label: '版本', value: 'v22-b' },
+          { label: '关联编队', value: '全栈混编小队' },
+        ],
+        actions: [
+          { id: 'publish-notes', label: '同步到团队公告', style: 'primary' },
+        ],
+        resolvedAction: null,
+        at: nowMs - 14_000,
+      },
+    ],
+  }
+
+  return { bots, frames }
+}
+
 function makeBuiltinTeams(nowMs) {
   const dshTeam = {
     id: 'team-dsh-1',
@@ -1273,6 +1464,11 @@ export class FixtureTransport {
     this._teams = name === 'empty' || name === 'offline'
       ? []
       : makeBuiltinTeams(this._state.now ?? this._now())
+    const builtinBots = name === 'empty' || name === 'offline'
+      ? { bots: [], frames: {} }
+      : makeBuiltinBots(this._state.now ?? this._now())
+    this._bots = builtinBots.bots
+    this._botFrames = builtinBots.frames
     this._checkpoints = name === 'empty' || name === 'offline'
       ? []
       : makeBuiltinCheckpoints(this._state.now ?? this._now())
@@ -2092,12 +2288,169 @@ export class FixtureTransport {
       }
     }
 
+    const botEntry = {
+      id: paneId,
+      rawId,
+      online: true,
+      stale: false,
+      lastHeartbeatAt: nowMs,
+      ttlMs: typeof bot.ttlMs === 'number' && bot.ttlMs > 0 ? bot.ttlMs : 60_000,
+      hasCallback: Boolean(bot.callbackUrl || bot.webhookUrl),
+      frameCount: this._frames[paneId].frames.length,
+      description: typeof bot.description === 'string' ? bot.description.trim() : '',
+      avatarTone: typeof bot.avatarTone === 'string' && bot.avatarTone.trim() ? bot.avatarTone.trim() : 'indigo',
+      commands: Array.isArray(bot.commands) && bot.commands.length > 0
+        ? bot.commands.map((c) => ({ name: String(c.name ?? ''), description: String(c.description ?? '') }))
+        : [
+            { name: '/ping', description: '检查 Bot 连通性与延迟' },
+            { name: '/status', description: '查看 Bot 当前运行状态' },
+            { name: '/help', description: '列出可用快捷指令' },
+          ],
+      boundTeamIds: Array.isArray(bot.boundTeamIds) ? [...new Set(bot.boundTeamIds.map((x) => String(x).trim()).filter(Boolean))] : [],
+      pane: structuredClone(pane),
+    }
+    const existingBotIdx = this._bots.findIndex((b) => b.id === paneId)
+    if (existingBotIdx >= 0) this._bots[existingBotIdx] = botEntry
+    else this._bots.push(botEntry)
+    if (!this._botFrames[paneId]) {
+      this._botFrames[paneId] = structuredClone(this._frames[paneId].frames)
+    }
+
     this._recomputeWritability()
     recomputeCountsAndWorkspaces(this._state)
     this._state.now = nowMs
     this._state.revision += 1
     this._notify()
     return { ok: true, pane: structuredClone(pane) }
+  }
+
+  _findFixtureBot(botId) {
+    const clean = typeof botId === 'string' ? botId.trim() : ''
+    if (!clean) return null
+    const namespaced = clean.startsWith('bot:') ? clean : `bot:${clean}`
+    return (this._bots || []).find((b) => b.id === clean || b.id === namespaced || b.rawId === clean) ?? null
+  }
+
+  async listBots() {
+    return {
+      ok: true,
+      bots: structuredClone(this._bots || []),
+    }
+  }
+
+  async updateBot(botId, patch = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法更新 Bot 配置' }
+    }
+    const bot = this._findFixtureBot(botId)
+    if (!bot) return { ok: false, status: 404, reason: 'unknown-pane', message: '未找到指定 Bot' }
+    if (isPlainObject(patch)) {
+      if (typeof patch.description === 'string') bot.description = patch.description.trim()
+      if (typeof patch.avatarTone === 'string' && patch.avatarTone.trim()) bot.avatarTone = patch.avatarTone.trim()
+      if (Array.isArray(patch.commands)) bot.commands = patch.commands.map((c) => ({ name: String(c.name ?? ''), description: String(c.description ?? '') }))
+      if (Array.isArray(patch.boundTeamIds)) bot.boundTeamIds = [...new Set(patch.boundTeamIds.map((x) => String(x).trim()).filter(Boolean))]
+      if (typeof patch.summary === 'string') bot.pane.summary = patch.summary
+      if (typeof patch.status === 'string') bot.pane.status = patch.status
+    }
+    bot.lastHeartbeatAt = this._now()
+    bot.pane.revision = (bot.pane.revision ?? 1) + 1
+    return { ok: true, bot: structuredClone(bot), pane: structuredClone(bot.pane) }
+  }
+
+  async rotateBotToken(botId) {
+    const bot = this._findFixtureBot(botId)
+    if (!bot) return { ok: false, status: 404, reason: 'unknown-pane', message: '未找到指定 Bot' }
+    return { ok: true, id: bot.id, token: `fixture-token-${this._seq++}` }
+  }
+
+  async getBotFrames(botId, { limit = 80 } = {}) {
+    const bot = this._findFixtureBot(botId)
+    if (!bot) return { ok: false, status: 404, reason: 'unknown-pane', message: '未找到指定 Bot' }
+    const all = this._botFrames[bot.id] ?? []
+    const clamped = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 200) : 80
+    const slice = all.slice(-clamped)
+    return {
+      ok: true,
+      id: bot.id,
+      paneId: bot.id,
+      source: slice.length > 0 ? 'transcript' : 'none',
+      reason: slice.length > 0 ? null : 'not-yet',
+      agentKind: bot.pane?.agent?.kind ?? 'bot',
+      sessionId: `${bot.id}-session`,
+      frames: structuredClone(slice),
+      hasEarlier: all.length > slice.length,
+      partial: false,
+      reset: false,
+      unknownFrames: 0,
+      cursor: slice.length > 0 ? { start: 'seq:1', end: `seq:${slice.length}` } : { start: null, end: null },
+    }
+  }
+
+  async sendBotMessage(botId, payload = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法向外部 Bot 发送消息' }
+    }
+    const bot = this._findFixtureBot(botId)
+    if (!bot) return { ok: false, status: 404, reason: 'unknown-pane', message: '未找到指定 Bot' }
+    const text = typeof payload?.text === 'string' && payload.text.trim()
+      ? payload.text.trim()
+      : (typeof payload?.command === 'string' ? payload.command.trim() : '')
+    if (!text) return { ok: false, status: 400, reason: 'invalid-request', message: '消息内容不能为空' }
+    const nowMs = this._now()
+    const frame = {
+      kind: 'text',
+      id: `bot-msg-${this._seq++}`,
+      role: 'user',
+      text,
+      at: nowMs,
+      ...(Array.isArray(payload.attachments) && payload.attachments.length > 0 ? { attachments: structuredClone(payload.attachments) } : {}),
+      ...(isPlainObject(payload.replyTo) ? { replyTo: structuredClone(payload.replyTo) } : {}),
+    }
+    if (!this._botFrames[bot.id]) this._botFrames[bot.id] = []
+    this._botFrames[bot.id].push(frame)
+    bot.frameCount = this._botFrames[bot.id].length
+    bot.lastHeartbeatAt = nowMs
+    bot.pane.revision = (bot.pane.revision ?? 1) + 1
+    return {
+      ok: true,
+      id: bot.id,
+      sender: typeof payload.sender === 'string' && payload.sender.trim() ? payload.sender.trim() : 'user',
+      frame: structuredClone(frame),
+      dispatched: Boolean(bot.hasCallback),
+      revision: bot.pane.revision,
+    }
+  }
+
+  async triggerBotCardAction(botId, payload = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法触发卡片动作' }
+    }
+    const bot = this._findFixtureBot(botId)
+    if (!bot) return { ok: false, status: 404, reason: 'unknown-pane', message: '未找到指定 Bot' }
+    const frameId = typeof payload?.frameId === 'string' ? payload.frameId.trim() : ''
+    const actionId = typeof payload?.actionId === 'string' ? payload.actionId.trim() : ''
+    if (!frameId || !actionId) {
+      return { ok: false, status: 400, reason: 'invalid-request', message: 'frameId 与 actionId 不能为空' }
+    }
+    const list = this._botFrames[bot.id] ?? []
+    const card = list.find((f) => f.kind === 'card' && f.id === frameId)
+    if (!card) return { ok: false, status: 400, reason: 'invalid-request', message: '未找到目标卡片帧' }
+    const matchedAction = (card.actions ?? []).find((a) => a.id === actionId)
+    const nowMs = this._now()
+    card.resolvedAction = {
+      actionId,
+      label: (typeof payload.label === 'string' && payload.label.trim()) ? payload.label.trim() : (matchedAction?.label ?? actionId),
+      actor: (typeof payload.actor === 'string' && payload.actor.trim()) ? payload.actor.trim() : 'user',
+      at: nowMs,
+    }
+    bot.pane.revision = (bot.pane.revision ?? 1) + 1
+    return {
+      ok: true,
+      id: bot.id,
+      frame: structuredClone(card),
+      dispatched: Boolean(bot.hasCallback),
+      revision: bot.pane.revision,
+    }
   }
 
   async spawn(spec) {
@@ -2661,14 +3014,50 @@ export class FixtureTransport {
     if (!team) return { ok: false, status: 404, reason: 'unknown-team', message: `未找到编队：${teamId}` }
     const text = typeof payload?.text === 'string' ? payload.text.trim() : ''
     if (!text) return { ok: false, status: 400, reason: 'invalid-request', message: '消息内容 text 不能为空' }
-    const targetId = typeof payload.targetId === 'string' && payload.targetId.trim() ? payload.targetId.trim() : 'all'
+
+    const mentions = Array.isArray(payload.mentions) ? structuredClone(payload.mentions) : []
+    const attachments = Array.isArray(payload.attachments) ? structuredClone(payload.attachments) : []
+    const replyTo = isPlainObject(payload.replyTo) ? structuredClone(payload.replyTo) : null
+    const threadParentId = typeof payload.threadParentId === 'string' && payload.threadParentId.trim() ? payload.threadParentId.trim() : null
+    const pinned = payload.pinned === true
     const sender = typeof payload.sender === 'string' && payload.sender.trim() ? payload.sender.trim() : 'user'
-    const targets = targetId === 'all'
-      ? team.members
-      : team.members.filter((m) => m.id === targetId || m.paneId === targetId || m.sessionId === targetId || m.name === targetId)
-    if (targetId !== 'all' && targets.length === 0) {
-      return { ok: false, status: 404, reason: 'unknown-member', message: `未找到目标成员：${targetId}` }
+
+    const hasAll = mentions.some((m) => m?.kind === 'all')
+    const memberMentions = mentions.filter((m) => m?.kind === 'member')
+    const botMentions = mentions.filter((m) => m?.kind === 'bot')
+    const explicitTarget = typeof payload.targetId === 'string' && payload.targetId.trim() ? payload.targetId.trim() : null
+
+    let targets = []
+    let targetId = explicitTarget ?? 'all'
+    let broadcast = false
+    if (hasAll) {
+      targets = team.members
+      targetId = 'all'
+      broadcast = true
+    } else if (memberMentions.length > 0) {
+      const seen = new Set()
+      for (const m of memberMentions) {
+        const hit = team.members.find((x) => x.id === m.id || x.paneId === m.id || x.sessionId === m.id || x.name === m.id)
+        if (hit && !seen.has(hit.id)) { seen.add(hit.id); targets.push(hit) }
+      }
+      if (targets.length === 0 && botMentions.length === 0) {
+        return { ok: false, status: 404, reason: 'unknown-member', message: '未找到被提及的目标成员' }
+      }
+      targetId = targets.length === 1 ? targets[0].id : (explicitTarget ?? targets[0]?.id ?? 'multi')
+    } else if (botMentions.length > 0 && !explicitTarget) {
+      targets = []
+      targetId = botMentions[0].id
+    } else {
+      targetId = explicitTarget ?? 'all'
+      targets = targetId === 'all'
+        ? team.members
+        : team.members.filter((m) => m.id === targetId || m.paneId === targetId || m.sessionId === targetId || m.name === targetId)
+      if (targetId !== 'all' && targets.length === 0) {
+        return { ok: false, status: 404, reason: 'unknown-member', message: `未找到目标成员：${targetId}` }
+      }
+      broadcast = targetId === 'all'
     }
+
     const nowMs = this._now()
     const deliveries = targets.map((m) => ({
       memberId: m.id,
@@ -2678,21 +3067,135 @@ export class FixtureTransport {
       dispatched: Boolean(m.paneId || m.sessionId),
       method: m.paneId ? 'fixture-act' : 'inbox',
     }))
+    for (const bm of botMentions) {
+      const bot = this._findFixtureBot(bm.id)
+      if (bot) {
+        await this.sendBotMessage(bot.id, { text, attachments, replyTo, sender })
+      }
+      deliveries.push({
+        kind: 'bot',
+        botId: bm.id,
+        memberId: bm.id.startsWith('bot:') ? bm.id : `bot:${bm.id}`,
+        paneId: bm.id.startsWith('bot:') ? bm.id : `bot:${bm.id}`,
+        runtime: 'external-bot',
+        dispatched: Boolean(bot),
+        method: bot ? 'bot-message' : 'bot-unavailable',
+      })
+    }
+
     const message = {
       id: `msg-fixture-${this._seq++}`,
       teamId: team.id,
       sender,
       targetId,
-      targetIds: targets.map((m) => m.id),
-      broadcast: targetId === 'all',
+      targetIds: [...targets.map((m) => m.id), ...botMentions.map((b) => b.id)],
+      broadcast,
       text,
       at: nowMs,
+      mentions,
+      replyTo,
+      threadParentId,
+      attachments,
+      linkedTaskId: null,
+      pinned,
+      acks: [],
       deliveries,
     }
     team.messages.push(message)
     if (team.messages.length > 100) team.messages.splice(0, team.messages.length - 100)
     team.updatedAt = nowMs
     return { ok: true, teamId: team.id, message: structuredClone(message), deliveries }
+  }
+
+  async updateTeamMessage(teamId, msgId, payload = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法更新编队消息' }
+    }
+    const team = this._teams.find((t) => t.id === teamId)
+    if (!team) return { ok: false, status: 404, reason: 'unknown-team', message: `未找到编队：${teamId}` }
+    const msg = team.messages.find((m) => m.id === msgId)
+    if (!msg) return { ok: false, status: 404, reason: 'not-found', message: `未找到消息：${msgId}` }
+    const action = typeof payload?.action === 'string' ? payload.action.trim().toLowerCase() : ''
+    const nowMs = this._now()
+    if (action === 'pin') msg.pinned = true
+    else if (action === 'unpin') msg.pinned = false
+    else if (action === 'ack') {
+      const ackKind = typeof payload.ackKind === 'string' && payload.ackKind.trim() ? payload.ackKind.trim().toLowerCase() : 'ack'
+      const by = typeof payload.by === 'string' && payload.by.trim() ? payload.by.trim() : 'user'
+      if (!Array.isArray(msg.acks)) msg.acks = []
+      const idx = msg.acks.findIndex((a) => a.kind === ackKind && a.by === by)
+      if (idx >= 0) msg.acks.splice(idx, 1)
+      else msg.acks.push({ kind: ackKind, by, at: nowMs })
+    } else if (action === 'link-task') {
+      const taskId = typeof payload.taskId === 'string' ? payload.taskId.trim() : ''
+      if (!taskId) return { ok: false, status: 400, reason: 'invalid-request', message: 'taskId 不能为空' }
+      msg.linkedTaskId = taskId
+    } else {
+      return { ok: false, status: 400, reason: 'invalid-request', message: '不支持的 action' }
+    }
+    team.updatedAt = nowMs
+    return { ok: true, teamId: team.id, message: structuredClone(msg) }
+  }
+
+  async convertTeamMessageToTask(teamId, msgId, payload = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法将消息转为任务' }
+    }
+    const team = this._teams.find((t) => t.id === teamId)
+    if (!team) return { ok: false, status: 404, reason: 'unknown-team', message: `未找到编队：${teamId}` }
+    const msg = team.messages.find((m) => m.id === msgId)
+    if (!msg) return { ok: false, status: 404, reason: 'not-found', message: `未找到消息：${msgId}` }
+    const subject = (typeof payload?.subject === 'string' && payload.subject.trim())
+      ? payload.subject.trim()
+      : String(msg.text ?? '').split(/\r?\n/)[0].slice(0, 80)
+    const writeScopes = Array.isArray(payload?.writeScopes) && payload.writeScopes.length > 0
+      ? payload.writeScopes
+      : (msg.attachments ?? []).filter((a) => a?.path).map((a) => a.path)
+    const created = await this.createTeamTask(teamId, {
+      subject,
+      description: msg.text,
+      ownerId: payload?.ownerId ?? payload?.owner ?? null,
+      writeScopes,
+    })
+    if (!created?.ok) return created
+    msg.linkedTaskId = created.task.id
+    return {
+      ok: true,
+      teamId: team.id,
+      task: created.task,
+      message: structuredClone(msg),
+      unlockedTaskIds: created.unlockedTaskIds ?? [],
+      writeScopeConflicts: created.writeScopeConflicts ?? [],
+    }
+  }
+
+  async forwardTeamMessage(teamId, msgId, payload = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法转发编队消息' }
+    }
+    const team = this._teams.find((t) => t.id === teamId)
+    if (!team) return { ok: false, status: 404, reason: 'unknown-team', message: `未找到编队：${teamId}` }
+    const msg = team.messages.find((m) => m.id === msgId)
+    if (!msg) return { ok: false, status: 404, reason: 'not-found', message: `未找到消息：${msgId}` }
+    const note = typeof payload?.note === 'string' && payload.note.trim() ? payload.note.trim() : ''
+    const forwardedText = note ? `${note}\n\n[转发自 ${msg.sender}] ${msg.text}` : `[转发自 ${msg.sender}] ${msg.text}`
+    const botId = typeof payload?.botId === 'string' && payload.botId.trim() ? payload.botId.trim() : null
+    const targetTeamId = typeof payload?.targetTeamId === 'string' && payload.targetTeamId.trim() ? payload.targetTeamId.trim() : null
+    const targetId = typeof payload?.targetId === 'string' && payload.targetId.trim() ? payload.targetId.trim() : null
+    if (botId && !targetTeamId && !targetId) {
+      const res = await this.sendBotMessage(botId, { text: forwardedText, attachments: msg.attachments ?? [], sender: payload?.sender ?? 'user' })
+      return { ok: res?.ok !== false, forwarded: true, target: 'bot', botId, sourceMessageId: msg.id, delivery: res }
+    }
+    const destTeamId = targetTeamId ?? teamId
+    const res = await this.sendTeamMessage(destTeamId, {
+      targetId: targetId ?? 'all',
+      text: forwardedText,
+      sender: payload?.sender ?? 'user',
+      attachments: msg.attachments ?? [],
+      mentions: botId ? [{ kind: 'bot', id: botId, label: botId }] : [],
+    })
+    if (!res?.ok) return res
+    return { ok: true, forwarded: true, target: 'team', targetTeamId: destTeamId, sourceMessageId: msg.id, message: res.message, deliveries: res.deliveries }
   }
 
   async setTeamState(teamId, payload = {}) {
