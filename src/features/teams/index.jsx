@@ -1,25 +1,41 @@
 /**
- * V19 Agent Teams Workspace (`编队管理`).
+ * V19/V22-B Agent Teams Workspace (`编队管理` + Feishu/WeChat-Style Group Chat Workbench).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AppleSelect } from '../../ui/primitives/apple-select.jsx'
 import { ensureFleetStyles } from '../../fleet/styles.js'
 import {
   findBridgeSessionIdByPaneId,
   requestBridgeOpenSession,
 } from '../../bridge/fleet-bridge-store.js'
 import {
-  IconArrowUp,
+  DshFileTypeIcon,
+  DshSegmentedControl,
+} from '../../ui/dsh-bridge.jsx'
+import {
+  ImMentionComposer,
+  ImMessageFeed,
+  ImThreadDrawer,
+} from '../../ui/im/index.js'
+import {
+  IconAt,
+  IconCheckCircle,
+  IconChevronDown,
+  IconChevronRight,
+  IconClose,
   IconExternal,
+  IconFile,
   IconGitConflict,
   IconMessage,
   IconNetwork,
   IconPanelRight,
+  IconPin,
   IconPlay,
   IconPlus,
   IconRefresh,
   IconStop,
+  IconTransfer,
   IconTrash,
+  IconWebhook,
 } from '../../fleet/icons.jsx'
 import { TeamTaskBoard } from './team-board.jsx'
 import { DEFAULT_TEAM_BLUEPRINTS, TeamLauncherDrawer } from './team-launcher-drawer.jsx'
@@ -32,6 +48,27 @@ const SUB_TABS = Object.freeze([
   { id: 'board', label: '共享任务板' },
   { id: 'waterfall', label: '编队轨迹瀑布' },
   { id: 'messages', label: '团队消息' },
+])
+
+const MSG_FILTERS = Object.freeze([
+  { id: 'all', label: '全部' },
+  { id: 'mentions', label: '@提及' },
+  { id: 'files', label: '含文件' },
+  { id: 'tasks', label: '含任务' },
+  { id: 'pinned', label: '已置顶' },
+])
+
+const SIDE_TABS = Object.freeze([
+  { value: 'members', label: '成员' },
+  { value: 'files', label: '群文件' },
+  { value: 'tasks', label: '任务' },
+])
+
+const TEAM_SLASH_COMMANDS = Object.freeze([
+  { name: 'assign', description: '创建任务并指派给 @成员（/assign @成员 标题）' },
+  { name: 'checkpoint', description: '创建 Git 快照并发送快照卡（/checkpoint 备注）' },
+  { name: 'announce', description: '发送并置顶群公告（/announce 内容）' },
+  { name: 'handoff', description: '向 @成员 发送上下文交接消息（/handoff @成员 说明）' },
 ])
 
 function sourceMeta(source) {
@@ -65,6 +102,14 @@ function dotTone(status) {
   return 'idle'
 }
 
+function taskStatusMeta(status) {
+  const s = String(status || 'pending').toLowerCase()
+  if (s === 'completed' || s === 'done') return { label: '已完成', tone: 'fl-team-ok' }
+  if (s === 'in_progress' || s === 'running' || s === 'working') return { label: '进行中', tone: 'fl-team-ac' }
+  if (s === 'blocked') return { label: '阻塞', tone: 'fl-team-er' }
+  return { label: '待处理', tone: '' }
+}
+
 function formatPct(value) {
   return typeof value === 'number' && Number.isFinite(value) ? `${Math.round(value)}%` : '—'
 }
@@ -73,13 +118,6 @@ function formatCost(value) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
   if (value === 0) return '$0.00'
   return value < 0.01 ? '<$0.01' : `$${value.toFixed(2)}`
-}
-
-function formatClock(ts) {
-  if (!ts) return ''
-  const d = new Date(ts)
-  if (Number.isNaN(d.getTime())) return ''
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
 function paneToMember(pane, roleOverride = null) {
@@ -192,6 +230,76 @@ function deriveFallbackWaterfall(team, paneById) {
   return { startedAt, endedAt, totalDurationMs: Math.max(1000, endedAt - startedAt), tracks, anomalies: [] }
 }
 
+function matchesMessageFilter(msg, filterId) {
+  if (!msg) return false
+  if (filterId === 'all') return true
+  if (filterId === 'pinned') return Boolean(msg.pinned)
+  if (filterId === 'mentions') {
+    if (Array.isArray(msg.mentions) && msg.mentions.length > 0) return true
+    return /@[\w.\-\u4e00-\u9fa5]+/.test(String(msg.text ?? msg.content ?? ''))
+  }
+  if (filterId === 'files') {
+    const atts = Array.isArray(msg.attachments) ? msg.attachments : []
+    return atts.some((a) => a && (a.kind === 'file' || a.kind === 'diff'))
+  }
+  if (filterId === 'tasks') {
+    if (msg.linkedTaskId) return true
+    const atts = Array.isArray(msg.attachments) ? msg.attachments : []
+    if (atts.some((a) => a && a.kind === 'task')) return true
+    const mentions = Array.isArray(msg.mentions) ? msg.mentions : []
+    return mentions.some((m) => m && m.kind === 'task')
+  }
+  return true
+}
+
+function collectTeamFiles(team, panes = []) {
+  const byPath = new Map()
+  const add = (entry) => {
+    const p = String(entry?.path || entry?.title || entry || '').trim()
+    if (!p) return
+    if (!byPath.has(p)) {
+      byPath.set(p, {
+        path: p,
+        name: p.split('/').pop() || p,
+        kind: entry?.kind || 'file',
+        subtitle: entry?.subtitle || '',
+        added: entry?.added,
+        removed: entry?.removed,
+        source: entry?.source || 'workspace',
+      })
+    }
+  }
+
+  for (const m of team?.messages ?? []) {
+    for (const att of Array.isArray(m?.attachments) ? m.attachments : []) {
+      if (!att) continue
+      if (att.kind === 'file' || att.kind === 'diff' || att.kind === 'checkpoint') {
+        add({
+          path: att.path || att.title || att.id,
+          kind: att.kind,
+          subtitle: att.subtitle || (att.kind === 'checkpoint' ? 'Git 快照' : ''),
+          added: att.added,
+          removed: att.removed,
+          source: 'message',
+        })
+      }
+    }
+  }
+  for (const t of team?.tasks ?? []) {
+    for (const scope of Array.isArray(t?.writeScopes) ? t.writeScopes : []) {
+      add({ path: scope, kind: 'file', subtitle: `任务 #${t.id}`, source: 'scope' })
+    }
+  }
+  for (const p of panes ?? []) {
+    const files = Array.isArray(p?.files) ? p.files : (Array.isArray(p?.modifiedFiles) ? p.modifiedFiles : [])
+    for (const f of files) {
+      const fp = typeof f === 'string' ? f : (f?.path || f?.name)
+      if (fp) add({ path: fp, kind: 'file', subtitle: p.title || p.agent?.name || '', source: 'pane' })
+    }
+  }
+  return [...byPath.values()]
+}
+
 export function TeamsView({
   transport,
   panes = [],
@@ -211,14 +319,29 @@ export function TeamsView({
   const [drawerBlueprintId, setDrawerBlueprintId] = useState('')
   const [confirmDisband, setConfirmDisband] = useState(false)
   const [lifecycleBusy, setLifecycleBusy] = useState(false)
-  const [msgTarget, setMsgTarget] = useState('all')
-  const [msgText, setMsgText] = useState('')
   const [msgSending, setMsgSending] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [localMessages, setLocalMessages] = useState({})
+  const [localMsgPatches, setLocalMsgPatches] = useState({})
+  const [localTasks, setLocalTasks] = useState({})
   const [waterfall, setWaterfall] = useState(null)
   const [wfLoading, setWfLoading] = useState(false)
-  const msgInputRef = useRef(null)
+
+  // V22-B Group Chat Workbench state
+  const [composerText, setComposerText] = useState('')
+  const [pendingAttachments, setPendingAttachments] = useState([])
+  const [replyTo, setReplyTo] = useState(null)
+  const [msgFilter, setMsgFilter] = useState('all')
+  const [pinExpanded, setPinExpanded] = useState(false)
+  const [sideOpen, setSideOpen] = useState(true)
+  const [sideTab, setSideTab] = useState('members')
+  const [threadParentId, setThreadParentId] = useState(null)
+  const [forwardMsg, setForwardMsg] = useState(null)
+  const [previewFile, setPreviewFile] = useState(null)
+  const [externalBots, setExternalBots] = useState([])
+  const [checkpoints, setCheckpoints] = useState([])
+
+  const chatMainRef = useRef(null)
 
   const paneById = useMemo(() => {
     const map = new Map()
@@ -249,6 +372,19 @@ export function TeamsView({
 
   useEffect(() => { void loadTeams() }, [loadTeams])
 
+  useEffect(() => {
+    if (typeof transport?.listBots !== 'function') return
+    let active = true
+    void Promise.resolve(transport.listBots())
+      .then((res) => {
+        if (!active) return
+        const list = Array.isArray(res) ? res : (Array.isArray(res?.bots) ? res.bots : [])
+        setExternalBots(list)
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [transport])
+
   const blueprints = useMemo(
     () => (Array.isArray(snapshot?.blueprints) && snapshot.blueprints.length > 0 ? snapshot.blueprints : DEFAULT_TEAM_BLUEPRINTS),
     [snapshot],
@@ -271,16 +407,34 @@ export function TeamsView({
           costUsd: live.metrics?.costUsd ?? live.costUsd ?? m.costUsd,
         }
       })
-      const extraMsgs = localMessages[team.id] || []
+
       const serverMsgs = Array.isArray(team.messages) ? team.messages : []
+      const extraMsgs = localMessages[team.id] || []
+      const seenMsgIds = new Set(serverMsgs.map((m) => m?.id).filter(Boolean))
+      const mergedMsgs = [
+        ...serverMsgs,
+        ...extraMsgs.filter((m) => !m?.id || !seenMsgIds.has(m.id)),
+      ].map((m) => {
+        const patch = m?.id ? localMsgPatches[m.id] : null
+        return patch ? { ...m, ...patch } : m
+      })
+
+      const serverTasks = Array.isArray(team.tasks) ? team.tasks : []
+      const extraTasks = localTasks[team.id] || []
+      const seenTaskIds = new Set(serverTasks.map((t) => t?.id).filter(Boolean))
+      const mergedTasks = [
+        ...serverTasks,
+        ...extraTasks.filter((t) => !t?.id || !seenTaskIds.has(t.id)),
+      ]
+
       return {
         ...team,
         members,
-        tasks: Array.isArray(team.tasks) ? team.tasks : [],
-        messages: serverMsgs.length >= extraMsgs.length ? serverMsgs : [...serverMsgs, ...extraMsgs.slice(serverMsgs.length)],
+        tasks: mergedTasks,
+        messages: mergedMsgs,
       }
     })
-  }, [snapshot, panes, paneById, localMessages])
+  }, [snapshot, panes, paneById, localMessages, localMsgPatches, localTasks])
 
   const selectedTeam = useMemo(() => (
     teams.length === 0 ? null : (teams.find((t) => String(t.id) === String(selectedTeamId)) || teams[0])
@@ -290,9 +444,28 @@ export function TeamsView({
     if (selectedTeam && String(selectedTeam.id) !== String(selectedTeamId)) {
       setSelectedTeamId(selectedTeam.id)
       setConfirmDisband(false)
-      setMsgTarget('all')
+      setThreadParentId(null)
+      setReplyTo(null)
+      setForwardMsg(null)
+      setPreviewFile(null)
     }
   }, [selectedTeam, selectedTeamId])
+
+  useEffect(() => {
+    if (typeof transport?.listCheckpoints !== 'function' || !selectedTeam?.cwd) {
+      setCheckpoints([])
+      return
+    }
+    let active = true
+    void Promise.resolve(transport.listCheckpoints({ cwd: selectedTeam.cwd, limit: 10 }))
+      .then((res) => {
+        if (!active) return
+        const list = Array.isArray(res) ? res : (Array.isArray(res?.checkpoints) ? res.checkpoints : [])
+        setCheckpoints(list)
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [transport, selectedTeam?.cwd])
 
   const globalConflicts = useMemo(
     () => (Array.isArray(snapshot?.writeScopeConflicts) ? snapshot.writeScopeConflicts : []),
@@ -323,6 +496,39 @@ export function TeamsView({
     setTimeout(() => setFeedback((cur) => (cur === text ? '' : cur)), 2800)
   }
 
+  function appendComposerToken(token) {
+    if (!token) return
+    setComposerText((prev) => {
+      const sep = prev && !/\s$/.test(prev) ? ' ' : ''
+      return `${prev}${sep}${token} `
+    })
+  }
+
+  function referenceFileInComposer(fileItem) {
+    const fp = String(fileItem?.path || fileItem?.title || fileItem?.name || '').trim()
+    if (!fp) return
+    const title = fileItem?.title && !fileItem.title.includes('/') ? fileItem.title : (fp.split('/').pop() || fp)
+    setPendingAttachments((prev) => (
+      prev.some((a) => a.kind === 'file' && a.path === fp)
+        ? prev
+        : [...prev, { kind: 'file', id: fp, path: fp, title, subtitle: fileItem?.subtitle || '' }]
+    ))
+    appendComposerToken(`@${fp}`)
+    flashNote(`已引用文件 ${title}`)
+  }
+
+  function referenceTaskInComposer(task) {
+    if (!task?.id) return
+    const title = task.subject || task.title || task.id
+    setPendingAttachments((prev) => (
+      prev.some((a) => a.kind === 'task' && a.id === task.id)
+        ? prev
+        : [...prev, { kind: 'task', id: task.id, title: `${task.id} ${title}`, status: task.status || '' }]
+    ))
+    appendComposerToken(`#${task.id}`)
+    flashNote(`已关联任务 #${task.id}`)
+  }
+
   function handleOpenChat(memberOrItem) {
     if (!memberOrItem) return
     if (typeof onOpenNativeChat === 'function') { onOpenNativeChat(memberOrItem); return }
@@ -342,9 +548,9 @@ export function TeamsView({
   }
 
   function focusMessageForMember(member) {
-    setMsgTarget(String(member?.id || member?.paneId || 'all'))
-    if (subTab !== 'overview' && subTab !== 'messages') setSubTab('overview')
-    setTimeout(() => msgInputRef.current?.focus?.(), 20)
+    const label = member?.name || member?.id || ''
+    if (label) appendComposerToken(`@${label}`)
+    if (subTab !== 'overview' && subTab !== 'messages') setSubTab('messages')
   }
 
   async function handleLaunchTeam(spec) {
@@ -374,10 +580,25 @@ export function TeamsView({
   }
 
   async function handleCreateTask(taskSpec) {
-    if (!selectedTeam || typeof transport?.createTeamTask !== 'function') return { ok: false, message: '当前连接暂不支持新建任务' }
-    const res = await transport.createTeamTask(selectedTeam.id, taskSpec)
-    if (res?.ok !== false) await loadTeams()
-    return res
+    if (!selectedTeam) return { ok: false, message: '未选择编队' }
+    if (typeof transport?.createTeamTask === 'function') {
+      const res = await transport.createTeamTask(selectedTeam.id, taskSpec)
+      if (res?.ok !== false) await loadTeams()
+      return res
+    }
+    const localTask = {
+      id: `T-${Date.now().toString(36).slice(-4)}`,
+      subject: taskSpec.subject || taskSpec.title || '新任务',
+      status: 'pending',
+      owner: taskSpec.owner || '',
+      ownerId: taskSpec.ownerId || null,
+      writeScopes: Array.isArray(taskSpec.writeScopes) ? taskSpec.writeScopes : [],
+    }
+    setLocalTasks((prev) => ({
+      ...prev,
+      [selectedTeam.id]: [...(prev[selectedTeam.id] || []), localTask],
+    }))
+    return { ok: true, task: localTask }
   }
 
   async function handleUpdateTask(taskId, patch) {
@@ -387,25 +608,234 @@ export function TeamsView({
     return res
   }
 
-  async function handleSendMessage(e) {
-    e.preventDefault()
-    const text = msgText.trim()
-    if (!selectedTeam || !text || msgSending) return
+  async function dispatchTeamMessage(payload) {
+    if (!selectedTeam) return { ok: false }
+    if (typeof transport?.sendTeamMessage === 'function') {
+      const res = await transport.sendTeamMessage(selectedTeam.id, payload)
+      if (res?.ok === false) {
+        flashNote(res.message || '消息发送失败')
+        return res
+      }
+      await loadTeams()
+      return res
+    }
+    const localMsg = {
+      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      teamId: selectedTeam.id,
+      sender: payload.sender || 'user',
+      targetId: payload.targetId || 'all',
+      text: payload.text || '',
+      mentions: payload.mentions || [],
+      replyTo: payload.replyTo || null,
+      threadParentId: payload.threadParentId || null,
+      attachments: payload.attachments || [],
+      pinned: Boolean(payload.pinned),
+      acks: [],
+      at: Date.now(),
+      createdAt: Date.now(),
+    }
+    setLocalMessages((prev) => ({
+      ...prev,
+      [selectedTeam.id]: [...(prev[selectedTeam.id] || []), localMsg],
+    }))
+    return { ok: true, message: localMsg }
+  }
+
+  async function handleImSend(payload) {
+    if (!selectedTeam || msgSending) return
+    const rawText = String(payload?.text || '').trim()
+    const rawAttachments = Array.isArray(payload?.attachments) ? [...payload.attachments] : []
+    const mentions = Array.isArray(payload?.mentions) ? payload.mentions : []
+    const command = payload?.command || null
+    if (!rawText && rawAttachments.length === 0) return
+
     setMsgSending(true)
     try {
-      if (typeof transport?.sendTeamMessage === 'function') {
-        const res = await transport.sendTeamMessage(selectedTeam.id, { targetId: msgTarget || 'all', text, sender: 'user' })
-        if (res?.ok === false) { flashNote(res.message || '消息发送失败'); return }
+      let finalText = rawText
+      let pinned = false
+      const finalAttachments = [...rawAttachments]
+
+      if (command?.name === 'announce') {
+        pinned = true
+        finalText = command.args || rawText.replace(/^\/announce\s*/i, '').trim() || rawText
+      } else if (command?.name === 'assign') {
+        const targetMember = mentions.find((m) => m.kind === 'member')
+        const subject = (command.args || '').replace(/@[\w.\-\u4e00-\u9fa5]+/g, '').trim() || '协同指派任务'
+        const taskRes = await handleCreateTask({
+          subject,
+          ownerId: targetMember?.id || null,
+          owner: targetMember?.label || '',
+        })
+        const createdTask = taskRes?.task || null
+        if (createdTask?.id) {
+          finalAttachments.push({
+            kind: 'task',
+            id: createdTask.id,
+            title: `${createdTask.id} ${createdTask.subject || subject}`,
+            status: createdTask.status || 'pending',
+          })
+        }
+      } else if (command?.name === 'checkpoint') {
+        const cpLabel = command.args || '群聊快照'
+        let cpObj = null
+        if (typeof transport?.createCheckpoint === 'function' && selectedTeam.cwd) {
+          try {
+            const cpRes = await transport.createCheckpoint({ cwd: selectedTeam.cwd, label: cpLabel })
+            cpObj = cpRes?.checkpoint || cpRes || null
+          } catch { /* fallback to synthetic checkpoint card */ }
+        }
+        const cpId = cpObj?.id || `CP-${Date.now().toString(36).slice(-4)}`
+        finalAttachments.push({
+          kind: 'checkpoint',
+          id: cpId,
+          title: `${cpId} ${cpObj?.label || cpLabel}`,
+          subtitle: cpObj?.branch || selectedTeam.cwd || '工作区快照',
+        })
+      }
+
+      const memberMentions = mentions.filter((m) => m.kind === 'member')
+      const hasAll = mentions.some((m) => m.kind === 'all')
+      const targetId = hasAll ? 'all' : (memberMentions.length === 1 ? memberMentions[0].id : 'all')
+
+      const res = await dispatchTeamMessage({
+        targetId,
+        text: finalText || '（附件消息）',
+        sender: 'user',
+        mentions,
+        replyTo: payload?.replyTo || null,
+        threadParentId: payload?.threadParentId || null,
+        attachments: finalAttachments,
+        pinned,
+      })
+
+      if (res?.ok !== false) {
+        if (pinned) flashNote('已发送并置顶群公告')
+        else if (command?.name === 'assign') flashNote('已创建任务并发送指派消息')
+        else if (command?.name === 'checkpoint') flashNote('已创建快照并发送到群聊')
+        else if (memberMentions.length > 0) flashNote(`已定向发送给 ${memberMentions.map((m) => m.label).join('、')}`)
+        else flashNote('消息已发送')
+      }
+    } catch {
+      flashNote('消息发送失败')
+    } finally {
+      setMsgSending(false)
+    }
+  }
+
+  async function handleTogglePin(msg) {
+    if (!selectedTeam || !msg?.id) return
+    const nextPinned = !msg.pinned
+    setLocalMsgPatches((prev) => ({ ...prev, [msg.id]: { ...(prev[msg.id] || {}), pinned: nextPinned } }))
+    try {
+      if (typeof transport?.updateTeamMessage === 'function') {
+        await transport.updateTeamMessage(selectedTeam.id, msg.id, { action: nextPinned ? 'pin' : 'unpin' })
+        await loadTeams()
+      }
+      flashNote(nextPinned ? '已置顶到群公告' : '已取消置顶')
+    } catch {
+      flashNote('更新置顶状态失败')
+    }
+  }
+
+  async function handleToggleAck(msg, kind) {
+    if (!selectedTeam || !msg?.id || !kind) return
+    const existing = Array.isArray(msg.acks) ? msg.acks : []
+    const hasMine = existing.some((a) => a.kind === kind && a.by === 'user')
+    const nextAcks = hasMine
+      ? existing.filter((a) => !(a.kind === kind && a.by === 'user'))
+      : [...existing, { kind, by: 'user', at: Date.now() }]
+    setLocalMsgPatches((prev) => ({ ...prev, [msg.id]: { ...(prev[msg.id] || {}), acks: nextAcks } }))
+    try {
+      if (typeof transport?.updateTeamMessage === 'function') {
+        await transport.updateTeamMessage(selectedTeam.id, msg.id, { action: 'ack', ackKind: kind, by: 'user' })
+        await loadTeams()
+      }
+    } catch {
+      flashNote('更新确认状态失败')
+    }
+  }
+
+  async function handleConvertToTask(msg) {
+    if (!selectedTeam || !msg?.id) return
+    const subject = String(msg.text || msg.content || '群聊转化任务').trim().slice(0, 80)
+    try {
+      let taskId = null
+      if (typeof transport?.convertTeamMessageToTask === 'function') {
+        const res = await transport.convertTeamMessageToTask(selectedTeam.id, msg.id, { subject })
+        if (res?.ok === false) { flashNote(res.message || '转为任务失败'); return }
+        taskId = res?.task?.id || res?.linkedTaskId || res?.id || null
         await loadTeams()
       } else {
-        setLocalMessages((prev) => ({
-          ...prev,
-          [selectedTeam.id]: [...(prev[selectedTeam.id] || []), { id: `local-${Date.now()}`, sender: 'user', targetId: msgTarget || 'all', text, createdAt: Date.now() }],
-        }))
+        const res = await handleCreateTask({ subject })
+        taskId = res?.task?.id || `T-${Date.now().toString(36).slice(-4)}`
+        setLocalMsgPatches((prev) => ({ ...prev, [msg.id]: { ...(prev[msg.id] || {}), linkedTaskId: taskId } }))
       }
-      setMsgText('')
-      flashNote(msgTarget === 'all' ? '已广播给全体成员' : '消息已发送')
-    } catch { flashNote('消息发送失败') } finally { setMsgSending(false) }
+      flashNote(taskId ? `已转为任务 #${taskId}` : '已转为共享任务')
+    } catch {
+      flashNote('转为任务失败')
+    }
+  }
+
+  async function handleForwardToTarget(target) {
+    if (!selectedTeam || !forwardMsg?.id || !target) return
+    const msg = forwardMsg
+    setForwardMsg(null)
+    try {
+      if (typeof transport?.forwardTeamMessage === 'function') {
+        const res = await transport.forwardTeamMessage(selectedTeam.id, msg.id, target.payload)
+        if (res?.ok === false) { flashNote(res.message || '转发失败'); return }
+        await loadTeams()
+      } else {
+        await dispatchTeamMessage({
+          targetId: target.payload?.targetId || 'all',
+          text: `[转发自 ${msg.sender || '成员'}] ${msg.text || ''}`,
+          sender: 'user',
+          attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
+        })
+      }
+      flashNote(`已转发给 ${target.label}`)
+    } catch {
+      flashNote('转发失败')
+    }
+  }
+
+  function handleJumpToMessage(messageId) {
+    if (!messageId) return
+    const root = chatMainRef.current
+    if (root && typeof root.querySelector === 'function') {
+      const target = root.querySelector(`[data-im-msg-id="${String(messageId).replace(/"/g, '\\"')}"]`)
+      if (target) {
+        target.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+        target.classList?.add?.('is-flash')
+        setTimeout(() => target.classList?.remove?.('is-flash'), 1600)
+      }
+    }
+  }
+
+  function handleQuoteMessage(msg) {
+    if (!msg) return
+    setReplyTo({
+      messageId: msg.id,
+      sender: msg.senderName || msg.sender || '成员',
+      excerpt: String(msg.text || msg.content || '').slice(0, 120),
+      attachmentLabel: msg.attachments?.[0]?.title || '',
+    })
+  }
+
+  function handleClickReference(ref) {
+    if (!ref) return
+    if (ref.kind === 'task') {
+      setSubTab('board')
+      flashNote(`已定位到任务 #${ref.id}`)
+      return
+    }
+    if (ref.kind === 'file') {
+      setPreviewFile({ path: ref.id || ref.label, title: ref.label || ref.id })
+      return
+    }
+    if (ref.kind === 'member') {
+      appendComposerToken(`@${ref.label || ref.id}`)
+    }
   }
 
   const activeConflicts = useMemo(() => conflictsForTeam(selectedTeam), [selectedTeam, conflictsForTeam])
@@ -421,10 +851,40 @@ export function TeamsView({
     for (const t of selectedTeam?.tasks ?? []) if (t?.id) map.set(String(t.id), t.subject || t.title || '')
     return map
   }, [selectedTeam])
-  const messageTargetOptions = useMemo(() => ([
-    { value: 'all', label: '全队广播', description: '同时发送给编队所有成员' },
-    ...(selectedTeam?.members ?? []).map((m) => ({ value: String(m.id || m.paneId), label: m.name || m.id, description: runtimeMeta(m).label })),
-  ]), [selectedTeam])
+
+  const teamFiles = useMemo(() => collectTeamFiles(selectedTeam, panes), [selectedTeam, panes])
+
+  const composerTasks = useMemo(
+    () => (selectedTeam?.tasks ?? []).map((t) => ({ id: t.id, title: t.subject || t.title || '', status: t.status || '' })),
+    [selectedTeam],
+  )
+
+  const { rootMessages, threadCounts, pinnedMessages } = useMemo(() => {
+    const all = Array.isArray(selectedTeam?.messages) ? selectedTeam.messages : []
+    const counts = {}
+    const roots = []
+    const pinned = []
+    for (const m of all) {
+      if (!m) continue
+      if (m.threadParentId) {
+        counts[m.threadParentId] = (counts[m.threadParentId] || 0) + 1
+      } else {
+        roots.push(m)
+      }
+      if (m.pinned) pinned.push(m)
+    }
+    return { rootMessages: roots, threadCounts: counts, pinnedMessages: pinned }
+  }, [selectedTeam?.messages])
+
+  const filteredRootMessages = useMemo(
+    () => rootMessages.filter((m) => matchesMessageFilter(m, msgFilter)),
+    [rootMessages, msgFilter],
+  )
+
+  const threadParentMsg = useMemo(() => {
+    if (!threadParentId || !selectedTeam) return null
+    return (selectedTeam.messages || []).find((m) => String(m?.id) === String(threadParentId)) || null
+  }, [threadParentId, selectedTeam])
 
   const isPaused = selectedTeam?.state === 'paused' || selectedTeam?.paused === true
   const activeCount = (selectedTeam?.members ?? []).filter((m) => m.status === 'working' || m.status === 'running').length
@@ -471,14 +931,40 @@ export function TeamsView({
     )
   }
 
-  const renderMessageBar = () => (
-    <form className="fl-team-x fl-team-p12 fl-team-r" onSubmit={handleSendMessage}>
-      <AppleSelect size="sm" value={msgTarget} options={messageTargetOptions} onChange={setMsgTarget} placeholder="选择发送对象" ariaLabel="选择消息发送目标" />
-      <input ref={msgInputRef} type="text" className="dsh-fleet-input fl-team-f1" value={msgText} onChange={(e) => setMsgText(e.target.value)} placeholder={msgTarget === 'all' ? '向编队全体成员广播指令...' : '向选定成员发送定向消息...'} />
-      <button type="submit" className="dsh-fleet-btn dsh-fleet-btn--primary" disabled={msgSending || !msgText.trim()}>
-        <IconArrowUp size={12} /><span>发送</span>
-      </button>
-    </form>
+  const handleAttachGitDiff = useCallback(async (addAtt) => {
+    if (!selectedTeam) return
+    let diffText = ''
+    if (typeof transport?.getGitDiff === 'function' && selectedTeam.cwd) {
+      try {
+        const res = await transport.getGitDiff({ cwd: selectedTeam.cwd })
+        diffText = String(res?.diff || res?.patch || '')
+      } catch { /* graceful fallback */ }
+    }
+    addAtt({
+      kind: 'diff',
+      id: `diff-${Date.now()}`,
+      title: selectedTeam.cwd ? `${selectedTeam.cwd.split('/').pop()} Git Diff` : '当前 Git Diff',
+      diff: diffText,
+      preview: diffText,
+    })
+  }, [selectedTeam, transport])
+
+  const fallbackSideSegmented = (
+    <div className="fl-team-seg" role="tablist" aria-label="群侧栏视图">
+      {SIDE_TABS.map((t) => (
+        <button
+          key={t.value}
+          type="button"
+          role="tab"
+          aria-selected={sideTab === t.value}
+          className={sideTab === t.value ? 'is-active' : ''}
+          data-im-side-tab={t.value}
+          onClick={() => setSideTab(t.value)}
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
   )
 
   return (
@@ -585,6 +1071,7 @@ export function TeamsView({
                   role="tab"
                   aria-selected={subTab === tab.id}
                   className={subTab === tab.id ? 'is-active' : ''}
+                  data-team-subtab={tab.id}
                   onClick={() => setSubTab(tab.id)}
                 >
                   <span>{tab.label}</span>
@@ -624,7 +1111,25 @@ export function TeamsView({
                 {teammateMembers.length === 0 ? <div className="fl-team-d fl-team-e">暂无协同成员</div> : teammateMembers.map(renderMemberRow)}
               </section>
 
-              {renderMessageBar()}
+              <section className="fl-team-x" data-team-overview-composer="true">
+                <ImMentionComposer
+                  compact
+                  value={composerText}
+                  onChange={setComposerText}
+                  pendingAttachments={pendingAttachments}
+                  onAttachmentsChange={setPendingAttachments}
+                  sending={msgSending}
+                  members={selectedTeam.members}
+                  bots={externalBots}
+                  files={teamFiles}
+                  tasks={composerTasks}
+                  checkpoints={checkpoints}
+                  commands={TEAM_SLASH_COMMANDS}
+                  placeholder="快速向编队发指令，@成员 / @所有人 / #任务 / /assign..."
+                  onAttachGitDiff={handleAttachGitDiff}
+                  onSend={handleImSend}
+                />
+              </section>
             </div>
           )}
 
@@ -650,29 +1155,438 @@ export function TeamsView({
           )}
 
           {subTab === 'messages' && (
-            <div className="fl-team-c fl-team-g">
-              <div className="fl-team-x fl-team-msgs">
-                {selectedTeam.messages.length === 0 ? (
-                  <div className="fl-team-d fl-team-e">尚未发送编队消息。在下方选择「全队广播」或具体成员即可发起协同指令。</div>
-                ) : selectedTeam.messages.map((m, idx) => {
-                  const targetLabel = !m.targetId || m.targetId === 'all'
-                    ? '全队广播'
-                    : (selectedTeam.members.find((mem) => String(mem.id) === String(m.targetId))?.name || m.targetId)
-                  return (
-                    <div key={m.id || idx} className="fl-team-msg fl-team-c">
+            <div
+              className="fl-team-x fl-team-f1"
+              style={{ display: 'flex', minHeight: '460px', overflow: 'hidden' }}
+              data-im-team-workbench="true"
+            >
+              <div
+                className={`fl-im-team-split fl-team-f1${sideOpen ? '' : ' is-collapsed'}`}
+                data-im-team-split="true"
+              >
+                <div ref={chatMainRef} className="fl-im-team-main" style={{ minHeight: 0 }}>
+                  {pinnedMessages.length > 0 && (
+                    <div
+                      className="fl-im-pin-bar"
+                      data-im-pin-bar="true"
+                      style={{
+                        padding: '6px 12px',
+                        borderBottom: '1px solid var(--fl-edge)',
+                        background: 'var(--fl-bg-sheet)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '4px',
+                      }}
+                    >
                       <div className="fl-team-b">
-                        <span className="fl-team-r fl-team-m">
-                          <strong>{m.sender === 'user' ? '指挥台' : (m.sender || '系统')}</strong>
-                          <span className="fl-team-tag fl-team-ac">→ {targetLabel}</span>
-                        </span>
-                        <span className="fl-team-d dsh-fleet-num">{formatClock(m.createdAt || m.timestamp)}</span>
+                        <button
+                          type="button"
+                          className="dsh-fleet-ghost-btn"
+                          data-im-pin-jump={pinnedMessages[0].id}
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '2px 4px', minWidth: 0 }}
+                          onClick={() => handleJumpToMessage(pinnedMessages[0].id)}
+                        >
+                          <IconPin size={12} filled />
+                          <strong style={{ fontSize: '11.5px', flexShrink: 0 }}>置顶公告</strong>
+                          <span className="fl-team-t fl-team-m" style={{ maxWidth: '420px' }}>
+                            {pinnedMessages[0].text || pinnedMessages[0].content || '（附件公告）'}
+                          </span>
+                        </button>
+                        {pinnedMessages.length > 1 && (
+                          <button
+                            type="button"
+                            className="dsh-fleet-ghost-btn"
+                            data-im-pin-toggle="true"
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px' }}
+                            onClick={() => setPinExpanded((v) => !v)}
+                          >
+                            <span className="dsh-fleet-num">共 {pinnedMessages.length} 条</span>
+                            {pinExpanded ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
+                          </button>
+                        )}
                       </div>
-                      <p>{m.text || m.content}</p>
+                      {pinExpanded && pinnedMessages.slice(1).map((pm) => (
+                        <button
+                          key={pm.id}
+                          type="button"
+                          className="dsh-fleet-ghost-btn"
+                          data-im-pin-jump={pm.id}
+                          style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '2px 4px', textAlign: 'left' }}
+                          onClick={() => handleJumpToMessage(pm.id)}
+                        >
+                          <IconPin size={11} />
+                          <span className="fl-team-t fl-team-m">{pm.text || pm.content || '（附件公告）'}</span>
+                        </button>
+                      ))}
                     </div>
-                  )
-                })}
+                  )}
+
+                  <div
+                    className="fl-team-b fl-team-w"
+                    style={{ padding: '7px 12px', borderBottom: '1px solid var(--fl-edge)', gap: '8px' }}
+                    data-im-msg-toolbar="true"
+                  >
+                    <div className="fl-team-r fl-team-w" role="tablist" aria-label="消息筛选" data-im-msg-filters="true">
+                      {MSG_FILTERS.map((flt) => (
+                        <button
+                          key={flt.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={msgFilter === flt.id}
+                          className={`fl-tray-flt${msgFilter === flt.id ? ' is-active' : ''}`}
+                          data-im-msg-filter={flt.id}
+                          onClick={() => setMsgFilter(flt.id)}
+                        >
+                          {flt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      className={`dsh-fleet-btn dsh-fleet-btn--sm${sideOpen ? ' is-active' : ''}`}
+                      data-im-side-toggle="true"
+                      aria-pressed={sideOpen}
+                      onClick={() => setSideOpen((v) => !v)}
+                    >
+                      <IconPanelRight size={12} />
+                      <span>群侧栏</span>
+                    </button>
+                  </div>
+
+                  {previewFile && (
+                    <div
+                      className="fl-team-b"
+                      data-im-file-preview-bar="true"
+                      style={{
+                        padding: '6px 12px',
+                        borderBottom: '1px solid var(--fl-edge)',
+                        background: 'var(--fl-bg-sheet)',
+                      }}
+                    >
+                      <div className="fl-team-r" style={{ minWidth: 0 }}>
+                        <DshFileTypeIcon
+                          name={previewFile.path || previewFile.title || 'file'}
+                          size={15}
+                          fallback={<IconFile size={14} />}
+                        />
+                        <span className="fl-team-mono fl-team-t" style={{ fontSize: '12px' }}>
+                          {previewFile.path || previewFile.title}
+                        </span>
+                      </div>
+                      <div className="fl-team-r">
+                        <button
+                          type="button"
+                          className="dsh-fleet-btn dsh-fleet-btn--sm"
+                          onClick={() => referenceFileInComposer(previewFile)}
+                        >
+                          <IconAt size={11} /><span>引用到输入框</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="fl-im-fbtn"
+                          aria-label="关闭文件预览"
+                          onClick={() => setPreviewFile(null)}
+                        >
+                          <IconClose size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {forwardMsg && (
+                    <div
+                      className="fl-team-c"
+                      data-im-forward-popover="true"
+                      style={{
+                        padding: '8px 12px',
+                        borderBottom: '1px solid var(--fl-edge)',
+                        background: 'var(--fl-bg-popover, var(--fl-bg-sheet))',
+                        gap: '6px',
+                      }}
+                    >
+                      <div className="fl-team-b">
+                        <span className="fl-team-r" style={{ fontSize: '12px' }}>
+                          <IconTransfer size={12} />
+                          <strong>转发消息</strong>
+                          <span className="fl-team-m fl-team-t" style={{ maxWidth: '300px' }}>
+                            {forwardMsg.text || forwardMsg.content || ''}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          className="fl-im-fbtn"
+                          aria-label="取消转发"
+                          onClick={() => setForwardMsg(null)}
+                        >
+                          <IconClose size={12} />
+                        </button>
+                      </div>
+                      <div className="fl-team-r fl-team-w">
+                        {selectedTeam.members.map((m) => (
+                          <button
+                            key={`fw-m-${m.id}`}
+                            type="button"
+                            className="dsh-fleet-btn dsh-fleet-btn--sm"
+                            data-im-forward-target={`member:${m.id}`}
+                            onClick={() => void handleForwardToTarget({
+                              label: m.name || m.id,
+                              payload: { targetId: m.id, sender: 'user' },
+                            })}
+                          >
+                            <IconAt size={11} /><span>{m.name || m.id}</span>
+                          </button>
+                        ))}
+                        {teams.filter((t) => String(t.id) !== String(selectedTeam.id)).map((t) => (
+                          <button
+                            key={`fw-t-${t.id}`}
+                            type="button"
+                            className="dsh-fleet-btn dsh-fleet-btn--sm"
+                            data-im-forward-target={`team:${t.id}`}
+                            onClick={() => void handleForwardToTarget({
+                              label: t.name || t.id,
+                              payload: { targetTeamId: t.id, sender: 'user' },
+                            })}
+                          >
+                            <IconNetwork size={11} /><span>编队：{t.name || t.id}</span>
+                          </button>
+                        ))}
+                        {externalBots.map((b) => (
+                          <button
+                            key={`fw-b-${b.id}`}
+                            type="button"
+                            className="dsh-fleet-btn dsh-fleet-btn--sm"
+                            data-im-forward-target={`bot:${b.id}`}
+                            onClick={() => void handleForwardToTarget({
+                              label: `Bot ${b.name || b.id}`,
+                              payload: { botId: b.id, sender: 'user' },
+                            })}
+                          >
+                            <IconWebhook size={11} /><span>Bot：{b.name || b.id}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <ImMessageFeed
+                    messages={filteredRootMessages}
+                    currentUser="user"
+                    members={selectedTeam.members}
+                    bots={externalBots}
+                    threadCounts={threadCounts}
+                    emptyText={msgFilter === 'all' ? '尚未发送编队消息。输入 @ 提及成员/Bot/文件，或 # 关联任务开始协同。' : '当前筛选条件下暂无消息'}
+                    onQuote={handleQuoteMessage}
+                    onOpenThread={(msg) => setThreadParentId(msg?.id || null)}
+                    onConvertToTask={(msg) => void handleConvertToTask(msg)}
+                    onForward={(msg) => setForwardMsg(msg)}
+                    onTogglePin={(msg) => void handleTogglePin(msg)}
+                    onToggleAck={(msg, kind) => void handleToggleAck(msg, kind)}
+                    onOpenTask={(taskId) => {
+                      setSubTab('board')
+                      flashNote(`已定位到任务 #${taskId}`)
+                    }}
+                    onPreviewFile={(att) => setPreviewFile(att)}
+                    onReferenceFile={referenceFileInComposer}
+                    onClickReference={handleClickReference}
+                  />
+
+                  <ImMentionComposer
+                    value={composerText}
+                    onChange={setComposerText}
+                    pendingAttachments={pendingAttachments}
+                    onAttachmentsChange={setPendingAttachments}
+                    replyTo={replyTo}
+                    onClearReply={() => setReplyTo(null)}
+                    sending={msgSending}
+                    members={selectedTeam.members}
+                    bots={externalBots}
+                    files={teamFiles}
+                    tasks={composerTasks}
+                    checkpoints={checkpoints}
+                    commands={TEAM_SLASH_COMMANDS}
+                    onAttachGitDiff={handleAttachGitDiff}
+                    onSend={handleImSend}
+                  />
+                </div>
+
+                {sideOpen && (
+                  <aside
+                    className="fl-im-team-side fl-team-c"
+                    data-im-team-side="true"
+                    aria-label="群上下文侧栏"
+                    style={{
+                      borderLeft: '1px solid var(--fl-edge)',
+                      background: 'var(--fl-bg-sheet)',
+                      minHeight: 0,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--fl-edge)' }}>
+                      <DshSegmentedControl
+                        size="sm"
+                        value={sideTab}
+                        options={SIDE_TABS}
+                        onChange={(next) => setSideTab(next || 'members')}
+                        fallback={fallbackSideSegmented}
+                      />
+                    </div>
+
+                    <div
+                      className="fl-team-c"
+                      style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '8px 10px', gap: '6px' }}
+                    >
+                      {sideTab === 'members' && (
+                        selectedTeam.members.length === 0 ? (
+                          <div className="fl-team-d fl-team-e">暂无成员</div>
+                        ) : selectedTeam.members.map((member) => {
+                          const rt = runtimeMeta(member)
+                          return (
+                            <div
+                              key={member.id || member.paneId}
+                              className="fl-team-x fl-team-c"
+                              data-im-side-member={member.id || member.name}
+                              style={{ padding: '7px 9px', gap: '6px' }}
+                            >
+                              <div className="fl-team-r">
+                                <span className={`dsh-fleet-dot dsh-fleet-dot--${dotTone(member.status)}`} />
+                                <strong className="fl-team-t" style={{ fontSize: '12px', flex: 1 }}>
+                                  {member.name || member.id}
+                                </strong>
+                                <span className={`fl-team-tag ${rt.tone}`}>{rt.label}</span>
+                              </div>
+                              <div className="fl-team-r">
+                                <button
+                                  type="button"
+                                  className="dsh-fleet-btn dsh-fleet-btn--sm"
+                                  data-im-side-mention={member.id || member.name}
+                                  onClick={() => appendComposerToken(`@${member.name || member.id}`)}
+                                >
+                                  <IconAt size={11} /><span>@TA</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="dsh-fleet-btn dsh-fleet-btn--sm"
+                                  onClick={() => handleOpenChat(member)}
+                                >
+                                  <IconExternal size={11} /><span>对话</span>
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })
+                      )}
+
+                      {sideTab === 'files' && (
+                        teamFiles.length === 0 ? (
+                          <div className="fl-team-d fl-team-e">暂无群文件，发送带文件附件的消息或配置任务写入范围后将自动汇总</div>
+                        ) : teamFiles.map((f) => (
+                          <div
+                            key={f.path}
+                            className="fl-team-x fl-team-c"
+                            data-im-side-file={f.path}
+                            style={{ padding: '7px 9px', gap: '5px' }}
+                          >
+                            <div className="fl-team-r">
+                              <DshFileTypeIcon
+                                name={f.path}
+                                size={16}
+                                fallback={<IconFile size={14} />}
+                              />
+                              <div className="fl-team-c" style={{ flex: 1, gap: '1px' }}>
+                                <strong className="fl-team-t" style={{ fontSize: '12px' }} title={f.path}>
+                                  {f.name}
+                                </strong>
+                                <span className="fl-team-d fl-team-t" title={f.path}>
+                                  {f.subtitle || f.path}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="fl-team-r">
+                              <button
+                                type="button"
+                                className="dsh-fleet-btn dsh-fleet-btn--sm"
+                                data-im-side-ref-file={f.path}
+                                onClick={() => referenceFileInComposer(f)}
+                              >
+                                <IconAt size={11} /><span>引用到输入框</span>
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+
+                      {sideTab === 'tasks' && (
+                        selectedTeam.tasks.length === 0 ? (
+                          <div className="fl-team-d fl-team-e">暂无共享任务</div>
+                        ) : selectedTeam.tasks.map((task) => {
+                          const st = taskStatusMeta(task.status)
+                          return (
+                            <div
+                              key={task.id}
+                              className="fl-team-x fl-team-c"
+                              data-im-side-task={task.id}
+                              style={{ padding: '7px 9px', gap: '5px' }}
+                            >
+                              <div className="fl-team-b">
+                                <span className="fl-team-mono fl-team-d">#{task.id}</span>
+                                <span className={`fl-team-tag ${st.tone}`}>{st.label}</span>
+                              </div>
+                              <div className="fl-team-t" style={{ fontSize: '12px', fontWeight: 500 }} title={task.subject || task.title}>
+                                {task.subject || task.title || '未命名任务'}
+                              </div>
+                              <div className="fl-team-r">
+                                <button
+                                  type="button"
+                                  className="dsh-fleet-btn dsh-fleet-btn--sm"
+                                  data-im-side-ref-task={task.id}
+                                  onClick={() => referenceTaskInComposer(task)}
+                                >
+                                  <IconCheckCircle size={11} /><span>#引用</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="dsh-fleet-btn dsh-fleet-btn--sm"
+                                  onClick={() => setSubTab('board')}
+                                >
+                                  <span>共享任务板</span>
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })
+                      )}
+                    </div>
+                  </aside>
+                )}
               </div>
-              {renderMessageBar()}
+
+              <ImThreadDrawer
+                open={Boolean(threadParentMsg)}
+                parentMessage={threadParentMsg}
+                replies={selectedTeam.messages}
+                currentUser="user"
+                members={selectedTeam.members}
+                bots={externalBots}
+                files={teamFiles}
+                tasks={composerTasks}
+                checkpoints={checkpoints}
+                commands={TEAM_SLASH_COMMANDS}
+                sending={msgSending}
+                onClose={() => setThreadParentId(null)}
+                onSendReply={handleImSend}
+                onToggleAck={(msg, kind) => void handleToggleAck(msg, kind)}
+                onConvertToTask={(msg) => void handleConvertToTask(msg)}
+                onForward={(msg) => setForwardMsg(msg)}
+                onTogglePin={(msg) => void handleTogglePin(msg)}
+                onPreviewFile={(att) => setPreviewFile(att)}
+                onReferenceFile={referenceFileInComposer}
+                onOpenTask={(taskId) => {
+                  setSubTab('board')
+                  flashNote(`已定位到任务 #${taskId}`)
+                }}
+                onClickReference={handleClickReference}
+              />
             </div>
           )}
         </div>
