@@ -63,7 +63,13 @@ function approvalReason(pane) {
 }
 
 function paneDisplayName(pane) {
-  return pane?.agent?.name || pane?.agent?.display || pane?.title || pane?.id || 'agent'
+  const id = String(pane?.id || '')
+  const rawName = String(pane?.agent?.name || '').trim()
+  const title = String(pane?.title || '').trim()
+  const isDsh = id.startsWith('dsh:') || pane?.runtime === 'dsh-native' || pane?.runtime === 'dsh-subagent'
+  if (isDsh && title && !/^DSH session-?$/i.test(title)) return title
+  if (rawName && !/^session-[0-9a-f-]{8,}/i.test(rawName)) return rawName
+  return title || pane?.agent?.display || rawName || id || 'agent'
 }
 
 function dotClassForPane(pane, seen, now) {

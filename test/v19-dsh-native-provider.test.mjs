@@ -611,4 +611,47 @@ describe('V19 DshNativeProvider — Subagent tree, Agent Teams, approvals, metri
     assert.equal(empty.metrics.contextPercent, null)
     assert.deepEqual(empty.pendingApprovals, [])
   })
+
+  it('hydrates recent persisted native DSH sessions from ctx.sessionQuery while skipping fleet-* bridged sessions', async () => {
+    const now = 1_796_200_000_000
+    const sessionQuery = {
+      async listSessions() {
+        return [
+          { header: { id: 'fleet-herdr-w1-p1', cwd: '/repo', createdAt: now - 5000 }, live: false, persisted: true },
+          { header: { id: 'native-cold-1', cwd: '/repo/app', createdAt: now - 10_000 }, live: false, persisted: true },
+        ]
+      },
+      async readSession(id) {
+        if (id !== 'native-cold-1') return { session: { id }, events: [] }
+        return {
+          session: { id: 'native-cold-1', cwd: '/repo/app', createdAt: now - 10_000 },
+          events: [
+            { type: 'session/title', time: now - 9000, data: { title: 'Cold Native Session' } },
+            { type: 'user/message', time: now - 8500, data: { role: 'user', content: [{ type: 'text', text: 'Hello' }] } },
+            { type: 'assistant/message', time: now - 8000, data: { message: { role: 'assistant', content: [{ type: 'text', text: 'Done!' }] }, usage: { inputTokens: 120, outputTokens: 30 } } },
+          ],
+        }
+      },
+    }
+    const provider = new DshNativeProvider({
+      sessions: { list: () => [], get: () => null },
+      agents: { list: () => [], get: () => null },
+      sessionQuery,
+      now: () => now,
+      debounceMs: 0,
+    })
+    try {
+      provider.listPanes({ now })
+      await new Promise((r) => setTimeout(r, 30))
+      const panes = provider.listPanes({ now })
+      assert.equal(panes.length, 1)
+      assert.equal(panes[0].id, 'dsh:native-cold-1')
+      assert.equal(panes[0].runtime, 'dsh-native')
+      assert.equal(panes[0].title, 'Cold Native Session')
+      assert.equal(panes[0].metrics.inputTokens, 120)
+      assert.equal(provider.getSessionEvents('dsh:native-cold-1').length, 3)
+    } finally {
+      provider.dispose()
+    }
+  })
 })
