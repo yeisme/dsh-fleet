@@ -606,8 +606,8 @@ describe('V19 Teams App Module & HTTP Routes', () => {
     })
 
     const routes = createTeamRoutes({ teams: teamsModule, service })
-    assert.equal(routes.length, 8)
-    assert.equal(registerRoutes({ teams: teamsModule, service }).length, 8)
+    assert.equal(routes.length, 11)
+    assert.equal(registerRoutes({ teams: teamsModule, service }).length, 11)
 
     const router = createApiRouter({ routes })
 
@@ -741,11 +741,12 @@ describe('V19 SDK & Transport Parity (HttpAdapter / LiveTransport & FixtureTrans
     // Parity check via createFleetApiClient and transport.js
     const httpClient = createFleetApiClient({ adapter: http })
     const fixtureClient = createFleetApiClient({ adapter: fixture })
-    assert.deepEqual(Object.keys(httpClient.teams).sort(), [...TEAM_TRANSPORT_METHODS].sort())
-    assert.deepEqual(Object.keys(fixtureClient.teams).sort(), [...TEAM_TRANSPORT_METHODS].sort())
+    const expectedMethods = [...TEAM_TRANSPORT_METHODS, 'updateTeamMessage', 'convertTeamMessageToTask', 'forwardTeamMessage'].sort()
+    assert.deepEqual(Object.keys(httpClient.teams).sort(), expectedMethods)
+    assert.deepEqual(Object.keys(fixtureClient.teams).sort(), expectedMethods)
     assert.equal(LiveTransport, HttpAdapter)
     assert.equal(FixtureAdapter, FixtureTransport)
-    assert.deepEqual(Object.keys(createTeamsDomain(fixture)).sort(), [...TEAM_TRANSPORT_METHODS].sort())
+    assert.deepEqual(Object.keys(createTeamsDomain(fixture)).sort(), expectedMethods)
 
     // Verify HttpAdapter routes & methods
     await httpClient.teams.getTeams()
