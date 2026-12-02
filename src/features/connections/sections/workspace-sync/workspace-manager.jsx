@@ -59,29 +59,29 @@ function basenameOf(fullPath) {
   return parts[parts.length - 1] || norm
 }
 
-const SYSTEM_ANCESTOR_PATHS = new Set([
-  '/',
-  '/users',
-  '/home',
-  '/tmp',
-  '/var',
-  '/private',
-  '/private/tmp',
-  '/private/var',
-  '/etc',
-  '/opt',
-  '/usr',
-  '/system',
-  '/volumes',
-  '/library',
-  '/applications',
+const SYSTEM_ROOT_SEGMENTS = new Set([
+  'users',
+  'home',
+  'tmp',
+  'var',
+  'private',
+  'etc',
+  'opt',
+  'usr',
+  'system',
+  'volumes',
+  'library',
+  'applications',
 ])
 
 export function isHomeDirPath(fullPath) {
   const s = String(fullPath ?? '').trim().replace(/[\\/]+$/, '')
   if (!s) return false
   if (s === '~') return true
-  return /^\/(?:Users|home)\/[^/]+$/i.test(s) || /^[A-Za-z]:\\Users\\[^\\]+$/i.test(s)
+  const parts = s.replace(/\\/g, '/').split('/').filter(Boolean)
+  if (parts.length === 2 && (parts[0].toLowerCase() === 'users' || parts[0].toLowerCase() === 'home')) return true
+  if (parts.length === 3 && /^[A-Za-z]:$/.test(parts[0]) && parts[1].toLowerCase() === 'users') return true
+  return false
 }
 
 export function isSystemOrAncestorDir(wsOrPath) {
@@ -92,7 +92,10 @@ export function isSystemOrAncestorDir(wsOrPath) {
   const raw = String(wsOrPath ?? '').trim()
   if (!raw) return false
   const norm = raw.replace(/\\/g, '/').replace(/\/+$/, '') || '/'
-  if (SYSTEM_ANCESTOR_PATHS.has(norm.toLowerCase())) return true
+  if (norm === '/') return true
+  const parts = norm.split('/').filter(Boolean).map((p) => p.toLowerCase())
+  if (parts.length === 1 && SYSTEM_ROOT_SEGMENTS.has(parts[0])) return true
+  if (parts.length === 2 && parts[0] === 'private' && (parts[1] === 'tmp' || parts[1] === 'var')) return true
   if (/^[a-z]:$/i.test(norm)) return true
   return false
 }

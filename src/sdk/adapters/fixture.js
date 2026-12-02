@@ -4005,6 +4005,50 @@ export class FixtureTransport {
     return { ok: true, prefs: structuredClone(this._workspaceSyncPrefs) }
   }
 
+  /* ---- V23: Unified Inbox, Guard Policy & Atomic Handoff Edges ---- */
+
+  async getUnifiedInbox() {
+    const policy = this._guardPolicy || {
+      dailyBudgetUsd: 50,
+      sessionBudgetUsd: 5,
+      teamBudgetUsd: 20,
+      autoPauseOnBudget: false,
+      contextSpikePct: 85,
+      stallThresholdSec: 120,
+      toolLoopThreshold: 3,
+      trustReadOnlyCommands: true,
+      trustedPatterns: ['git status', 'git diff', 'bun test', 'npm test'],
+      notifyTeamOnAlert: true,
+    }
+    return {
+      ok: true,
+      items: [],
+      counts: { total: 0, approval: 0, botCard: 0, guard: 0, conflict: 0, lowRisk: 0 },
+      policy,
+      budgetSummary: { dailySpentUsd: 0, dailyBudgetUsd: policy.dailyBudgetUsd, overBudgetSessions: 0, overBudgetTeams: 0 },
+      updatedAt: Date.now(),
+    }
+  }
+
+  async resolveInboxItem(body = {}) {
+    return { ok: true, resolved: true, ...(body || {}) }
+  }
+
+  async getGuardPolicy() {
+    const inbox = await this.getUnifiedInbox()
+    return { ok: true, policy: inbox.policy }
+  }
+
+  async saveGuardPolicy(policy = {}) {
+    const cur = (await this.getGuardPolicy()).policy
+    this._guardPolicy = { ...cur, ...(policy && typeof policy === 'object' ? policy : {}) }
+    return { ok: true, policy: structuredClone(this._guardPolicy) }
+  }
+
+  async listHandoffEdges() {
+    return { ok: true, edges: [] }
+  }
+
   close() {
     this._listeners.clear()
   }

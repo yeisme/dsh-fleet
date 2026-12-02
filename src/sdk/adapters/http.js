@@ -1515,6 +1515,42 @@ export class HttpAdapter {
     return await this._json(`${this.baseUrl}/trajectories/compare${qs ? `?${qs}` : ''}`)
   }
 
+  /* ---- V23: Unified Inbox, Guard Policy & Atomic Handoff Edges ---- */
+
+  async getUnifiedInbox() {
+    return await this._json(`${this.baseUrl}/inbox`)
+  }
+
+  async resolveInboxItem(body = {}) {
+    const res = await this._json(`${this.baseUrl}/inbox/resolve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body && typeof body === 'object' ? body : {}),
+    })
+    this.cache.invalidate({ ns: 'conflicts' })
+    return res
+  }
+
+  async getGuardPolicy() {
+    return await this._json(`${this.baseUrl}/guards/policy`)
+  }
+
+  async saveGuardPolicy(policy = {}) {
+    return await this._json(`${this.baseUrl}/guards/policy`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(policy && typeof policy === 'object' ? policy : {}),
+    })
+  }
+
+  async listHandoffEdges({ sessionId = null, cwd = null } = {}) {
+    const params = new URLSearchParams()
+    if (sessionId) params.set('sessionId', String(sessionId))
+    if (cwd) params.set('cwd', String(cwd))
+    const qs = params.toString()
+    return await this._json(`${this.baseUrl}/handoffs${qs ? `?${qs}` : ''}`)
+  }
+
   close() {
     this._listeners.clear()
     this._clearReconnectTimer()
