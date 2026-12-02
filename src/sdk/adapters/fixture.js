@@ -155,6 +155,171 @@ function makeBuiltinFixtures() {
     writableReason: 'not-an-agent',
     checks: { ...NO_CHECKS },
   }
+  const dshLeadPane = {
+    id: 'dsh:lead-1',
+    sessionId: 'lead-1',
+    runtime: 'dsh-native',
+    parentSessionId: null,
+    rootSessionId: 'lead-1',
+    subagentPath: ['lead-1'],
+    teamId: 'team-dsh-1',
+    teamRole: 'lead',
+    writeScopes: ['docs/', 'README.md'],
+    workspaceId: 'w1',
+    tabId: 'dsh:lead-1',
+    workspaceLabel: 'dsh-fleet',
+    tabLabel: 'DSH 原生',
+    title: '架构统筹 · V19 控制面',
+    cwd: '~/demo/work/dsh-fleet',
+    branch: 'main',
+    focused: false,
+    agent: {
+      kind: 'dsh',
+      name: 'dsh-lead',
+      display: 'DSH 原生 · Lead',
+      provider: 'deepseek',
+      model: 'deepseek-reasoner',
+      session: { kind: 'dsh', source: 'dsh-native', sessionId: 'lead-1' },
+      interactiveReady: true,
+    },
+    status: 'working',
+    stalled: false,
+    completionSeq: 4,
+    stateChangeSeq: 18,
+    stateSince: n - 420_000,
+    outputAt: n - 4_000,
+    lastActivityAt: n - 4_000,
+    revision: 210,
+    summary: '统筹 DSH 原生编队与跨引擎任务板进度',
+    summarySource: 'transcript',
+    metrics: {
+      turns: 6,
+      steps: 14,
+      inputTokens: 28_400,
+      outputTokens: 6_120,
+      cacheReadTokens: 19_200,
+      cacheWriteTokens: 1_800,
+      costUsd: 0.14,
+      contextPercent: 34.2,
+      ttftMs: 420,
+      toolCalls: 9,
+      errorCount: 0,
+    },
+    pendingApprovals: [],
+    writable: true,
+    writableReason: null,
+    capabilities: { prompt: true, cancel: true, interrupt: true, terminal: false, team: true },
+    checks: { ...NO_CHECKS },
+  }
+  const dshSubPane = {
+    id: 'dsh:sub-1',
+    sessionId: 'sub-1',
+    runtime: 'dsh-subagent',
+    parentSessionId: 'lead-1',
+    rootSessionId: 'lead-1',
+    subagentPath: ['lead-1', 'sub-1'],
+    teamId: 'team-dsh-1',
+    teamRole: 'teammate',
+    writeScopes: ['lib/fleet/providers/dsh-native.js'],
+    workspaceId: 'w1',
+    tabId: 'dsh:sub-1',
+    workspaceLabel: 'dsh-fleet',
+    tabLabel: 'DSH 子代理',
+    title: '子代理 · 原生数据面采集',
+    cwd: '~/demo/work/dsh-fleet',
+    branch: 'main',
+    focused: false,
+    agent: {
+      kind: 'dsh-subagent',
+      name: 'dsh-sub-radar',
+      display: 'DSH 子代理 · 数据面',
+      provider: 'deepseek',
+      model: 'deepseek-chat',
+      session: { kind: 'dsh', source: 'dsh-native', sessionId: 'sub-1' },
+      interactiveReady: true,
+    },
+    status: 'working',
+    stalled: false,
+    completionSeq: 2,
+    stateChangeSeq: 11,
+    stateSince: n - 300_000,
+    outputAt: n - 6_000,
+    lastActivityAt: n - 6_000,
+    revision: 118,
+    summary: '正在采集 DSH 会话指标与写入范围冲突',
+    summarySource: 'transcript',
+    metrics: {
+      turns: 4,
+      steps: 9,
+      inputTokens: 16_200,
+      outputTokens: 3_410,
+      cacheReadTokens: 11_400,
+      cacheWriteTokens: 900,
+      costUsd: 0.07,
+      contextPercent: 21.8,
+      ttftMs: 310,
+      toolCalls: 7,
+      errorCount: 0,
+    },
+    pendingApprovals: [],
+    writable: true,
+    writableReason: null,
+    capabilities: { prompt: true, cancel: true, interrupt: true, terminal: false, team: true },
+    checks: { ...NO_CHECKS },
+  }
+  const acpOpencodePane = {
+    id: 'acp:opencode-1',
+    sessionId: 'opencode-1',
+    runtime: 'acp',
+    parentSessionId: null,
+    rootSessionId: 'opencode-1',
+    teamId: 'team-fleet-1',
+    teamRole: 'teammate',
+    writeScopes: ['src/fleet/'],
+    workspaceId: 'w1',
+    tabId: 'acp:opencode-1',
+    workspaceLabel: 'dsh-fleet',
+    tabLabel: 'ACP',
+    title: 'OpenCode ACP · 编队与托盘实现',
+    cwd: '~/demo/work/dsh-fleet',
+    branch: 'feat/v19-teams',
+    focused: false,
+    agent: {
+      kind: 'opencode',
+      name: 'dsh-opencode-coder',
+      display: 'opencode · ACP 编码手',
+      model: 'claude-sonnet-4-5',
+      session: { kind: 'acp', source: 'acp', sessionId: 'opencode-1' },
+      interactiveReady: true,
+    },
+    status: 'working',
+    stalled: false,
+    completionSeq: 5,
+    stateChangeSeq: 22,
+    stateSince: n - 360_000,
+    outputAt: n - 5_000,
+    lastActivityAt: n - 5_000,
+    revision: 344,
+    summary: '正在更新 src/fleet/status-tray.jsx 与编队任务板',
+    summarySource: 'transcript',
+    metrics: {
+      turns: 5,
+      steps: 11,
+      inputTokens: 21_500,
+      outputTokens: 4_820,
+      cacheReadTokens: 14_800,
+      cacheWriteTokens: 1_200,
+      costUsd: 0.11,
+      contextPercent: 29.5,
+      ttftMs: 380,
+      toolCalls: 8,
+      errorCount: 0,
+    },
+    pendingApprovals: [],
+    writable: true,
+    writableReason: null,
+    checks: { ...NO_CHECKS },
+  }
 
   const baseState = (overrides) => ({
     ok: true,
@@ -218,7 +383,7 @@ function makeBuiltinFixtures() {
     now: n,
     scenarios: {
       busy: buildScenario(
-        [blockedPane, donePane, workingPane, idlePane, shellPane],
+        [blockedPane, donePane, workingPane, idlePane, shellPane, dshLeadPane, dshSubPane, acpOpencodePane],
         {},
         { 'w1:p1': blockedScreen },
         { 'w1:p1': blockedFrames },
@@ -237,6 +402,398 @@ function makeBuiltinFixtures() {
       }),
     },
   }
+}
+
+const FIXTURE_TEAM_BLUEPRINTS = Object.freeze([
+  Object.freeze({
+    id: 'fullstack-squad',
+    name: '全栈混编小队',
+    description: 'DSH 原生 Lead 统筹拆解，OpenCode ACP 编写核心实现，Gemini ACP 并行调研，Herdr 执行代码审校。',
+    worktreeRecommended: true,
+    members: Object.freeze([
+      Object.freeze({ name: 'lead', label: 'DSH 原生 Lead', role: 'lead', runtime: 'dsh-native', engineKind: 'dsh', defaultWriteScopes: Object.freeze(['docs/', 'README.md']) }),
+      Object.freeze({ name: 'coder', label: 'OpenCode ACP 编码手', role: 'teammate', runtime: 'acp', engineKind: 'opencode', presetId: 'opencode', defaultWriteScopes: Object.freeze(['src/', 'lib/']) }),
+      Object.freeze({ name: 'researcher', label: 'Gemini ACP 调研手', role: 'teammate', runtime: 'acp', engineKind: 'gemini', presetId: 'gemini', defaultWriteScopes: Object.freeze(['docs/research/']) }),
+      Object.freeze({ name: 'reviewer', label: 'Herdr 审校', role: 'teammate', runtime: 'herdr', engineKind: 'claude', defaultWriteScopes: Object.freeze(['test/']) }),
+    ]),
+  }),
+  Object.freeze({
+    id: 'code-review-pair',
+    name: '代码审校双人组',
+    description: 'OpenCode ACP 负责功能改动与测试修复，Herdr Claude 实时把关代码质量与边界条件。',
+    worktreeRecommended: true,
+    members: Object.freeze([
+      Object.freeze({ name: 'coder', label: 'OpenCode ACP 编码手', role: 'lead', runtime: 'acp', engineKind: 'opencode', presetId: 'opencode', defaultWriteScopes: Object.freeze(['src/', 'lib/']) }),
+      Object.freeze({ name: 'reviewer', label: 'Herdr Claude 审校', role: 'teammate', runtime: 'herdr', engineKind: 'claude', defaultWriteScopes: Object.freeze(['test/']) }),
+    ]),
+  }),
+  Object.freeze({
+    id: 'parallel-research',
+    name: '并行调研编队',
+    description: 'DSH 原生 Lead 拆解调研议题，两名并行调研专家同步收集分析并汇总结论。',
+    worktreeRecommended: false,
+    members: Object.freeze([
+      Object.freeze({ name: 'lead', label: 'DSH 原生 Lead', role: 'lead', runtime: 'dsh-native', engineKind: 'dsh', defaultWriteScopes: Object.freeze(['docs/']) }),
+      Object.freeze({ name: 'researcher-a', label: '并行调研专家 A', role: 'teammate', runtime: 'dsh-subagent', engineKind: 'dsh-subagent', defaultWriteScopes: Object.freeze(['docs/research-a/']) }),
+      Object.freeze({ name: 'researcher-b', label: '并行调研专家 B', role: 'teammate', runtime: 'acp', engineKind: 'gemini', presetId: 'gemini', defaultWriteScopes: Object.freeze(['docs/research-b/']) }),
+    ]),
+  }),
+])
+
+const FIXTURE_TEAM_ACTIONS = new Set(['pause', 'resume', 'disband', 'enable', 'disable'])
+const FIXTURE_TASK_STATUSES = new Set(['pending', 'ready', 'in_progress', 'completed'])
+
+function fixtureNormalizeScope(raw) {
+  if (typeof raw !== 'string') return null
+  let norm = raw.trim().replace(/\\/g, '/')
+  while (norm.startsWith('./')) norm = norm.slice(2)
+  norm = norm.replace(/^\/+/, '').replace(/\/+/g, '/')
+  return norm || null
+}
+
+function fixtureGlobToRe(pattern) {
+  let out = '^'
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        if (pattern[i + 2] === '/') { out += '(?:.*/)?'; i += 2 } else { out += '.*'; i += 1 }
+      } else {
+        out += '[^/]*'
+      }
+    } else if (ch === '?') {
+      out += '[^/]'
+    } else {
+      out += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    }
+  }
+  return new RegExp(out + '$')
+}
+
+function fixtureScopesOverlap(rawA, rawB) {
+  const nA = fixtureNormalizeScope(rawA)
+  const nB = fixtureNormalizeScope(rawB)
+  if (!nA || !nB) return false
+  const a = nA.replace(/\/+$/, '')
+  const b = nB.replace(/\/+$/, '')
+  if (!a || !b) return true
+  if (a === b || a === '**' || b === '**' || a === '.' || b === '.') return true
+  const gA = a.includes('*') || a.includes('?')
+  const gB = b.includes('*') || b.includes('?')
+  if (!gA && !gB) return a.startsWith(`${b}/`) || b.startsWith(`${a}/`)
+  if (gA && !gB) {
+    if (fixtureGlobToRe(a).test(b)) return true
+    const pre = a.split('/').filter((seg) => !seg.includes('*') && !seg.includes('?')).join('/')
+    if (pre && (pre === b || pre.startsWith(`${b}/`))) return true
+    if (nB.endsWith('/') && fixtureGlobToRe(a).test(`${b}/__probe__`)) return true
+    return false
+  }
+  if (!gA && gB) return fixtureScopesOverlap(rawB, rawA)
+  return a === b || a.startsWith('**') || b.startsWith('**') || a.split('/')[0] === b.split('/')[0]
+}
+
+function fixtureDetectWriteScopeConflicts(tasks = [], teamId = null) {
+  const active = (Array.isArray(tasks) ? tasks : []).filter((t) => t && t.status !== 'completed' && Array.isArray(t.writeScopes) && t.writeScopes.length > 0)
+  const conflicts = []
+  for (let i = 0; i < active.length; i += 1) {
+    for (let j = i + 1; j < active.length; j += 1) {
+      const a = active[i]
+      const b = active[j]
+      const pairs = []
+      for (const sA of a.writeScopes) {
+        for (const sB of b.writeScopes) {
+          if (fixtureScopesOverlap(sA, sB)) pairs.push([sA, sB])
+        }
+      }
+      if (!pairs.length) continue
+      const [scopeA, scopeB] = pairs[0]
+      const resolvedTeamId = a.teamId ?? b.teamId ?? teamId
+      conflicts.push({
+        id: `scope:${resolvedTeamId ?? 'team'}:${a.id}:${b.id}`,
+        source: 'write-scope',
+        severity: a.status === 'in_progress' || b.status === 'in_progress' ? 'high' : 'medium',
+        teamId: resolvedTeamId,
+        scopeA,
+        scopeB,
+        paths: [...new Set(pairs.flat())],
+        taskIds: [a.id, b.id],
+        actors: [
+          { taskId: a.id, subject: a.subject, ownerId: a.ownerId ?? null, status: a.status, scope: scopeA },
+          { taskId: b.id, subject: b.subject, ownerId: b.ownerId ?? null, status: b.status, scope: scopeB },
+        ],
+        message: `写入范围重叠：${scopeA} 与 ${scopeB}（任务 ${a.id} / ${b.id}）`,
+      })
+    }
+  }
+  return conflicts
+}
+
+function fixtureHydrateTeam(team, nowMs) {
+  const byId = new Map((team.tasks || []).map((t) => [t.id, t]))
+  const unlocked = []
+  for (const task of team.tasks || []) {
+    if (task.status === 'completed' || task.status === 'in_progress') continue
+    const deps = Array.isArray(task.blockedBy) ? task.blockedBy : []
+    if (deps.length > 0) {
+      const allDone = deps.every((id) => byId.get(id)?.status === 'completed')
+      if (task.status === 'pending' && allDone) {
+        task.status = 'ready'
+        task.revision = (task.revision || 1) + 1
+        task.updatedAt = nowMs
+        unlocked.push(task.id)
+      } else if (task.status === 'ready' && !allDone) {
+        task.status = 'pending'
+        task.revision = (task.revision || 1) + 1
+        task.updatedAt = nowMs
+      }
+    }
+  }
+  const conflicts = fixtureDetectWriteScopeConflicts(team.tasks, team.id)
+  const warnByTask = new Map()
+  for (const c of conflicts) {
+    for (const tid of c.taskIds) {
+      const other = c.taskIds.find((x) => x !== tid) ?? ''
+      const list = warnByTask.get(tid) ?? []
+      list.push(`与任务 ${other} 写入范围重叠（${c.scopeA} ↔ ${c.scopeB}）`)
+      warnByTask.set(tid, list)
+    }
+  }
+  for (const task of team.tasks || []) {
+    task.warnings = warnByTask.get(task.id) ? [...warnByTask.get(task.id)] : []
+  }
+  team.writeScopeConflicts = conflicts
+  return { conflicts, unlocked }
+}
+
+function makeBuiltinTeams(nowMs) {
+  const dshTeam = {
+    id: 'team-dsh-1',
+    source: 'dsh-native',
+    name: 'DSH 原生编队 · 全栈控制面',
+    description: 'DSH 原生 Lead 与子代理树协同实现数据面采集',
+    blueprintId: null,
+    rootSessionId: 'lead-1',
+    status: 'active',
+    enabled: true,
+    cwd: '~/demo/work/dsh-fleet',
+    worktree: false,
+    writeScopes: ['lib/fleet/providers/dsh-native.js', 'lib/fleet/telemetry.js'],
+    members: [
+      {
+        id: 'dsh:lead-1',
+        paneId: 'dsh:lead-1',
+        sessionId: 'lead-1',
+        name: 'DSH 原生 Lead',
+        role: 'lead',
+        runtime: 'dsh-native',
+        engineKind: 'dsh',
+        status: 'working',
+        currentTaskId: 't-dsh-2',
+        cwd: '~/demo/work/dsh-fleet',
+        branch: 'main',
+        contextPercent: 34.2,
+        costUsd: 0.14,
+      },
+      {
+        id: 'dsh:sub-1',
+        paneId: 'dsh:sub-1',
+        sessionId: 'sub-1',
+        parentSessionId: 'lead-1',
+        name: '子代理 · 数据面采集',
+        role: 'teammate',
+        runtime: 'dsh-subagent',
+        engineKind: 'dsh-subagent',
+        status: 'working',
+        currentTaskId: 't-dsh-2',
+        cwd: '~/demo/work/dsh-fleet',
+        branch: 'main',
+        contextPercent: 21.8,
+        costUsd: 0.07,
+      },
+    ],
+    tasks: [
+      {
+        id: 't-dsh-1',
+        teamId: 'team-dsh-1',
+        subject: '盘点 DSH 宿主服务接口契约',
+        description: '验证 ctx.agentTeams 与 ctx.subagents 注入约束',
+        status: 'completed',
+        ownerId: 'dsh:lead-1',
+        blockedBy: [],
+        writeScopes: ['docs/'],
+        revision: 2,
+        warnings: [],
+        createdAt: nowMs - 400_000,
+        updatedAt: nowMs - 280_000,
+      },
+      {
+        id: 't-dsh-2',
+        teamId: 'team-dsh-1',
+        subject: '实现 DSH 原生会话与子代理数据面',
+        description: '聚合 live agents、pending approvals 与真实指标',
+        status: 'in_progress',
+        ownerId: 'dsh:sub-1',
+        blockedBy: ['t-dsh-1'],
+        writeScopes: ['lib/fleet/providers/dsh-native.js'],
+        revision: 3,
+        warnings: [],
+        createdAt: nowMs - 270_000,
+        updatedAt: nowMs - 15_000,
+      },
+      {
+        id: 't-dsh-3',
+        teamId: 'team-dsh-1',
+        subject: '融合 Telemetry byEngine 与异常检测',
+        description: '按引擎维度汇总指标并输出轨迹异常',
+        status: 'pending',
+        ownerId: 'dsh:lead-1',
+        blockedBy: ['t-dsh-2'],
+        writeScopes: ['lib/fleet/telemetry.js'],
+        revision: 1,
+        warnings: [],
+        createdAt: nowMs - 260_000,
+        updatedAt: nowMs - 260_000,
+      },
+    ],
+    messages: [
+      {
+        id: 'msg-dsh-1',
+        teamId: 'team-dsh-1',
+        sender: 'dsh:lead-1',
+        targetId: 'dsh:sub-1',
+        targetIds: ['dsh:sub-1'],
+        broadcast: false,
+        text: '请跳过所有 fleet- 前缀桥接会话，确保零重复计数。',
+        at: nowMs - 180_000,
+      },
+    ],
+    writeScopeConflicts: [],
+    createdAt: nowMs - 420_000,
+    updatedAt: nowMs - 4_000,
+  }
+
+  const managedTeam = {
+    id: 'team-fleet-1',
+    source: 'fleet-managed',
+    name: '全栈混编小队 · 编队与托盘',
+    description: 'DSH 原生 Lead + OpenCode ACP 编码手 + Herdr Claude 审校跨引擎协作',
+    blueprintId: 'fullstack-squad',
+    status: 'active',
+    enabled: true,
+    cwd: '~/demo/work/dsh-fleet',
+    worktree: true,
+    writeScopes: ['src/fleet/', 'test/'],
+    members: [
+      {
+        id: 'dsh:lead-1',
+        paneId: 'dsh:lead-1',
+        sessionId: 'lead-1',
+        name: 'DSH 原生 Lead',
+        role: 'lead',
+        runtime: 'dsh-native',
+        engineKind: 'dsh',
+        status: 'working',
+        currentTaskId: null,
+        cwd: '~/demo/work/dsh-fleet',
+        branch: 'main',
+        contextPercent: 34.2,
+        costUsd: 0.14,
+      },
+      {
+        id: 'acp:opencode-1',
+        paneId: 'acp:opencode-1',
+        sessionId: 'opencode-1',
+        name: 'OpenCode ACP 编码手',
+        role: 'teammate',
+        runtime: 'acp',
+        engineKind: 'opencode',
+        status: 'working',
+        currentTaskId: 't-fl-1',
+        cwd: '~/demo/work/dsh-fleet',
+        branch: 'feat/v19-teams',
+        contextPercent: 29.5,
+        costUsd: 0.11,
+      },
+      {
+        id: 'w1:p1',
+        paneId: 'w1:p1',
+        sessionId: 'demo-session-1',
+        name: 'dsh-reviewer',
+        role: 'teammate',
+        runtime: 'herdr',
+        engineKind: 'claude',
+        status: 'blocked',
+        currentTaskId: 't-fl-2',
+        cwd: '~/demo/work/dsh-fleet',
+        branch: 'feat/v19-review',
+        contextPercent: 43.4,
+        costUsd: 0.19,
+      },
+    ],
+    tasks: [
+      {
+        id: 't-fl-1',
+        teamId: 'team-fleet-1',
+        subject: '实现编队任务板与全局状态托盘',
+        description: '完成四列看板、全局审批托盘及轨迹瀑布流视图',
+        status: 'in_progress',
+        ownerId: 'acp:opencode-1',
+        blockedBy: [],
+        writeScopes: ['src/fleet/'],
+        revision: 2,
+        warnings: [],
+        createdAt: nowMs - 340_000,
+        updatedAt: nowMs - 20_000,
+      },
+      {
+        id: 't-fl-2',
+        teamId: 'team-fleet-1',
+        subject: '审校状态托盘权限交互与样式合规',
+        description: '检查 Portal 不透明浮层、样式规范与审批回调',
+        status: 'in_progress',
+        ownerId: 'w1:p1',
+        blockedBy: [],
+        writeScopes: ['src/fleet/status-tray.jsx'],
+        revision: 1,
+        warnings: [],
+        createdAt: nowMs - 220_000,
+        updatedAt: nowMs - 10_000,
+      },
+      {
+        id: 't-fl-3',
+        teamId: 'team-fleet-1',
+        subject: '执行端到端集成回归测试',
+        description: '验证 DAG 自动解锁、冲突预警与 OTel 轨迹导出',
+        status: 'pending',
+        ownerId: 'dsh:lead-1',
+        blockedBy: ['t-fl-1', 't-fl-2'],
+        writeScopes: ['test/v19-team-orchestrator.test.mjs'],
+        revision: 1,
+        warnings: [],
+        createdAt: nowMs - 200_000,
+        updatedAt: nowMs - 200_000,
+      },
+    ],
+    messages: [
+      {
+        id: 'msg-fl-1',
+        teamId: 'team-fleet-1',
+        sender: 'user',
+        targetId: 'all',
+        targetIds: ['dsh:lead-1', 'acp:opencode-1', 'w1:p1'],
+        broadcast: true,
+        text: '注意 src/fleet/status-tray.jsx 的写入范围重叠，先由编码手完成初稿再交审校。',
+        at: nowMs - 90_000,
+      },
+    ],
+    writeScopeConflicts: [],
+    createdAt: nowMs - 360_000,
+    updatedAt: nowMs - 5_000,
+  }
+
+  fixtureHydrateTeam(dshTeam, nowMs)
+  fixtureHydrateTeam(managedTeam, nowMs)
+  return [dshTeam, managedTeam]
 }
 
 let cachedBuiltinFixtures = null
@@ -439,6 +996,9 @@ export class FixtureTransport {
     this._state = rebaseTimestamps(raw.state, d)
     this._frames = rebaseTimestamps(raw.frames, d)
     this._screens = rebaseTimestamps(raw.screens, d)
+    this._teams = name === 'empty' || name === 'offline'
+      ? []
+      : makeBuiltinTeams(this._state.now ?? this._now())
     this._notify()
   }
 
@@ -1598,6 +2158,476 @@ export class FixtureTransport {
     }
     entries.sort((a, b) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name)))
     return { ok: true, dir: cleanDir, absDir: `~/demo/work/dsh-fleet/${cleanDir}`, entries }
+  }
+
+  _buildTeamsSnapshot(source = null) {
+    const nowMs = this._now()
+    const list = (this._teams || []).filter((t) => !source || t.source === source)
+    for (const team of list) fixtureHydrateTeam(team, nowMs)
+    const writeScopeConflicts = list.flatMap((t) => t.writeScopeConflicts ?? [])
+    const bySource = { 'dsh-native': 0, swarm: 0, 'fleet-managed': 0 }
+    let activeTeams = 0
+    let pausedTeams = 0
+    let totalMembers = 0
+    let activeMembers = 0
+    let totalTasks = 0
+    let pendingTasks = 0
+    let readyTasks = 0
+    let inProgressTasks = 0
+    let completedTasks = 0
+    for (const t of list) {
+      if (t.source in bySource) bySource[t.source] += 1
+      if (t.status === 'paused' || t.status === 'disabled') pausedTeams += 1
+      else activeTeams += 1
+      totalMembers += (t.members || []).length
+      activeMembers += (t.members || []).filter((m) => m.status === 'working' || m.status === 'blocked').length
+      for (const task of t.tasks || []) {
+        totalTasks += 1
+        if (task.status === 'pending') pendingTasks += 1
+        else if (task.status === 'ready') readyTasks += 1
+        else if (task.status === 'in_progress') inProgressTasks += 1
+        else if (task.status === 'completed') completedTasks += 1
+      }
+    }
+    return {
+      ok: true,
+      teams: structuredClone(list),
+      blueprints: structuredClone(FIXTURE_TEAM_BLUEPRINTS),
+      writeScopeConflicts: structuredClone(writeScopeConflicts),
+      summary: {
+        totalTeams: list.length,
+        activeTeams,
+        pausedTeams,
+        totalMembers,
+        activeMembers,
+        totalTasks,
+        pendingTasks,
+        readyTasks,
+        inProgressTasks,
+        completedTasks,
+        conflictCount: writeScopeConflicts.length,
+        bySource,
+      },
+      updatedAt: nowMs,
+    }
+  }
+
+  async getTeams(options = {}) {
+    const source = isPlainObject(options) && typeof options.source === 'string' && options.source.trim()
+      ? options.source.trim()
+      : null
+    return this._buildTeamsSnapshot(source)
+  }
+
+  async createTeam(spec = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法创建编队' }
+    }
+    if (!isPlainObject(spec)) {
+      return { ok: false, status: 400, reason: 'invalid-request', message: '请求体必须是对象' }
+    }
+    const bpId = typeof spec.blueprintId === 'string' && spec.blueprintId.trim() ? spec.blueprintId.trim() : null
+    const bp = bpId ? FIXTURE_TEAM_BLUEPRINTS.find((b) => b.id === bpId) ?? null : null
+    if (bpId && !bp) {
+      return { ok: false, status: 400, reason: 'unknown-blueprint', message: `未知编队蓝图：${bpId}` }
+    }
+    const name = (typeof spec.name === 'string' && spec.name.trim()) ? spec.name.trim() : (bp?.name ?? null)
+    if (!name) {
+      return { ok: false, status: 400, reason: 'invalid-request', message: '编队名称或蓝图 blueprintId 不能为空' }
+    }
+    const nowMs = this._now()
+    const id = typeof spec.id === 'string' && spec.id.trim() ? spec.id.trim() : `team-fixture-${this._seq++}`
+    const cwd = typeof spec.cwd === 'string' && spec.cwd.trim() ? spec.cwd.trim() : '~/demo/work/dsh-fleet'
+    const rawMembers = Array.isArray(spec.members) && spec.members.length > 0
+      ? spec.members
+      : (bp ? bp.members : [{ name: 'lead', role: 'lead', runtime: 'dsh-native', engineKind: 'dsh' }])
+    const members = rawMembers.map((m, idx) => ({
+      id: m.id ?? `${id}:${m.name ?? `m-${idx + 1}`}`,
+      paneId: m.paneId ?? null,
+      sessionId: m.sessionId ?? null,
+      name: m.name ?? m.label ?? `member-${idx + 1}`,
+      role: m.role === 'lead' || idx === 0 ? 'lead' : 'teammate',
+      runtime: m.runtime ?? 'herdr',
+      engineKind: m.engineKind ?? m.runtime ?? 'herdr',
+      status: m.status ?? 'idle',
+      currentTaskId: null,
+      cwd: m.cwd ?? cwd,
+      branch: m.branch ?? (spec.worktree ? `team/${id}` : null),
+      contextPercent: typeof m.contextPercent === 'number' ? m.contextPercent : null,
+      costUsd: typeof m.costUsd === 'number' ? m.costUsd : null,
+    }))
+    const team = {
+      id,
+      source: 'fleet-managed',
+      name,
+      description: typeof spec.description === 'string' && spec.description ? spec.description : (bp?.description ?? ''),
+      blueprintId: bp?.id ?? null,
+      status: 'active',
+      enabled: true,
+      cwd,
+      worktree: spec.worktree === true,
+      writeScopes: Array.isArray(spec.writeScopes) ? [...spec.writeScopes] : [],
+      members,
+      tasks: [],
+      messages: [],
+      writeScopeConflicts: [],
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    }
+    fixtureHydrateTeam(team, nowMs)
+    this._teams.push(team)
+    return { ok: true, team: structuredClone(team) }
+  }
+
+  async createTeamTask(teamId, task = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法创建编队任务' }
+    }
+    const team = this._teams.find((t) => t.id === teamId)
+    if (!team) return { ok: false, status: 404, reason: 'unknown-team', message: `未找到编队：${teamId}` }
+    const subject = typeof task?.subject === 'string' ? task.subject.trim() : ''
+    if (!subject) return { ok: false, status: 400, reason: 'invalid-request', message: '任务标题 subject 不能为空' }
+    const nowMs = this._now()
+    const blockedBy = Array.isArray(task.blockedBy) ? [...new Set(task.blockedBy.map((s) => String(s).trim()).filter(Boolean))] : []
+    const writeScopes = Array.isArray(task.writeScopes) ? [...new Set(task.writeScopes.map((s) => String(s).trim()).filter(Boolean))] : []
+    const status = FIXTURE_TASK_STATUSES.has(task.status) ? task.status : (blockedBy.length > 0 ? 'pending' : 'ready')
+    const created = {
+      id: typeof task.id === 'string' && task.id.trim() ? task.id.trim() : `task-fixture-${this._seq++}`,
+      teamId: team.id,
+      subject,
+      description: typeof task.description === 'string' ? task.description : '',
+      status,
+      ownerId: typeof (task.ownerId ?? task.owner) === 'string' && (task.ownerId ?? task.owner).trim() ? (task.ownerId ?? task.owner).trim() : null,
+      blockedBy,
+      writeScopes,
+      revision: 1,
+      warnings: [],
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    }
+    team.tasks.push(created)
+    const { conflicts, unlocked } = fixtureHydrateTeam(team, nowMs)
+    team.updatedAt = nowMs
+    return { ok: true, teamId: team.id, task: structuredClone(created), unlockedTaskIds: unlocked, writeScopeConflicts: structuredClone(conflicts) }
+  }
+
+  async updateTeamTask(teamId, taskId, patch = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法更新编队任务' }
+    }
+    const team = this._teams.find((t) => t.id === teamId)
+    if (!team) return { ok: false, status: 404, reason: 'unknown-team', message: `未找到编队：${teamId}` }
+    const task = team.tasks.find((t) => t.id === taskId)
+    if (!task) return { ok: false, status: 404, reason: 'unknown-task', message: `未找到任务：${taskId}` }
+    const nowMs = this._now()
+    if (patch.subject !== undefined) {
+      const clean = typeof patch.subject === 'string' ? patch.subject.trim() : ''
+      if (!clean) return { ok: false, status: 400, reason: 'invalid-request', message: '任务标题 subject 不能为空' }
+      task.subject = clean
+    }
+    if (patch.description !== undefined) task.description = typeof patch.description === 'string' ? patch.description : ''
+    if (patch.status !== undefined) {
+      const next = String(patch.status).trim().toLowerCase()
+      if (!FIXTURE_TASK_STATUSES.has(next)) return { ok: false, status: 400, reason: 'invalid-request', message: `不支持的任务状态：${patch.status}` }
+      task.status = next
+    }
+    if ('ownerId' in patch || 'owner' in patch) {
+      const raw = patch.ownerId ?? patch.owner
+      task.ownerId = typeof raw === 'string' && raw.trim() ? raw.trim() : null
+    }
+    if (patch.blockedBy !== undefined) {
+      task.blockedBy = Array.isArray(patch.blockedBy) ? [...new Set(patch.blockedBy.map((s) => String(s).trim()).filter((id) => id && id !== taskId))] : []
+    }
+    if (patch.writeScopes !== undefined) {
+      task.writeScopes = Array.isArray(patch.writeScopes) ? [...new Set(patch.writeScopes.map((s) => String(s).trim()).filter(Boolean))] : []
+    }
+    task.revision = (task.revision || 1) + 1
+    task.updatedAt = nowMs
+    const { conflicts, unlocked } = fixtureHydrateTeam(team, nowMs)
+    team.updatedAt = nowMs
+    return { ok: true, teamId: team.id, task: structuredClone(task), unlockedTaskIds: unlocked, writeScopeConflicts: structuredClone(conflicts) }
+  }
+
+  async sendTeamMessage(teamId, payload = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法发送编队消息' }
+    }
+    const team = this._teams.find((t) => t.id === teamId)
+    if (!team) return { ok: false, status: 404, reason: 'unknown-team', message: `未找到编队：${teamId}` }
+    const text = typeof payload?.text === 'string' ? payload.text.trim() : ''
+    if (!text) return { ok: false, status: 400, reason: 'invalid-request', message: '消息内容 text 不能为空' }
+    const targetId = typeof payload.targetId === 'string' && payload.targetId.trim() ? payload.targetId.trim() : 'all'
+    const sender = typeof payload.sender === 'string' && payload.sender.trim() ? payload.sender.trim() : 'user'
+    const targets = targetId === 'all'
+      ? team.members
+      : team.members.filter((m) => m.id === targetId || m.paneId === targetId || m.sessionId === targetId || m.name === targetId)
+    if (targetId !== 'all' && targets.length === 0) {
+      return { ok: false, status: 404, reason: 'unknown-member', message: `未找到目标成员：${targetId}` }
+    }
+    const nowMs = this._now()
+    const deliveries = targets.map((m) => ({
+      memberId: m.id,
+      paneId: m.paneId,
+      sessionId: m.sessionId,
+      runtime: m.runtime,
+      dispatched: Boolean(m.paneId || m.sessionId),
+      method: m.paneId ? 'fixture-act' : 'inbox',
+    }))
+    const message = {
+      id: `msg-fixture-${this._seq++}`,
+      teamId: team.id,
+      sender,
+      targetId,
+      targetIds: targets.map((m) => m.id),
+      broadcast: targetId === 'all',
+      text,
+      at: nowMs,
+      deliveries,
+    }
+    team.messages.push(message)
+    if (team.messages.length > 100) team.messages.splice(0, team.messages.length - 100)
+    team.updatedAt = nowMs
+    return { ok: true, teamId: team.id, message: structuredClone(message), deliveries }
+  }
+
+  async setTeamState(teamId, payload = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法切换编队状态' }
+    }
+    const action = typeof payload === 'string'
+      ? payload.trim().toLowerCase()
+      : (typeof payload?.action === 'string' ? payload.action.trim().toLowerCase() : '')
+    if (!FIXTURE_TEAM_ACTIONS.has(action)) {
+      return { ok: false, status: 400, reason: 'invalid-request', message: 'action 必须是 pause / resume / disband / enable / disable 之一' }
+    }
+    const idx = this._teams.findIndex((t) => t.id === teamId)
+    if (idx === -1) return { ok: false, status: 404, reason: 'unknown-team', message: `未找到编队：${teamId}` }
+    const team = this._teams[idx]
+    const nowMs = this._now()
+    if (action === 'disband') {
+      const disbanded = { ...structuredClone(team), status: 'disbanded', enabled: false, updatedAt: nowMs }
+      if (team.source === 'fleet-managed') {
+        this._teams.splice(idx, 1)
+      } else {
+        team.status = 'disbanded'
+        team.enabled = false
+        team.updatedAt = nowMs
+      }
+      return { ok: true, teamId, action, status: 'disbanded', enabled: false, removed: team.source === 'fleet-managed', team: disbanded }
+    }
+    if (action === 'pause') team.status = 'paused'
+    else if (action === 'resume') { team.status = 'active'; team.enabled = true }
+    else if (action === 'enable') { team.enabled = true; if (team.status === 'disabled') team.status = 'active' }
+    else if (action === 'disable') { team.enabled = false; team.status = 'disabled' }
+    team.updatedAt = nowMs
+    return { ok: true, teamId, action, status: team.status, enabled: team.enabled, team: structuredClone(team) }
+  }
+
+  async getTrajectoryWaterfall(opts = {}) {
+    const options = isPlainObject(opts) ? opts : {}
+    const nowMs = this._state.now ?? this._now()
+    const baseStart = nowMs - 120_000
+    const allTracks = [
+      {
+        id: 'dsh:lead-1',
+        sessionId: 'lead-1',
+        paneId: 'dsh:lead-1',
+        parentSessionId: null,
+        rootSessionId: 'lead-1',
+        teamId: 'team-dsh-1',
+        runtime: 'dsh-native',
+        model: 'deepseek-reasoner',
+        label: 'DSH 原生 · Lead',
+        status: 'working',
+        startedAt: baseStart,
+        endedAt: nowMs - 2_000,
+        durationMs: 118_000,
+        metrics: { inputTokens: 28_400, outputTokens: 6_120, costUsd: 0.14, contextPercent: 34.2, turns: 6, toolCalls: 9 },
+        spans: [
+          { id: 'sp-lead-1', kind: 'llm', name: 'plan-architecture', startedAt: baseStart, endedAt: baseStart + 18_000, durationMs: 18_000, status: 'ok', inputTokens: 9_200, outputTokens: 2_100, error: null },
+          { id: 'sp-lead-2', kind: 'tool', name: 'spawn_subagent', startedAt: baseStart + 19_000, endedAt: baseStart + 25_000, durationMs: 6_000, status: 'ok', inputTokens: 0, outputTokens: 0, error: null },
+          { id: 'sp-lead-3', kind: 'llm', name: 'coordinate-review', startedAt: baseStart + 60_000, endedAt: nowMs - 2_000, durationMs: 58_000, status: 'ok', inputTokens: 19_200, outputTokens: 4_020, error: null },
+        ],
+      },
+      {
+        id: 'dsh:sub-1',
+        sessionId: 'sub-1',
+        paneId: 'dsh:sub-1',
+        parentSessionId: 'lead-1',
+        rootSessionId: 'lead-1',
+        teamId: 'team-dsh-1',
+        runtime: 'dsh-subagent',
+        model: 'deepseek-chat',
+        label: 'DSH 子代理 · 数据面',
+        status: 'working',
+        startedAt: baseStart + 22_000,
+        endedAt: nowMs - 4_000,
+        durationMs: 94_000,
+        metrics: { inputTokens: 16_200, outputTokens: 3_410, costUsd: 0.07, contextPercent: 21.8, turns: 4, toolCalls: 7 },
+        spans: [
+          { id: 'sp-sub-1', kind: 'tool', name: 'read_file', startedAt: baseStart + 22_000, endedAt: baseStart + 34_000, durationMs: 12_000, status: 'ok', inputTokens: 0, outputTokens: 0, error: null },
+          { id: 'sp-sub-2', kind: 'llm', name: 'extract-metrics', startedAt: baseStart + 35_000, endedAt: baseStart + 72_000, durationMs: 37_000, status: 'ok', inputTokens: 16_200, outputTokens: 3_410, error: null },
+          { id: 'sp-sub-3', kind: 'tool', name: 'run_tests', startedAt: baseStart + 74_000, endedAt: nowMs - 4_000, durationMs: 42_000, status: 'ok', inputTokens: 0, outputTokens: 0, error: null },
+        ],
+      },
+      {
+        id: 'acp:opencode-1',
+        sessionId: 'opencode-1',
+        paneId: 'acp:opencode-1',
+        parentSessionId: null,
+        rootSessionId: 'opencode-1',
+        teamId: 'team-fleet-1',
+        runtime: 'acp',
+        model: 'claude-sonnet-4-5',
+        label: 'OpenCode ACP · 编码手',
+        status: 'working',
+        startedAt: baseStart + 10_000,
+        endedAt: nowMs - 3_000,
+        durationMs: 107_000,
+        metrics: { inputTokens: 21_500, outputTokens: 4_820, costUsd: 0.11, contextPercent: 29.5, turns: 5, toolCalls: 8 },
+        spans: [
+          { id: 'sp-acp-1', kind: 'llm', name: 'implement-teams-ui', startedAt: baseStart + 10_000, endedAt: baseStart + 48_000, durationMs: 38_000, status: 'ok', inputTokens: 12_400, outputTokens: 2_900, error: null },
+          { id: 'sp-acp-2', kind: 'tool', name: 'edit_file', startedAt: baseStart + 49_000, endedAt: baseStart + 82_000, durationMs: 33_000, status: 'ok', inputTokens: 0, outputTokens: 0, error: null },
+          { id: 'sp-acp-3', kind: 'llm', name: 'verify-styles', startedAt: baseStart + 84_000, endedAt: nowMs - 3_000, durationMs: 33_000, status: 'ok', inputTokens: 9_100, outputTokens: 1_920, error: null },
+        ],
+      },
+      {
+        id: 'w1:p1',
+        sessionId: 'demo-session-1',
+        paneId: 'w1:p1',
+        parentSessionId: null,
+        rootSessionId: 'demo-session-1',
+        teamId: 'team-fleet-1',
+        runtime: 'herdr',
+        model: 'claude-sonnet-4-5',
+        label: 'Herdr · dsh-reviewer',
+        status: 'blocked',
+        startedAt: baseStart + 15_000,
+        endedAt: nowMs,
+        durationMs: 105_000,
+        metrics: { inputTokens: 18_400, outputTokens: 2_600, costUsd: 0.19, contextPercent: 43.4, turns: 4, toolCalls: 6 },
+        spans: [
+          { id: 'sp-herdr-1', kind: 'llm', name: 'review-build-script', startedAt: baseStart + 15_000, endedAt: baseStart + 45_000, durationMs: 30_000, status: 'ok', inputTokens: 18_400, outputTokens: 2_600, error: null },
+          { id: 'sp-herdr-2', kind: 'wait', name: 'await-bash-approval', startedAt: baseStart + 46_000, endedAt: nowMs, durationMs: 74_000, status: 'blocked', inputTokens: 0, outputTokens: 0, error: null },
+        ],
+      },
+    ]
+
+    const tracks = allTracks.filter((t) => {
+      if (options.teamId && t.teamId !== options.teamId) return false
+      if (options.sessionId && t.sessionId !== options.sessionId) return false
+      if (options.paneId && t.paneId !== options.paneId) return false
+      return true
+    })
+
+    const anomalies = tracks.some((t) => t.paneId === 'w1:p1')
+      ? [{
+        id: 'anom:fixture:stalled:w1:p1',
+        kind: 'stalled',
+        severity: 'medium',
+        sessionId: 'demo-session-1',
+        paneId: 'w1:p1',
+        runtime: 'herdr',
+        title: '等待审批超时',
+        detail: 'Herdr 审校节点等待 Bash 权限确认已超过 74s',
+        detectedAt: nowMs,
+        metric: { waitMs: 74_000 },
+      }]
+      : []
+
+    const startedAt = tracks.length ? Math.min(...tracks.map((t) => t.startedAt)) : nowMs
+    const endedAt = tracks.length ? Math.max(...tracks.map((t) => t.endedAt)) : nowMs
+    return {
+      ok: true,
+      teamId: options.teamId ?? null,
+      startedAt,
+      endedAt,
+      totalDurationMs: Math.max(0, endedAt - startedAt),
+      tracks,
+      anomalies,
+    }
+  }
+
+  async exportOtelTrace(opts = {}) {
+    const options = isPlainObject(opts) ? opts : {}
+    const serviceName = typeof options.serviceName === 'string' && options.serviceName.trim() ? options.serviceName.trim() : 'dsh-fleet'
+    const wf = await this.getTrajectoryWaterfall(options)
+    const traceId = 'f1e2d3c4b5a697887766554433221100'
+    const spanIdBySession = new Map()
+    wf.tracks.forEach((t, idx) => {
+      spanIdBySession.set(t.sessionId, String(idx + 1).padStart(16, '0'))
+    })
+    const spans = []
+    let seq = 100
+    for (const track of wf.tracks) {
+      const rootSpanId = spanIdBySession.get(track.sessionId)
+      const parentSpanId = track.parentSessionId ? spanIdBySession.get(track.parentSessionId) : undefined
+      const system = track.runtime.startsWith('dsh') ? 'deepseek' : track.runtime
+      spans.push({
+        traceId,
+        spanId: rootSpanId,
+        ...(parentSpanId ? { parentSpanId } : {}),
+        name: `agent.session ${track.label}`,
+        kind: 1,
+        startTimeUnixNano: `${BigInt(Math.max(0, Math.floor(track.startedAt))) * 1_000_000n}`,
+        endTimeUnixNano: `${BigInt(Math.max(0, Math.floor(track.endedAt))) * 1_000_000n}`,
+        attributes: [
+          { key: 'gen_ai.system', value: { stringValue: system } },
+          { key: 'gen_ai.request.model', value: { stringValue: track.model || track.runtime } },
+          { key: 'gen_ai.operation.name', value: { stringValue: 'invoke_agent' } },
+          { key: 'gen_ai.usage.input_tokens', value: { intValue: String(track.metrics?.inputTokens ?? 0) } },
+          { key: 'gen_ai.usage.output_tokens', value: { intValue: String(track.metrics?.outputTokens ?? 0) } },
+          { key: 'dsh.session.id', value: { stringValue: String(track.sessionId) } },
+          { key: 'dsh.runtime', value: { stringValue: String(track.runtime) } },
+          ...(track.teamId ? [{ key: 'dsh.team.id', value: { stringValue: String(track.teamId) } }] : []),
+        ],
+        status: { code: 1 },
+      })
+      for (const sp of track.spans || []) {
+        seq += 1
+        const op = sp.kind === 'tool' ? 'execute_tool' : 'chat'
+        spans.push({
+          traceId,
+          spanId: String(seq).padStart(16, '0'),
+          parentSpanId: rootSpanId,
+          name: `${op} ${sp.name}`,
+          kind: 1,
+          startTimeUnixNano: `${BigInt(Math.max(0, Math.floor(sp.startedAt))) * 1_000_000n}`,
+          endTimeUnixNano: `${BigInt(Math.max(0, Math.floor(sp.endedAt))) * 1_000_000n}`,
+          attributes: [
+            { key: 'gen_ai.system', value: { stringValue: system } },
+            { key: 'gen_ai.request.model', value: { stringValue: track.model || track.runtime } },
+            { key: 'gen_ai.operation.name', value: { stringValue: op } },
+            { key: 'gen_ai.usage.input_tokens', value: { intValue: String(sp.inputTokens ?? 0) } },
+            { key: 'gen_ai.usage.output_tokens', value: { intValue: String(sp.outputTokens ?? 0) } },
+            { key: 'dsh.session.id', value: { stringValue: String(track.sessionId) } },
+            { key: 'dsh.runtime', value: { stringValue: String(track.runtime) } },
+            ...(track.teamId ? [{ key: 'dsh.team.id', value: { stringValue: String(track.teamId) } }] : []),
+          ],
+          status: { code: sp.status === 'error' ? 2 : 1 },
+        })
+      }
+    }
+    const resourceSpans = [{
+      resource: {
+        attributes: [
+          { key: 'service.name', value: { stringValue: serviceName } },
+          { key: 'service.version', value: { stringValue: '19.0.0' } },
+        ],
+      },
+      scopeSpans: [{
+        scope: { name: 'dsh-fleet', version: '19.0.0' },
+        spans,
+      }],
+    }]
+    return {
+      ok: true,
+      format: 'otlp-json',
+      exportedAt: this._now(),
+      teamId: wf.teamId ?? null,
+      resourceSpans,
+      trace: { resourceSpans },
+    }
   }
 
   close() {

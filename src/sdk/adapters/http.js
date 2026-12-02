@@ -1175,6 +1175,94 @@ export class HttpAdapter {
     return res
   }
 
+  async getTeams(options = {}) {
+    const opts = isPlainObject(options) ? options : {}
+    const params = new URLSearchParams()
+    if (typeof opts.source === 'string' && opts.source.trim()) params.set('source', opts.source.trim())
+    const qs = params.toString()
+    return await this._json(`${this.baseUrl}/teams${qs ? `?${qs}` : ''}`)
+  }
+
+  async createTeam(spec = {}) {
+    const body = isPlainObject(spec) ? spec : {}
+    const res = await this._json(`${this.baseUrl}/teams`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    this.cache.invalidate({ ns: 'telemetry' })
+    this.cache.invalidate({ ns: 'conflicts' })
+    return res
+  }
+
+  async createTeamTask(teamId, task = {}) {
+    const body = isPlainObject(task) ? task : {}
+    const res = await this._json(`${this.baseUrl}/teams/${encodeURIComponent(String(teamId ?? ''))}/tasks`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    this.cache.invalidate({ ns: 'conflicts' })
+    return res
+  }
+
+  async updateTeamTask(teamId, taskId, patch = {}) {
+    const body = isPlainObject(patch) ? patch : {}
+    const res = await this._json(
+      `${this.baseUrl}/teams/${encodeURIComponent(String(teamId ?? ''))}/tasks/${encodeURIComponent(String(taskId ?? ''))}`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+    )
+    this.cache.invalidate({ ns: 'conflicts' })
+    return res
+  }
+
+  async sendTeamMessage(teamId, payload = {}) {
+    const body = isPlainObject(payload) ? payload : { text: String(payload ?? '') }
+    return await this._json(`${this.baseUrl}/teams/${encodeURIComponent(String(teamId ?? ''))}/message`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  }
+
+  async setTeamState(teamId, payload = {}) {
+    const body = typeof payload === 'string' ? { action: payload } : (isPlainObject(payload) ? payload : {})
+    const res = await this._json(`${this.baseUrl}/teams/${encodeURIComponent(String(teamId ?? ''))}/state`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    this.cache.invalidate({ ns: 'telemetry' })
+    return res
+  }
+
+  async getTrajectoryWaterfall(opts = {}) {
+    const options = isPlainObject(opts) ? opts : {}
+    const params = new URLSearchParams()
+    if (options.teamId) params.set('teamId', String(options.teamId))
+    if (options.sessionId) params.set('sessionId', String(options.sessionId))
+    if (options.paneId) params.set('paneId', String(options.paneId))
+    if (options.limit !== undefined && options.limit !== null) params.set('limit', String(options.limit))
+    const qs = params.toString()
+    return await this._json(`${this.baseUrl}/trajectories/waterfall${qs ? `?${qs}` : ''}`)
+  }
+
+  async exportOtelTrace(opts = {}) {
+    const options = isPlainObject(opts) ? opts : {}
+    const params = new URLSearchParams()
+    if (options.teamId) params.set('teamId', String(options.teamId))
+    if (options.sessionId) params.set('sessionId', String(options.sessionId))
+    if (options.paneId) params.set('paneId', String(options.paneId))
+    if (options.limit !== undefined && options.limit !== null) params.set('limit', String(options.limit))
+    if (options.serviceName) params.set('serviceName', String(options.serviceName))
+    const qs = params.toString()
+    return await this._json(`${this.baseUrl}/trajectories/otel${qs ? `?${qs}` : ''}`)
+  }
+
   close() {
     this._listeners.clear()
     this._clearReconnectTimer()
