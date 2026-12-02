@@ -86,6 +86,7 @@ import {
   IconQueue,
   IconRefresh,
   IconServer,
+  IconShield,
   IconStop,
   IconTile,
   IconTimer,
@@ -95,6 +96,7 @@ import {
 } from './icons.jsx'
 import { NodeDetailSheet } from './node-detail-sheet.jsx'
 import { TrajectoryComparePanel } from '../features/teams/trajectory-compare.jsx'
+import { UnifiedInboxDrawer, deriveFallbackUnifiedInbox } from '../features/monitor/unified-inbox-drawer.jsx'
 
 const WINDOW_MS_DEFAULT = 3_600_000
 const SERIES_BUCKETS = 30
@@ -1620,6 +1622,7 @@ export function MonitorView({
   const [waterfallLoading, setWaterfallLoading] = useState(false)
   const [diagBusy, setDiagBusy] = useState(false)
   const [diagNotice, setDiagNotice] = useState(null)
+  const [inboxOpen, setInboxOpen] = useState(false)
 
   const openNativeChat = useCallback((paneOrId) => {
     if (!paneOrId) return
@@ -2023,6 +2026,16 @@ export function MonitorView({
     return Array.isArray(telemetry?.anomalies) ? telemetry.anomalies : []
   }, [effectiveWaterfall, telemetry])
 
+  const inboxSummary = useMemo(
+    () => deriveFallbackUnifiedInbox({
+      panes: model.agentPanes,
+      anomalies: effectiveAnomalies,
+      conflicts,
+      now,
+    }),
+    [model.agentPanes, effectiveAnomalies, conflicts, now],
+  )
+
   const handleExportOtel = useCallback(async () => {
     let payload = null
     if (typeof transport?.exportOtelTrace === 'function') {
@@ -2272,6 +2285,25 @@ export function MonitorView({
               )
             })}
           </nav>
+
+          <button
+            type="button"
+            data-monitor-open-inbox="true"
+            className="dsh-fleet-btn dsh-fleet-btn--sm"
+            onClick={() => setInboxOpen(true)}
+            title="打开全局统一审批与护栏中心"
+          >
+            <IconShield size={12} />
+            <span>统一收件箱 & 护栏</span>
+            {inboxSummary.counts.total > 0 && (
+              <span className="dsh-fleet-num" data-monitor-inbox-badge="true">
+                ({inboxSummary.counts.total})
+              </span>
+            )}
+            <span className="dsh-fleet-num" data-monitor-budget-pill="true">
+              ${Number(inboxSummary.budgetSummary?.dailySpentUsd ?? model.totalCostUsd ?? 0).toFixed(2)}/${Number(inboxSummary.budgetSummary?.dailyBudgetUsd ?? 50).toFixed(0)}
+            </span>
+          </button>
 
           {hasFilters && (
             <button
@@ -3022,6 +3054,21 @@ export function MonitorView({
           } : null}
           onPinRight={effectivePin ? (id) => effectivePin(id || inspectedPane.id) : null}
           onRenamePane={onRenamePane}
+        />
+      )}
+
+      {inboxOpen && (
+        <UnifiedInboxDrawer
+          open={inboxOpen}
+          onClose={() => setInboxOpen(false)}
+          transport={transport}
+          panes={model.agentPanes}
+          anomalies={effectiveAnomalies}
+          conflicts={conflicts}
+          now={now}
+          onOpenNativeChat={openNativeChat}
+          onAct={onAct}
+          onRespondAcpPermission={onRespondAcpPermission}
         />
       )}
     </div>
