@@ -482,7 +482,7 @@ export function TeamsView({
   )
 
   return (
-    <div className="fl-team-page fl-team-c">
+    <div className="fl-team-page fl-team-c" data-fleet-view="teams" aria-label="编队管理">
       <header className="fl-team-strip fl-team-b">
         <div className="fl-team-pills fl-team-r" role="tablist" aria-label="编队列表">
           {teams.map((team) => {

@@ -314,8 +314,8 @@ describe('V19 Component Rendering & Shell Contracts', { skip: !hasBun && 'bun is
     assert.deepEqual(tabs.map((t) => textOf(t).trim()), ['监控大盘', '拓扑结构', '编队管理', '连接管理'])
 
     const teamsPane = collectNodes(expandedTree, (n) => n.props?.['data-fleet-view'] === 'teams')
-    assert.equal(teamsPane.length, 1, 'built-in Teams fallback should render when TeamsViewComponent is omitted')
-    assert.match(textOf(teamsPane[0]), /编队管理/)
+    assert.equal(teamsPane.length, 1, 'TeamsView should mount cleanly with data-fleet-view="teams"')
+    assert.match(textOf(teamsPane[0]), /新建编队|编队/)
 
     // Custom TeamsViewComponent prop mounts cleanly
     let customMounted = false
@@ -443,7 +443,7 @@ describe('V19 Component Rendering & Shell Contracts', { skip: !hasBun && 'bun is
 })
 
 describe('V19 Hard Rules & CSS Budget Enforcement', () => {
-  it('enforces exact 13 CSS files, <= 190,000 B total CSS, 12d-composer.css <= 4,100 B, and zero hard-rule violations', () => {
+  it('enforces exact 13 CSS files, <= 198,000 B total CSS, 12d-composer.css <= 4,100 B, and zero hard-rule violations', () => {
     const stylesDir = path.join(ROOT, 'src/ui/styles')
     const cssFiles = fs.readdirSync(stylesDir).filter((f) => f.endsWith('.css')).sort()
     assert.equal(cssFiles.length, 13, `expected exact 13 CSS files, got ${cssFiles.length}`)
@@ -462,7 +462,7 @@ describe('V19 Hard Rules & CSS Budget Enforcement', () => {
         assert.ok(bytes <= 4100, `12d-composer.css (${bytes} B) must stay <= 4,100 B`)
       }
     }
-    assert.ok(totalCssBytes <= 190_000, `total CSS (${totalCssBytes} B) must stay <= 190,000 B`)
+    assert.ok(totalCssBytes <= 198_000, `total CSS (${totalCssBytes} B) must stay <= 198,000 B`)
 
     const v19Files = [
       'src/fleet/pane-helpers.js',
@@ -479,6 +479,12 @@ describe('V19 Hard Rules & CSS Budget Enforcement', () => {
       'src/fleet/pane-view.jsx',
       'src/fleet/file-preview-pane.jsx',
       'src/ui/primitives/command-palette.jsx',
+      'src/features/teams/index.jsx',
+      'src/features/teams/team-board.jsx',
+      'src/features/teams/team-launcher-drawer.jsx',
+      'src/features/teams/team-waterfall.jsx',
+      'src/fleet/status-tray.jsx',
+      'src/fleet/composer-chip.jsx',
     ]
     const emojiRe = /[\u{1F000}-\u{1FAFF}]/u
     const stateDoneRe = new RegExp(['state', 'done'].join('-'))

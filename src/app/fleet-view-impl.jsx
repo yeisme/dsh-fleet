@@ -48,9 +48,12 @@ import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import { createEntityStore } from '../state/entity-store.js'
 import { useAdaptiveInterval } from '../state/selectors.js'
 import { FixtureTransport, LiveTransport, SCENARIO_NAMES } from '../fleet/transport.js'
+import { TeamsView } from '../features/teams/index.jsx'
+import { MultiAgentWaterfall } from '../features/teams/team-waterfall.jsx'
 
 // V19_TEAMS_VIEW_MOUNT
-const DEFAULT_TEAMS_VIEW = null
+const DEFAULT_TEAMS_VIEW = TeamsView
+const DEFAULT_WATERFALL_VIEW = MultiAgentWaterfall
 
 export const FLEET_PAGE_VIEWS = Object.freeze(['monitor', 'topology', 'teams', 'connections'])
 
@@ -322,8 +325,8 @@ export function FleetView({
   jumpSignal = 0,
   conflicts: externalConflicts = null,
   onOpenApprovalInbox = null,
-  TeamsViewComponent = null,
-  WaterfallComponent = null,
+  TeamsViewComponent = DEFAULT_TEAMS_VIEW,
+  WaterfallComponent = DEFAULT_WATERFALL_VIEW,
 }) {
   const [mode, setMode] = useState(externalTransport ? 'custom' : initialMode)
   const [pageView, setPageView] = useState(() => normalizePageView(requestedView ?? initialView, 'monitor'))

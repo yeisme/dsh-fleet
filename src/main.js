@@ -30,11 +30,13 @@ import {
   parseFleetPaneAddress,
 } from './fleet/pane-view.jsx'
 import { FleetPluginBadge, FleetPluginConfig } from './fleet/plugin-config.jsx'
+import { resolveNativeSessionIdForPane } from './fleet/pane-helpers.js'
 import { getSharedFleetStore } from './fleet/store-client.js'
 import { FleetBridgeInputDock, FleetHerdrTerminalView } from './bridge/native-chat-bridge.jsx'
 import { FleetModelEngineOptions } from './bridge/model-engine-options.jsx'
 import { FleetSidebarSessionHover, FleetSidebarSessionLeading, FleetSidebarSessionMenuItem, FleetSidebarSessionTrailing, FleetWorkspaceFilterAction } from './bridge/sidebar-workspace-slots.jsx'
 import {
+  findBridgeSessionIdByPaneId,
   getBindingForSession,
   getBridgeSessionDescriptor,
   hideBridgedSession,
@@ -52,6 +54,7 @@ const legacy = createLegacyPlugin()
 export const inject = legacy.inject
 
 const FLEET_PANEL_KEY = 'fleet'
+const FLEET_VIEW_NAMES = new Set(['monitor', 'topology', 'teams', 'connections'])
 const FLEET_PANE_TAB_ID = '@local/dsh-threads/fleet-pane'
 const FLEET_GUIDE_TAB_ID = '@local/dsh-threads/fleet-guide'
 
@@ -87,7 +90,10 @@ function waitForAbort(signal) {
 
 function registerFleet(ctx) {
   const jumpBus = createSignalBus()
+  const viewBus = createSignalBus()
   let pendingSelectedPaneId = null
+  let pendingView = 'monitor'
+  let openNativeSessionRef = null
   let layoutService = null
   let sidebarRightService = null
   let sessionsService = null
@@ -125,7 +131,20 @@ function registerFleet(ctx) {
     try { return obj?.[prop] ?? null } catch { return null }
   }
 
-  const openMainFleet = (scope, paneId = null) => {
+  const openMainFleet = (scope, paneIdOrView = null) => {
+    let paneId = null
+    if (typeof paneIdOrView === 'string' && FLEET_VIEW_NAMES.has(paneIdOrView)) {
+      pendingView = paneIdOrView
+      viewBus.trigger(paneIdOrView)
+    } else if (paneIdOrView && typeof paneIdOrView === 'object') {
+      if (typeof paneIdOrView.view === 'string' && FLEET_VIEW_NAMES.has(paneIdOrView.view)) {
+        pendingView = paneIdOrView.view
+        viewBus.trigger(paneIdOrView.view)
+      }
+      if (paneIdOrView.paneId) paneId = paneIdOrView.paneId
+    } else if (paneIdOrView) {
+      paneId = paneIdOrView
+    }
     if (paneId) pendingSelectedPaneId = paneId
     try {
       const layout = layoutService ?? safeProp(scope, 'layout')
@@ -267,18 +286,39 @@ function registerFleet(ctx) {
 
   /* 1. Left Navigation (`sidebar.panellist`) + Main Page (`main` key='fleet') */
   ctx.inject(['slots'], (scope) => {
+    const openNativeChat = (paneOrSessionId) => {
+      const sid = resolveNativeSessionIdForPane(paneOrSessionId, findBridgeSessionIdByPaneId)
+      if (sid && typeof openNativeSessionRef === 'function') {
+        void openNativeSessionRef(sid)
+        return true
+      }
+      const fallbackPaneId = typeof paneOrSessionId === 'object'
+        ? (paneOrSessionId?.paneId || paneOrSessionId?.id || '')
+        : (typeof paneOrSessionId === 'string' ? paneOrSessionId : '')
+      if (fallbackPaneId) {
+        openRightPane(scope, fallbackPaneId)
+      }
+      return false
+    }
+
     function FleetMainPanel() {
       const [jump, setJump] = useState(() => jumpBus.current())
+      const [viewJump, setViewJump] = useState(() => viewBus.current())
       const [demoMode, setDemoMode] = useState(false)
       useEffect(() => jumpBus.subscribe(setJump), [])
+      useEffect(() => viewBus.subscribe(setViewJump), [])
       const initialSelectedId = jump.payload || pendingSelectedPaneId
+      const requestedView = viewJump.payload || pendingView || 'monitor'
       return React.createElement(
         FleetErrorBoundary,
         { onFallbackDemo: () => setDemoMode(true) },
         React.createElement(FleetShell, {
           initialMode: demoMode ? 'busy' : 'live',
+          initialView: requestedView,
+          requestedView,
           initialSelectedId,
           jumpSignal: jump.seq,
+          onOpenNativeChat: openNativeChat,
           onHandoffContinue: handoffContinue(scope),
           onPinToRightPane: (paneId) => openRightPane(scope, paneId),
           onOpenOfficialTerminal: (pane) => openOfficialTerminal(scope, pane),
@@ -299,12 +339,14 @@ function registerFleet(ctx) {
       label: () => 'Agent 舰队',
     }, FleetNavIcon)), 'fleet: register left nav icon')
 
-    /* 2. Composer Left Chip (`conversation.input.left`) & Right Alert (`conversation.input.right`) */
+    /* 2. Global Fleet Status Tray (`conversation.input.left`) & Right Alert (`conversation.input.right`) */
     function ComposerLeftEntry(props) {
       return React.createElement(FleetComposerChip, {
         ...props,
-        onOpenMain: () => openMainFleet(scope),
+        onOpenMain: (view) => openMainFleet(scope, view),
         onOpenPane: (paneId) => openRightPane(scope, paneId),
+        onOpenNativeChat: openNativeChat,
+        onAct: (req) => getSharedFleetStore().transport.act(req),
       })
     }
 
@@ -312,7 +354,7 @@ function registerFleet(ctx) {
       return React.createElement(FleetComposerAlert, {
         ...props,
         onJumpNext: () => {
-          openMainFleet(scope)
+          openMainFleet(scope, 'monitor')
           jumpBus.trigger()
         },
       })
@@ -554,6 +596,7 @@ function registerFleet(ctx) {
         } catch { /* host navigation is optional */ }
       }
     }
+    openNativeSessionRef = openBridgedSession
     const startNativeDshSession = (cwd = '') => {
       syncHerdrTerminalViewSlot(false)
       try {
