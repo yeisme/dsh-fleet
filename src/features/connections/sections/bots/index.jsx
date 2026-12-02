@@ -26,6 +26,73 @@ export const DEFAULT_BOT_COMMANDS = Object.freeze([
   Object.freeze({ name: '/help', description: '列出可用快捷指令' }),
 ])
 
+export const BOT_PRESET_OPTIONS = Object.freeze([
+  Object.freeze({
+    templateId: 'feishu-webhook',
+    id: 'feishu-bot',
+    name: '飞书群机器人',
+    kind: 'im',
+    avatarTone: 'blue',
+    description: '接收编队告警、审批卡片并支持群内 @bot 双向协同',
+    commands: Object.freeze([
+      Object.freeze({ name: '/status', description: '查询当前编队与主机状态' }),
+      Object.freeze({ name: '/report', description: '推送今日交付与费用摘要' }),
+      Object.freeze({ name: '/approve', description: '远程确认待审批项' }),
+    ]),
+  }),
+  Object.freeze({
+    templateId: 'github-ci',
+    id: 'ci-observer',
+    name: 'GitHub CI 观察员',
+    kind: 'webhook',
+    avatarTone: 'emerald',
+    description: '同步构建/单测结果并在失败时投递风险干预卡片',
+    commands: Object.freeze([
+      Object.freeze({ name: '/ci-status', description: '查询最新流水线状态' }),
+      Object.freeze({ name: '/rerun', description: '重跑失败任务' }),
+      Object.freeze({ name: '/logs', description: '拉取失败日志摘要' }),
+    ]),
+  }),
+  Object.freeze({
+    templateId: 'local-daemon',
+    id: 'local-worker',
+    name: '本地 Agent Daemon',
+    kind: 'daemon',
+    avatarTone: 'purple',
+    description: '通过本地 HTTP 心跳与事件流接入自定义自动化脚本',
+    commands: Object.freeze([
+      Object.freeze({ name: '/ping', description: '检测本地进程延迟' }),
+      Object.freeze({ name: '/status', description: '查看本地任务队列' }),
+      Object.freeze({ name: '/help', description: '显示支持的指令' }),
+    ]),
+  }),
+])
+
+export function buildBotConnectCurlSnippet({ id = 'ci-observer', kind = 'webhook' } = {}) {
+  const safeId = (String(id || 'ci-observer').trim().replace(/^bot:/, '').replace(/[^A-Za-z0-9._-]/g, '-')) || 'ci-observer'
+  const safeKind = kind === 'im' || kind === 'daemon' || kind === 'webhook' ? kind : 'webhook'
+  const heartbeatBody = JSON.stringify({ status: 'idle', summary: `${safeId} (${safeKind}) ready` })
+  const eventBody = safeKind === 'im'
+    ? JSON.stringify({ kind: 'card', tone: 'info', title: '飞书协同审批通知', summary: '请确认当前发布步骤', actions: [{ id: 'approve', label: '确认通过', style: 'primary' }] })
+    : safeKind === 'daemon'
+      ? JSON.stringify({ kind: 'text', role: 'assistant', text: `${safeId} daemon heartbeat ok` })
+      : JSON.stringify({ kind: 'card', tone: 'warning', title: 'GitHub CI 构建告警', summary: '检测到失败用例', actions: [{ id: 'rerun', label: '重跑失败任务', style: 'primary' }] })
+
+  return [
+    '# 先导出令牌与接入端点（勿将真实令牌写入仓库）',
+    'export FLEET_BOT_TOKEN="<your-bot-token>"',
+    `curl -sS -X POST "$FLEET_API_BASE/bots/${encodeURIComponent(safeId)}/heartbeat" \\`,
+    '  -H "Authorization: Bearer $FLEET_BOT_TOKEN" \\',
+    '  -H "Content-Type: application/json" \\',
+    `  -d '${heartbeatBody}'`,
+    '',
+    `curl -sS -X POST "$FLEET_API_BASE/bots/${encodeURIComponent(safeId)}/events" \\`,
+    '  -H "Authorization: Bearer $FLEET_BOT_TOKEN" \\',
+    '  -H "Content-Type: application/json" \\',
+    `  -d '${eventBody}'`,
+  ].join('\n')
+}
+
 const AVATAR_TONES = ['emerald', 'blue', 'amber', 'teal', 'purple', 'rose']
 
 export function isBotOnline(bot) {
@@ -246,8 +313,30 @@ export function BotConnectSheet({ onRegister }) {
   const [name, setName] = useState('')
   const [kind, setKind] = useState('webhook')
   const [description, setDescription] = useState('')
+  const [avatarTone, setAvatarTone] = useState('')
+  const [commands, setCommands] = useState([])
+  const [activePresetId, setActivePresetId] = useState('')
+  const [showCurl, setShowCurl] = useState(false)
+  const [copiedCurl, setCopiedCurl] = useState(false)
   const [token, setToken] = useState(null)
   const [copied, setCopied] = useState(false)
+
+  const curlSnippet = useMemo(
+    () => buildBotConnectCurlSnippet({ id: id.trim() || 'ci-observer', kind }),
+    [id, kind],
+  )
+
+  function applyPreset(preset) {
+    if (!preset) return
+    setActivePresetId(preset.templateId)
+    setId(preset.id)
+    setName(preset.name)
+    setKind(preset.kind)
+    setDescription(preset.description)
+    setAvatarTone(preset.avatarTone || '')
+    setCommands(Array.isArray(preset.commands) ? preset.commands.map((c) => ({ ...c })) : [])
+    setCopiedCurl(false)
+  }
 
   function submit(event) {
     event.preventDefault()
@@ -257,6 +346,8 @@ export function BotConnectSheet({ onRegister }) {
       name: name.trim() || id.trim(),
       kind,
       ...(description.trim() ? { description: description.trim() } : {}),
+      ...(avatarTone ? { avatarTone } : {}),
+      ...(commands.length > 0 ? { commands } : {}),
       confirm: true,
     }
     const maybePromise = onRegister?.(payload)
@@ -278,16 +369,110 @@ export function BotConnectSheet({ onRegister }) {
     }
   }
 
+  function copyCurlSnippet() {
+    try {
+      globalThis?.navigator?.clipboard?.writeText?.(curlSnippet)
+      setCopiedCurl(true)
+    } catch {
+      /* ignore clipboard unavailability */
+    }
+  }
+
   return (
     <div className="connections-card" data-bot-connect-sheet="true">
       <div className="connections-card-title"><IconPlus size={13} /><span>接入新 Bot</span></div>
+      <div
+        data-bot-preset-bar="true"
+        style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}
+      >
+        {BOT_PRESET_OPTIONS.map((preset) => {
+          const active = activePresetId === preset.templateId
+          return (
+            <button
+              key={preset.templateId}
+              type="button"
+              className={`connections-link${active ? ' is-active' : ''}`}
+              data-bot-preset={preset.templateId}
+              aria-pressed={active}
+              onClick={() => applyPreset(preset)}
+              style={{
+                padding: '4px 9px',
+                fontSize: 11.5,
+                borderRadius: 999,
+                borderColor: active ? 'var(--fl-accent)' : undefined,
+                color: active ? 'var(--fl-accent)' : undefined,
+              }}
+            >
+              <span>{preset.name}</span>
+            </button>
+          )
+        })}
+      </div>
       <form className="connections-form" onSubmit={submit}>
         <label>Bot ID<input value={id} onChange={(event) => setId(event.target.value)} placeholder="ci-observer" /></label>
         <label>名称<input value={name} onChange={(event) => setName(event.target.value)} placeholder="构建观察员" /></label>
         <label>类型<AppleSelect value={kind} onChange={setKind} ariaLabel="Bot 类型" options={[{ value: 'webhook', label: 'webhook' }, { value: 'daemon', label: 'daemon' }, { value: 'im', label: 'im' }]} /></label>
         <label>说明（可选）<input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="CI 审批与状态播报" /></label>
+        {commands.length > 0 && (
+          <div
+            data-bot-preset-commands="true"
+            style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, fontSize: 11, color: 'var(--fl-text-3)' }}
+          >
+            <span>预设指令：</span>
+            {commands.map((cmd) => (
+              <span key={cmd.name} className="connections-chip" style={{ fontSize: 10.5, padding: '1px 6px' }}>{cmd.name}</span>
+            ))}
+          </div>
+        )}
         <button className="connections-primary" type="submit" disabled={!id.trim()}><IconPlus size={12} /><span>注册 Bot</span></button>
       </form>
+      <div style={{ marginTop: 10, borderTop: '1px solid var(--fl-edge)', paddingTop: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="connections-link"
+            data-bot-curl-toggle="true"
+            aria-expanded={showCurl}
+            onClick={() => setShowCurl((open) => !open)}
+            style={{ fontSize: 11.5 }}
+          >
+            <IconCommand size={11} />
+            <span>一键复制 Webhook / 心跳接入示例 (curl)</span>
+          </button>
+          {showCurl && (
+            <button
+              type="button"
+              className="connections-link"
+              data-bot-curl-copy="true"
+              onClick={copyCurlSnippet}
+              style={{ fontSize: 11 }}
+            >
+              {copiedCurl ? <IconCheck size={11} /> : <IconCopy size={11} />}
+              <span>{copiedCurl ? '已复制示例' : '复制 curl'}</span>
+            </button>
+          )}
+        </div>
+        {showCurl && (
+          <pre
+            data-bot-curl-snippet="true"
+            style={{
+              marginTop: 8,
+              padding: 8,
+              borderRadius: 'var(--fl-r-md)',
+              border: '1px solid var(--fl-edge)',
+              background: 'var(--fl-bg-panel)',
+              color: 'var(--fl-text-2)',
+              fontSize: 11,
+              lineHeight: 1.45,
+              overflowX: 'auto',
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-all',
+            }}
+          >
+            {curlSnippet}
+          </pre>
+        )}
+      </div>
       {token && (
         <div className="connections-secret" data-bot-connect-secret="true">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
