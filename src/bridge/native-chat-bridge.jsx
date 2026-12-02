@@ -9,15 +9,25 @@
  *
  * Zero duplicate chat tab (`Herdr / ACP`), zero `conversation.composer` takeover, zero 1.8s polling.
  */
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { InteractiveTui } from '../fleet/interactive-tui.jsx'
+import { AppleSelect } from '../ui/primitives/apple-select.jsx'
+import { getPortalRoot } from '../ui/primitives/portal-root.js'
 import {
   AgentGlyph,
+  IconBolt,
+  IconBookmark,
+  IconCheck,
   IconChevronDown,
+  IconClose,
   IconGitBranch,
+  IconListTree,
+  IconLock,
   IconMessage,
   IconPin,
   IconRefresh,
+  IconSlash,
   IconSpinner,
   IconTarget,
   IconTerminal,
@@ -36,11 +46,13 @@ import {
   requestBridgeOpenInFleet,
   requestBridgeOpenSession,
   resumeBridgedSession,
+  setBridgedAcpConfig,
   switchBridgedSessionEngine,
   useBridgePane,
   useBridgeSessionDescriptor,
   useFleetBinding,
 } from './fleet-bridge-store.js'
+import { extractSpeedOptions } from './model-engine-options.jsx'
 
 export { extractRuntimeOptions }
 
@@ -139,9 +151,149 @@ function statusDotTone(status) {
   return 'idle'
 }
 
+function safePortalRoot() {
+  try {
+    return getPortalRoot()
+  } catch {
+    return null
+  }
+}
+
+export function normalizeElicitationFields(elicitation) {
+  if (!elicitation || typeof elicitation !== 'object') return []
+  const fields = []
+  if (Array.isArray(elicitation.fields) && elicitation.fields.length > 0) {
+    for (const f of elicitation.fields) {
+      if (!f || typeof f !== 'object') continue
+      const name = String(f.name ?? f.id ?? f.key ?? '').trim()
+      if (!name) continue
+      const rawOpts = Array.isArray(f.options) ? f.options : (Array.isArray(f.enum) ? f.enum : null)
+      const options = rawOpts
+        ? rawOpts.map((o) => (typeof o === 'object' && o !== null
+            ? { value: String(o.value ?? o.id ?? o.label ?? ''), label: String(o.label ?? o.name ?? o.value ?? '') }
+            : { value: String(o), label: String(o) })).filter((o) => o.value)
+        : []
+      const kind = options.length > 0 ? 'select' : (f.type === 'boolean' || f.type === 'checkbox' ? 'boolean' : 'text')
+      fields.push({
+        name,
+        label: String(f.label ?? f.title ?? name),
+        kind,
+        options,
+        required: Boolean(f.required),
+        defaultValue: f.default ?? f.defaultValue ?? (kind === 'boolean' ? false : (options[0]?.value ?? '')),
+        placeholder: String(f.placeholder ?? f.description ?? ''),
+      })
+    }
+    return fields
+  }
+  const props = elicitation.schema?.properties
+  if (props && typeof props === 'object') {
+    const reqSet = new Set(Array.isArray(elicitation.schema?.required) ? elicitation.schema.required : [])
+    for (const [name, def] of Object.entries(props)) {
+      if (!def || typeof def !== 'object') continue
+      const rawOpts = Array.isArray(def.enum) ? def.enum : (Array.isArray(def.oneOf) ? def.oneOf : null)
+      const options = rawOpts
+        ? rawOpts.map((o) => (typeof o === 'object' && o !== null
+            ? { value: String(o.const ?? o.value ?? ''), label: String(o.title ?? o.label ?? o.const ?? o.value ?? '') }
+            : { value: String(o), label: String(o) })).filter((o) => o.value)
+        : []
+      const kind = options.length > 0 ? 'select' : (def.type === 'boolean' ? 'boolean' : 'text')
+      fields.push({
+        name,
+        label: String(def.title ?? def.description ?? name),
+        kind,
+        options,
+        required: reqSet.has(name),
+        defaultValue: def.default ?? (kind === 'boolean' ? false : (options[0]?.value ?? '')),
+        placeholder: String(def.description ?? ''),
+      })
+    }
+    return fields
+  }
+  if (Array.isArray(elicitation.options) && elicitation.options.length > 0) {
+    const options = elicitation.options
+      .map((o) => (typeof o === 'object' && o !== null
+        ? { value: String(o.value ?? o.id ?? o.label ?? ''), label: String(o.label ?? o.name ?? o.value ?? '') }
+        : { value: String(o), label: String(o) }))
+      .filter((o) => o.value)
+    if (options.length > 0) {
+      return [{ name: 'choice', label: '选择方案', kind: 'select', options, required: true, defaultValue: options[0].value, placeholder: '' }]
+    }
+  }
+  return [{ name: 'answer', label: '回复内容', kind: 'text', options: [], required: false, defaultValue: '', placeholder: '输入补充说明…' }]
+}
+
+export function extractDockAcpV2(pane, active) {
+  const runtime = pane?.runtime ?? active?.runtime ?? null
+  const speed = extractSpeedOptions(runtime)
+  const rawCmds = pane?.availableCommands ?? runtime?.availableCommands ?? active?.availableCommands ?? []
+  const availableCommands = Array.isArray(rawCmds)
+    ? rawCmds
+        .map((c) => {
+          if (typeof c === 'string') return { name: c.replace(/^\/+/, '').trim(), description: '' }
+          if (!c || typeof c !== 'object') return null
+          const name = String(c.name ?? c.command ?? c.id ?? '').replace(/^\/+/, '').trim()
+          if (!name) return null
+          return {
+            name,
+            description: String(c.description ?? c.summary ?? '').trim(),
+            inputHint: String(c.input?.hint ?? c.inputHint ?? '').trim(),
+          }
+        })
+        .filter(Boolean)
+    : []
+
+  const rawPlan = pane?.plan ?? runtime?.plan ?? active?.plan ?? null
+  const rawEntries = Array.isArray(rawPlan?.entries) ? rawPlan.entries : (Array.isArray(rawPlan) ? rawPlan : [])
+  const planEntries = rawEntries
+    .map((entry, idx) => {
+      if (!entry || typeof entry !== 'object') return null
+      const title = String(entry.title ?? entry.content ?? entry.text ?? '').trim()
+      if (!title) return null
+      const st = String(entry.status ?? 'pending').toLowerCase()
+      const status = st === 'completed' || st === 'done'
+        ? 'completed'
+        : (st === 'in_progress' || st === 'working' || st === 'running' ? 'in_progress' : 'pending')
+      return {
+        id: String(entry.id ?? `plan-${idx}`),
+        title,
+        status,
+        priority: entry.priority ? String(entry.priority) : '',
+      }
+    })
+    .filter(Boolean)
+  const planCompleted = planEntries.filter((e) => e.status === 'completed').length
+
+  const rawElicit = pane?.pendingElicitation ?? runtime?.pendingElicitation ?? active?.pendingElicitation ?? null
+  const pendingElicitation = rawElicit && typeof rawElicit === 'object' ? rawElicit : null
+
+  const rawAuthMethods = pane?.authMethods ?? runtime?.authMethods ?? active?.authMethods ?? []
+  const authMethods = Array.isArray(rawAuthMethods)
+    ? rawAuthMethods
+        .map((m) => (typeof m === 'string'
+          ? { id: m, name: m }
+          : (m && typeof m === 'object' ? { ...m, id: String(m.id ?? m.methodId ?? m.name ?? ''), name: String(m.name ?? m.label ?? m.id ?? '登录') } : null)))
+        .filter((m) => m && m.id)
+    : []
+  const authRequired = Boolean(pane?.authRequired ?? runtime?.authRequired ?? active?.authRequired)
+
+  return {
+    ...speed,
+    availableCommands,
+    planEntries,
+    planCompleted,
+    pendingElicitation,
+    authMethods,
+    authRequired,
+  }
+}
+
 export function FleetBridgeInputDock({
   sessionId = '',
   matched = null,
+  transport = null,
+  inputActions = null,
+  onInsertText = null,
   onOpenInFleet = null,
   onOpenTerminalTab = null,
   onResumeSession = null,
@@ -160,6 +312,16 @@ export function FleetBridgeInputDock({
   const [switchMode, setSwitchMode] = useState('handoff')
   const [switchPresets, setSwitchPresets] = useState([])
   const [handoffNotice, setHandoffNotice] = useState('')
+  const [commandsOpen, setCommandsOpen] = useState(false)
+  const [commandsPos, setCommandsPos] = useState(null)
+  const [planOpen, setPlanOpen] = useState(false)
+  const [speedOverride, setSpeedOverride] = useState('')
+  const [checkpointNotice, setCheckpointNotice] = useState('')
+  const [authDone, setAuthDone] = useState(false)
+  const [dismissedElicitId, setDismissedElicitId] = useState('')
+  const [elicitValues, setElicitValues] = useState({})
+  const cmdBtnRef = useRef(null)
+  const cmdPopRef = useRef(null)
 
   useEffect(() => {
     ensureFleetStyles()
@@ -169,6 +331,13 @@ export function FleetBridgeInputDock({
     setActionError('')
     setBusyAction('')
     setSwitcherOpen(false)
+    setCommandsOpen(false)
+    setPlanOpen(false)
+    setSpeedOverride('')
+    setCheckpointNotice('')
+    setAuthDone(false)
+    setDismissedElicitId('')
+    setElicitValues({})
   }, [sessionId])
 
   useEffect(() => {
@@ -184,6 +353,36 @@ export function FleetBridgeInputDock({
     }
     return () => { cancelled = true }
   }, [switcherOpen])
+
+  useEffect(() => {
+    if (!commandsOpen) return undefined
+    const updatePos = () => {
+      const rect = cmdBtnRef.current?.getBoundingClientRect?.()
+      if (!rect) {
+        setCommandsPos({ left: 16, bottom: 72 })
+        return
+      }
+      const vw = globalThis.innerWidth || 1024
+      const vh = globalThis.innerHeight || 768
+      setCommandsPos({
+        left: Math.min(Math.max(8, rect.left), Math.max(8, vw - 280)),
+        bottom: Math.max(8, vh - rect.top + 6),
+      })
+    }
+    updatePos()
+    const doc = globalThis.document
+    const onPointerDown = (e) => {
+      if (cmdBtnRef.current?.contains?.(e.target) || cmdPopRef.current?.contains?.(e.target)) return
+      setCommandsOpen(false)
+    }
+    const onKeyDown = (e) => { if (e.key === 'Escape') setCommandsOpen(false) }
+    doc?.addEventListener?.('pointerdown', onPointerDown)
+    doc?.addEventListener?.('keydown', onKeyDown)
+    return () => {
+      doc?.removeEventListener?.('pointerdown', onPointerDown)
+      doc?.removeEventListener?.('keydown', onKeyDown)
+    }
+  }, [commandsOpen])
 
   useEffect(() => {
     if (typeof onActiveSessionChange === 'function') {
@@ -209,15 +408,191 @@ export function FleetBridgeInputDock({
     () => (isAcp ? extractRuntimeOptions(pane?.runtime) : null),
     [isAcp, pane?.runtime],
   )
+  const acpV2 = useMemo(
+    () => (isAcp ? extractDockAcpV2(pane, active) : null),
+    [isAcp, pane, active],
+  )
+  const activeElicitation = useMemo(() => {
+    const req = acpV2?.pendingElicitation ?? null
+    if (!req) return null
+    const reqId = String(req.requestId ?? req.id ?? 'elicit')
+    return dismissedElicitId && dismissedElicitId === reqId ? null : req
+  }, [acpV2?.pendingElicitation, dismissedElicitId])
+  const elicitFields = useMemo(
+    () => (activeElicitation ? normalizeElicitationFields(activeElicitation) : []),
+    [activeElicitation],
+  )
+
+  useEffect(() => {
+    if (!activeElicitation) return
+    const next = {}
+    for (const f of elicitFields) {
+      next[f.name] = f.defaultValue
+    }
+    setElicitValues(next)
+  }, [activeElicitation?.requestId, activeElicitation?.id])
 
   if (!isBridged || !active) return null
 
+  const resolvedTransport = transport ?? getBridgeTransport()
+  const rawId = active.paneId || pane?.id || sessionId
   const glyphKind = resolveBridgeGlyphKind(active)
   const runtimeLabel = formatBridgeRuntimeLabel(active)
   const branchBadge = formatBridgeBranchBadge(active)
   const modeBadge = isAcp ? (runtimeOpts?.currentModeLabel || '') : ''
   const thoughtBadge = isAcp ? (runtimeOpts?.currentThoughtLabel || '') : ''
   const dotTone = statusDotTone(active.status ?? pane?.status)
+  const speedOptions = isAcp ? (acpV2?.speedOptions ?? []) : []
+  const currentSpeedValue = speedOverride || acpV2?.currentSpeed || speedOptions[0]?.value || ''
+  const currentSpeedLabel = speedOptions.find((o) => o.value === currentSpeedValue)?.label || acpV2?.currentSpeedLabel || currentSpeedValue
+  const availableCommands = isAcp ? (acpV2?.availableCommands ?? []) : []
+  const planEntries = isAcp ? (acpV2?.planEntries ?? []) : []
+  const planCompleted = isAcp ? (acpV2?.planCompleted ?? 0) : 0
+  const showAuthBtn = Boolean(isAcp && acpV2?.authRequired && !authDone)
+  const authMethods = isAcp ? (acpV2?.authMethods ?? []) : []
+
+  const flashNotice = (msg) => {
+    setHandoffNotice(msg)
+    setTimeout(() => setHandoffNotice(''), 3200)
+  }
+
+  const handleCycleSpeed = async () => {
+    if (busyAction || speedOptions.length === 0) return
+    const curIdx = speedOptions.findIndex((o) => o.value === currentSpeedValue)
+    const nextOpt = speedOptions[(curIdx + 1) % speedOptions.length]
+    if (!nextOpt) return
+    setBusyAction('speed')
+    setActionError('')
+    setSpeedOverride(nextOpt.value)
+    try {
+      let res
+      if (typeof resolvedTransport?.setAcpSessionConfig === 'function') {
+        res = await resolvedTransport.setAcpSessionConfig(rawId, { speed: nextOpt.value })
+      } else if (typeof resolvedTransport?.setAcpConfig === 'function') {
+        res = await resolvedTransport.setAcpConfig(rawId, { speed: nextOpt.value })
+      } else {
+        res = await setBridgedAcpConfig(sessionId, { speed: nextOpt.value })
+      }
+      if (res && res.ok === false) {
+        setSpeedOverride('')
+        setActionError(String(res.message || res.reason || '切换速度模式失败'))
+      } else {
+        flashNotice(`速度已切换为${nextOpt.label}`)
+      }
+    } catch (error) {
+      setSpeedOverride('')
+      setActionError(String(error?.message || error || '切换速度模式失败'))
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const handleSelectSlashCommand = async (cmd) => {
+    const snippet = `/${cmd.name} `
+    setCommandsOpen(false)
+    try {
+      if (typeof inputActions?.insertText === 'function') {
+        inputActions.insertText(snippet)
+        return
+      }
+      if (typeof inputActions?.setDraft === 'function') {
+        inputActions.setDraft(snippet)
+        return
+      }
+      if (typeof onInsertText === 'function') {
+        onInsertText(snippet)
+        return
+      }
+      if (globalThis.navigator?.clipboard?.writeText) {
+        await globalThis.navigator.clipboard.writeText(snippet)
+        flashNotice(`已复制 ${snippet.trim()}`)
+        return
+      }
+    } catch { /* fall through to notice */ }
+    flashNotice(`命令 ${snippet.trim()} 已就绪`)
+  }
+
+  const handleElicitationRespond = async (action) => {
+    if (!activeElicitation || busyAction) return
+    const requestId = activeElicitation.requestId ?? activeElicitation.id ?? 'elicit'
+    setBusyAction(`elicit:${action}`)
+    setActionError('')
+    try {
+      const client = createFleetApiClient()
+      const fn = resolvedTransport?.respondAcpElicitation
+        ?? client?.acp?.respondAcpElicitation
+      const payload = {
+        requestId,
+        action,
+        content: action === 'accept' ? { ...elicitValues } : {},
+      }
+      const res = typeof fn === 'function'
+        ? await fn.call(resolvedTransport?.respondAcpElicitation ? resolvedTransport : client.acp, rawId, payload)
+        : { ok: true }
+      if (res && res.ok === false) {
+        setActionError(String(res.message || res.reason || '提交回答失败'))
+        return
+      }
+      setDismissedElicitId(String(requestId))
+      flashNotice(action === 'accept' ? '已提交回答' : '已跳过提问')
+    } catch (error) {
+      setActionError(String(error?.message || error || '提交回答失败'))
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const handleAuthenticate = async () => {
+    if (busyAction) return
+    setBusyAction('auth')
+    setActionError('')
+    try {
+      const client = createFleetApiClient()
+      const fn = resolvedTransport?.authenticateAcpSession ?? client?.acp?.authenticateAcpSession
+      const methodId = authMethods[0]?.id
+      const res = typeof fn === 'function'
+        ? await fn.call(resolvedTransport?.authenticateAcpSession ? resolvedTransport : client.acp, rawId, { ...(methodId ? { methodId } : {}) })
+        : { ok: false, message: '当前后端暂不支持 ACP 认证接口' }
+      if (!res || res.ok === false) {
+        setActionError(String(res?.message || res?.hint || res?.reason || 'ACP 认证失败'))
+        return
+      }
+      setAuthDone(true)
+      flashNotice(res.hint ? `认证完成：${res.hint}` : '认证成功')
+    } catch (error) {
+      setActionError(String(error?.message || error || 'ACP 认证失败'))
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  const handleQuickCheckpoint = async () => {
+    if (busyAction) return
+    setBusyAction('checkpoint')
+    setActionError('')
+    try {
+      const client = createFleetApiClient()
+      const fn = resolvedTransport?.createCheckpoint ?? client?.timetravel?.createCheckpoint
+      const payload = {
+        sessionId,
+        paneId: rawId,
+        cwd: active.cwd || active.workspacePath || pane?.cwd || '',
+      }
+      const res = typeof fn === 'function'
+        ? await fn.call(resolvedTransport?.createCheckpoint ? resolvedTransport : client.timetravel, payload)
+        : { ok: false, message: '快照接口暂不可用' }
+      if (!res || res.ok === false) {
+        setActionError(String(res?.message || res?.reason || '创建快照失败'))
+        return
+      }
+      setCheckpointNotice('已打快照')
+      setTimeout(() => setCheckpointNotice(''), 2800)
+    } catch (error) {
+      setActionError(String(error?.message || error || '创建快照失败'))
+    } finally {
+      setBusyAction('')
+    }
+  }
 
   const handleQuickSwitch = async (preset) => {
     if (!preset || busyAction) return
@@ -374,13 +749,41 @@ export function FleetBridgeInputDock({
     )
   }
 
-  return (
+  const showAboveCards = Boolean(activeElicitation || (planOpen && planEntries.length > 0))
+  const commandsPortalRoot = commandsOpen ? safePortalRoot() : null
+  const commandsMenuNode = commandsOpen && availableCommands.length > 0 ? (
     <div
-      className="dsh-fleet-root fl-bd fl-bd--live"
-      data-fleet-bridge-dock="true"
-      data-fleet-bridge-state="live"
-      data-fleet-engine={active.engine}
+      ref={cmdPopRef}
+      role="menu"
+      aria-label="ACP 可用斜杠命令"
+      className="fl-bd-cmd-pop"
+      data-fleet-dock-commands-popover="true"
+      style={commandsPos ? { left: commandsPos.left, bottom: commandsPos.bottom } : { left: 16, bottom: 72 }}
     >
+      <div className="fl-bd-card-head">
+        <span>斜杠命令</span>
+        <span className="fl-bd-note">{availableCommands.length} 项</span>
+      </div>
+      <div className="fl-bd-cmd-list">
+        {availableCommands.map((cmd) => (
+          <button
+            key={cmd.name}
+            type="button"
+            role="menuitem"
+            className="fl-br-r"
+            data-fleet-dock-cmd-item={cmd.name}
+            onClick={() => void handleSelectSlashCommand(cmd)}
+          >
+            <code className="fl-bd-cmd-name">/{cmd.name}</code>
+            {cmd.description && <span className="fl-bd-cmd-desc">{cmd.description}</span>}
+          </button>
+        ))}
+      </div>
+    </div>
+  ) : null
+
+  const liveBarContent = (
+    <>
       <div className="fl-bd-left" style={{ overflow: switcherOpen ? 'visible' : 'hidden' }}>
         <span className={`fl-bd-dot fl-bd-dot--${dotTone}`} aria-hidden="true" />
         <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
@@ -470,16 +873,87 @@ export function FleetBridgeInputDock({
             <span>{modeBadge}</span>
           </span>
         )}
+        {speedOptions.length > 0 && (
+          <button
+            type="button"
+            className="fl-bd-chip fl-bd-chip--btn"
+            data-fleet-dock-speed="true"
+            data-fleet-dock-speed-value={currentSpeedValue}
+            disabled={busyAction === 'speed'}
+            title={`当前速度: ${currentSpeedLabel}，点击切换`}
+            onClick={() => void handleCycleSpeed()}
+          >
+            {busyAction === 'speed' ? <IconSpinner size={10} className="dsh-fleet-spin" /> : <IconBolt size={10} />}
+            <span>{currentSpeedLabel}</span>
+          </button>
+        )}
         {thoughtBadge && (
           <span className="fl-bd-chip" data-fleet-dock-thought="true" title={`推理强度: ${thoughtBadge}`}>
             <span>{thoughtBadge}</span>
           </span>
         )}
-        {handoffNotice && (
-          <span className="fl-bd-note" role="status" data-fleet-dock-handoff-notice="true">{handoffNotice}</span>
+        {planEntries.length > 0 && (
+          <button
+            type="button"
+            className={'fl-bd-chip fl-bd-chip--btn' + (planOpen ? ' is-active' : '')}
+            data-fleet-dock-plan-toggle="true"
+            aria-expanded={planOpen}
+            title="展开/收起 ACP 计划清单"
+            onClick={() => setPlanOpen((v) => !v)}
+          >
+            <IconListTree size={10} />
+            <span>计划 {planCompleted}/{planEntries.length}</span>
+          </button>
+        )}
+        {showAuthBtn && (
+          <button
+            type="button"
+            className="fl-bd-btn fl-bd-btn--warn"
+            data-fleet-dock-auth="true"
+            disabled={busyAction === 'auth'}
+            onClick={() => void handleAuthenticate()}
+          >
+            {busyAction === 'auth' ? <IconSpinner size={10} className="dsh-fleet-spin" /> : <IconLock size={10} />}
+            <span>需认证 · 一键登录</span>
+          </button>
+        )}
+        {(actionError || checkpointNotice || handoffNotice) && (
+          <span
+            className="fl-bd-note"
+            role={actionError ? 'alert' : 'status'}
+            data-fleet-dock-checkpoint-notice={checkpointNotice ? 'true' : undefined}
+            data-fleet-dock-handoff-notice={handoffNotice ? 'true' : undefined}
+          >
+            {actionError || checkpointNotice || handoffNotice}
+          </span>
         )}
       </div>
       <div className="fl-bd-actions">
+        {availableCommands.length > 0 && (
+          <button
+            ref={cmdBtnRef}
+            type="button"
+            className={'fl-bd-icon-btn' + (commandsOpen ? ' is-active' : '')}
+            data-fleet-dock-commands="true"
+            aria-expanded={commandsOpen}
+            aria-label="可用斜杠命令"
+            title="可用斜杠命令"
+            onClick={() => setCommandsOpen((v) => !v)}
+          >
+            <IconSlash size={12} />
+          </button>
+        )}
+        <button
+          type="button"
+          className="fl-bd-icon-btn"
+          data-fleet-dock-checkpoint="true"
+          disabled={busyAction === 'checkpoint'}
+          title="创建 Git 快照"
+          aria-label="创建 Git 快照"
+          onClick={() => void handleQuickCheckpoint()}
+        >
+          {busyAction === 'checkpoint' ? <IconSpinner size={11} className="dsh-fleet-spin" /> : <IconBookmark size={12} />}
+        </button>
         {isHerdr && (
           <button
             type="button"
@@ -502,6 +976,137 @@ export function FleetBridgeInputDock({
         >
           <IconTarget size={13} />
         </button>
+      </div>
+      {commandsMenuNode && (commandsPortalRoot ? createPortal(commandsMenuNode, commandsPortalRoot) : commandsMenuNode)}
+    </>
+  )
+
+  if (!showAboveCards) {
+    return (
+      <div
+        className="dsh-fleet-root fl-bd fl-bd--live"
+        data-fleet-bridge-dock="true"
+        data-fleet-bridge-state="live"
+        data-fleet-engine={active.engine}
+      >
+        {liveBarContent}
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className="dsh-fleet-root fl-bd-stack"
+      data-fleet-bridge-dock="true"
+      data-fleet-bridge-state="live"
+      data-fleet-engine={active.engine}
+    >
+      {planOpen && planEntries.length > 0 && (
+        <section className="fl-bd-card" data-fleet-dock-plan-card="true" aria-label="ACP 计划任务清单">
+          <header className="fl-bd-card-head">
+            <span className="fl-bd-left">
+              <IconListTree size={12} />
+              <strong>任务计划</strong>
+              <span className="fl-bd-note">{planCompleted}/{planEntries.length} 已完成</span>
+            </span>
+            <button
+              type="button"
+              className="fl-bd-icon-btn"
+              aria-label="收起计划清单"
+              onClick={() => setPlanOpen(false)}
+            >
+              <IconClose size={11} />
+            </button>
+          </header>
+          <ul className="fl-bd-plan-list">
+            {planEntries.map((item) => (
+              <li key={item.id} className={`fl-bd-plan-item is-${item.status}`} data-plan-status={item.status}>
+                <span className="fl-bd-plan-mark" aria-hidden="true">
+                  {item.status === 'completed'
+                    ? <IconCheck size={11} />
+                    : item.status === 'in_progress'
+                      ? <IconSpinner size={10} className="dsh-fleet-spin" />
+                      : <span className="fl-bd-plan-ring" />}
+                </span>
+                <span className="fl-bd-plan-txt">{item.title}</span>
+                {item.priority && <span className="fl-bd-chip">{item.priority}</span>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {activeElicitation && (
+        <section className="fl-bd-card fl-bd-card--elicit" data-fleet-dock-elicitation="true" aria-label="Agent 结构化提问">
+          <header className="fl-bd-card-head">
+            <strong>{activeElicitation.title || 'Agent 请求补充信息'}</strong>
+            <span className="fl-bd-chip">等待回复</span>
+          </header>
+          {activeElicitation.message && (
+            <p className="fl-bd-elicit-msg">{activeElicitation.message}</p>
+          )}
+          <div className="fl-bd-elicit-fields">
+            {elicitFields.map((field) => (
+              <div key={field.name} className="fl-bd-elicit-field">
+                {field.kind === 'boolean' ? (
+                  <label className="fl-bd-check">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(elicitValues[field.name])}
+                      onChange={(e) => setElicitValues((prev) => ({ ...prev, [field.name]: e.target.checked }))}
+                    />
+                    <span>{field.label}</span>
+                  </label>
+                ) : (
+                  <>
+                    <span className="fl-bd-elicit-lbl">{field.label}{field.required ? ' *' : ''}</span>
+                    {field.kind === 'select' ? (
+                      <AppleSelect
+                        size="compact"
+                        value={String(elicitValues[field.name] ?? '')}
+                        options={field.options}
+                        ariaLabel={field.label}
+                        onChange={(val) => setElicitValues((prev) => ({ ...prev, [field.name]: val }))}
+                      />
+                    ) : (
+                      <input
+                        type="text"
+                        className="fl-br-q"
+                        aria-label={field.label}
+                        placeholder={field.placeholder || '请输入…'}
+                        value={String(elicitValues[field.name] ?? '')}
+                        onChange={(e) => setElicitValues((prev) => ({ ...prev, [field.name]: e.target.value }))}
+                      />
+                    )}
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="fl-bd-elicit-foot">
+            <button
+              type="button"
+              className="fl-bd-btn"
+              data-fleet-elicitation-decline="true"
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleElicitationRespond('decline')}
+            >
+              跳过
+            </button>
+            <button
+              type="button"
+              className="fl-bd-btn fl-bd-btn--primary"
+              data-fleet-elicitation-submit="true"
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleElicitationRespond('accept')}
+            >
+              {busyAction === 'elicit:accept' && <IconSpinner size={10} className="dsh-fleet-spin" />}
+              <span>提交回答</span>
+            </button>
+          </div>
+        </section>
+      )}
+      <div className="fl-bd fl-bd--live">
+        {liveBarContent}
       </div>
     </div>
   )

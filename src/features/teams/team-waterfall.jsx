@@ -5,9 +5,11 @@
 import { useMemo, useState } from 'react'
 import {
   IconActivity,
+  IconBookmark,
   IconClockAlert,
   IconDownload,
   IconExternal,
+  IconGitBranch,
   IconRefresh,
   IconWarningTriangle,
   IconWaterfall,
@@ -190,6 +192,8 @@ export function MultiAgentWaterfall({
   onOpenNativeChat,
   onExportOtel,
   onRefresh,
+  onCheckpoint = null,
+  onFork = null,
   compact = false,
 }) {
   const [hoveredSpan, setHoveredSpan] = useState(null)
@@ -366,6 +370,34 @@ export function MultiAgentWaterfall({
                     <span className="fl-wf-lbl fl-team-t">{track.label || track.sessionId || track.paneId || '未命名会话'}</span>
                   )}
                   <span className="fl-team-d dsh-fleet-num">{formatDurationMs(trackDur)}</span>
+                  {(typeof onCheckpoint === 'function' || typeof onFork === 'function') && (
+                    <span className="fl-wf-acts">
+                      {typeof onCheckpoint === 'function' && (
+                        <button
+                          type="button"
+                          className="fl-wf-act"
+                          data-wf-checkpoint={track.sessionId || track.paneId || track.id}
+                          title="为此轨道创建 Git 快照"
+                          onClick={(e) => { e.stopPropagation(); void onCheckpoint(track) }}
+                        >
+                          <IconBookmark size={10} />
+                          <span>快照</span>
+                        </button>
+                      )}
+                      {typeof onFork === 'function' && (
+                        <button
+                          type="button"
+                          className="fl-wf-act"
+                          data-wf-fork={track.sessionId || track.paneId || track.id}
+                          title="从此轨道最新步骤 Fork 新会话"
+                          onClick={(e) => { e.stopPropagation(); void onFork(track) }}
+                        >
+                          <IconGitBranch size={10} />
+                          <span>Fork</span>
+                        </button>
+                      )}
+                    </span>
+                  )}
                 </div>
 
                 <div className="fl-wf-bar">
