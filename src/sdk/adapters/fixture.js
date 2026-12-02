@@ -1279,6 +1279,31 @@ export class FixtureTransport {
     this._acpSessions = name === 'empty' || name === 'offline'
       ? []
       : makeBuiltinAcpSessions(this._state.now ?? this._now())
+    this._workspaceSyncPrefs = {
+      enabled: true,
+      syncMode: 'active-24h',
+      syncAcp: true,
+      syncHerdr: true,
+      hideShells: true,
+      hideDormantHours: 24,
+      engineFilter: 'all',
+      statusFilter: 'all',
+      tagFilter: [],
+      activeOnly: false,
+      hiddenWorkspaces: [],
+      hiddenSessions: [],
+      includedWorkspaces: [],
+      tags: [
+        { id: 'core-dev', label: '主力开发', color: 'blue' },
+        { id: 'research', label: '调研', color: 'purple' },
+        { id: 'review', label: '审校', color: 'amber' },
+        { id: 'followup', label: '待跟进', color: 'rose' },
+        { id: 'archive-ref', label: '归档参考', color: 'slate' },
+      ],
+      tagsInitialized: true,
+      workspaceMeta: {},
+      sessionMeta: {},
+    }
     this._notify()
   }
 
@@ -3262,6 +3287,219 @@ export class FixtureTransport {
       sessionId: session.id,
       methodId,
     }
+  }
+
+  _buildFixtureWorkspaceCatalog() {
+    const prefs = this._workspaceSyncPrefs
+    const tagMap = new Map((prefs.tags ?? []).map((t) => [t.id, t]))
+    const byPath = new Map()
+    const ensureWs = (rawPath, titleHint) => {
+      const p = String(rawPath ?? '').trim().replace(/\/+$/, '') || '/'
+      let ws = byPath.get(p)
+      if (!ws) {
+        const meta = prefs.workspaceMeta?.[p] ?? null
+        const wsTags = (meta?.tags ?? [])
+          .map((id) => tagMap.get(id))
+          .filter(Boolean)
+          .map((t) => ({ id: t.id, label: t.label, color: t.color, inherited: false }))
+        ws = {
+          path: p,
+          title: titleHint || p.split('/').filter(Boolean).pop() || p,
+          alias: meta?.alias ?? null,
+          note: meta?.note ?? null,
+          pinned: meta?.pinned === true,
+          hidden: (prefs.hiddenWorkspaces ?? []).includes(p),
+          hiddenAt: meta?.hiddenAt ?? null,
+          whitelisted: (prefs.includedWorkspaces ?? []).includes(p),
+          tags: wsTags,
+          acpCount: 0,
+          herdrCount: 0,
+          dshCount: 0,
+          activeCount: 0,
+          blockedCount: 0,
+          lastActivityAt: 0,
+          sessions: [],
+        }
+        byPath.set(p, ws)
+      }
+      return ws
+    }
+
+    for (const p of (this._state?.panes ?? [])) {
+      const ws = ensureWs(p.cwd ?? '~/demo/work/dsh-fleet', p.workspaceLabel)
+      const sid = p.sessionId ?? p.id
+      const engine = String(p.id ?? '').startsWith('acp:') ? 'acp' : (String(p.id ?? '').startsWith('dsh:') ? 'dsh' : 'herdr')
+      const sMeta = prefs.sessionMeta?.[sid] ?? null
+      const ownTags = (sMeta?.tags ?? [])
+        .map((id) => tagMap.get(id))
+        .filter(Boolean)
+        .map((t) => ({ id: t.id, label: t.label, color: t.color, inherited: false }))
+      const inherited = ws.tags.map((t) => ({ ...t, inherited: true }))
+      const seen = new Set(inherited.map((t) => t.id))
+      const effectiveTags = [...inherited, ...ownTags.filter((t) => !seen.has(t.id))]
+      const lastAt = Number(p.lastActivityAt ?? p.outputAt ?? 0) || 0
+      ws.sessions.push({
+        sessionId: sid,
+        paneId: p.id,
+        title: p.title ?? p.name ?? sid,
+        engine,
+        agentKind: p.agent?.kind ?? null,
+        model: p.agent?.model ?? null,
+        status: p.status ?? 'idle',
+        branch: p.git?.branch ?? p.branch ?? null,
+        worktree: p.git?.worktree ?? null,
+        pinned: sMeta?.pinned === true,
+        hidden: (prefs.hiddenSessions ?? []).includes(sid),
+        hiddenAt: sMeta?.hiddenAt ?? null,
+        note: sMeta?.note ?? null,
+        lastActivityAt: lastAt,
+        ownTags,
+        effectiveTags,
+      })
+      if (engine === 'acp') ws.acpCount += 1
+      else if (engine === 'herdr') ws.herdrCount += 1
+      else ws.dshCount += 1
+      if (p.status === 'working' || p.status === 'running') ws.activeCount += 1
+      if (p.status === 'blocked') ws.blockedCount += 1
+      if (lastAt > ws.lastActivityAt) ws.lastActivityAt = lastAt
+    }
+    return [...byPath.values()]
+  }
+
+  async getWorkspaceSyncPrefs() {
+    return { ok: true, prefs: structuredClone(this._workspaceSyncPrefs) }
+  }
+
+  async saveWorkspaceSyncPrefs(body = {}) {
+    const patch = isPlainObject(body?.prefs) ? body.prefs : (isPlainObject(body) ? body : {})
+    this._workspaceSyncPrefs = { ...this._workspaceSyncPrefs, ...structuredClone(patch) }
+    return { ok: true, prefs: structuredClone(this._workspaceSyncPrefs) }
+  }
+
+  async hideWorkspaceSyncItem(body = {}) {
+    const kind = body?.kind ?? body?.type
+    const key = String(body?.key ?? body?.sessionId ?? body?.workspacePath ?? '').trim()
+    if (key) {
+      const now = this._now()
+      if (kind === 'session' || kind === 'pane') {
+        if (!this._workspaceSyncPrefs.hiddenSessions.includes(key)) this._workspaceSyncPrefs.hiddenSessions.push(key)
+        this._workspaceSyncPrefs.sessionMeta[key] = { tags: [], pinned: false, ...(this._workspaceSyncPrefs.sessionMeta[key] ?? {}), hiddenAt: now }
+      } else {
+        if (!this._workspaceSyncPrefs.hiddenWorkspaces.includes(key)) this._workspaceSyncPrefs.hiddenWorkspaces.push(key)
+        this._workspaceSyncPrefs.workspaceMeta[key] = { tags: [], pinned: false, ...(this._workspaceSyncPrefs.workspaceMeta[key] ?? {}), hiddenAt: now }
+      }
+    }
+    return { ok: true, prefs: structuredClone(this._workspaceSyncPrefs) }
+  }
+
+  async unhideWorkspaceSyncItem(body = {}) {
+    const kind = body?.kind ?? body?.type
+    const key = String(body?.key ?? body?.sessionId ?? body?.workspacePath ?? '').trim()
+    if (key) {
+      if (kind === 'session' || kind === 'pane') {
+        this._workspaceSyncPrefs.hiddenSessions = this._workspaceSyncPrefs.hiddenSessions.filter((v) => v !== key)
+        if (this._workspaceSyncPrefs.sessionMeta[key]) delete this._workspaceSyncPrefs.sessionMeta[key].hiddenAt
+      } else {
+        this._workspaceSyncPrefs.hiddenWorkspaces = this._workspaceSyncPrefs.hiddenWorkspaces.filter((v) => v !== key)
+        if (this._workspaceSyncPrefs.workspaceMeta[key]) delete this._workspaceSyncPrefs.workspaceMeta[key].hiddenAt
+      }
+    }
+    return { ok: true, prefs: structuredClone(this._workspaceSyncPrefs) }
+  }
+
+  async getWorkspaceSyncBindings() {
+    const workspaceCatalog = this._buildFixtureWorkspaceCatalog()
+    return {
+      ok: true,
+      hostAttached: true,
+      prefs: structuredClone(this._workspaceSyncPrefs),
+      bindings: [],
+      workspaces: workspaceCatalog.map((w) => ({ path: w.path, title: w.title })),
+      workspaceCatalog,
+    }
+  }
+
+  async saveWorkspaceTag(tag = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止修改工作区标签' }
+    }
+    const id = String(tag?.id ?? '').trim() || `tag-${Date.now().toString(36)}`
+    const label = String(tag?.label ?? tag?.name ?? id).trim()
+    const color = typeof tag?.color === 'string' && tag.color.trim() ? tag.color.trim() : 'blue'
+    const entry = { id, label, color }
+    const idx = this._workspaceSyncPrefs.tags.findIndex((t) => t.id === id)
+    if (idx >= 0) this._workspaceSyncPrefs.tags[idx] = entry
+    else this._workspaceSyncPrefs.tags.push(entry)
+    this._workspaceSyncPrefs.tagsInitialized = true
+    return { ok: true, prefs: structuredClone(this._workspaceSyncPrefs) }
+  }
+
+  async deleteWorkspaceTag(tagId) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止删除工作区标签' }
+    }
+    const id = isPlainObject(tagId) ? String(tagId.tagId ?? tagId.id ?? '').trim() : String(tagId ?? '').trim()
+    if (id) {
+      this._workspaceSyncPrefs.tags = this._workspaceSyncPrefs.tags.filter((t) => t.id !== id)
+      this._workspaceSyncPrefs.tagFilter = this._workspaceSyncPrefs.tagFilter.filter((t) => t !== id)
+      for (const m of Object.values(this._workspaceSyncPrefs.workspaceMeta)) {
+        if (Array.isArray(m.tags)) m.tags = m.tags.filter((t) => t !== id)
+      }
+      for (const m of Object.values(this._workspaceSyncPrefs.sessionMeta)) {
+        if (Array.isArray(m.tags)) m.tags = m.tags.filter((t) => t !== id)
+      }
+    }
+    return { ok: true, prefs: structuredClone(this._workspaceSyncPrefs) }
+  }
+
+  async updateWorkspaceMeta(kindOrBody, key, patch) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止修改工作区元数据' }
+    }
+    const body = isPlainObject(kindOrBody) ? kindOrBody : { kind: kindOrBody, key, patch }
+    const targetKind = String(body.kind ?? 'workspace').toLowerCase()
+    const targetKey = String(body.key ?? '').trim()
+    const targetPatch = isPlainObject(body.patch) ? body.patch : {}
+    if (targetKey) {
+      const store = (targetKind === 'session' || targetKind === 'pane')
+        ? this._workspaceSyncPrefs.sessionMeta
+        : this._workspaceSyncPrefs.workspaceMeta
+      store[targetKey] = { tags: [], pinned: false, ...(store[targetKey] ?? {}), ...structuredClone(targetPatch) }
+    }
+    return { ok: true, prefs: structuredClone(this._workspaceSyncPrefs) }
+  }
+
+  async batchWorkspaceSync(body = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止批量修改工作区同步配置' }
+    }
+    const action = String(body?.action ?? '').toLowerCase()
+    const items = Array.isArray(body?.items) ? body.items : []
+    const tagIds = Array.isArray(body?.tagIds) ? body.tagIds : []
+    for (const item of items) {
+      const kind = item?.kind ?? 'workspace'
+      const key = String(item?.key ?? '').trim()
+      if (!key) continue
+      if (action === 'hide') await this.hideWorkspaceSyncItem({ kind, key })
+      else if (action === 'unhide') await this.unhideWorkspaceSyncItem({ kind, key })
+      else if (action === 'pin') await this.updateWorkspaceMeta(kind, key, { pinned: true })
+      else if (action === 'unpin') await this.updateWorkspaceMeta(kind, key, { pinned: false })
+      else if (action === 'tag') {
+        const store = (kind === 'session' || kind === 'pane') ? this._workspaceSyncPrefs.sessionMeta : this._workspaceSyncPrefs.workspaceMeta
+        const cur = store[key]?.tags ?? []
+        await this.updateWorkspaceMeta(kind, key, { tags: [...new Set([...cur, ...tagIds])] })
+      } else if (action === 'untag') {
+        const store = (kind === 'session' || kind === 'pane') ? this._workspaceSyncPrefs.sessionMeta : this._workspaceSyncPrefs.workspaceMeta
+        const cur = store[key]?.tags ?? []
+        const rm = new Set(tagIds)
+        await this.updateWorkspaceMeta(kind, key, { tags: cur.filter((id) => !rm.has(id)) })
+      } else if (action === 'whitelist-add') {
+        if (!this._workspaceSyncPrefs.includedWorkspaces.includes(key)) this._workspaceSyncPrefs.includedWorkspaces.push(key)
+      } else if (action === 'whitelist-remove') {
+        this._workspaceSyncPrefs.includedWorkspaces = this._workspaceSyncPrefs.includedWorkspaces.filter((v) => v !== key)
+      }
+    }
+    return { ok: true, prefs: structuredClone(this._workspaceSyncPrefs) }
   }
 
   close() {

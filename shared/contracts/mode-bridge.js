@@ -237,15 +237,15 @@ export function dshPermissionToAcpMode({ preset, providerRoute = '', availableMo
 
   if (route === 'acp-codex') {
     if (key === 'danger-full-access') {
-      return matchModeCandidate(modes, ['full-access', 'danger-full-access', 'never', 'bypass']) ?? 'full-access'
+      return matchModeCandidate(modes, ['full-access', 'danger-full-access', 'full access', 'never', 'bypass']) ?? 'full-access'
     }
     if (key === 'auto') {
-      return matchModeCandidate(modes, ['auto', 'on-request', 'workspace-write', 'default']) ?? 'auto'
+      return matchModeCandidate(modes, ['auto-review', 'auto review', 'auto', 'on-request', 'default']) ?? 'auto'
     }
     if (key === 'read-only') {
-      return matchModeCandidate(modes, ['read-only', 'readonly', 'plan']) ?? 'read-only'
+      return matchModeCandidate(modes, ['read-only', 'read only', 'readonly', 'plan']) ?? 'read-only'
     }
-    return matchModeCandidate(modes, ['auto', 'workspace-write', 'default']) ?? 'auto'
+    return matchModeCandidate(modes, ['workspace-access', 'workspace access', 'workspace-write', 'auto', 'default']) ?? 'workspace-write'
   }
 
   if (route === 'acp-opencode') {
@@ -282,9 +282,8 @@ export function acpModeToDshPermission({
   modeLabel = null,
   availablePresets = null,
 } = {}) {
-  const raw = text(modeId) || text(modeLabel)
-  if (!raw) return null
-  const normalized = raw.toLowerCase().replace(/[\s_]+/g, '-')
+  const candidates = [text(modeId), text(modeLabel)].filter(Boolean)
+  if (candidates.length === 0) return null
   const presetSet = Array.isArray(availablePresets) && availablePresets.length > 0
     ? new Set(availablePresets.map((p) => String(p).toLowerCase()))
     : null
@@ -295,36 +294,47 @@ export function acpModeToDshPermission({
     return null
   }
 
-  if (/(?:^|-)plan(?:ning)?(?:$|-)/.test(normalized)) {
-    return { preset: null, planActive: true }
-  }
-  if (
-    normalized === 'yolo'
-    || normalized === 'dontask'
-    || normalized === 'dont-ask'
-    || normalized === 'bypasspermissions'
-    || normalized === 'bypass-permissions'
-    || normalized.includes('danger-full-access')
-    || normalized.includes('full-access')
-    || normalized.includes('bypass')
-  ) {
-    return { preset: pickPreset('danger-full-access', 'workspace-write'), planActive: false }
-  }
-  if (
-    normalized === 'acceptedits'
-    || normalized === 'accept-edits'
-    || normalized === 'autoedit'
-    || normalized === 'auto-edit'
-    || normalized === 'auto'
-    || normalized === 'on-request'
-  ) {
-    return { preset: pickPreset('auto', 'workspace-write'), planActive: false }
-  }
-  if (normalized === 'read-only' || normalized === 'readonly') {
-    return { preset: pickPreset('read-only', 'workspace-write'), planActive: false }
-  }
-  if (normalized === 'default' || normalized === 'build' || normalized === 'code' || normalized === 'workspace-write' || normalized === 'ask') {
-    return { preset: pickPreset('workspace-write', null), planActive: false }
+  for (const raw of candidates) {
+    const normalized = raw.toLowerCase().replace(/[\s_]+/g, '-')
+    if (/(?:^|-)plan(?:ning)?(?:$|-)/.test(normalized)) {
+      return { preset: null, planActive: true }
+    }
+    if (
+      normalized === 'yolo'
+      || normalized === 'dontask'
+      || normalized === 'dont-ask'
+      || normalized === 'bypasspermissions'
+      || normalized === 'bypass-permissions'
+      || normalized.includes('danger-full-access')
+      || normalized.includes('full-access')
+      || normalized.includes('bypass')
+    ) {
+      return { preset: pickPreset('danger-full-access', 'workspace-write'), planActive: false }
+    }
+    if (
+      normalized === 'acceptedits'
+      || normalized === 'accept-edits'
+      || normalized === 'autoedit'
+      || normalized === 'auto-edit'
+      || normalized === 'auto-review'
+      || normalized === 'auto'
+      || normalized === 'on-request'
+    ) {
+      return { preset: pickPreset('auto', 'workspace-write'), planActive: false }
+    }
+    if (normalized === 'read-only' || normalized === 'readonly') {
+      return { preset: pickPreset('read-only', 'workspace-write'), planActive: false }
+    }
+    if (
+      normalized === 'default'
+      || normalized === 'build'
+      || normalized === 'code'
+      || normalized === 'workspace-access'
+      || normalized === 'workspace-write'
+      || normalized === 'ask'
+    ) {
+      return { preset: pickPreset('workspace-write', null), planActive: false }
+    }
   }
   return { preset: null, planActive: false }
 }
