@@ -1,4 +1,5 @@
 import { HttpAdapter } from './adapters/http.js'
+import { domainMethods } from './domains/_factory.js'
 import {
   createAcpDomain,
   createBatchDomain,
@@ -25,6 +26,7 @@ import {
   createStreamDomain,
   createTeamsDomain,
   createTelemetryDomain,
+  createTimeTravelDomain,
   createWorkspaceSyncDomain,
   createWorktreesDomain,
 } from './domains/index.js'
@@ -39,10 +41,15 @@ export function createFleetApiClient({ adapter = new HttpAdapter() } = {}) {
     worktrees: createWorktreesDomain(adapter), batch: createBatchDomain(adapter), sessions: createSessionsDomain(adapter),
     handoff: createHandoffDomain(adapter), pty: createPtyDomain(adapter), files: createFilesDomain(adapter),
     git: createGitDomain(adapter), gitWorkstation: createGitWorkstationDomain(adapter), preview: createPreviewDomain(adapter),
-    machines: createMachinesDomain(adapter), bots: createBotsDomain(adapter), acp: createAcpDomain(adapter),
+    machines: createMachinesDomain(adapter), bots: createBotsDomain(adapter),
+    acp: {
+      ...createAcpDomain(adapter),
+      ...domainMethods(adapter, ['setAcpSessionConfig', 'respondAcpElicitation', 'authenticateAcpSession']),
+    },
     notify: createNotifyDomain(adapter), cicd: createCicdDomain(adapter), blueprints: createBlueprintsDomain(adapter),
     workspaceSync: createWorkspaceSyncDomain(adapter), conflicts: createConflictsDomain(adapter),
     teams: createTeamsDomain(adapter),
+    timetravel: createTimeTravelDomain(adapter),
   }
 }
 

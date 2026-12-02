@@ -1118,6 +1118,38 @@ export class HttpAdapter {
     }
     return res
   }
+  async setAcpSessionConfig(sessionId, opts = {}) {
+    return await this.setAcpConfig(sessionId, opts)
+  }
+  async respondAcpElicitation(sessionId, body = {}) {
+    const cleanId = String(sessionId ?? '')
+    const payload = isPlainObject(body) ? body : {}
+    const res = await this._json(`${this.baseUrl}/acp/sessions/${encodeURIComponent(cleanId)}/elicitation`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    if (res?.ok === true) {
+      this.cache.invalidate({ ns: 'frames' })
+      this.cache.invalidate({ ns: 'screen' })
+      this.cache.invalidate({ ns: 'telemetry' })
+    }
+    return res
+  }
+  async authenticateAcpSession(sessionId, body = {}) {
+    const cleanId = String(sessionId ?? '')
+    const payload = isPlainObject(body) ? body : {}
+    const res = await this._json(`${this.baseUrl}/acp/sessions/${encodeURIComponent(cleanId)}/authenticate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    if (res?.ok === true) {
+      this.cache.invalidate({ tag: 'acp:catalog' })
+      this.cache.invalidate({ ns: 'telemetry' })
+    }
+    return res
+  }
   async resumeAcpSession(sessionId, opts = {}) {
     const body = isPlainObject(opts) ? opts : {}
     const res = await this._json(`${this.baseUrl}/acp/sessions/${encodeURIComponent(String(sessionId ?? ''))}/resume`, {
@@ -1266,6 +1298,96 @@ export class HttpAdapter {
     if (options.serviceName) params.set('serviceName', String(options.serviceName))
     const qs = params.toString()
     return await this._json(`${this.baseUrl}/trajectories/otel${qs ? `?${qs}` : ''}`)
+  }
+
+  async listCheckpoints(query = {}) {
+    const opts = isPlainObject(query) ? query : {}
+    const params = new URLSearchParams()
+    if (opts.sessionId) params.set('sessionId', String(opts.sessionId))
+    if (opts.paneId) params.set('paneId', String(opts.paneId))
+    if (opts.cwd) params.set('cwd', String(opts.cwd))
+    if (opts.limit !== undefined && opts.limit !== null) params.set('limit', String(opts.limit))
+    const qs = params.toString()
+    return await this._json(`${this.baseUrl}/checkpoints${qs ? `?${qs}` : ''}`)
+  }
+
+  async createCheckpoint(body = {}) {
+    const payload = isPlainObject(body) ? body : {}
+    return await this._json(`${this.baseUrl}/checkpoints`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+  }
+
+  async diffCheckpoint(checkpointId, query = {}) {
+    const cleanId = String(checkpointId ?? '')
+    const opts = typeof query === 'string' ? { against: query } : (isPlainObject(query) ? query : {})
+    const params = new URLSearchParams()
+    if (opts.against) params.set('against', String(opts.against))
+    const qs = params.toString()
+    return await this._json(`${this.baseUrl}/checkpoints/${encodeURIComponent(cleanId)}/diff${qs ? `?${qs}` : ''}`)
+  }
+
+  async restoreCheckpoint(checkpointId, body = {}) {
+    const cleanId = String(checkpointId ?? '')
+    const payload = isPlainObject(body) ? body : {}
+    const res = await this._json(`${this.baseUrl}/checkpoints/${encodeURIComponent(cleanId)}/restore`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    if (res?.ok === true) {
+      this.cache.invalidate({ ns: 'gitDiff' })
+      this.cache.invalidate({ ns: 'telemetry' })
+    }
+    return res
+  }
+
+  async forkSessionAtStep(body = {}) {
+    const payload = isPlainObject(body) ? body : {}
+    const res = await this._json(`${this.baseUrl}/trajectories/fork`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    if (res?.ok === true) {
+      this.cache.invalidate({ ns: 'workspace-sync' })
+      this.cache.invalidate({ ns: 'telemetry' })
+    }
+    return res
+  }
+
+  async compareTrajectories(leftId, rightId = undefined) {
+    if (isPlainObject(leftId)) {
+      const payload = leftId
+      if (isPlainObject(payload.leftTrack) && isPlainObject(payload.rightTrack)) {
+        return await this._json(`${this.baseUrl}/trajectories/compare`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+      }
+      const left = String(payload.leftSessionId ?? payload.left ?? '').trim()
+      const right = String(payload.rightSessionId ?? payload.right ?? '').trim()
+      if (payload.method === 'POST') {
+        return await this._json(`${this.baseUrl}/trajectories/compare`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ leftSessionId: left, rightSessionId: right }),
+        })
+      }
+      const params = new URLSearchParams()
+      if (left) params.set('left', left)
+      if (right) params.set('right', right)
+      const qs = params.toString()
+      return await this._json(`${this.baseUrl}/trajectories/compare${qs ? `?${qs}` : ''}`)
+    }
+    const params = new URLSearchParams()
+    if (leftId !== undefined && leftId !== null && String(leftId).trim()) params.set('left', String(leftId).trim())
+    if (rightId !== undefined && rightId !== null && String(rightId).trim()) params.set('right', String(rightId).trim())
+    const qs = params.toString()
+    return await this._json(`${this.baseUrl}/trajectories/compare${qs ? `?${qs}` : ''}`)
   }
 
   close() {
