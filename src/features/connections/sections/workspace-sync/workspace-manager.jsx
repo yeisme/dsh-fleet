@@ -53,8 +53,63 @@ function compactPath(fullPath) {
 function basenameOf(fullPath) {
   const s = String(fullPath ?? '').trim()
   if (!s) return '未命名工作区'
-  const parts = s.split(/[\\/]/).filter(Boolean)
-  return parts[parts.length - 1] || s
+  const norm = s.replace(/[\\/]+$/, '')
+  if (!norm) return '/'
+  const parts = norm.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] || norm
+}
+
+const SYSTEM_ANCESTOR_PATHS = new Set([
+  '/',
+  '/users',
+  '/home',
+  '/tmp',
+  '/var',
+  '/private',
+  '/private/tmp',
+  '/private/var',
+  '/etc',
+  '/opt',
+  '/usr',
+  '/system',
+  '/volumes',
+  '/library',
+  '/applications',
+])
+
+export function isHomeDirPath(fullPath) {
+  const s = String(fullPath ?? '').trim().replace(/[\\/]+$/, '')
+  if (!s) return false
+  if (s === '~') return true
+  return /^\/(?:Users|home)\/[^/]+$/i.test(s) || /^[A-Za-z]:\\Users\\[^\\]+$/i.test(s)
+}
+
+export function isSystemOrAncestorDir(wsOrPath) {
+  if (wsOrPath && typeof wsOrPath === 'object') {
+    if (wsOrPath.isSystemDir === true) return true
+    return isSystemOrAncestorDir(wsOrPath.path)
+  }
+  const raw = String(wsOrPath ?? '').trim()
+  if (!raw) return false
+  const norm = raw.replace(/\\/g, '/').replace(/\/+$/, '') || '/'
+  if (SYSTEM_ANCESTOR_PATHS.has(norm.toLowerCase())) return true
+  if (/^[a-z]:$/i.test(norm)) return true
+  return false
+}
+
+export function resolveWorkspaceDisplayTitle(ws) {
+  if (!ws || typeof ws !== 'object') return '未命名工作区'
+  const alias = String(ws.alias ?? '').trim()
+  if (alias) return alias
+  const rawTitle = String(ws.title ?? '').trim()
+  const wsPath = String(ws.path ?? '').trim()
+  if (rawTitle === '~') {
+    return isHomeDirPath(wsPath) ? '主目录 (~)' : basenameOf(wsPath)
+  }
+  if (!rawTitle) {
+    return isHomeDirPath(wsPath) ? '主目录 (~)' : basenameOf(wsPath)
+  }
+  return rawTitle
 }
 
 function SegmentedBar({ value, onChange, options, ariaLabel }) {
@@ -132,9 +187,10 @@ export function buildFallbackWorkspaceCatalog(bindings = [], prefs = null) {
       const tagIds = Array.isArray(meta.tags) ? meta.tags : []
       byPath.set(key, {
         path: key,
-        title: titleHint || basenameOf(key),
+        title: resolveWorkspaceDisplayTitle({ path: key, title: titleHint }),
         alias: meta.alias || '',
         note: meta.note || '',
+        isSystemDir: isSystemOrAncestorDir(key),
         pinned: meta.pinned === true,
         hidden: hiddenWs.has(key),
         hiddenAt: meta.hiddenAt || null,
@@ -265,8 +321,13 @@ function hydrateWorkspaceEntry(ws, prefs) {
       })
     : []
 
+  const normalizedTitle = resolveWorkspaceDisplayTitle({ path: ws.path, title: ws.title })
+  const isSystemDir = isSystemOrAncestorDir(ws)
+
   return {
     ...ws,
+    title: normalizedTitle,
+    isSystemDir,
     alias,
     note,
     pinned,
@@ -448,6 +509,7 @@ export function WorkspaceManager({
   const [editTagColor, setEditTagColor] = useState('blue')
   const [confirmDeleteTagId, setConfirmDeleteTagId] = useState(null)
   const [bulkTagPickerOpen, setBulkTagPickerOpen] = useState(false)
+  const [systemDirsOpen, setSystemDirsOpen] = useState(false)
 
   const allTags = Array.isArray(effectivePrefs.tags) ? effectivePrefs.tags : []
 
@@ -462,6 +524,18 @@ export function WorkspaceManager({
     () => filterWorkspaceCatalog(hydratedCatalog, { query, visibility, engine: engineFilter, tagIds: selectedTags }),
     [hydratedCatalog, query, visibility, engineFilter, selectedTags],
   )
+
+  const { projectWorkspaces, systemWorkspaces } = useMemo(() => {
+    const projects = []
+    const systems = []
+    for (const ws of filteredCatalog) {
+      if (ws?.isSystemDir) systems.push(ws)
+      else projects.push(ws)
+    }
+    return { projectWorkspaces: projects, systemWorkspaces: systems }
+  }, [filteredCatalog])
+
+  const systemSectionExpanded = systemDirsOpen || Boolean(query.trim())
 
   const hiddenCount = useMemo(() => hydratedCatalog.filter((w) => w.hidden).length, [hydratedCatalog])
   const pinnedCount = useMemo(() => hydratedCatalog.filter((w) => w.pinned).length, [hydratedCatalog])
@@ -590,6 +664,312 @@ export function WorkspaceManager({
     { value: 'herdr', label: '含 Herdr' },
     { value: 'mixed', label: '混编' },
   ]
+
+  const renderWorkspaceRow = (ws) => {
+    const isExpanded = expandedKeys.has(ws.path)
+    const isSelected = selectedKeys.has(ws.path)
+    const isEditing = editingWs === ws.path
+    const displayName = resolveWorkspaceDisplayTitle(ws)
+
+    return (
+      <div
+        key={ws.path}
+        className="connections-row fl-ws-row"
+        data-ws-row={ws.path}
+        data-ws-hidden={ws.hidden ? 'true' : 'false'}
+        data-ws-pinned={ws.pinned ? 'true' : 'false'}
+        data-ws-system={ws.isSystemDir ? 'true' : 'false'}
+        style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}
+      >
+        {/* Primary Workspace Row */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <input
+            type="checkbox"
+            checked={isSelected}
+            aria-label={`选择工作区 ${displayName}`}
+            onChange={() => toggleSelect(ws.path)}
+          />
+          <button
+            type="button"
+            aria-expanded={isExpanded}
+            aria-label={isExpanded ? '收起子会话' : '展开子会话'}
+            onClick={() => toggleExpand(ws.path)}
+            style={{
+              border: 0,
+              background: 'transparent',
+              color: 'var(--fl-text-2)',
+              padding: 2,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+            }}
+          >
+            {isExpanded ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+          </button>
+
+          <DshTooltip
+            content={ws.pinned ? '取消置顶工作区' : '置顶工作区'}
+            fallback={null}
+          >
+            <button
+              type="button"
+              aria-pressed={ws.pinned}
+              aria-label={ws.pinned ? '取消置顶' : '置顶'}
+              onClick={() => { void toggleWorkspacePin(ws.path, clientOpt); void onRefresh?.() }}
+              style={{
+                border: 0,
+                background: 'transparent',
+                color: ws.pinned ? 'var(--fl-accent)' : 'var(--fl-text-3)',
+                padding: 2,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+              }}
+            >
+              <IconPin size={13} filled={ws.pinned} />
+            </button>
+          </DshTooltip>
+
+          <IconFolder size={14} />
+
+          <div style={{ minWidth: 160, flex: '1 1 200px' }}>
+            {isEditing ? (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                <input
+                  type="text"
+                  value={editAlias}
+                  onChange={(e) => setEditAlias(e.target.value)}
+                  placeholder="工作区别名…"
+                  aria-label="工作区别名"
+                  style={{
+                    minHeight: 26,
+                    padding: '2px 7px',
+                    borderRadius: 6,
+                    border: '1px solid var(--fl-edge-strong)',
+                    background: 'var(--fl-bg-panel-solid)',
+                    color: 'var(--fl-text-1)',
+                    fontSize: 12,
+                  }}
+                />
+                <input
+                  type="text"
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  placeholder="备注…"
+                  aria-label="工作区备注"
+                  style={{
+                    minHeight: 26,
+                    padding: '2px 7px',
+                    borderRadius: 6,
+                    border: '1px solid var(--fl-edge-strong)',
+                    background: 'var(--fl-bg-panel-solid)',
+                    color: 'var(--fl-text-1)',
+                    fontSize: 12,
+                    flex: 1,
+                    minWidth: 120,
+                  }}
+                />
+                <button type="button" className="connections-primary" style={{ padding: '3px 9px', fontSize: 11 }} onClick={() => void saveEditWs(ws.path)}>
+                  保存
+                </button>
+                <button type="button" className="connections-link" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => setEditingWs(null)}>
+                  取消
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 13 }}>{displayName}</strong>
+                <button
+                  type="button"
+                  aria-label="编辑别名与备注"
+                  onClick={() => startEditWs(ws)}
+                  style={{
+                    border: 0,
+                    background: 'transparent',
+                    color: 'var(--fl-text-3)',
+                    padding: 2,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                  }}
+                >
+                  <IconEdit size={11} />
+                </button>
+                {ws.isSystemDir && <span className="connections-chip">系统目录</span>}
+                {ws.hidden && <span className="connections-chip">已隐藏</span>}
+                {ws.whitelisted && <span className="connections-chip">白名单</span>}
+              </div>
+            )}
+            <div className="connections-muted" title={ws.path} style={{ fontSize: 11 }}>
+              {compactPath(ws.path)}
+              {ws.note && !isEditing ? ` · ${ws.note}` : ''}
+            </div>
+          </div>
+
+          {/* Source Counts */}
+          <div className="connections-chips">
+            {Number(ws.acpCount || 0) > 0 && (
+              <span className="connections-chip">ACP · {ws.acpCount}</span>
+            )}
+            {Number(ws.herdrCount || 0) > 0 && (
+              <span className="connections-chip">Herdr · {ws.herdrCount}</span>
+            )}
+            {Number(ws.blockedCount || 0) > 0 && (
+              <span className="connections-status-pill connections-status-pill--warn">
+                待审批 · {ws.blockedCount}
+              </span>
+            )}
+          </div>
+
+          {/* Workspace Tags + Inline +Tag Picker */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+            {(ws.tags || []).map((tag) => (
+              <span
+                key={tag.id}
+                className="fl-tag-chip"
+                data-color={tag.color || 'blue'}
+                style={{ padding: '1px 7px', borderRadius: 999, fontSize: 11 }}
+              >
+                {tag.label}
+              </span>
+            ))}
+            <InlineTagPicker
+              allTags={allTags}
+              selectedIds={ws.tagIds || []}
+              onToggle={(tagId) => { void toggleWorkspaceTag(ws.path, tagId, clientOpt); void onRefresh?.() }}
+            />
+          </div>
+
+          {/* Hide / Restore Workspace */}
+          <button
+            type="button"
+            className="connections-link"
+            style={{ padding: '4px 9px', fontSize: 11.5 }}
+            onClick={() => void handleHideToggle(ws)}
+          >
+            <IconEye size={12} />
+            <span>{ws.hidden ? '恢复显示' : '隐藏'}</span>
+          </button>
+        </div>
+
+        {/* Expanded Child Sessions & Quick Launch */}
+        {isExpanded && (
+          <div
+            data-ws-children={ws.path}
+            style={{
+              marginLeft: 26,
+              paddingTop: 8,
+              borderTop: '1px solid var(--fl-edge)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            {(ws.sessions || []).length === 0 ? (
+              <div className="connections-muted" style={{ fontSize: 11.5 }}>该工作区暂无活跃子会话</div>
+            ) : (
+              ws.sessions.map((s) => (
+                <div
+                  key={s.sessionId}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                    padding: '5px 8px',
+                    borderRadius: 7,
+                    background: 'var(--fl-bg-sheet-solid)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 160, flex: 1 }}>
+                    <span className="fl-sb-tag" style={{ fontSize: 10.5 }}>
+                      {s.engine === 'acp' ? 'ACP' : 'Herdr'}
+                    </span>
+                    <strong style={{ fontSize: 12 }}>{s.title || s.sessionId}</strong>
+                    {s.model && <span className="connections-muted">{s.model}</span>}
+                    <span className="connections-chip">{s.status || 'idle'}</span>
+                    {s.hidden && <span className="connections-chip">已隐藏</span>}
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                    {(s.effectiveTags || []).map((tag) => (
+                      <span
+                        key={tag.id}
+                        className="fl-tag-chip"
+                        data-color={tag.color || 'blue'}
+                        title={tag.inherited ? `${tag.label}（继承自工作区）` : tag.label}
+                        style={{ padding: '1px 6px', borderRadius: 999, fontSize: 10.5 }}
+                      >
+                        {tag.label}
+                        {tag.inherited ? ' · 继承' : ''}
+                      </span>
+                    ))}
+                    <InlineTagPicker
+                      allTags={allTags}
+                      selectedIds={s.ownTagIds || []}
+                      onToggle={(tagId) => { void toggleSessionTag(s.sessionId, tagId, clientOpt); void onRefresh?.() }}
+                    />
+                    <button
+                      type="button"
+                      className="connections-link"
+                      style={{ padding: '2px 7px', fontSize: 11 }}
+                      onClick={() => void handleSessionHideToggle(s)}
+                    >
+                      {s.hidden ? '恢复显示' : '隐藏'}
+                    </button>
+                    <button
+                      type="button"
+                      className="connections-link"
+                      style={{ padding: '2px 7px', fontSize: 11 }}
+                      onClick={() => {
+                        if (typeof onOpenSession === 'function') onOpenSession(s.sessionId)
+                        else requestBridgeOpenSession(s.sessionId)
+                      }}
+                    >
+                      <IconExternal size={11} />
+                      <span>打开原生对话</span>
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+
+            {/* Quick Launch Row */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', paddingTop: 2 }}>
+              <span className="connections-muted" style={{ fontSize: 11 }}>快捷新开：</span>
+              <button
+                type="button"
+                className="connections-link"
+                style={{ padding: '3px 8px', fontSize: 11 }}
+                onClick={() => void handleQuickLaunch(ws.path, 'acp', 'claude')}
+              >
+                <IconPlus size={11} />
+                <span>Claude ACP</span>
+              </button>
+              <button
+                type="button"
+                className="connections-link"
+                style={{ padding: '3px 8px', fontSize: 11 }}
+                onClick={() => void handleQuickLaunch(ws.path, 'acp', 'codex')}
+              >
+                <IconPlus size={11} />
+                <span>Codex ACP</span>
+              </button>
+              <button
+                type="button"
+                className="connections-link"
+                style={{ padding: '3px 8px', fontSize: 11 }}
+                onClick={() => void handleQuickLaunch(ws.path, 'herdr', '')}
+              >
+                <IconPlus size={11} />
+                <span>Herdr</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div className="fl-ws-manager" data-workspace-manager="v22" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -944,312 +1324,48 @@ export function WorkspaceManager({
               ? '暂未发现 ACP 或 Herdr 工作区，启动会话后将自动聚合至此'
               : '没有匹配当前筛选条件的工作区'}
           </p>
+        ) : projectWorkspaces.length === 0 ? (
+          <p className="connections-empty">
+            当前筛选条件下仅包含系统/祖先目录，可在下方折叠区展开查看
+          </p>
         ) : (
-          filteredCatalog.map((ws) => {
-            const isExpanded = expandedKeys.has(ws.path)
-            const isSelected = selectedKeys.has(ws.path)
-            const isEditing = editingWs === ws.path
-            const displayName = ws.alias || ws.title || basenameOf(ws.path)
-
-            return (
-              <div
-                key={ws.path}
-                className="connections-row fl-ws-row"
-                data-ws-row={ws.path}
-                data-ws-hidden={ws.hidden ? 'true' : 'false'}
-                data-ws-pinned={ws.pinned ? 'true' : 'false'}
-                style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}
-              >
-                {/* Primary Workspace Row */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <input
-                    type="checkbox"
-                    checked={isSelected}
-                    aria-label={`选择工作区 ${displayName}`}
-                    onChange={() => toggleSelect(ws.path)}
-                  />
-                  <button
-                    type="button"
-                    aria-expanded={isExpanded}
-                    aria-label={isExpanded ? '收起子会话' : '展开子会话'}
-                    onClick={() => toggleExpand(ws.path)}
-                    style={{
-                      border: 0,
-                      background: 'transparent',
-                      color: 'var(--fl-text-2)',
-                      padding: 2,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                    }}
-                  >
-                    {isExpanded ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
-                  </button>
-
-                  <DshTooltip
-                    content={ws.pinned ? '取消置顶工作区' : '置顶工作区'}
-                    fallback={null}
-                  >
-                    <button
-                      type="button"
-                      aria-pressed={ws.pinned}
-                      aria-label={ws.pinned ? '取消置顶' : '置顶'}
-                      onClick={() => { void toggleWorkspacePin(ws.path, clientOpt); void onRefresh?.() }}
-                      style={{
-                        border: 0,
-                        background: 'transparent',
-                        color: ws.pinned ? 'var(--fl-accent)' : 'var(--fl-text-3)',
-                        padding: 2,
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <IconPin size={13} filled={ws.pinned} />
-                    </button>
-                  </DshTooltip>
-
-                  <IconFolder size={14} />
-
-                  <div style={{ minWidth: 160, flex: '1 1 200px' }}>
-                    {isEditing ? (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                        <input
-                          type="text"
-                          value={editAlias}
-                          onChange={(e) => setEditAlias(e.target.value)}
-                          placeholder="工作区别名…"
-                          aria-label="工作区别名"
-                          style={{
-                            minHeight: 26,
-                            padding: '2px 7px',
-                            borderRadius: 6,
-                            border: '1px solid var(--fl-edge-strong)',
-                            background: 'var(--fl-bg-panel-solid)',
-                            color: 'var(--fl-text-1)',
-                            fontSize: 12,
-                          }}
-                        />
-                        <input
-                          type="text"
-                          value={editNote}
-                          onChange={(e) => setEditNote(e.target.value)}
-                          placeholder="备注…"
-                          aria-label="工作区备注"
-                          style={{
-                            minHeight: 26,
-                            padding: '2px 7px',
-                            borderRadius: 6,
-                            border: '1px solid var(--fl-edge-strong)',
-                            background: 'var(--fl-bg-panel-solid)',
-                            color: 'var(--fl-text-1)',
-                            fontSize: 12,
-                            flex: 1,
-                            minWidth: 120,
-                          }}
-                        />
-                        <button type="button" className="connections-primary" style={{ padding: '3px 9px', fontSize: 11 }} onClick={() => void saveEditWs(ws.path)}>
-                          保存
-                        </button>
-                        <button type="button" className="connections-link" style={{ padding: '3px 8px', fontSize: 11 }} onClick={() => setEditingWs(null)}>
-                          取消
-                        </button>
-                      </div>
-                    ) : (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: 13 }}>{displayName}</strong>
-                        <button
-                          type="button"
-                          aria-label="编辑别名与备注"
-                          onClick={() => startEditWs(ws)}
-                          style={{
-                            border: 0,
-                            background: 'transparent',
-                            color: 'var(--fl-text-3)',
-                            padding: 2,
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                          }}
-                        >
-                          <IconEdit size={11} />
-                        </button>
-                        {ws.hidden && <span className="connections-chip">已隐藏</span>}
-                        {ws.whitelisted && <span className="connections-chip">白名单</span>}
-                      </div>
-                    )}
-                    <div className="connections-muted" title={ws.path} style={{ fontSize: 11 }}>
-                      {compactPath(ws.path)}
-                      {ws.note && !isEditing ? ` · ${ws.note}` : ''}
-                    </div>
-                  </div>
-
-                  {/* Source Counts */}
-                  <div className="connections-chips">
-                    {Number(ws.acpCount || 0) > 0 && (
-                      <span className="connections-chip">ACP · {ws.acpCount}</span>
-                    )}
-                    {Number(ws.herdrCount || 0) > 0 && (
-                      <span className="connections-chip">Herdr · {ws.herdrCount}</span>
-                    )}
-                    {Number(ws.blockedCount || 0) > 0 && (
-                      <span className="connections-status-pill connections-status-pill--warn">
-                        待审批 · {ws.blockedCount}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Workspace Tags + Inline +Tag Picker */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                    {(ws.tags || []).map((tag) => (
-                      <span
-                        key={tag.id}
-                        className="fl-tag-chip"
-                        data-color={tag.color || 'blue'}
-                        style={{ padding: '1px 7px', borderRadius: 999, fontSize: 11 }}
-                      >
-                        {tag.label}
-                      </span>
-                    ))}
-                    <InlineTagPicker
-                      allTags={allTags}
-                      selectedIds={ws.tagIds || []}
-                      onToggle={(tagId) => { void toggleWorkspaceTag(ws.path, tagId, clientOpt); void onRefresh?.() }}
-                    />
-                  </div>
-
-                  {/* Hide / Restore Workspace */}
-                  <button
-                    type="button"
-                    className="connections-link"
-                    style={{ padding: '4px 9px', fontSize: 11.5 }}
-                    onClick={() => void handleHideToggle(ws)}
-                  >
-                    <IconEye size={12} />
-                    <span>{ws.hidden ? '恢复显示' : '隐藏'}</span>
-                  </button>
-                </div>
-
-                {/* Expanded Child Sessions & Quick Launch */}
-                {isExpanded && (
-                  <div
-                    data-ws-children={ws.path}
-                    style={{
-                      marginLeft: 26,
-                      paddingTop: 8,
-                      borderTop: '1px solid var(--fl-edge)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 6,
-                    }}
-                  >
-                    {(ws.sessions || []).length === 0 ? (
-                      <div className="connections-muted" style={{ fontSize: 11.5 }}>该工作区暂无活跃子会话</div>
-                    ) : (
-                      ws.sessions.map((s) => (
-                        <div
-                          key={s.sessionId}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 8,
-                            flexWrap: 'wrap',
-                            padding: '5px 8px',
-                            borderRadius: 7,
-                            background: 'var(--fl-bg-sheet-solid)',
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 160, flex: 1 }}>
-                            <span className="fl-sb-tag" style={{ fontSize: 10.5 }}>
-                              {s.engine === 'acp' ? 'ACP' : 'Herdr'}
-                            </span>
-                            <strong style={{ fontSize: 12 }}>{s.title || s.sessionId}</strong>
-                            {s.model && <span className="connections-muted">{s.model}</span>}
-                            <span className="connections-chip">{s.status || 'idle'}</span>
-                            {s.hidden && <span className="connections-chip">已隐藏</span>}
-                          </div>
-
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                            {(s.effectiveTags || []).map((tag) => (
-                              <span
-                                key={tag.id}
-                                className="fl-tag-chip"
-                                data-color={tag.color || 'blue'}
-                                title={tag.inherited ? `${tag.label}（继承自工作区）` : tag.label}
-                                style={{ padding: '1px 6px', borderRadius: 999, fontSize: 10.5 }}
-                              >
-                                {tag.label}
-                                {tag.inherited ? ' · 继承' : ''}
-                              </span>
-                            ))}
-                            <InlineTagPicker
-                              allTags={allTags}
-                              selectedIds={s.ownTagIds || []}
-                              onToggle={(tagId) => { void toggleSessionTag(s.sessionId, tagId, clientOpt); void onRefresh?.() }}
-                            />
-                            <button
-                              type="button"
-                              className="connections-link"
-                              style={{ padding: '2px 7px', fontSize: 11 }}
-                              onClick={() => void handleSessionHideToggle(s)}
-                            >
-                              {s.hidden ? '恢复显示' : '隐藏'}
-                            </button>
-                            <button
-                              type="button"
-                              className="connections-link"
-                              style={{ padding: '2px 7px', fontSize: 11 }}
-                              onClick={() => {
-                                if (typeof onOpenSession === 'function') onOpenSession(s.sessionId)
-                                else requestBridgeOpenSession(s.sessionId)
-                              }}
-                            >
-                              <IconExternal size={11} />
-                              <span>打开原生对话</span>
-                            </button>
-                          </div>
-                        </div>
-                      ))
-                    )}
-
-                    {/* Quick Launch Row */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', paddingTop: 2 }}>
-                      <span className="connections-muted" style={{ fontSize: 11 }}>快捷新开：</span>
-                      <button
-                        type="button"
-                        className="connections-link"
-                        style={{ padding: '3px 8px', fontSize: 11 }}
-                        onClick={() => void handleQuickLaunch(ws.path, 'acp', 'claude')}
-                      >
-                        <IconPlus size={11} />
-                        <span>Claude ACP</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="connections-link"
-                        style={{ padding: '3px 8px', fontSize: 11 }}
-                        onClick={() => void handleQuickLaunch(ws.path, 'acp', 'codex')}
-                      >
-                        <IconPlus size={11} />
-                        <span>Codex ACP</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="connections-link"
-                        style={{ padding: '3px 8px', fontSize: 11 }}
-                        onClick={() => void handleQuickLaunch(ws.path, 'herdr', '')}
-                      >
-                        <IconPlus size={11} />
-                        <span>Herdr</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )
-          })
+          projectWorkspaces.map(renderWorkspaceRow)
         )}
       </div>
+
+      {/* Collapsible System / Ancestor Directories Footer */}
+      {systemWorkspaces.length > 0 && (
+        <div
+          className="connections-group fl-ws-system-group"
+          data-ws-system-section="true"
+          style={{ borderStyle: 'dashed' }}
+        >
+          <div className="connections-row" style={{ justifyContent: 'space-between', paddingBlock: 7 }}>
+            <button
+              type="button"
+              className="connections-link"
+              aria-expanded={systemSectionExpanded}
+              data-ws-system-toggle="true"
+              onClick={() => setSystemDirsOpen((v) => !v)}
+              style={{
+                border: 0,
+                background: 'transparent',
+                padding: '2px 4px',
+                fontSize: 12,
+                fontWeight: 550,
+                color: 'var(--fl-text-2)',
+              }}
+            >
+              {systemSectionExpanded ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+              <span>系统/祖先目录 ({systemWorkspaces.length})</span>
+            </button>
+            <span className="connections-muted" style={{ fontSize: 11 }}>
+              {systemSectionExpanded ? '已展开，支持隐藏/恢复或打标' : '默认折叠以保持项目列表清爽，搜索时自动展开'}
+            </span>
+          </div>
+          {systemSectionExpanded && systemWorkspaces.map(renderWorkspaceRow)}
+        </div>
+      )}
     </div>
   )
 }

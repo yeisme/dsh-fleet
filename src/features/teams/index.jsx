@@ -11,6 +11,7 @@ import {
   DshFileTypeIcon,
   DshSegmentedControl,
 } from '../../ui/dsh-bridge.jsx'
+import { AppleSelect } from '../../ui/primitives/apple-select.jsx'
 import {
   ImMentionComposer,
   ImMessageFeed,
@@ -76,6 +77,25 @@ function sourceMeta(source) {
   if (s === 'dsh-native' || s === 'dsh') return { label: 'DSH 原生 Team', tone: 'fl-team-ac' }
   if (s === 'swarm') return { label: 'Swarm', tone: 'fl-team-cy' }
   return { label: '跨引擎混编', tone: 'fl-team-tl' }
+}
+
+export function isSoloSwarmTeam(team) {
+  if (!team || typeof team !== 'object') return false
+  if (team.isSoloSwarm === true) return true
+  const src = String(team.source || '').toLowerCase()
+  const count = Array.isArray(team.members) ? team.members.length : 0
+  return src === 'swarm' && count <= 1
+}
+
+export function partitionTeamsByPriority(teams = []) {
+  const primaryTeams = []
+  const soloSwarmTeams = []
+  for (const team of Array.isArray(teams) ? teams : []) {
+    if (!team) continue
+    if (isSoloSwarmTeam(team)) soloSwarmTeams.push(team)
+    else primaryTeams.push(team)
+  }
+  return { primaryTeams, soloSwarmTeams }
 }
 
 function runtimeMeta(member) {
@@ -436,9 +456,22 @@ export function TeamsView({
     })
   }, [snapshot, panes, paneById, localMessages, localMsgPatches, localTasks])
 
-  const selectedTeam = useMemo(() => (
-    teams.length === 0 ? null : (teams.find((t) => String(t.id) === String(selectedTeamId)) || teams[0])
-  ), [teams, selectedTeamId])
+  const { primaryTeams, soloSwarmTeams } = useMemo(
+    () => partitionTeamsByPriority(teams),
+    [teams],
+  )
+
+  const selectedTeam = useMemo(() => {
+    if (teams.length === 0) return null
+    const explicit = teams.find((t) => String(t.id) === String(selectedTeamId))
+    if (explicit) return explicit
+    return primaryTeams[0] || soloSwarmTeams[0] || teams[0]
+  }, [teams, primaryTeams, soloSwarmTeams, selectedTeamId])
+
+  const selectedIsSolo = useMemo(
+    () => Boolean(selectedTeam && isSoloSwarmTeam(selectedTeam)),
+    [selectedTeam],
+  )
 
   useEffect(() => {
     if (selectedTeam && String(selectedTeam.id) !== String(selectedTeamId)) {
@@ -970,31 +1003,56 @@ export function TeamsView({
   return (
     <div className="fl-team-page fl-team-c" data-fleet-view="teams" aria-label="编队管理">
       <header className="fl-team-strip fl-team-b">
-        <div className="fl-team-pills fl-team-r" role="tablist" aria-label="编队列表">
-          {teams.map((team) => {
-            const active = selectedTeam && String(team.id) === String(selectedTeam.id)
-            const src = sourceMeta(team.source)
-            const tConflicts = conflictsForTeam(team)
-            const paused = team.state === 'paused' || team.paused === true
-            return (
-              <button
-                key={team.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className={`fl-team-pill${active ? ' is-active' : ''}`}
-                onClick={() => { setSelectedTeamId(team.id); setConfirmDisband(false) }}
-              >
-                <span className="fl-team-t" style={{ maxWidth: '160px' }}>{team.name || team.id}</span>
-                <span className={`fl-team-tag ${src.tone}`}>{src.label}</span>
-                <span className="fl-team-d dsh-fleet-num">{team.members.length} 人</span>
-                {paused && <span className="fl-team-tag fl-team-wn">已暂停</span>}
-                {tConflicts.length > 0 && (
-                  <span className="fl-team-tag fl-team-er dsh-fleet-num"><IconGitConflict size={10} />{tConflicts.length}</span>
-                )}
-              </button>
-            )
-          })}
+        <div className="fl-team-r" style={{ minWidth: 0, flex: 1, gap: '8px' }}>
+          <div className="fl-team-pills fl-team-r" role="tablist" aria-label="编队列表" data-team-primary-pills="true">
+            {primaryTeams.map((team) => {
+              const active = selectedTeam && String(team.id) === String(selectedTeam.id)
+              const src = sourceMeta(team.source)
+              const tConflicts = conflictsForTeam(team)
+              const paused = team.state === 'paused' || team.paused === true
+              return (
+                <button
+                  key={team.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`fl-team-pill${active ? ' is-active' : ''}`}
+                  onClick={() => { setSelectedTeamId(team.id); setConfirmDisband(false) }}
+                >
+                  <span className="fl-team-t" style={{ maxWidth: '160px' }}>{team.name || team.id}</span>
+                  <span className={`fl-team-tag ${src.tone}`}>{src.label}</span>
+                  <span className="fl-team-d dsh-fleet-num">{team.members.length} 人</span>
+                  {paused && <span className="fl-team-tag fl-team-wn">已暂停</span>}
+                  {tConflicts.length > 0 && (
+                    <span className="fl-team-tag fl-team-er dsh-fleet-num"><IconGitConflict size={10} />{tConflicts.length}</span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+
+          {soloSwarmTeams.length > 0 && (
+            <div className="fl-team-r" data-team-solo-picker="true" style={{ flexShrink: 0 }}>
+              <span className="fl-team-d dsh-fleet-num" style={{ fontSize: '11.5px', whiteSpace: 'nowrap' }}>
+                单人会话 ({soloSwarmTeams.length})
+              </span>
+              <AppleSelect
+                value={selectedIsSolo && selectedTeam ? String(selectedTeam.id) : ''}
+                placeholder={`切换单人会话 (${soloSwarmTeams.length})`}
+                ariaLabel={`单人会话 (${soloSwarmTeams.length})`}
+                options={soloSwarmTeams.map((t) => ({
+                  value: String(t.id),
+                  label: t.name || t.id,
+                }))}
+                onChange={(val) => {
+                  if (val) {
+                    setSelectedTeamId(val)
+                    setConfirmDisband(false)
+                  }
+                }}
+              />
+            </div>
+          )}
         </div>
 
         <div className="fl-team-r">
