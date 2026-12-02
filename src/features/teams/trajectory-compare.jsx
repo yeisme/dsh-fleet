@@ -5,6 +5,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { AppleSelect } from '../../ui/primitives/apple-select.jsx'
+import { UnifiedDiffViewer } from '../../ui/primitives/unified-diff-viewer.jsx'
 import {
   IconBookmark,
   IconCheck,
@@ -267,21 +268,7 @@ const ROW_STATUS_META = Object.freeze({
   'only-right': { label: '仅对比 B', cls: 'fl-team-tag fl-team-ok' },
 })
 
-function renderDiffLines(diffText) {
-  const lines = String(diffText || '').split('\n').slice(0, 160)
-  return lines.map((line, idx) => {
-    const cls = line.startsWith('+++') || line.startsWith('---')
-      ? 'fl-tt-dl is-meta'
-      : line.startsWith('@@')
-        ? 'fl-tt-dl is-hunk'
-        : line.startsWith('+')
-          ? 'fl-tt-dl is-add'
-          : line.startsWith('-')
-            ? 'fl-tt-dl is-del'
-            : 'fl-tt-dl'
-    return <div key={idx} className={cls}>{line || ' '}</div>
-  })
-}
+const DEFAULT_COMPARE_TARGET = 'working-tree'
 
 export function TrajectoryComparePanel({
   transport = null,
@@ -339,6 +326,7 @@ export function TrajectoryComparePanel({
   const [cpNotice, setCpNotice] = useState('')
   const [cpError, setCpError] = useState('')
   const [diffById, setDiffById] = useState({})
+  const [diffTargetById, setDiffTargetById] = useState({})
   const [openDiffId, setOpenDiffId] = useState('')
   const [confirmRestoreId, setConfirmRestoreId] = useState('')
 
@@ -459,6 +447,45 @@ export function TrajectoryComparePanel({
     }
   }
 
+  const loadCheckpointDiff = async (id, against = DEFAULT_COMPARE_TARGET) => {
+    const cacheKey = `${id}::${against}`
+    if (diffById[cacheKey]) return
+    if (typeof transport?.diffCheckpoint !== 'function') {
+      setDiffById((prev) => ({ ...prev, [cacheKey]: { stat: '', diff: '当前离线模式暂无 Diff 数据', structuredFiles: null, truncated: false } }))
+      return
+    }
+    setCpBusyKey(`diff:${id}`)
+    setCpError('')
+    try {
+      const res = against === DEFAULT_COMPARE_TARGET
+        ? await transport.diffCheckpoint(id)
+        : await transport.diffCheckpoint(id, { against })
+      if (!res || res.ok === false) {
+        setDiffById((prev) => ({
+          ...prev,
+          [cacheKey]: { stat: '', diff: String(res?.message || res?.reason || '获取 Diff 失败'), structuredFiles: null, truncated: false },
+        }))
+        return
+      }
+      setDiffById((prev) => ({
+        ...prev,
+        [cacheKey]: {
+          stat: String(res.stat || ''),
+          diff: String(res.diff || '工作区与该快照无差异'),
+          structuredFiles: Array.isArray(res.structuredFiles) ? res.structuredFiles : null,
+          truncated: Boolean(res.truncated),
+        },
+      }))
+    } catch (error) {
+      setDiffById((prev) => ({
+        ...prev,
+        [cacheKey]: { stat: '', diff: String(error?.message || error || '获取 Diff 失败'), structuredFiles: null, truncated: false },
+      }))
+    } finally {
+      setCpBusyKey('')
+    }
+  }
+
   const handleToggleDiff = async (cp) => {
     const id = String(cp?.id || '')
     if (!id) return
@@ -467,31 +494,16 @@ export function TrajectoryComparePanel({
       return
     }
     setOpenDiffId(id)
-    if (diffById[id]) return
-    if (typeof transport?.diffCheckpoint !== 'function') {
-      setDiffById((prev) => ({ ...prev, [id]: { stat: '', diff: '当前离线模式暂无 Diff 数据' } }))
-      return
-    }
-    setCpBusyKey(`diff:${id}`)
-    setCpError('')
-    try {
-      const res = await transport.diffCheckpoint(id)
-      if (!res || res.ok === false) {
-        setDiffById((prev) => ({ ...prev, [id]: { stat: '', diff: String(res?.message || res?.reason || '获取 Diff 失败') } }))
-        return
-      }
-      setDiffById((prev) => ({
-        ...prev,
-        [id]: {
-          stat: String(res.stat || ''),
-          diff: String(res.diff || '工作区与该快照无差异'),
-        },
-      }))
-    } catch (error) {
-      setDiffById((prev) => ({ ...prev, [id]: { stat: '', diff: String(error?.message || error || '获取 Diff 失败') } }))
-    } finally {
-      setCpBusyKey('')
-    }
+    const against = diffTargetById[id] || DEFAULT_COMPARE_TARGET
+    await loadCheckpointDiff(id, against)
+  }
+
+  const handleChangeDiffTarget = async (cp, nextTarget) => {
+    const id = String(cp?.id || '')
+    const against = String(nextTarget || DEFAULT_COMPARE_TARGET)
+    if (!id) return
+    setDiffTargetById((prev) => ({ ...prev, [id]: against }))
+    await loadCheckpointDiff(id, against)
   }
 
   const handleForkFromCheckpoint = async (cp) => {
@@ -610,7 +622,23 @@ export function TrajectoryComparePanel({
               const fileCount = Number.isFinite(cp.fileCount) ? cp.fileCount : (Array.isArray(cp.dirtyFiles) ? cp.dirtyFiles.length : 0)
               const isConfirming = confirmRestoreId === id
               const isDiffOpen = openDiffId === id
-              const diffObj = diffById[id]
+              const compareTarget = diffTargetById[id] || DEFAULT_COMPARE_TARGET
+              const diffObj = diffById[`${id}::${compareTarget}`]
+              const targetOptions = [
+                { value: DEFAULT_COMPARE_TARGET, label: '当前工作区' },
+                { value: 'HEAD', label: 'HEAD' },
+                ...checkpoints
+                  .filter((other) => {
+                    const oid = String(other?.id || '')
+                    if (!oid || oid === id) return false
+                    if (cp.cwd && other.cwd && cp.cwd !== other.cwd) return false
+                    return true
+                  })
+                  .map((other) => ({
+                    value: String(other.id),
+                    label: `${other.label || other.branch || String(other.id).slice(0, 8)} · ${formatTimestamp(other.createdAt)}`,
+                  })),
+              ]
               return (
                 <div key={id} className="fl-tt-item" data-tt-cp-id={id}>
                   <div className="fl-tt-row">
@@ -686,10 +714,26 @@ export function TrajectoryComparePanel({
                   </div>
                   {isDiffOpen && (
                     <div className="fl-tt-diff" data-tt-diff-viewer={id}>
-                      {diffObj?.stat && <div className="fl-tt-diff-stat fl-team-mono">{diffObj.stat}</div>}
-                      <pre className="fl-tt-diff-pre fl-team-mono">
-                        {cpBusyKey === `diff:${id}` ? '正在计算 Diff…' : renderDiffLines(diffObj?.diff || '')}
-                      </pre>
+                      <UnifiedDiffViewer
+                        compact
+                        files={diffObj?.structuredFiles || null}
+                        diffText={diffObj?.diff || ''}
+                        stat={diffObj?.stat || ''}
+                        truncated={Boolean(diffObj?.truncated)}
+                        loading={cpBusyKey === `diff:${id}`}
+                        headerExtra={(
+                          <span className="fl-tt-target-picker" data-tt-compare-target={id}>
+                            <span className="fl-team-d">对比目标</span>
+                            <AppleSelect
+                              size="compact"
+                              value={compareTarget}
+                              options={targetOptions}
+                              ariaLabel="选择快照对比目标"
+                              onChange={(val) => void handleChangeDiffTarget(cp, val)}
+                            />
+                          </span>
+                        )}
+                      />
                     </div>
                   )}
                 </div>

@@ -37,6 +37,11 @@ import {
 } from './icons.jsx'
 import { computeDiffOverviewMarks } from './terminal-diff-helpers.js'
 import { AppleSelect } from '../ui/primitives/apple-select.jsx'
+import {
+  DshFileTypeIcon,
+  DshSegmentedControl,
+  useDshCodeHighlighter,
+} from '../ui/dsh-bridge.jsx'
 import { GitCommitGraph } from './git-graph.jsx'
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/
@@ -502,13 +507,13 @@ function detectLanguage(filePath) {
 }
 
 const SYNTAX_STYLE = {
-  keyword: { color: 'var(--dsw-alias-chart-system, var(--fleet-ansi-magenta, #8250df))' },
-  string: { color: 'var(--dsw-alias-state-success-primary, var(--fleet-ansi-green, #1a7f37))' },
-  comment: { color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))', fontStyle: 'italic' },
-  number: { color: 'var(--dsw-alias-chart-messages, var(--fleet-ansi-blue, #0969da))' },
-  type: { color: 'var(--dsw-alias-chart-tools, var(--fleet-ansi-cyan, #1b7c83))' },
-  attr: { color: 'var(--dsw-alias-state-business-primary, var(--fleet-ansi-blue, #0969da))' },
-  heading: { color: 'var(--dsw-alias-state-business-primary, var(--fleet-accent))', fontWeight: 600 },
+  keyword: { color: 'var(--fleet-syn-keyword, var(--fleet-ansi-magenta, #8250df))' },
+  string: { color: 'var(--fleet-syn-string, var(--fleet-ansi-green, #1a7f37))' },
+  comment: { color: 'var(--fleet-syn-comment, var(--fleet-text-3))', fontStyle: 'italic' },
+  number: { color: 'var(--fleet-syn-number, var(--fleet-ansi-blue, #0969da))' },
+  type: { color: 'var(--fleet-syn-type, var(--fleet-ansi-cyan, #1b7c83))' },
+  attr: { color: 'var(--fleet-syn-attr, var(--fleet-ansi-blue, #0969da))' },
+  heading: { color: 'var(--fleet-syn-heading, var(--fleet-accent))', fontWeight: 600 },
 }
 
 /**
@@ -803,7 +808,48 @@ function buildAnnotatedHunk(lines) {
   return { unifiedLines, splitRows }
 }
 
-function renderSyntaxTokens(text, filePath, keyPrefix) {
+function FileHighlighterScope({ filePath, children }) {
+  const highlighter = useDshCodeHighlighter(filePath)
+  return children(highlighter)
+}
+
+function renderDshHighlighted(highlighter, text, keyPrefix) {
+  if (!highlighter || !text) return null
+  try {
+    let raw = null
+    if (typeof highlighter === 'function') raw = highlighter(text)
+    else if (typeof highlighter.highlightLine === 'function') raw = highlighter.highlightLine(text)
+    else if (typeof highlighter.highlight === 'function') raw = highlighter.highlight(text)
+    else if (typeof highlighter.tokens === 'function') raw = highlighter.tokens(text)
+    if (raw == null) return null
+    if (Array.isArray(raw) && raw.length > 0 && typeof raw[0] === 'object' && 'content' in raw[0]) {
+      return raw.map((tok, i) => (
+        <span key={`${keyPrefix}-dsh-${i}`} style={tok.color ? { color: tok.color } : undefined}>
+          {tok.content}
+        </span>
+      ))
+    }
+    return raw
+  } catch {
+    return null
+  }
+}
+
+function renderSplitFilePath(rawPath) {
+  const p = String(rawPath || '')
+  const idx = p.lastIndexOf('/')
+  if (idx < 0) return <strong style={{ fontWeight: 600, color: 'var(--fleet-text)' }}>{p}</strong>
+  return (
+    <>
+      <span style={{ color: 'var(--fleet-text-3)', fontWeight: 420 }}>{p.slice(0, idx + 1)}</span>
+      <strong style={{ fontWeight: 600, color: 'var(--fleet-text)' }}>{p.slice(idx + 1)}</strong>
+    </>
+  )
+}
+
+function renderSyntaxTokens(text, filePath, keyPrefix, highlighter = null) {
+  const dshNode = renderDshHighlighted(highlighter, text, keyPrefix)
+  if (dshNode != null) return dshNode
   const tokens = highlightCodeLine(text, filePath)
   if (tokens.length === 0) return ''
   if (tokens.length === 1 && tokens[0].kind === 'plain') return tokens[0].text
@@ -822,15 +868,15 @@ function renderSyntaxTokens(text, filePath, keyPrefix) {
   ))
 }
 
-function renderLineSegments(text, segments, type, filePath) {
+function renderLineSegments(text, segments, type, filePath, highlighter = null) {
   if (!segments || segments.length === 0) {
-    return renderSyntaxTokens(text, filePath, 's')
+    return renderSyntaxTokens(text, filePath, 's', highlighter)
   }
   const isAdd = type === 'add'
   const cls = isAdd ? 'dsh-fleet-diff-word-add' : 'dsh-fleet-diff-word-del'
   const bg = isAdd
-    ? 'color-mix(in srgb, var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success)) 24%, transparent)'
-    : 'color-mix(in srgb, var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error)) 24%, transparent)'
+    ? 'color-mix(in srgb, var(--fl-diff-add-marker, var(--fleet-c-success)) 24%, transparent)'
+    : 'color-mix(in srgb, var(--fl-diff-del-marker, var(--fleet-c-error)) 24%, transparent)'
 
   return segments.map((seg, idx) => (
     seg.changed ? (
@@ -839,10 +885,10 @@ function renderLineSegments(text, segments, type, filePath) {
         className={cls}
         style={{ background: bg, borderRadius: 2 }}
       >
-        {renderSyntaxTokens(seg.text, filePath, `c${idx}`)}
+        {renderSyntaxTokens(seg.text, filePath, `c${idx}`, highlighter)}
       </span>
     ) : (
-      <span key={idx}>{renderSyntaxTokens(seg.text, filePath, `u${idx}`)}</span>
+      <span key={idx}>{renderSyntaxTokens(seg.text, filePath, `u${idx}`, highlighter)}</span>
     )
   ))
 }
@@ -868,9 +914,9 @@ function DiffStatMicroBar({ added, removed }) {
             ? 'dsh-fleet-diff-stat-del'
             : 'dsh-fleet-diff-stat-empty'
         const bg = kind === 'add'
-          ? 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))'
+          ? 'var(--fl-diff-add-marker, var(--fleet-c-success))'
           : kind === 'del'
-            ? 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))'
+            ? 'var(--fl-diff-del-marker, var(--fleet-c-error))'
             : 'color-mix(in srgb, var(--fleet-border-strong) 45%, transparent)'
         return (
           <span
@@ -902,16 +948,16 @@ function normalizeStatusBadge(raw) {
 function statusBadgeStyle(code) {
   if (code === 'A') {
     return {
-      color: 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))',
-      borderColor: 'color-mix(in srgb, var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success)) 42%, transparent)',
-      background: 'color-mix(in srgb, var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success)) 10%, transparent)',
+      color: 'var(--fl-diff-add-marker, var(--fleet-c-success))',
+      borderColor: 'color-mix(in srgb, var(--fl-diff-add-marker, var(--fleet-c-success)) 42%, transparent)',
+      background: 'color-mix(in srgb, var(--fl-diff-add-marker, var(--fleet-c-success)) 10%, transparent)',
     }
   }
   if (code === 'D') {
     return {
-      color: 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))',
-      borderColor: 'color-mix(in srgb, var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error)) 42%, transparent)',
-      background: 'color-mix(in srgb, var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error)) 10%, transparent)',
+      color: 'var(--fl-diff-del-marker, var(--fleet-c-error))',
+      borderColor: 'color-mix(in srgb, var(--fl-diff-del-marker, var(--fleet-c-error)) 42%, transparent)',
+      background: 'color-mix(in srgb, var(--fl-diff-del-marker, var(--fleet-c-error)) 10%, transparent)',
     }
   }
   if (code === 'M') {
@@ -931,22 +977,22 @@ function statusBadgeStyle(code) {
 function dshRowVisual(type) {
   if (type === 'add') {
     return {
-      bg: 'var(--dsw-alias-file-diff-added-bg, color-mix(in srgb, var(--fleet-c-success) 12%, transparent))',
-      gutter: 'var(--dsw-alias-file-diff-added-gutter, color-mix(in srgb, var(--fleet-c-success) 18%, transparent))',
-      marker: 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))',
+      bg: 'var(--fl-diff-add-bg, color-mix(in srgb, var(--fleet-c-success) 11%, transparent))',
+      gutter: 'var(--fl-diff-add-gutter, color-mix(in srgb, var(--fleet-c-success) 18%, transparent))',
+      marker: 'var(--fl-diff-add-marker, var(--fleet-c-success))',
     }
   }
   if (type === 'del') {
     return {
-      bg: 'var(--dsw-alias-file-diff-deleted-bg, color-mix(in srgb, var(--fleet-c-error) 12%, transparent))',
-      gutter: 'var(--dsw-alias-file-diff-deleted-gutter, color-mix(in srgb, var(--fleet-c-error) 18%, transparent))',
-      marker: 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))',
+      bg: 'var(--fl-diff-del-bg, color-mix(in srgb, var(--fleet-c-error) 11%, transparent))',
+      gutter: 'var(--fl-diff-del-gutter, color-mix(in srgb, var(--fleet-c-error) 18%, transparent))',
+      marker: 'var(--fl-diff-del-marker, var(--fleet-c-error))',
     }
   }
   return {
     bg: 'transparent',
     gutter: 'transparent',
-    marker: 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+    marker: 'var(--fleet-text-3)',
   }
 }
 
@@ -991,8 +1037,8 @@ function DiffRiskModal({ targetFile, busy, onCancel, onConfirm }) {
           width: 'min(440px, 100%)',
           borderRadius: 12,
           border: '0.5px solid var(--fleet-border-strong)',
-          background: 'var(--dsw-specific-menu, var(--fleet-card))',
-          boxShadow: 'var(--dsw-elevation-prominent, 0 12px 32px rgba(0, 0, 0, 0.2))',
+          background: 'var(--fleet-card)',
+          boxShadow: '0 12px 32px rgba(0, 0, 0, 0.2)',
           padding: '16px 18px',
           display: 'flex',
           flexDirection: 'column',
@@ -1000,7 +1046,7 @@ function DiffRiskModal({ targetFile, busy, onCancel, onConfirm }) {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 14, color: 'var(--dsw-alias-state-error-primary, var(--fleet-c-error))' }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 14, color: 'var(--fleet-c-error)' }}>
             <IconAlert size={16} />
             <span>高危操作确认：丢弃工作区修改</span>
           </span>
@@ -1216,7 +1262,7 @@ function ContextExpanderBar({ gap, onExpand, showButton = true }) {
         borderTop: '0.5px solid var(--fleet-border)',
         borderBottom: '0.5px solid var(--fleet-border)',
         fontSize: 11,
-        color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-2))',
+        color: 'var(--fleet-text-2)',
       }}
     >
       {showButton ? (
@@ -1279,6 +1325,7 @@ function SplitColumns({
   copiedHunkKey,
   onReviewHunk,
 }) {
+  const highlighter = useDshCodeHighlighter(file.path)
   const columns = useRef({ left: null, right: null })
   const offsets = useRef({ left: { scrollLeft: 0, scrollTop: 0 }, right: { scrollLeft: 0, scrollTop: 0 } })
 
@@ -1303,7 +1350,7 @@ function SplitColumns({
       style={{
         display: 'grid',
         gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
-        font: 'var(--dsw-font-markdown-code-block, 12px/22px var(--fleet-mono))',
+        font: '12px/22px var(--fleet-mono)',
         minWidth: 0,
         borderBottomLeftRadius: 10,
         borderBottomRightRadius: 10,
@@ -1321,7 +1368,7 @@ function SplitColumns({
             minWidth: 0,
             overflowX: wrap ? 'hidden' : 'auto',
             overscrollBehavior: 'none',
-            borderLeft: side === 'right' ? '0.5px solid var(--dsw-alias-border-l3, var(--fleet-border))' : 'none',
+            borderLeft: side === 'right' ? '0.5px solid var(--fleet-border)' : 'none',
           }}
         >
           {hunks.map((hunk, hi) => {
@@ -1365,7 +1412,7 @@ function SplitColumns({
                           justifyContent: 'flex-end',
                           paddingRight: 8,
                           paddingLeft: 4,
-                          color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                          color: 'var(--fleet-text-3)',
                           userSelect: 'none',
                         }}
                       >
@@ -1378,7 +1425,7 @@ function SplitColumns({
                           overflowWrap: wrap ? 'anywhere' : 'normal',
                         }}
                       >
-                        {renderSyntaxTokens(ctxRow.text, file.path, `sc-${ctxRow.line}`)}
+                        {renderSyntaxTokens(ctxRow.text, file.path, `sc-${ctxRow.line}`, highlighter)}
                       </span>
                     </div>
                   )
@@ -1400,7 +1447,7 @@ function SplitColumns({
                     background: isHunkActive
                       ? 'color-mix(in srgb, var(--fleet-accent) 14%, var(--fleet-bg-subtle))'
                       : 'color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg-subtle))',
-                    color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-2))',
+                    color: 'var(--fleet-text-2)',
                     borderTop: hi > 0 ? '0.5px solid var(--fleet-border)' : 'none',
                     borderBottom: '0.5px solid var(--fleet-border)',
                     whiteSpace: 'pre',
@@ -1439,7 +1486,7 @@ function SplitColumns({
                 {hunk.splitRows.map((pair, ri) => {
                   const cell = side === 'left' ? pair.left : pair.right
                   const lineNo = side === 'left' ? cell?.oldNum : cell?.newNum
-                  const vis = cell ? dshRowVisual(cell.type) : { bg: 'color-mix(in srgb, var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,0.04)) 55%, transparent)', gutter: 'transparent', marker: 'transparent' }
+                  const vis = cell ? dshRowVisual(cell.type) : { bg: 'var(--fl-diff-empty-bg, color-mix(in srgb, var(--fleet-bg-hover) 55%, transparent))', gutter: 'transparent', marker: 'transparent' }
                   const rowKey = `${file.path}:${side}:${hi}:${ri}`
                   const isHovered = activeLineKey === rowKey || selectedLineKey === rowKey
                   const blameInfo = side === 'right' && blameEnabled && lineNo ? blameByLine?.get(lineNo) : null
@@ -1473,7 +1520,7 @@ function SplitColumns({
                             paddingRight: 8,
                             paddingLeft: 4,
                             background: vis.gutter,
-                            color: cell && (cell.type === 'add' || cell.type === 'del') ? vis.marker : 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                            color: cell && (cell.type === 'add' || cell.type === 'del') ? vis.marker : 'var(--fleet-text-3)',
                             boxShadow: cell && (cell.type === 'add' || cell.type === 'del') ? `inset 3px 0 0 ${vis.marker}` : 'none',
                             userSelect: 'none',
                           }}
@@ -1518,7 +1565,7 @@ function SplitColumns({
                             gap: 16,
                           }}
                         >
-                          <span>{cell ? renderLineSegments(cell.text, cell.segments, cell.type, file.path) : ''}</span>
+                          <span>{cell ? renderLineSegments(cell.text, cell.segments, cell.type, file.path, highlighter) : ''}</span>
                           {isHovered && blameInfo && (
                             <button
                               type="button"
@@ -1536,7 +1583,7 @@ function SplitColumns({
                                 padding: '0 4px',
                                 fontFamily: 'inherit',
                                 fontSize: 11,
-                                color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                                color: 'var(--fleet-text-3)',
                                 opacity: 0.78,
                                 cursor: 'pointer',
                                 whiteSpace: 'nowrap',
@@ -1705,7 +1752,11 @@ function FileTreeBranch({
           >
             {file.status}
           </span>
-          <IconFile size={11} style={{ color: 'var(--fleet-text-3)' }} />
+          <DshFileTypeIcon
+            name={file.path}
+            size={12}
+            fallback={<IconFile size={11} style={{ color: 'var(--fleet-text-3)' }} />}
+          />
           <span style={{ fontFamily: 'var(--fleet-mono)', fontSize: 11, fontWeight: active ? 580 : 480, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {node.name}
           </span>
@@ -2613,7 +2664,7 @@ export function GitDiffView({
                   textDecoration: 'none',
                   fontFamily: 'var(--fleet-mono)',
                   fontSize: 10.5,
-                  color: 'var(--dsw-alias-state-business-primary, var(--fleet-accent))',
+                  color: 'var(--fleet-accent)',
                 }}
               >
                 <IconLink size={11} />
@@ -2629,7 +2680,7 @@ export function GitDiffView({
                   gap: 4,
                   fontFamily: 'var(--fleet-mono)',
                   fontSize: 10.5,
-                  color: 'var(--dsw-alias-state-business-primary, var(--fleet-accent))',
+                  color: 'var(--fleet-accent)',
                 }}
               >
                 <IconLink size={11} />
@@ -2640,51 +2691,61 @@ export function GitDiffView({
 
           {/* GitLens Base Selector */}
           {gitData?.isGit && (
-            <div
-              className="dsh-fleet-diff-base-bar"
-              role="group"
-              aria-label="对比基准选择"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                flexWrap: 'nowrap',
-                padding: 2,
-                borderRadius: 7,
-                border: '0.5px solid var(--fleet-border)',
-                background: 'var(--fleet-bg-subtle)',
-                gap: 2,
-              }}
-            >
-              {DIFF_BASES.map((b) => {
-                const active = activeBase === b.id
-                return (
-                  <button
-                    key={b.id}
-                    type="button"
-                    aria-pressed={active}
-                    className={`dsh-fleet-diff-seg-btn ${active ? 'dsh-fleet-diff-seg-btn--active' : ''}`}
-                    onClick={() => setActiveBase(b.id)}
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <DshSegmentedControl
+                size="sm"
+                value={DIFF_BASES.some((b) => b.id === activeBase) ? activeBase : ''}
+                options={DIFF_BASES.map((b) => ({ value: b.id, label: b.label }))}
+                onChange={(next) => { if (next) setActiveBase(next) }}
+                fallback={(
+                  <div
+                    className="dsh-fleet-diff-base-bar"
+                    role="group"
+                    aria-label="对比基准选择"
                     style={{
-                      padding: '2px 6px',
-                      borderRadius: 5,
-                      border: 'none',
-                      fontSize: 11,
-                      fontWeight: active ? 580 : 420,
-                      background: active ? 'var(--fleet-bg)' : 'transparent',
-                      color: active ? 'var(--fleet-text)' : 'var(--fleet-text-2)',
-                      boxShadow: active ? '0 0.5px 1.5px rgba(0, 0, 0, 0.08)' : 'none',
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      flexWrap: 'nowrap',
+                      padding: 2,
+                      borderRadius: 7,
+                      border: '0.5px solid var(--fleet-border)',
+                      background: 'var(--fleet-bg-subtle)',
+                      gap: 2,
                     }}
                   >
-                    {b.label}
-                  </button>
-                )
-              })}
+                    {DIFF_BASES.map((b) => {
+                      const active = activeBase === b.id
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          aria-pressed={active}
+                          className={`dsh-fleet-diff-seg-btn ${active ? 'dsh-fleet-diff-seg-btn--active' : ''}`}
+                          onClick={() => setActiveBase(b.id)}
+                          style={{
+                            padding: '2px 6px',
+                            borderRadius: 5,
+                            border: 'none',
+                            fontSize: 11,
+                            fontWeight: active ? 580 : 420,
+                            background: active ? 'var(--fleet-bg)' : 'transparent',
+                            color: active ? 'var(--fleet-text)' : 'var(--fleet-text-2)',
+                            boxShadow: active ? '0 0.5px 1.5px rgba(0, 0, 0, 0.08)' : 'none',
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {b.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              />
               <button
                 type="button"
                 aria-pressed={isCustomCommitBase || historyOpen}
-                className={`dsh-fleet-diff-seg-btn ${isCustomCommitBase ? 'dsh-fleet-diff-seg-btn--active' : ''}`}
+                className={`dsh-fleet-ghost-btn dsh-fleet-diff-seg-btn ${isCustomCommitBase ? 'dsh-fleet-ghost-btn--active dsh-fleet-diff-seg-btn--active' : ''}`}
                 onClick={() => {
                   setHistoryScopeFile(selectedPath || null)
                   setHistoryOpen((v) => !v)
@@ -2693,14 +2754,10 @@ export function GitDiffView({
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 3,
-                  padding: '2px 6px',
-                  borderRadius: 5,
-                  border: 'none',
+                  padding: '2px 7px',
+                  borderRadius: 6,
                   fontSize: 11,
-                  fontWeight: isCustomCommitBase ? 580 : 420,
-                  background: isCustomCommitBase ? 'var(--fleet-bg)' : 'transparent',
-                  color: isCustomCommitBase ? 'var(--fleet-accent)' : 'var(--fleet-text-2)',
-                  boxShadow: isCustomCommitBase ? '0 0.5px 1.5px rgba(0, 0, 0, 0.08)' : 'none',
+                  fontWeight: isCustomCommitBase ? 580 : 450,
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                 }}
@@ -2713,8 +2770,8 @@ export function GitDiffView({
 
           {mergedFiles.length > 0 && (
             <span className="dsh-fleet-num" style={{ fontSize: 11, fontFamily: 'var(--fleet-mono)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <span style={{ color: 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))' }}>+{totals.added}</span>
-              <span style={{ color: 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))' }}>-{totals.removed}</span>
+              <span style={{ color: 'var(--fl-diff-add-marker, var(--fleet-c-success))' }}>+{totals.added}</span>
+              <span style={{ color: 'var(--fl-diff-del-marker, var(--fleet-c-error))' }}>-{totals.removed}</span>
             </span>
           )}
         </div>
@@ -2746,64 +2803,78 @@ export function GitDiffView({
                     <span>文件树</span>
                   </button>
 
-                  <div
-                    role="group"
-                    aria-label="Diff 视图模式"
-                    className="dsh-fleet-diff-mode-seg"
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      padding: 2,
-                      borderRadius: 6,
-                      border: '0.5px solid var(--fleet-border)',
-                      background: 'var(--fleet-bg-subtle)',
-                      gap: 2,
+                  <DshSegmentedControl
+                    size="sm"
+                    value={effectiveMode}
+                    options={[
+                      { value: 'unified', label: 'Unified' },
+                      { value: 'split', label: 'Split', disabled: isNarrow },
+                    ]}
+                    onChange={(next) => {
+                      if (next === 'split' && !isNarrow) setViewMode('split')
+                      else if (next === 'unified') setViewMode('unified')
                     }}
-                  >
-                    <button
-                      type="button"
-                      aria-pressed={effectiveMode === 'unified'}
-                      onClick={() => setViewMode('unified')}
-                      style={{
-                        padding: '2px 6px',
-                        borderRadius: 4,
-                        border: 'none',
-                        fontSize: 11,
-                        fontWeight: effectiveMode === 'unified' ? 560 : 400,
-                        background: effectiveMode === 'unified' ? 'var(--fleet-bg)' : 'transparent',
-                        color: effectiveMode === 'unified' ? 'var(--fleet-text)' : 'var(--fleet-text-2)',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      Unified
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={effectiveMode === 'split'}
-                      disabled={isNarrow}
-                      title={isNarrow ? '容器宽度小于 640px，自动切换为 Unified' : '左右分栏对比（双向同步滚动）'}
-                      onClick={() => setViewMode('split')}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 3,
-                        padding: '2px 6px',
-                        borderRadius: 4,
-                        border: 'none',
-                        fontSize: 11,
-                        fontWeight: effectiveMode === 'split' ? 560 : 400,
-                        background: effectiveMode === 'split' ? 'var(--fleet-bg)' : 'transparent',
-                        color: isNarrow
-                          ? 'var(--fleet-text-3)'
-                          : (effectiveMode === 'split' ? 'var(--fleet-text)' : 'var(--fleet-text-2)'),
-                        cursor: isNarrow ? 'not-allowed' : 'pointer',
-                        opacity: isNarrow ? 0.55 : 1,
-                      }}
-                    >
-                      <IconSplit size={11} />
-                      <span>Split</span>
-                    </button>
-                  </div>
+                    fallback={(
+                      <div
+                        role="group"
+                        aria-label="Diff 视图模式"
+                        className="dsh-fleet-diff-mode-seg"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          padding: 2,
+                          borderRadius: 6,
+                          border: '0.5px solid var(--fleet-border)',
+                          background: 'var(--fleet-bg-subtle)',
+                          gap: 2,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={effectiveMode === 'unified'}
+                          onClick={() => setViewMode('unified')}
+                          style={{
+                            padding: '2px 6px',
+                            borderRadius: 4,
+                            border: 'none',
+                            fontSize: 11,
+                            fontWeight: effectiveMode === 'unified' ? 560 : 400,
+                            background: effectiveMode === 'unified' ? 'var(--fleet-bg)' : 'transparent',
+                            color: effectiveMode === 'unified' ? 'var(--fleet-text)' : 'var(--fleet-text-2)',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Unified
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={effectiveMode === 'split'}
+                          disabled={isNarrow}
+                          title={isNarrow ? '容器宽度小于 640px，自动切换为 Unified' : '左右分栏对比（双向同步滚动）'}
+                          onClick={() => setViewMode('split')}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            padding: '2px 6px',
+                            borderRadius: 4,
+                            border: 'none',
+                            fontSize: 11,
+                            fontWeight: effectiveMode === 'split' ? 560 : 400,
+                            background: effectiveMode === 'split' ? 'var(--fleet-bg)' : 'transparent',
+                            color: isNarrow
+                              ? 'var(--fleet-text-3)'
+                              : (effectiveMode === 'split' ? 'var(--fleet-text)' : 'var(--fleet-text-2)'),
+                            cursor: isNarrow ? 'not-allowed' : 'pointer',
+                            opacity: isNarrow ? 0.55 : 1,
+                          }}
+                        >
+                          <IconSplit size={11} />
+                          <span>Split</span>
+                        </button>
+                      </div>
+                    )}
+                  />
 
                   <button
                     type="button"
@@ -2915,8 +2986,8 @@ export function GitDiffView({
             padding: '8px 12px',
             borderRadius: 9,
             border: '0.5px solid var(--fleet-border-strong)',
-            background: 'var(--dsw-specific-menu, var(--fleet-card))',
-            boxShadow: 'var(--dsw-elevation-soft, 0 4px 14px rgba(0, 0, 0, 0.08))',
+            background: 'var(--fleet-card)',
+            boxShadow: '0 4px 14px rgba(0, 0, 0, 0.08)',
             fontSize: 12,
           }}
         >
@@ -3115,8 +3186,8 @@ export function GitDiffView({
                 >
                   <span>全部变更 ({filteredFiles.length})</span>
                   <span className="dsh-fleet-num" style={{ fontFamily: 'var(--fleet-mono)', display: 'inline-flex', gap: 4 }}>
-                    <span style={{ color: 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))' }}>+{totals.added}</span>
-                    <span style={{ color: 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))' }}>-{totals.removed}</span>
+                    <span style={{ color: 'var(--fl-diff-add-marker, var(--fleet-c-success))' }}>+{totals.added}</span>
+                    <span style={{ color: 'var(--fl-diff-del-marker, var(--fleet-c-error))' }}>-{totals.removed}</span>
                   </span>
                 </button>
               )}
@@ -3345,7 +3416,7 @@ export function GitDiffView({
                           borderTopLeftRadius: 10,
                           borderTopRightRadius: 10,
                           borderBottom: '0.5px solid var(--fleet-border)',
-                          background: 'var(--dsw-alias-bg-layer-1, var(--fleet-bg-elev))',
+                          background: 'var(--fleet-bg-elev)',
                           fontSize: 11.5,
                         }}
                       >
@@ -3369,6 +3440,11 @@ export function GitDiffView({
                           >
                             {file.status}
                           </span>
+                          <DshFileTypeIcon
+                            name={file.path}
+                            size={14}
+                            fallback={<IconFile size={12} style={{ color: 'var(--fleet-text-3)' }} />}
+                          />
                           <span
                             style={{
                               fontFamily: 'var(--fleet-mono)',
@@ -3379,14 +3455,14 @@ export function GitDiffView({
                             }}
                             title={file.path}
                           >
-                            {file.path}
+                            {renderSplitFilePath(file.path)}
                           </span>
                         </span>
 
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
                           <span className="dsh-fleet-num" style={{ fontFamily: 'var(--fleet-mono)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                            <span style={{ color: 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))' }}>+{file.added}</span>
-                            <span style={{ color: 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))' }}>-{file.removed}</span>
+                            <span style={{ color: 'var(--fl-diff-add-marker, var(--fleet-c-success))' }}>+{file.added}</span>
+                            <span style={{ color: 'var(--fl-diff-del-marker, var(--fleet-c-error))' }}>-{file.removed}</span>
                             <DiffStatMicroBar added={file.added} removed={file.removed} />
                           </span>
 
@@ -3500,6 +3576,8 @@ export function GitDiffView({
                           onReviewHunk={onRequestReview ? handleReviewHunk : null}
                         />
                       ) : (
+                        <FileHighlighterScope filePath={file.path}>
+                          {(highlighter) => (
                         <div
                           className="dsh-fleet-diff-unified"
                           data-diff-wrap={wrapLines ? '' : undefined}
@@ -3507,7 +3585,7 @@ export function GitDiffView({
                             overflowX: wrapLines ? 'hidden' : 'auto',
                             borderBottomLeftRadius: 10,
                             borderBottomRightRadius: 10,
-                            font: 'var(--dsw-font-markdown-code-block, 12px/22px var(--fleet-mono))',
+                            font: '12px/22px var(--fleet-mono)',
                           }}
                         >
                           {hunks.map((hunk, hi) => {
@@ -3551,7 +3629,7 @@ export function GitDiffView({
                                           alignItems: 'center',
                                           justifyContent: 'flex-end',
                                           paddingRight: 7,
-                                          color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                                          color: 'var(--fleet-text-3)',
                                           userSelect: 'none',
                                         }}
                                       >
@@ -3562,7 +3640,7 @@ export function GitDiffView({
                                         style={{
                                           paddingRight: 7,
                                           textAlign: 'right',
-                                          color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                                          color: 'var(--fleet-text-3)',
                                           userSelect: 'none',
                                         }}
                                       >
@@ -3578,7 +3656,7 @@ export function GitDiffView({
                                           overflowWrap: wrapLines ? 'anywhere' : 'normal',
                                         }}
                                       >
-                                        {renderSyntaxTokens(ctxRow.text, file.path, `uc-${ctxRow.line}`)}
+                                        {renderSyntaxTokens(ctxRow.text, file.path, `uc-${ctxRow.line}`, highlighter)}
                                       </span>
                                     </div>
                                   )
@@ -3600,7 +3678,7 @@ export function GitDiffView({
                                     background: isHunkActive
                                       ? 'color-mix(in srgb, var(--fleet-accent) 14%, var(--fleet-bg-subtle))'
                                       : 'color-mix(in srgb, var(--fleet-accent) 7%, var(--fleet-bg-subtle))',
-                                    color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-2))',
+                                    color: 'var(--fleet-text-2)',
                                     borderTop: hi > 0 ? '0.5px solid var(--fleet-border)' : 'none',
                                     borderBottom: '0.5px solid var(--fleet-border)',
                                     whiteSpace: 'pre',
@@ -3680,7 +3758,7 @@ export function GitDiffView({
                                             justifyContent: 'flex-end',
                                             paddingRight: 7,
                                             background: vis.gutter,
-                                            color: (row.type === 'add' || row.type === 'del') ? vis.marker : 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                                            color: (row.type === 'add' || row.type === 'del') ? vis.marker : 'var(--fleet-text-3)',
                                             boxShadow: (row.type === 'add' || row.type === 'del') ? `inset 3px 0 0 ${vis.marker}` : 'none',
                                             userSelect: 'none',
                                           }}
@@ -3721,7 +3799,7 @@ export function GitDiffView({
                                             paddingRight: 7,
                                             textAlign: 'right',
                                             background: vis.gutter,
-                                            color: (row.type === 'add' || row.type === 'del') ? vis.marker : 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                                            color: (row.type === 'add' || row.type === 'del') ? vis.marker : 'var(--fleet-text-3)',
                                             userSelect: 'none',
                                           }}
                                         >
@@ -3750,7 +3828,7 @@ export function GitDiffView({
                                             gap: 14,
                                           }}
                                         >
-                                          <span>{renderLineSegments(row.text, row.segments, row.type, file.path)}</span>
+                                          <span>{renderLineSegments(row.text, row.segments, row.type, file.path, highlighter)}</span>
                                           {hasCommented && (
                                             <span className="dsh-fleet-pill" style={{ fontSize: 10, padding: '0 5px', height: 16 }}>
                                               已批注
@@ -3773,7 +3851,7 @@ export function GitDiffView({
                                                 padding: '0 4px',
                                                 fontFamily: 'inherit',
                                                 fontSize: 11,
-                                                color: 'var(--dsw-alias-label-tertiary, var(--fleet-text-3))',
+                                                color: 'var(--fleet-text-3)',
                                                 opacity: 0.78,
                                                 cursor: 'pointer',
                                                 whiteSpace: 'nowrap',
@@ -3801,6 +3879,8 @@ export function GitDiffView({
                             )
                           })}
                         </div>
+                          )}
+                        </FileHighlighterScope>
                       )}
                     </section>
                   )
@@ -3845,8 +3925,8 @@ export function GitDiffView({
                       height: `max(2px, ${(mark.height * 100).toFixed(2)}%)`,
                       borderRadius: 1,
                       background: mark.kind === 'add'
-                        ? 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))'
-                        : 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))',
+                        ? 'var(--fl-diff-add-marker, var(--fleet-c-success))'
+                        : 'var(--fl-diff-del-marker, var(--fleet-c-error))',
                       opacity: 0.85,
                     }}
                   />
@@ -3978,8 +4058,8 @@ export function GitDiffView({
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>{c.author || '—'}</span>
                           {(Number.isFinite(c.added) || Number.isFinite(c.deleted)) && (
                             <span style={{ fontFamily: 'var(--fleet-mono)', display: 'inline-flex', gap: 4, flexShrink: 0 }}>
-                              {c.added > 0 && <span style={{ color: 'var(--dsw-alias-file-diff-added-marker, var(--fleet-c-success))' }}>+{c.added}</span>}
-                              {c.deleted > 0 && <span style={{ color: 'var(--dsw-alias-file-diff-deleted-marker, var(--fleet-c-error))' }}>-{c.deleted}</span>}
+                              {c.added > 0 && <span style={{ color: 'var(--fl-diff-add-marker, var(--fleet-c-success))' }}>+{c.added}</span>}
+                              {c.deleted > 0 && <span style={{ color: 'var(--fl-diff-del-marker, var(--fleet-c-error))' }}>-{c.deleted}</span>}
                             </span>
                           )}
                         </div>

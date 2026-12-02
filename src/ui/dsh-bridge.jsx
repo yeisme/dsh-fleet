@@ -98,6 +98,28 @@ export function DshTooltip(props) { return createElement(SafePrimitive, { ...pro
 export function DshSwitch(props) { return createElement(SafePrimitive, { ...props, name: 'Switch' }) }
 export function DshRiskConfirmation(props) { return createElement(SafePrimitive, { ...props, name: 'RiskConfirmation' }) }
 export function DshFileTypeIcon(props) { return createElement(SafePrimitive, { ...props, name: 'FileTypeIcon' }) }
+export function DshTag(props) { return createElement(SafePrimitive, { ...props, name: 'Tag' }) }
+export function DshButton(props) { return createElement(SafePrimitive, { ...props, name: 'Button' }) }
+export function DshHoverCard(props) { return createElement(SafePrimitive, { ...props, name: 'HoverCard' }) }
+
+export function useDshCodeHighlighter(filePath) {
+  const useCodeHighlighter = getDshPrimitive('useCodeHighlighter')
+  if (typeof useCodeHighlighter !== 'function') return null
+  const languageForPath = getDshPrimitive('languageForPath')
+  let lang
+  try {
+    lang = typeof languageForPath === 'function' && filePath
+      ? languageForPath(String(filePath))
+      : undefined
+  } catch {
+    lang = undefined
+  }
+  try {
+    return useCodeHighlighter(lang) ?? null
+  } catch {
+    return null
+  }
+}
 
 export function rankByNameSafe(items, query) {
   const rankByName = getDshPrimitive('rankByName')
