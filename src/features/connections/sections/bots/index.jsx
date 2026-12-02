@@ -725,7 +725,7 @@ export function BotsSection({
               </div>
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: 6, overflowY: 'auto', flex: 1 }}>
+            <div className="connections-group" style={{ display: 'flex', flexDirection: 'column', gap: 2, padding: 6, overflowY: 'auto', flex: 1, border: 0, borderRadius: 0 }}>
               {filteredBots.length === 0 ? (
                 <p className="connections-empty" data-bots-roster-empty="true">无匹配的 Bot</p>
               ) : (
