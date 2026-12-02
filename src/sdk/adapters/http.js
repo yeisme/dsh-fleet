@@ -989,6 +989,10 @@ export class HttpAdapter {
     return res
   }
 
+  async listBots() {
+    return await this._json(`${this.baseUrl}/bots`)
+  }
+
   async registerBot(bot) {
     const res = await this._json(`${this.baseUrl}/bots/register`, {
       method: 'POST',
@@ -997,6 +1001,51 @@ export class HttpAdapter {
     })
     this.cache.invalidate({ ns: 'telemetry' })
     return res
+  }
+
+  async updateBot(botId, patch = {}) {
+    const body = isPlainObject(patch) ? patch : {}
+    return await this._json(`${this.baseUrl}/bots/${encodeURIComponent(String(botId ?? ''))}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  }
+
+  async rotateBotToken(botId) {
+    return await this._json(`${this.baseUrl}/bots/${encodeURIComponent(String(botId ?? ''))}/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ confirm: true }),
+    })
+  }
+
+  async getBotFrames(botId, opts = {}) {
+    const options = isPlainObject(opts) ? opts : {}
+    const params = new URLSearchParams()
+    if (options.limit !== undefined && options.limit !== null) params.set('limit', String(options.limit))
+    if (options.before) params.set('before', String(options.before))
+    if (options.after) params.set('after', String(options.after))
+    const qs = params.toString()
+    return await this._json(`${this.baseUrl}/bots/${encodeURIComponent(String(botId ?? ''))}/frames${qs ? `?${qs}` : ''}`)
+  }
+
+  async sendBotMessage(botId, payload = {}) {
+    const body = isPlainObject(payload) ? payload : { text: String(payload ?? '') }
+    return await this._json(`${this.baseUrl}/bots/${encodeURIComponent(String(botId ?? ''))}/message`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  }
+
+  async triggerBotCardAction(botId, payload = {}) {
+    const body = isPlainObject(payload) ? payload : {}
+    return await this._json(`${this.baseUrl}/bots/${encodeURIComponent(String(botId ?? ''))}/card-action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
   }
 
   async spawn(spec) {
@@ -1302,6 +1351,44 @@ export class HttpAdapter {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     })
+  }
+
+  async updateTeamMessage(teamId, msgId, payload = {}) {
+    const body = isPlainObject(payload) ? payload : {}
+    return await this._json(
+      `${this.baseUrl}/teams/${encodeURIComponent(String(teamId ?? ''))}/messages/${encodeURIComponent(String(msgId ?? ''))}`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+    )
+  }
+
+  async convertTeamMessageToTask(teamId, msgId, payload = {}) {
+    const body = isPlainObject(payload) ? payload : {}
+    const res = await this._json(
+      `${this.baseUrl}/teams/${encodeURIComponent(String(teamId ?? ''))}/messages/${encodeURIComponent(String(msgId ?? ''))}/to-task`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+    )
+    this.cache.invalidate({ ns: 'conflicts' })
+    return res
+  }
+
+  async forwardTeamMessage(teamId, msgId, payload = {}) {
+    const body = isPlainObject(payload) ? payload : {}
+    return await this._json(
+      `${this.baseUrl}/teams/${encodeURIComponent(String(teamId ?? ''))}/messages/${encodeURIComponent(String(msgId ?? ''))}/forward`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+    )
   }
 
   async setTeamState(teamId, payload = {}) {
