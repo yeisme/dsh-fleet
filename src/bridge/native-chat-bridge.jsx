@@ -1,22 +1,22 @@
 /**
- * V18 Unified Native Chat Bridge UI.
+ * V22 Unified Native Chat Bridge UI (Option A Slim Input Dock).
  *
  * Bridges ACP & Herdr sessions cleanly into DSH's native `对话` view and default Lexical `InputBar`:
- *  - `FleetBridgeInputDock` (`conversation.input.dock`): compact opaque single-line bar above DSH's
- *    native composer for `fleet-*` sessions only (returns `null` for DSH native sessions).
+ *  - `FleetBridgeInputDock` (`conversation.input.dock`): slim zero-duplication single-line bar
+ *    above DSH's native composer for `fleet-*` sessions only (returns `null` for DSH native
+ *    sessions). Left: official `<DshMenu portal>` Engine Handoff switcher. Right: lightweight
+ *    `<DshTooltip>` icon actions (`创建 Git 快照`, `在舰队中定位`, plus `打开终端` for Herdr).
+ *    On-demand cards appear only when needed: hydrating/offline resume banner, auth banner,
+ *    collapsible ACP Plan card, and pending Elicitation form card.
  *  - `FleetHerdrTerminalView` (`conversation.view` id `fleet-terminal`): lightweight 60fps
  *    `InteractiveTui` auxiliary tab strictly for Herdr sessions.
- *
- * Zero duplicate chat tab (`Herdr / ACP`), zero `conversation.composer` takeover, zero 1.8s polling.
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import React, { useEffect, useMemo, useState } from 'react'
 import { InteractiveTui } from '../fleet/interactive-tui.jsx'
+import { DshMenu, DshTooltip } from '../ui/dsh-bridge.jsx'
 import { AppleSelect } from '../ui/primitives/apple-select.jsx'
-import { getPortalRoot } from '../ui/primitives/portal-root.js'
 import {
   AgentGlyph,
-  IconBolt,
   IconBookmark,
   IconCheck,
   IconChevronDown,
@@ -27,7 +27,6 @@ import {
   IconMessage,
   IconPin,
   IconRefresh,
-  IconSlash,
   IconSpinner,
   IconTarget,
   IconTerminal,
@@ -51,7 +50,6 @@ import {
   useBridgeSessionDescriptor,
   useFleetBinding,
 } from './fleet-bridge-store.js'
-import { setBridgedAcpConfig } from './fleet-bridge-store.js'
 import { extractSpeedOptions } from './model-engine-options.jsx'
 
 export { extractRuntimeOptions }
@@ -149,14 +147,6 @@ function statusDotTone(status) {
   if (s === 'working' || s === 'running' || s === 'streaming') return 'working'
   if (s === 'blocked' || s === 'waiting' || s === 'error') return 'blocked'
   return 'idle'
-}
-
-function safePortalRoot() {
-  try {
-    return getPortalRoot()
-  } catch {
-    return null
-  }
 }
 
 export function normalizeElicitationFields(elicitation) {
@@ -292,8 +282,6 @@ export function FleetBridgeInputDock({
   sessionId = '',
   matched = null,
   transport = null,
-  inputActions = null,
-  onInsertText = null,
   onOpenInFleet = null,
   onOpenTerminalTab = null,
   onResumeSession = null,
@@ -309,19 +297,13 @@ export function FleetBridgeInputDock({
   const [busyAction, setBusyAction] = useState('')
   const [actionError, setActionError] = useState('')
   const [switcherOpen, setSwitcherOpen] = useState(false)
-  const [switchMode, setSwitchMode] = useState('handoff')
   const [switchPresets, setSwitchPresets] = useState([])
   const [handoffNotice, setHandoffNotice] = useState('')
-  const [commandsOpen, setCommandsOpen] = useState(false)
-  const [commandsPos, setCommandsPos] = useState(null)
   const [planOpen, setPlanOpen] = useState(false)
-  const [speedOverride, setSpeedOverride] = useState('')
   const [checkpointNotice, setCheckpointNotice] = useState('')
   const [authDone, setAuthDone] = useState(false)
   const [dismissedElicitId, setDismissedElicitId] = useState('')
   const [elicitValues, setElicitValues] = useState({})
-  const cmdBtnRef = useRef(null)
-  const cmdPopRef = useRef(null)
 
   useEffect(() => {
     ensureFleetStyles()
@@ -331,9 +313,7 @@ export function FleetBridgeInputDock({
     setActionError('')
     setBusyAction('')
     setSwitcherOpen(false)
-    setCommandsOpen(false)
     setPlanOpen(false)
-    setSpeedOverride('')
     setCheckpointNotice('')
     setAuthDone(false)
     setDismissedElicitId('')
@@ -355,36 +335,6 @@ export function FleetBridgeInputDock({
   }, [switcherOpen])
 
   useEffect(() => {
-    if (!commandsOpen) return undefined
-    const updatePos = () => {
-      const rect = cmdBtnRef.current?.getBoundingClientRect?.()
-      if (!rect) {
-        setCommandsPos({ left: 16, bottom: 72 })
-        return
-      }
-      const vw = globalThis.innerWidth || 1024
-      const vh = globalThis.innerHeight || 768
-      setCommandsPos({
-        left: Math.min(Math.max(8, rect.left), Math.max(8, vw - 280)),
-        bottom: Math.max(8, vh - rect.top + 6),
-      })
-    }
-    updatePos()
-    const doc = globalThis.document
-    const onPointerDown = (e) => {
-      if (cmdBtnRef.current?.contains?.(e.target) || cmdPopRef.current?.contains?.(e.target)) return
-      setCommandsOpen(false)
-    }
-    const onKeyDown = (e) => { if (e.key === 'Escape') setCommandsOpen(false) }
-    doc?.addEventListener?.('pointerdown', onPointerDown)
-    doc?.addEventListener?.('keydown', onKeyDown)
-    return () => {
-      doc?.removeEventListener?.('pointerdown', onPointerDown)
-      doc?.removeEventListener?.('keydown', onKeyDown)
-    }
-  }, [commandsOpen])
-
-  useEffect(() => {
     if (typeof onActiveSessionChange === 'function') {
       onActiveSessionChange(sessionId, active)
     }
@@ -404,10 +354,6 @@ export function FleetBridgeInputDock({
     void fetchBridgedAcpRuntime(sessionId)
   }, [isBridged, isAcp, effectiveState, sessionId, Boolean(pane?.runtime)])
 
-  const runtimeOpts = useMemo(
-    () => (isAcp ? extractRuntimeOptions(pane?.runtime) : null),
-    [isAcp, pane?.runtime],
-  )
   const acpV2 = useMemo(
     () => (isAcp ? extractDockAcpV2(pane, active) : null),
     [isAcp, pane, active],
@@ -432,20 +378,35 @@ export function FleetBridgeInputDock({
     setElicitValues(next)
   }, [activeElicitation?.requestId, activeElicitation?.id])
 
+  const switcherMenuItems = useMemo(() => {
+    if (switchPresets.length === 0) {
+      return [{ id: '__loading', label: '正在加载可用 ACP Agent…', disabled: true }]
+    }
+    const items = [
+      { type: 'label', id: 'lbl-handoff', text: '续接当前上下文切换' },
+      ...switchPresets.map((preset) => ({
+        id: `handoff:${preset.id}`,
+        label: preset.name,
+        icon: <AgentGlyph kind={preset.kind || preset.id} size={13} />,
+      })),
+      { type: 'separator', id: 'sep-fresh' },
+      { type: 'label', id: 'lbl-fresh', text: '同工作区新开会话' },
+      ...switchPresets.map((preset) => ({
+        id: `fresh:${preset.id}`,
+        label: preset.name,
+        icon: <AgentGlyph kind={preset.kind || preset.id} size={13} />,
+      })),
+    ]
+    return items
+  }, [switchPresets])
+
   if (!isBridged || !active) return null
 
   const resolvedTransport = transport ?? getBridgeTransport()
   const rawId = active.paneId || pane?.id || sessionId
   const glyphKind = resolveBridgeGlyphKind(active)
   const runtimeLabel = formatBridgeRuntimeLabel(active)
-  const branchBadge = formatBridgeBranchBadge(active)
-  const modeBadge = isAcp ? (runtimeOpts?.currentModeLabel || '') : ''
-  const thoughtBadge = isAcp ? (runtimeOpts?.currentThoughtLabel || '') : ''
   const dotTone = statusDotTone(active.status ?? pane?.status)
-  const speedOptions = isAcp ? (acpV2?.speedOptions ?? []) : []
-  const currentSpeedValue = speedOverride || acpV2?.currentSpeed || speedOptions[0]?.value || ''
-  const currentSpeedLabel = speedOptions.find((o) => o.value === currentSpeedValue)?.label || acpV2?.currentSpeedLabel || currentSpeedValue
-  const availableCommands = isAcp ? (acpV2?.availableCommands ?? []) : []
   const planEntries = isAcp ? (acpV2?.planEntries ?? []) : []
   const planCompleted = isAcp ? (acpV2?.planCompleted ?? 0) : 0
   const showAuthBtn = Boolean(isAcp && acpV2?.authRequired && !authDone)
@@ -454,62 +415,6 @@ export function FleetBridgeInputDock({
   const flashNotice = (msg) => {
     setHandoffNotice(msg)
     setTimeout(() => setHandoffNotice(''), 3200)
-  }
-
-  const handleCycleSpeed = async () => {
-    if (busyAction || speedOptions.length === 0) return
-    const curIdx = speedOptions.findIndex((o) => o.value === currentSpeedValue)
-    const nextOpt = speedOptions[(curIdx + 1) % speedOptions.length]
-    if (!nextOpt) return
-    setBusyAction('speed')
-    setActionError('')
-    setSpeedOverride(nextOpt.value)
-    try {
-      let res
-      if (typeof resolvedTransport?.setAcpSessionConfig === 'function') {
-        res = await resolvedTransport.setAcpSessionConfig(rawId, { speed: nextOpt.value })
-      } else if (typeof resolvedTransport?.setAcpConfig === 'function') {
-        res = await resolvedTransport.setAcpConfig(rawId, { speed: nextOpt.value })
-      } else {
-        res = await setBridgedAcpConfig(sessionId, { speed: nextOpt.value })
-      }
-      if (res && res.ok === false) {
-        setSpeedOverride('')
-        setActionError(String(res.message || res.reason || '切换速度模式失败'))
-      } else {
-        flashNotice(`速度已切换为${nextOpt.label}`)
-      }
-    } catch (error) {
-      setSpeedOverride('')
-      setActionError(String(error?.message || error || '切换速度模式失败'))
-    } finally {
-      setBusyAction('')
-    }
-  }
-
-  const handleSelectSlashCommand = async (cmd) => {
-    const snippet = `/${cmd.name} `
-    setCommandsOpen(false)
-    try {
-      if (typeof inputActions?.insertText === 'function') {
-        inputActions.insertText(snippet)
-        return
-      }
-      if (typeof inputActions?.setDraft === 'function') {
-        inputActions.setDraft(snippet)
-        return
-      }
-      if (typeof onInsertText === 'function') {
-        onInsertText(snippet)
-        return
-      }
-      if (globalThis.navigator?.clipboard?.writeText) {
-        await globalThis.navigator.clipboard.writeText(snippet)
-        flashNotice(`已复制 ${snippet.trim()}`)
-        return
-      }
-    } catch { /* fall through to notice */ }
-    flashNotice(`命令 ${snippet.trim()} 已就绪`)
   }
 
   const handleElicitationRespond = async (action) => {
@@ -594,7 +499,7 @@ export function FleetBridgeInputDock({
     }
   }
 
-  const handleQuickSwitch = async (preset) => {
+  const handleQuickSwitch = async (preset, mode = 'handoff') => {
     if (!preset || busyAction) return
     setBusyAction(`switch:${preset.id}`)
     setActionError('')
@@ -605,7 +510,7 @@ export function FleetBridgeInputDock({
         presetId: preset.id,
         agentKind: preset.kind,
         cwd: active.cwd || active.workspacePath || '',
-        mode: switchMode,
+        mode,
       })
       if (!res || res.ok === false) {
         setActionError(String(res?.message || res?.reason || '切换运行引擎失败'))
@@ -616,7 +521,7 @@ export function FleetBridgeInputDock({
         requestBridgeOpenSession(res.sessionId)
       } else {
         const label = preset.name?.replace(/\s*\(ACP\)\s*$/i, '') || preset.id
-        setHandoffNotice(switchMode === 'handoff' ? `已切换至 ${label} · 上下文已续接` : `已切换至 ${label}`)
+        setHandoffNotice(mode === 'handoff' ? `已切换至 ${label} · 上下文已续接` : `已切换至 ${label}`)
         setTimeout(() => setHandoffNotice(''), 3500)
       }
     } catch (error) {
@@ -624,6 +529,17 @@ export function FleetBridgeInputDock({
     } finally {
       setBusyAction('')
     }
+  }
+
+  const handleSwitcherSelect = (itemId) => {
+    if (!itemId || itemId === '__loading') return
+    const colon = itemId.indexOf(':')
+    if (colon < 0) return
+    const mode = itemId.slice(0, colon) === 'fresh' ? 'fresh' : 'handoff'
+    const presetId = itemId.slice(colon + 1)
+    const preset = switchPresets.find((p) => p.id === presetId)
+    if (!preset) return
+    void handleQuickSwitch(preset, mode)
   }
 
   const handleLocate = () => {
@@ -688,16 +604,18 @@ export function FleetBridgeInputDock({
           <span className="fl-bd-note">正在同步会话状态…</span>
         </div>
         <div className="fl-bd-actions">
-          <button
-            type="button"
-            className="fl-bd-icon-btn"
-            data-fleet-dock-locate="true"
-            title="在 Agent 舰队中定位"
-            aria-label="在 Agent 舰队中定位"
-            onClick={handleLocate}
-          >
-            <IconTarget size={13} />
-          </button>
+          <DshTooltip label="在舰队中定位" side="top" delayMs={400} portal>
+            <button
+              type="button"
+              className="fl-bd-icon-btn"
+              data-fleet-dock-locate="true"
+              title="在舰队中定位"
+              aria-label="在舰队中定位"
+              onClick={handleLocate}
+            >
+              <IconTarget size={13} />
+            </button>
+          </DshTooltip>
         </div>
       </div>
     )
@@ -750,148 +668,96 @@ export function FleetBridgeInputDock({
   }
 
   const showAboveCards = Boolean(activeElicitation || (planOpen && planEntries.length > 0))
-  const commandsPortalRoot = commandsOpen ? safePortalRoot() : null
-  const commandsMenuNode = commandsOpen && availableCommands.length > 0 ? (
-    <div
-      ref={cmdPopRef}
-      role="menu"
-      aria-label="ACP 可用斜杠命令"
-      className="fl-bd-cmd-pop"
-      data-fleet-dock-commands-popover="true"
-      style={commandsPos ? { left: commandsPos.left, bottom: commandsPos.bottom } : { left: 16, bottom: 72 }}
+
+  const switcherAnchor = (
+    <button
+      type="button"
+      className="fl-bd-pill"
+      data-fleet-dock-runtime="true"
+      aria-haspopup="menu"
+      aria-expanded={switcherOpen}
+      title="切换当前会话运行引擎"
+      style={{ cursor: 'pointer' }}
+      onClick={() => setSwitcherOpen((v) => !v)}
     >
-      <div className="fl-bd-card-head">
-        <span>斜杠命令</span>
-        <span className="fl-bd-note">{availableCommands.length} 项</span>
-      </div>
-      <div className="fl-bd-cmd-list">
-        {availableCommands.map((cmd) => (
-          <button
-            key={cmd.name}
-            type="button"
-            role="menuitem"
-            className="fl-br-r"
-            data-fleet-dock-cmd-item={cmd.name}
-            onClick={() => void handleSelectSlashCommand(cmd)}
-          >
-            <code className="fl-bd-cmd-name">/{cmd.name}</code>
-            {cmd.description && <span className="fl-bd-cmd-desc">{cmd.description}</span>}
-          </button>
-        ))}
-      </div>
-    </div>
-  ) : null
+      <AgentGlyph kind={glyphKind} size={12} />
+      <span>{runtimeLabel}</span>
+      <IconChevronDown size={10} />
+    </button>
+  )
+
+  const fallbackSwitcher = (
+    <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+      {switcherAnchor}
+      {switcherOpen && (
+        <div
+          role="menu"
+          data-fleet-dock-switcher="true"
+          style={{
+            position: 'absolute',
+            bottom: 'calc(100% + 6px)',
+            left: 0,
+            zIndex: 40,
+            width: 248,
+            padding: 6,
+            border: '1px solid var(--fl-edge-strong)',
+            borderRadius: 10,
+            background: 'var(--fl-bg-panel-solid, var(--fl-bg-panel))',
+            boxShadow: '0 8px 24px rgba(0,0,0,.18)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
+          }}
+        >
+          {switcherMenuItems.map((entry) => {
+            if (entry.type === 'separator') {
+              return <div key={entry.id} role="separator" style={{ height: 1, margin: '4px 2px', background: 'var(--fl-edge)' }} />
+            }
+            if (entry.type === 'label') {
+              return (
+                <div key={entry.id} style={{ padding: '3px 6px 2px', fontSize: 11, color: 'var(--fl-text-2)' }}>
+                  {entry.text}
+                </div>
+              )
+            }
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                role="menuitem"
+                className="fl-br-r"
+                disabled={Boolean(busyAction) || entry.disabled}
+                data-fleet-dock-switch-item={entry.id}
+                onClick={() => handleSwitcherSelect(entry.id)}
+              >
+                {entry.icon}
+                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {entry.label}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+    </span>
+  )
 
   const liveBarContent = (
     <>
       <div className="fl-bd-left" style={{ overflow: switcherOpen ? 'visible' : 'hidden' }}>
         <span className={`fl-bd-dot fl-bd-dot--${dotTone}`} aria-hidden="true" />
-        <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-          <button
-            type="button"
-            className="fl-bd-pill"
-            data-fleet-dock-runtime="true"
-            aria-expanded={switcherOpen}
-            title="点击切换当前会话的运行 Agent"
-            style={{ cursor: 'pointer' }}
-            onClick={() => setSwitcherOpen((v) => !v)}
-          >
-            <AgentGlyph kind={glyphKind} size={12} />
-            <span>{runtimeLabel}</span>
-            <IconChevronDown size={10} />
-          </button>
-          {switcherOpen && (
-            <div
-              role="menu"
-              data-fleet-dock-switcher="true"
-              style={{
-                position: 'absolute',
-                bottom: 'calc(100% + 6px)',
-                left: 0,
-                zIndex: 40,
-                width: 248,
-                padding: 6,
-                border: '1px solid var(--fl-edge-strong)',
-                borderRadius: 10,
-                background: 'var(--fl-bg-panel-solid, var(--fl-bg-panel))',
-                boxShadow: '0 8px 24px rgba(0,0,0,.18)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 6px 4px', borderBottom: '1px solid var(--fl-edge)', fontSize: 11, color: 'var(--fl-text-2)' }}>
-                <span>切换 Agent</span>
-                <span style={{ display: 'inline-flex', gap: 2, padding: 2, borderRadius: 6, background: 'var(--fl-bg-sheet)' }}>
-                  <button
-                    type="button"
-                    style={{ border: 0, borderRadius: 4, padding: '2px 6px', background: switchMode === 'handoff' ? 'var(--fl-bg-canvas)' : 'transparent', color: switchMode === 'handoff' ? 'var(--fl-text-1)' : 'var(--fl-text-2)', font: '500 10.5px inherit', cursor: 'pointer' }}
-                    onClick={() => setSwitchMode('handoff')}
-                  >
-                    续接
-                  </button>
-                  <button
-                    type="button"
-                    style={{ border: 0, borderRadius: 4, padding: '2px 6px', background: switchMode === 'fresh' ? 'var(--fl-bg-canvas)' : 'transparent', color: switchMode === 'fresh' ? 'var(--fl-text-1)' : 'var(--fl-text-2)', font: '500 10.5px inherit', cursor: 'pointer' }}
-                    onClick={() => setSwitchMode('fresh')}
-                  >
-                    新开
-                  </button>
-                </span>
-              </div>
-              {switchPresets.length === 0 ? (
-                <div className="fl-bd-note" style={{ padding: '4px 6px' }}>正在加载可用 ACP Agent…</div>
-              ) : switchPresets.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  role="menuitem"
-                  className="fl-br-r"
-                  disabled={Boolean(busyAction)}
-                  onClick={() => void handleQuickSwitch(preset)}
-                >
-                  <AgentGlyph kind={preset.kind || preset.id} size={13} />
-                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {preset.name}
-                  </span>
-                  {preset.launchMode === 'npx' && (
-                    <span className="fl-bd-chip" style={{ fontSize: 10 }}>npx</span>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
-        </span>
-        {branchBadge && (
-          <span className="fl-bd-chip" data-fleet-dock-branch="true" title={active.worktree || branchBadge}>
-            <IconGitBranch size={11} />
-            <span>{branchBadge}</span>
-          </span>
-        )}
-        {modeBadge && (
-          <span className="fl-bd-chip fl-bd-chip--mode" data-fleet-dock-mode="true" title={`ACP 模式: ${modeBadge}`}>
-            <span>{modeBadge}</span>
-          </span>
-        )}
-        {speedOptions.length > 0 && (
-          <button
-            type="button"
-            className="fl-bd-chip fl-bd-chip--btn"
-            data-fleet-dock-speed="true"
-            data-fleet-dock-speed-value={currentSpeedValue}
-            disabled={busyAction === 'speed'}
-            title={`当前速度: ${currentSpeedLabel}，点击切换`}
-            onClick={() => void handleCycleSpeed()}
-          >
-            {busyAction === 'speed' ? <IconSpinner size={10} className="dsh-fleet-spin" /> : <IconBolt size={10} />}
-            <span>{currentSpeedLabel}</span>
-          </button>
-        )}
-        {thoughtBadge && (
-          <span className="fl-bd-chip" data-fleet-dock-thought="true" title={`推理强度: ${thoughtBadge}`}>
-            <span>{thoughtBadge}</span>
-          </span>
-        )}
+        <DshMenu
+          open={switcherOpen}
+          items={switcherMenuItems}
+          onSelect={handleSwitcherSelect}
+          onClose={() => setSwitcherOpen(false)}
+          side="top"
+          align="start"
+          dense
+          portal
+          anchor={switcherAnchor}
+          fallback={fallbackSwitcher}
+        />
         {planEntries.length > 0 && (
           <button
             type="button"
@@ -929,55 +795,47 @@ export function FleetBridgeInputDock({
         )}
       </div>
       <div className="fl-bd-actions">
-        {availableCommands.length > 0 && (
+        <DshTooltip label="创建 Git 快照" side="top" delayMs={400} portal>
           <button
-            ref={cmdBtnRef}
             type="button"
-            className={'fl-bd-icon-btn' + (commandsOpen ? ' is-active' : '')}
-            data-fleet-dock-commands="true"
-            aria-expanded={commandsOpen}
-            aria-label="可用斜杠命令"
-            title="可用斜杠命令"
-            onClick={() => setCommandsOpen((v) => !v)}
+            className="fl-bd-icon-btn"
+            data-fleet-dock-checkpoint="true"
+            disabled={busyAction === 'checkpoint'}
+            title="创建 Git 快照"
+            aria-label="创建 Git 快照"
+            onClick={() => void handleQuickCheckpoint()}
           >
-            <IconSlash size={12} />
+            {busyAction === 'checkpoint' ? <IconSpinner size={11} className="dsh-fleet-spin" /> : <IconBookmark size={12} />}
           </button>
-        )}
-        <button
-          type="button"
-          className="fl-bd-icon-btn"
-          data-fleet-dock-checkpoint="true"
-          disabled={busyAction === 'checkpoint'}
-          title="创建 Git 快照"
-          aria-label="创建 Git 快照"
-          onClick={() => void handleQuickCheckpoint()}
-        >
-          {busyAction === 'checkpoint' ? <IconSpinner size={11} className="dsh-fleet-spin" /> : <IconBookmark size={12} />}
-        </button>
+        </DshTooltip>
         {isHerdr && (
+          <DshTooltip label="打开终端" side="top" delayMs={400} portal>
+            <button
+              type="button"
+              className="fl-bd-btn"
+              data-fleet-dock-terminal="true"
+              title="打开终端"
+              aria-label="打开终端"
+              onClick={() => onOpenTerminalTab?.(sessionId, active)}
+            >
+              <IconTerminal size={12} />
+              <span>打开终端</span>
+            </button>
+          </DshTooltip>
+        )}
+        <DshTooltip label="在舰队中定位" side="top" delayMs={400} portal>
           <button
             type="button"
-            className="fl-bd-btn"
-            data-fleet-dock-terminal="true"
-            title="打开 Herdr 交互终端视图"
-            onClick={() => onOpenTerminalTab?.(sessionId, active)}
+            className="fl-bd-icon-btn"
+            data-fleet-dock-locate="true"
+            title="在舰队中定位"
+            aria-label="在舰队中定位"
+            onClick={handleLocate}
           >
-            <IconTerminal size={12} />
-            <span>终端</span>
+            <IconTarget size={13} />
           </button>
-        )}
-        <button
-          type="button"
-          className="fl-bd-icon-btn"
-          data-fleet-dock-locate="true"
-          title="在 Agent 舰队中定位"
-          aria-label="在 Agent 舰队中定位"
-          onClick={handleLocate}
-        >
-          <IconTarget size={13} />
-        </button>
+        </DshTooltip>
       </div>
-      {commandsMenuNode && (commandsPortalRoot ? createPortal(commandsMenuNode, commandsPortalRoot) : commandsMenuNode)}
     </>
   )
 
