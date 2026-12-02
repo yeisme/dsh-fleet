@@ -1803,7 +1803,7 @@ export function MonitorView({
         ? externalMachines
         : fallback.machines
 
-    const rawLeaders = Array.isArray(telemetry?.usageLeaders) && telemetry.usageLeaders.length > 0
+    const allRawLeaders = Array.isArray(telemetry?.usageLeaders) && telemetry.usageLeaders.length > 0
       ? telemetry.usageLeaders.map((item) => {
           const pane = paneById.get(item.paneId || item.id)
           return {
@@ -1814,12 +1814,27 @@ export function MonitorView({
             isBot: item.isBot ?? (pane ? isBotPane(pane) : false),
             isRemote: item.isRemote ?? (pane ? isRemotePane(pane) : false),
             machine: item.machine || (pane ? paneMachineKey(pane) : 'local'),
+            _pane: pane || null,
           }
         })
       : fallback.usageLeaders
 
+    const rawLeaders = engineFilter === 'all'
+      ? allRawLeaders
+      : allRawLeaders.filter((item) => {
+          const pane = item._pane || paneById.get(item.paneId || item.id)
+          if (pane) return matchesEngineFilter(pane, engineFilter)
+          if (engineFilter === 'remote') return Boolean(item.isRemote)
+          if (engineFilter === 'bot') return Boolean(item.isBot)
+          const rt = String(item.runtime || '').toLowerCase()
+          if (engineFilter === 'dsh') return rt === 'dsh-native' || rt === 'dsh-subagent' || String(item.paneId || '').startsWith('dsh:')
+          if (engineFilter === 'acp') return rt === 'acp' || rt === 'acp-subagent' || String(item.paneId || '').startsWith('acp:')
+          return engineFilter === 'herdr'
+        })
+
     let totalTokens = 0
     let totalOutputTokens = 0
+    let totalCostUsd = 0
     let cacheReadSum = 0
     let cacheDenomSum = 0
     let tokPerSecSum = 0
@@ -1837,6 +1852,36 @@ export function MonitorView({
       totalOutputTokens += out
       cacheReadSum += cr
       cacheDenomSum += cr + uc + cw
+      if (finite(item.costUsd) && item.costUsd > 0) totalCostUsd += item.costUsd
+    }
+
+    // Backfill token / cache / cost KPIs from `telemetry.byEngine` when `usageLeaders` is omitted
+    // (e.g. `section=overview`, `section=perf`, `section=delivery` omit heavy leader rows to save payload).
+    const byEngine = telemetry?.byEngine && typeof telemetry.byEngine === 'object' ? telemetry.byEngine : null
+    let engineSessionTotal = 0
+    let engineTtftP50Ms = null
+    if (byEngine) {
+      const buckets = engineFilter === 'all'
+        ? Object.values(byEngine).filter((b) => b && typeof b === 'object')
+        : (byEngine[engineFilter] && typeof byEngine[engineFilter] === 'object' ? [byEngine[engineFilter]] : [])
+      let engTokens = 0
+      let engCacheRead = 0
+      let engCost = 0
+      for (const b of buckets) {
+        if (finite(b.tokens) && b.tokens > 0) engTokens += b.tokens
+        if (finite(b.cacheReadTokens) && b.cacheReadTokens > 0) engCacheRead += b.cacheReadTokens
+        if (finite(b.costUsd) && b.costUsd > 0) engCost += b.costUsd
+        if (finite(b.total) && b.total > 0) engineSessionTotal += b.total
+        if (engineTtftP50Ms === null && finite(b.ttftP50Ms) && b.ttftP50Ms > 0) engineTtftP50Ms = b.ttftP50Ms
+      }
+      if (totalTokens === 0 && engTokens > 0) {
+        totalTokens = engTokens
+        cacheReadSum = Math.min(engCacheRead, engTokens)
+        cacheDenomSum = engTokens
+      }
+      if (totalCostUsd === 0 && engCost > 0) {
+        totalCostUsd = engCost
+      }
     }
 
     for (const p of agentPanes) {
@@ -1847,7 +1892,8 @@ export function MonitorView({
       }
     }
 
-    const cacheHitPct = cacheDenomSum > 0 ? Math.round((cacheReadSum / cacheDenomSum) * 100) : null
+    const cacheHitPct = cacheDenomSum > 0 ? Math.min(100, Math.round((cacheReadSum / cacheDenomSum) * 100)) : null
+    const usageSessionCount = rawLeaders.length > 0 ? rawLeaders.length : engineSessionTotal
     const estimatedTokPerSec = hasTokPerSec
       ? Math.round(tokPerSecSum)
       : totalOutputTokens > 0
@@ -1932,6 +1978,9 @@ export function MonitorView({
       usageLeaders: rawLeaders,
       totalTokens,
       totalOutputTokens,
+      totalCostUsd,
+      usageSessionCount,
+      engineTtftP50Ms,
       cacheReadSum,
       cacheHitPct,
       estimatedTokPerSec,
@@ -2339,7 +2388,16 @@ export function MonitorView({
               tone="teal"
               title="Token 吞吐"
               value={model.totalTokens > 0 ? formatCompactTokens(model.totalTokens) : '—'}
-              subtitle={`${model.estimatedTokPerSec > 0 ? `${model.estimatedTokPerSec} tok/s` : '等待采样'} · ${filteredUsageLeaders.length} 会话`}
+              subtitle={(() => {
+                const count = filteredUsageLeaders.length > 0 ? filteredUsageLeaders.length : (model.usageSessionCount || model.kpis.agents)
+                if (model.estimatedTokPerSec > 0) return `${model.estimatedTokPerSec} tok/s · ${count} 会话`
+                if (model.totalCostUsd > 0) {
+                  const costStr = model.totalCostUsd >= 0.01 ? `$${model.totalCostUsd.toFixed(2)}` : `$${model.totalCostUsd.toFixed(4)}`
+                  return `${costStr} · ${count} 会话`
+                }
+                if (model.engineTtftP50Ms > 0) return `TTFT ${Math.round(model.engineTtftP50Ms)}ms · ${count} 会话`
+                return `等待采样 · ${count} 会话`
+              })()}
               delta={effectiveCacheHitPct !== null ? `缓存命中 ${effectiveCacheHitPct}%` : 'FinOps'}
               values={tokenHourSpark}
               onClick={() => handleSelectPerspective('finops')}

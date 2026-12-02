@@ -47,11 +47,27 @@ function resolveEngineInfo(pane) {
   return { group: 'herdr', badge: 'Herdr', tone: 'fl-team-ok', isHerdr: true }
 }
 
+function isPanePendingElicitation(pane) {
+  if (!pane) return false
+  const elicit = pane.pendingElicitation ?? pane.runtime?.pendingElicitation ?? null
+  return Boolean(elicit && typeof elicit === 'object')
+}
+
 function isPanePendingApproval(pane) {
   if (!pane) return false
+  if (isPanePendingElicitation(pane)) return false
   return pane.status === 'blocked'
     || (Array.isArray(pane.pendingApprovals) && pane.pendingApprovals.length > 0)
     || Boolean(pane.pendingPermission && typeof pane.pendingPermission === 'object')
+}
+
+function planProgressOf(pane) {
+  const entries = Array.isArray(pane?.plan?.entries)
+    ? pane.plan.entries
+    : (Array.isArray(pane?.runtime?.plan?.entries) ? pane.runtime.plan.entries : [])
+  if (entries.length === 0) return null
+  const done = entries.filter((e) => String(e?.status || '').toLowerCase() === 'completed').length
+  return { done, total: entries.length }
 }
 
 function approvalReason(pane) {
@@ -60,6 +76,12 @@ function approvalReason(pane) {
   const perm = pane?.pendingPermission
   if (perm && typeof perm === 'object') return perm.summary || perm.title || perm.command || '等待 ACP 权限确认'
   return pane?.summary || '等待确认当前操作'
+}
+
+function elicitationPromptOf(pane) {
+  const elicit = pane?.pendingElicitation ?? pane?.runtime?.pendingElicitation ?? null
+  if (!elicit || typeof elicit !== 'object') return '等待补充输入'
+  return elicit.message || elicit.prompt || elicit.title || '等待补充回答'
 }
 
 function paneDisplayName(pane) {
@@ -134,17 +156,19 @@ export function FleetStatusTray({
   )
 
   const stats = useMemo(() => {
-    let blocked = 0; let stalled = 0; let unread = 0; let working = 0
+    let blocked = 0; let elicitations = 0; let stalled = 0; let unread = 0; let working = 0
     const pendingList = []
+    const elicitationList = []
     for (const pane of allAgents) {
-      if (isPanePendingApproval(pane)) { blocked += 1; pendingList.push(pane) }
+      if (isPanePendingElicitation(pane)) { elicitations += 1; elicitationList.push(pane) }
+      else if (isPanePendingApproval(pane)) { blocked += 1; pendingList.push(pane) }
       if (pane.stalled || isStalled(pane, now)) stalled += 1
       if (isUnread(pane, seen)) unread += 1
       if (pane.status === 'working' || pane.status === 'running') working += 1
     }
     const conflicts = (Array.isArray(state?.conflicts) ? state.conflicts.length : 0)
       + (Array.isArray(state?.writeScopeConflicts) ? state.writeScopeConflicts.length : 0)
-    return { blocked, stalled, unread, working, conflicts, total: allAgents.length, pendingList }
+    return { blocked, elicitations, stalled, unread, working, conflicts, total: allAgents.length, pendingList, elicitationList }
   }, [allAgents, seen, state])
 
   const filteredAgents = useMemo(
@@ -194,6 +218,10 @@ export function FleetStatusTray({
   let dotCls = stats.working > 0 ? 'dsh-fleet-dot--working' : 'dsh-fleet-dot--idle'
   if (stats.blocked > 0) {
     triggerLabel = `${stats.blocked} 待审批`
+    triggerTone = ' dsh-fleet-composer-chip--blocked'
+    dotCls = 'dsh-fleet-dot--blocked'
+  } else if (stats.elicitations > 0) {
+    triggerLabel = `${stats.elicitations} 待回答`
     triggerTone = ' dsh-fleet-composer-chip--blocked'
     dotCls = 'dsh-fleet-dot--blocked'
   } else if (stats.stalled > 0 || stats.conflicts > 0) {
@@ -340,11 +368,38 @@ export function FleetStatusTray({
             </section>
           )}
 
+          {stats.elicitationList.length > 0 && (
+            <section className="fl-tray-apprs fl-team-c" aria-label="ACP 待回答问题" data-fleet-tray-elicitations="true">
+              <strong className="fl-team-r fl-team-ac" style={{ background: 'none', fontSize: '11px' }}>
+                <IconShieldAlert size={12} />
+                <span>待回答问题 ({stats.elicitationList.length})</span>
+              </strong>
+              {stats.elicitationList.slice(0, 3).map((pane) => {
+                const eng = resolveEngineInfo(pane)
+                return (
+                  <div key={pane.id} className="fl-tray-appr fl-team-c">
+                    <div className="fl-team-r">
+                      <strong className="fl-team-t">{paneDisplayName(pane)}</strong>
+                      <span className={`fl-team-tag ${eng.tone}`}>{eng.badge}</span>
+                    </div>
+                    <div className="fl-team-m fl-team-t">{elicitationPromptOf(pane)}</div>
+                    <div className="fl-team-r">
+                      <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary" onClick={() => handleOpenNative(pane)}>
+                        <IconExternal size={11} /><span>去回答</span>
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </section>
+          )}
+
           <div className="fl-tray-list fl-team-c" role="list">
             {filteredAgents.length === 0 ? (
               <div className="fl-team-d fl-team-e">当前筛选下暂无在线 Agent。可通过下方入口打开舰队大盘或编队管理。</div>
             ) : filteredAgents.slice(0, 10).map((pane) => {
               const eng = resolveEngineInfo(pane)
+              const planProg = planProgressOf(pane)
               return (
                 <div key={pane.id} className="fl-tray-row fl-team-r" role="listitem">
                   <button type="button" className="fl-tray-rbtn" title={`切换原生对话：${paneDisplayName(pane)}`} onClick={() => handleOpenNative(pane)}>
@@ -353,6 +408,9 @@ export function FleetStatusTray({
                       <span className="fl-team-r">
                         <strong className="fl-team-t">{paneDisplayName(pane)}</strong>
                         <span className={`fl-team-tag ${eng.tone}`}>{eng.badge}</span>
+                        {planProg && (
+                          <span className="fl-team-tag fl-team-ac" data-fleet-tray-plan="true">{`计划 ${planProg.done}/${planProg.total}`}</span>
+                        )}
                       </span>
                       {pane.summary && <span className="fl-team-d fl-team-t">{pane.summary}</span>}
                     </span>
@@ -402,18 +460,18 @@ export function FleetTrayAlert({ useInput, onJumpNext, onOpenTray }) {
   const { state, summary } = useFleetStore()
   if (phase !== 'plain') return null
 
-  const now = Date.now()
   const panes = (state?.panes ?? []).filter((p) => p && p.agent !== null)
-  const blocked = panes.filter((p) => isPanePendingApproval(p)).length || summary.blocked
-  const stalled = panes.filter((p) => p.stalled || isStalled(p, now)).length
-  const unread = summary.unread
+  const elicitations = panes.filter((p) => isPanePendingElicitation(p)).length
+  const blocked = panes.filter((p) => isPanePendingApproval(p)).length || (elicitations === 0 ? summary.blocked : 0)
 
-  if (blocked === 0 && stalled === 0 && unread === 0) return null
+  // Right-side composer alert is strictly reserved for urgent human-actionable approvals/elicitations
+  // so it never duplicates the left-side Global Status Tray pill for stalled/unread counts.
+  if (blocked === 0 && elicitations === 0) return null
 
-  const mode = blocked > 0 ? 'blocked' : stalled > 0 ? 'stalled' : 'success'
-  const text = mode === 'blocked' ? `${blocked} 待审批` : mode === 'stalled' ? `${stalled} 卡顿` : `${unread} 就绪`
-  const cls = mode === 'blocked' ? 'dsh-fleet-composer-alert--blocked' : mode === 'stalled' ? 'fl-tray-trg fl-team-er' : 'dsh-fleet-composer-alert--success'
-  const dot = mode === 'blocked' ? 'dsh-fleet-dot--blocked' : mode === 'stalled' ? 'dsh-fleet-dot--error' : 'dsh-fleet-dot--success'
+  const mode = blocked > 0 ? 'blocked' : 'elicitation'
+  const text = mode === 'blocked' ? `${blocked} 待审批` : `${elicitations} 待回答`
+  const cls = 'dsh-fleet-composer-alert--blocked'
+  const dot = 'dsh-fleet-dot--blocked'
 
   function handleClick() {
     if (typeof onOpenTray === 'function') { onOpenTray(); return }
@@ -424,7 +482,7 @@ export function FleetTrayAlert({ useInput, onJumpNext, onOpenTray }) {
   }
 
   return (
-    <button type="button" className={`dsh-fleet-composer-alert dsh-fleet-num ${cls}`} title="点击查看待处理 Agent" onClick={handleClick}>
+    <button type="button" className={`dsh-fleet-composer-alert dsh-fleet-num ${cls}`} title={mode === 'blocked' ? '点击处理待审批 Agent' : '点击回答 ACP 问题'} onClick={handleClick}>
       <span className={`dsh-fleet-dot ${dot}`} />
       <span>{text}</span>
     </button>
