@@ -1,7 +1,6 @@
 /**
- * Fleet client transports:
- *  - LiveTransport: single EventSource('/plugin/fleet/stream') + on-demand /frames, /screen, /act.
- *  - FixtureTransport: deterministic scenarios (`busy`, `blocked`, `calm`, `empty`, `offline`, `stale`)
+ * Fleet client fixture transport (`FixtureTransport` / `FixtureAdapter`):
+ *  - Deterministic scenarios (`busy`, `blocked`, `calm`, `empty`, `offline`, `stale`)
  *    with exact timestamp rebasing (`now`, `stateSince`, `outputAt`, `lastOkAt`, `at`) and full
  *    contract-compliant act() simulation (including expectRevision -> 409 screen-changed and
  *    confirm === true guards).
@@ -316,6 +315,47 @@ function makeBuiltinFixtures() {
       errorCount: 0,
     },
     pendingApprovals: [],
+    plan: {
+      entries: [
+        { id: 'plan-1', title: '梳理 ACP v2 协议字段', status: 'completed', priority: 'high' },
+        { id: 'plan-2', title: '实现时间旅行与双轨迹对比面板', status: 'in_progress', priority: 'high' },
+        { id: 'plan-3', title: '运行端到端回归测试', status: 'pending', priority: 'medium' },
+      ],
+      updatedAt: n - 8_000,
+    },
+    availableCommands: [
+      { name: 'review', description: '审校当前分支改动' },
+      { name: 'test', description: '运行目标测试套件' },
+      { name: 'checkpoint', description: '创建无侵入 Git 快照' },
+    ],
+    speed: 'standard',
+    speedOptions: [
+      { value: 'fast', name: '极速' },
+      { value: 'standard', name: '标准' },
+      { value: 'thorough', name: '深度' },
+    ],
+    pendingElicitation: {
+      requestId: 'elicit-fixture-1',
+      title: '确认时间旅行快照策略',
+      message: '是否在每次回滚前自动保存安全备份快照？',
+      schema: {
+        type: 'object',
+        properties: {
+          backupMode: { type: 'string', enum: ['auto', 'manual'], title: '备份模式' },
+          note: { type: 'string', title: '备注说明' },
+        },
+      },
+      fields: [
+        { name: 'backupMode', label: '备份模式', type: 'select', options: ['auto', 'manual'], defaultValue: 'auto' },
+        { name: 'note', label: '备注说明', type: 'text', defaultValue: '' },
+      ],
+      createdAt: n - 6_000,
+    },
+    authMethods: [
+      { id: 'oauth-browser', name: '浏览器 OAuth 登录', description: '通过本地回调完成 ACP 代理认证' },
+      { id: 'api-key', name: 'API Key 认证', description: '使用环境变量凭据认证', envVars: ['ANTHROPIC_API_KEY'] },
+    ],
+    authRequired: false,
     writable: true,
     writableReason: null,
     checks: { ...NO_CHECKS },
@@ -408,12 +448,12 @@ const FIXTURE_TEAM_BLUEPRINTS = Object.freeze([
   Object.freeze({
     id: 'fullstack-squad',
     name: '全栈混编小队',
-    description: 'DSH 原生 Lead 统筹拆解，OpenCode ACP 编写核心实现，Gemini ACP 并行调研，Herdr 执行代码审校。',
+    description: 'DSH 原生 Lead 统筹拆解，Codex ACP 编写核心实现，Claude Code ACP 并行调研，Herdr 执行代码审校。',
     worktreeRecommended: true,
     members: Object.freeze([
       Object.freeze({ name: 'lead', label: 'DSH 原生 Lead', role: 'lead', runtime: 'dsh-native', engineKind: 'dsh', defaultWriteScopes: Object.freeze(['docs/', 'README.md']) }),
-      Object.freeze({ name: 'coder', label: 'OpenCode ACP 编码手', role: 'teammate', runtime: 'acp', engineKind: 'opencode', presetId: 'opencode', defaultWriteScopes: Object.freeze(['src/', 'lib/']) }),
-      Object.freeze({ name: 'researcher', label: 'Gemini ACP 调研手', role: 'teammate', runtime: 'acp', engineKind: 'gemini', presetId: 'gemini', defaultWriteScopes: Object.freeze(['docs/research/']) }),
+      Object.freeze({ name: 'coder', label: 'Codex ACP 编码手', role: 'teammate', runtime: 'acp', engineKind: 'codex', presetId: 'codex-acp', defaultWriteScopes: Object.freeze(['src/', 'lib/']) }),
+      Object.freeze({ name: 'researcher', label: 'Claude Code ACP 调研手', role: 'teammate', runtime: 'acp', engineKind: 'claude', presetId: 'claude-acp', defaultWriteScopes: Object.freeze(['docs/research/']) }),
       Object.freeze({ name: 'reviewer', label: 'Herdr 审校', role: 'teammate', runtime: 'herdr', engineKind: 'claude', defaultWriteScopes: Object.freeze(['test/']) }),
     ]),
   }),
@@ -423,7 +463,7 @@ const FIXTURE_TEAM_BLUEPRINTS = Object.freeze([
     description: 'OpenCode ACP 负责功能改动与测试修复，Herdr Claude 实时把关代码质量与边界条件。',
     worktreeRecommended: true,
     members: Object.freeze([
-      Object.freeze({ name: 'coder', label: 'OpenCode ACP 编码手', role: 'lead', runtime: 'acp', engineKind: 'opencode', presetId: 'opencode', defaultWriteScopes: Object.freeze(['src/', 'lib/']) }),
+      Object.freeze({ name: 'coder', label: 'OpenCode ACP 编码手', role: 'lead', runtime: 'acp', engineKind: 'opencode', presetId: 'opencode-acp', defaultWriteScopes: Object.freeze(['src/', 'lib/']) }),
       Object.freeze({ name: 'reviewer', label: 'Herdr Claude 审校', role: 'teammate', runtime: 'herdr', engineKind: 'claude', defaultWriteScopes: Object.freeze(['test/']) }),
     ]),
   }),
@@ -435,7 +475,7 @@ const FIXTURE_TEAM_BLUEPRINTS = Object.freeze([
     members: Object.freeze([
       Object.freeze({ name: 'lead', label: 'DSH 原生 Lead', role: 'lead', runtime: 'dsh-native', engineKind: 'dsh', defaultWriteScopes: Object.freeze(['docs/']) }),
       Object.freeze({ name: 'researcher-a', label: '并行调研专家 A', role: 'teammate', runtime: 'dsh-subagent', engineKind: 'dsh-subagent', defaultWriteScopes: Object.freeze(['docs/research-a/']) }),
-      Object.freeze({ name: 'researcher-b', label: '并行调研专家 B', role: 'teammate', runtime: 'acp', engineKind: 'gemini', presetId: 'gemini', defaultWriteScopes: Object.freeze(['docs/research-b/']) }),
+      Object.freeze({ name: 'researcher-b', label: '并行调研专家 B', role: 'teammate', runtime: 'acp', engineKind: 'claude', presetId: 'claude-acp', defaultWriteScopes: Object.freeze(['docs/research-b/']) }),
     ]),
   }),
 ])
@@ -796,6 +836,240 @@ function makeBuiltinTeams(nowMs) {
   return [dshTeam, managedTeam]
 }
 
+function makeBuiltinCheckpoints(nowMs) {
+  return [
+    {
+      id: 'cp-fixture-1',
+      sessionId: 'lead-1',
+      paneId: 'dsh:lead-1',
+      cwd: '~/demo/work/dsh-fleet',
+      repoRoot: '~/demo/work/dsh-fleet',
+      branch: 'main',
+      headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+      treeSha: '11223344556677889900aabbccddeeff00112233',
+      isGitRepo: true,
+      dirtyFiles: ['lib/fleet/checkpoint-engine.js', 'lib/fleet/trajectory-diff.js'],
+      fileCount: 2,
+      turn: 3,
+      step: 7,
+      seq: 18,
+      label: 'checkpoint before refactor',
+      createdAt: nowMs - 180_000,
+    },
+    {
+      id: 'cp-fixture-2',
+      sessionId: 'opencode-1',
+      paneId: 'acp:opencode-1',
+      cwd: '~/demo/work/dsh-fleet',
+      repoRoot: '~/demo/work/dsh-fleet',
+      branch: 'feat/v20-timetravel',
+      headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+      treeSha: '223344556677889900aabbccddeeff0011223344',
+      isGitRepo: true,
+      dirtyFiles: ['src/features/teams/trajectory-compare.jsx'],
+      fileCount: 1,
+      turn: 5,
+      step: 11,
+      seq: 29,
+      label: 'after compare panel draft',
+      createdAt: nowMs - 45_000,
+    },
+  ]
+}
+
+function makeBuiltinAcpSessions(nowMs) {
+  const plan = {
+    entries: [
+      { id: 'plan-1', title: '梳理 ACP v2 协议字段', status: 'completed', priority: 'high' },
+      { id: 'plan-2', title: '实现时间旅行与双轨迹对比面板', status: 'in_progress', priority: 'high' },
+      { id: 'plan-3', title: '运行端到端回归测试', status: 'pending', priority: 'medium' },
+    ],
+    updatedAt: nowMs - 8_000,
+  }
+  const availableCommands = [
+    { name: 'review', description: '审校当前分支改动' },
+    { name: 'test', description: '运行目标测试套件' },
+    { name: 'checkpoint', description: '创建无侵入 Git 快照' },
+  ]
+  const speedOptions = [
+    { value: 'fast', name: '极速' },
+    { value: 'standard', name: '标准' },
+    { value: 'thorough', name: '深度' },
+  ]
+  const pendingElicitation = {
+    requestId: 'elicit-fixture-1',
+    title: '确认时间旅行快照策略',
+    message: '是否在每次回滚前自动保存安全备份快照？',
+    schema: {
+      type: 'object',
+      properties: {
+        backupMode: { type: 'string', enum: ['auto', 'manual'], title: '备份模式' },
+        note: { type: 'string', title: '备注说明' },
+      },
+    },
+    fields: [
+      { name: 'backupMode', label: '备份模式', type: 'select', options: ['auto', 'manual'], defaultValue: 'auto' },
+      { name: 'note', label: '备注说明', type: 'text', defaultValue: '' },
+    ],
+    createdAt: nowMs - 6_000,
+  }
+  const authMethods = [
+    { id: 'oauth-browser', name: '浏览器 OAuth 登录', description: '通过本地回调完成 ACP 代理认证' },
+    { id: 'api-key', name: 'API Key 认证', description: '使用环境变量凭据认证', envVars: ['ANTHROPIC_API_KEY'] },
+  ]
+  return [
+    {
+      id: 'acp:opencode-1',
+      paneId: 'acp:opencode-1',
+      sessionId: 'opencode-1',
+      presetId: 'opencode-acp',
+      agentKind: 'opencode',
+      title: 'OpenCode ACP · 编队与托盘实现',
+      cwd: '~/demo/work/dsh-fleet',
+      status: 'working',
+      running: true,
+      plan,
+      availableCommands,
+      pendingElicitation,
+      authMethods,
+      authRequired: false,
+      runtime: {
+        model: 'claude-sonnet-4-5',
+        modelId: 'claude-sonnet-4-5',
+        mode: 'build',
+        modeId: 'build',
+        speed: 'standard',
+        speedOptions,
+        plan,
+        availableCommands,
+        pendingElicitation,
+        authMethods,
+        authRequired: false,
+      },
+      updatedAt: nowMs - 5_000,
+    },
+  ]
+}
+
+function fixtureNormalizeTrack(raw, fallbackId) {
+  const track = isPlainObject(raw) ? raw : {}
+  const paneId = typeof (track.paneId ?? track.id) === 'string' && String(track.paneId ?? track.id).trim() ? String(track.paneId ?? track.id).trim() : null
+  const sessionId = typeof track.sessionId === 'string' && track.sessionId.trim()
+    ? track.sessionId.trim()
+    : (paneId ? paneId.replace(/^(?:dsh|acp):/i, '') : fallbackId)
+  const id = paneId ?? sessionId
+  const rawSpans = Array.isArray(track.spans) ? track.spans.filter(isPlainObject) : []
+  const spans = rawSpans.map((sp, index) => {
+    const rawKind = String(sp.kind ?? 'llm').toLowerCase()
+    const kind = ['tool', 'read', 'edit', 'bash', 'search', 'mcp'].includes(rawKind)
+      ? 'tool'
+      : (rawKind === 'approval' || rawKind === 'wait' ? 'wait' : 'llm')
+    const status = sp.isError === true || Boolean(sp.error) || sp.status === 'error'
+      ? 'error'
+      : (typeof sp.status === 'string' && sp.status.trim() ? sp.status.trim().toLowerCase() : 'ok')
+    const durationMs = Number.isFinite(Number(sp.durationMs)) && Number(sp.durationMs) >= 0 ? Math.round(Number(sp.durationMs)) : 0
+    return {
+      id: typeof sp.id === 'string' && sp.id.trim() ? sp.id.trim() : `${id}:step:${index}`,
+      index,
+      kind,
+      name: typeof (sp.name ?? sp.label) === 'string' && String(sp.name ?? sp.label).trim() ? String(sp.name ?? sp.label).trim() : kind,
+      status,
+      durationMs,
+      inputTokens: Number.isFinite(Number(sp.inputTokens)) ? Math.max(0, Number(sp.inputTokens)) : 0,
+      outputTokens: Number.isFinite(Number(sp.outputTokens)) ? Math.max(0, Number(sp.outputTokens)) : 0,
+      error: typeof sp.error === 'string' && sp.error.trim() ? sp.error.trim() : null,
+      startedAt: Number.isFinite(Number(sp.startedAt)) ? Math.floor(Number(sp.startedAt)) : null,
+      endedAt: Number.isFinite(Number(sp.endedAt)) ? Math.floor(Number(sp.endedAt)) : null,
+    }
+  })
+  const m = isPlainObject(track.metrics) ? track.metrics : {}
+  const durationMs = Number.isFinite(Number(track.durationMs)) ? Math.round(Number(track.durationMs)) : spans.reduce((a, s) => a + s.durationMs, 0)
+  const inputTokens = Number.isFinite(Number(m.inputTokens)) ? Math.max(0, Number(m.inputTokens)) : spans.reduce((a, s) => a + s.inputTokens, 0)
+  const outputTokens = Number.isFinite(Number(m.outputTokens)) ? Math.max(0, Number(m.outputTokens)) : spans.reduce((a, s) => a + s.outputTokens, 0)
+  const cacheReadTokens = Number.isFinite(Number(m.cacheReadTokens)) ? Math.max(0, Number(m.cacheReadTokens)) : 0
+  const cacheWriteTokens = Number.isFinite(Number(m.cacheWriteTokens)) ? Math.max(0, Number(m.cacheWriteTokens)) : 0
+  const totalTokens = Number.isFinite(Number(m.totalTokens)) ? Math.max(0, Number(m.totalTokens)) : (inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens)
+  const toolSpans = spans.filter((s) => s.kind === 'tool')
+  const errorSpans = spans.filter((s) => s.status === 'error' || Boolean(s.error))
+  const turns = Number.isFinite(Number(m.turns)) ? Math.max(0, Number(m.turns)) : Math.max(1, spans.filter((s) => s.kind === 'llm').length)
+  const steps = Number.isFinite(Number(m.steps)) ? Math.max(0, Number(m.steps)) : spans.length
+  const toolCalls = Number.isFinite(Number(m.toolCalls)) ? Math.max(0, Number(m.toolCalls)) : toolSpans.length
+  const errors = Number.isFinite(Number(m.errorCount ?? m.errors)) ? Math.max(0, Number(m.errorCount ?? m.errors)) : errorSpans.length
+  const anomalies = Array.isArray(track.anomalies) ? track.anomalies.length : (Number.isFinite(Number(m.anomalies)) ? Math.max(0, Number(m.anomalies)) : 0)
+  const costUsd = Number((Number.isFinite(Number(m.costUsd)) ? Number(m.costUsd) : 0).toFixed(6))
+  const toolNames = [...new Set(toolSpans.map((s) => s.name))].sort()
+  return {
+    id,
+    sessionId,
+    paneId,
+    runtime: typeof track.runtime === 'string' && track.runtime.trim() ? track.runtime.trim() : 'unknown',
+    label: typeof (track.label ?? track.title) === 'string' && String(track.label ?? track.title).trim() ? String(track.label ?? track.title).trim() : id,
+    model: typeof track.model === 'string' && track.model.trim() ? track.model.trim() : null,
+    status: typeof track.status === 'string' && track.status.trim() ? track.status.trim() : 'unknown',
+    durationMs,
+    metrics: { durationMs, turns, steps, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens, costUsd, toolCalls, errors, anomalies },
+    toolNames,
+    spans,
+  }
+}
+
+function fixtureCompareTrajectories(leftRaw, rightRaw) {
+  const left = fixtureNormalizeTrack(leftRaw, 'left')
+  const right = fixtureNormalizeTrack(rightRaw, 'right')
+  const deltas = {
+    durationDeltaMs: right.metrics.durationMs - left.metrics.durationMs,
+    turnsDelta: right.metrics.turns - left.metrics.turns,
+    stepsDelta: right.metrics.steps - left.metrics.steps,
+    tokensDelta: right.metrics.totalTokens - left.metrics.totalTokens,
+    cacheReadDelta: right.metrics.cacheReadTokens - left.metrics.cacheReadTokens,
+    costDeltaUsd: Number((right.metrics.costUsd - left.metrics.costUsd).toFixed(6)),
+    toolCallsDelta: right.metrics.toolCalls - left.metrics.toolCalls,
+    errorsDelta: right.metrics.errors - left.metrics.errors,
+    anomaliesDelta: right.metrics.anomalies - left.metrics.anomalies,
+  }
+  const maxLen = Math.max(left.spans.length, right.spans.length)
+  const rows = []
+  let firstDivergenceIndex = null
+  let firstDivergenceReason = null
+  let sameSteps = 0
+  let divergedSteps = 0
+  let onlyLeftSteps = 0
+  let onlyRightSteps = 0
+  for (let i = 0; i < maxLen; i += 1) {
+    const L = left.spans[i] ?? null
+    const R = right.spans[i] ?? null
+    let status = 'same'
+    let reason = null
+    if (L && !R) { status = 'only-left'; reason = `仅基准轨道包含步骤 ${L.name}`; onlyLeftSteps += 1 }
+    else if (!L && R) { status = 'only-right'; reason = `仅对比轨道包含步骤 ${R.name}`; onlyRightSteps += 1 }
+    else if (L.kind !== R.kind) { status = 'diverged'; reason = `步骤类型分歧 (${L.kind} -> ${R.kind})`; divergedSteps += 1 }
+    else if (L.name.toLowerCase() !== R.name.toLowerCase()) { status = 'diverged'; reason = `步骤动作分歧 (${L.name} -> ${R.name})`; divergedSteps += 1 }
+    else if (L.status !== R.status) { status = 'diverged'; reason = `步骤状态分歧 (${L.status} -> ${R.status})`; divergedSteps += 1 }
+    else { sameSteps += 1 }
+    if (firstDivergenceIndex === null && status !== 'same') {
+      firstDivergenceIndex = i
+      firstDivergenceReason = reason
+    }
+    rows.push({ index: i, status, reason, durationDeltaMs: L && R ? (R.durationMs - L.durationMs) : null, left: L, right: R })
+  }
+  const leftSet = new Set(left.toolNames)
+  const rightSet = new Set(right.toolNames)
+  return {
+    ok: true,
+    left: { id: left.id, sessionId: left.sessionId, paneId: left.paneId, runtime: left.runtime, label: left.label, model: left.model, status: left.status, durationMs: left.durationMs, metrics: left.metrics, stepCount: left.spans.length },
+    right: { id: right.id, sessionId: right.sessionId, paneId: right.paneId, runtime: right.runtime, label: right.label, model: right.model, status: right.status, durationMs: right.durationMs, metrics: right.metrics, stepCount: right.spans.length },
+    deltas,
+    firstDivergenceIndex,
+    firstDivergenceReason,
+    sharedTools: left.toolNames.filter((t) => rightSet.has(t)).sort(),
+    leftOnlyTools: left.toolNames.filter((t) => !rightSet.has(t)).sort(),
+    rightOnlyTools: right.toolNames.filter((t) => !leftSet.has(t)).sort(),
+    steps: rows,
+    rows,
+    summary: { totalRows: rows.length, sameSteps, divergedSteps, onlyLeftSteps, onlyRightSteps, identical: firstDivergenceIndex === null },
+  }
+}
+
 let cachedBuiltinFixtures = null
 function getDefaultFixtures() {
   if (!cachedBuiltinFixtures) cachedBuiltinFixtures = makeBuiltinFixtures()
@@ -999,6 +1273,12 @@ export class FixtureTransport {
     this._teams = name === 'empty' || name === 'offline'
       ? []
       : makeBuiltinTeams(this._state.now ?? this._now())
+    this._checkpoints = name === 'empty' || name === 'offline'
+      ? []
+      : makeBuiltinCheckpoints(this._state.now ?? this._now())
+    this._acpSessions = name === 'empty' || name === 'offline'
+      ? []
+      : makeBuiltinAcpSessions(this._state.now ?? this._now())
     this._notify()
   }
 
@@ -2627,6 +2907,360 @@ export class FixtureTransport {
       teamId: wf.teamId ?? null,
       resourceSpans,
       trace: { resourceSpans },
+    }
+  }
+
+  /* ---------------------------------------------------------------------------- V20 Time-Travel & ACP v2 Fixtures */
+
+  async listCheckpoints(query = {}) {
+    const opts = isPlainObject(query) ? query : {}
+    const sid = typeof opts.sessionId === 'string' && opts.sessionId.trim() ? opts.sessionId.trim() : null
+    const bareSid = sid ? sid.replace(/^(?:dsh|acp):/i, '') : null
+    const paneId = typeof opts.paneId === 'string' && opts.paneId.trim() ? opts.paneId.trim() : null
+    const cwd = typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd.trim() : null
+    const limit = Number.isInteger(Number(opts.limit)) && Number(opts.limit) > 0 ? Math.min(Number(opts.limit), 200) : 50
+    const filtered = (this._checkpoints || []).filter((cp) => {
+      if (sid) {
+        const cpBare = String(cp.sessionId ?? '').replace(/^(?:dsh|acp):/i, '')
+        if (cp.sessionId !== sid && cpBare !== bareSid) return false
+      }
+      if (paneId && cp.paneId !== paneId) return false
+      if (cwd && cp.cwd !== cwd && cp.repoRoot !== cwd) return false
+      return true
+    })
+    filtered.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+    const checkpoints = structuredClone(filtered.slice(0, limit))
+    return { ok: true, checkpoints, count: checkpoints.length }
+  }
+
+  async createCheckpoint(body = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法创建快照' }
+    }
+    const payload = isPlainObject(body) ? body : {}
+    const nowMs = this._now()
+    const seqNum = this._seq++
+    const pane = this._state.panes.find((p) => p.id === payload.paneId || p.sessionId === payload.sessionId)
+    const cwd = typeof payload.cwd === 'string' && payload.cwd.trim()
+      ? payload.cwd.trim()
+      : (pane?.cwd || '~/demo/work/dsh-fleet')
+    const dirtyFiles = Array.isArray(payload.dirtyFiles) ? [...payload.dirtyFiles] : ['src/fleet/transport.js']
+    const checkpoint = {
+      id: `cp-fixture-${seqNum}`,
+      sessionId: typeof payload.sessionId === 'string' && payload.sessionId.trim()
+        ? payload.sessionId.trim()
+        : (pane?.sessionId ?? null),
+      paneId: typeof payload.paneId === 'string' && payload.paneId.trim()
+        ? payload.paneId.trim()
+        : (pane?.id ?? null),
+      cwd,
+      repoRoot: cwd,
+      branch: pane?.branch ?? 'main',
+      headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+      treeSha: `${String(seqNum).padStart(8, '0')}aabbccddeeff00112233445566778899`,
+      isGitRepo: true,
+      dirtyFiles,
+      fileCount: dirtyFiles.length,
+      turn: Number.isFinite(Number(payload.turn)) ? Math.max(0, Math.trunc(Number(payload.turn))) : 0,
+      step: Number.isFinite(Number(payload.step)) ? Math.max(0, Math.trunc(Number(payload.step))) : 0,
+      seq: payload.seq !== undefined && payload.seq !== null && Number.isFinite(Number(payload.seq))
+        ? Math.max(0, Math.trunc(Number(payload.seq)))
+        : null,
+      label: typeof payload.label === 'string' ? payload.label.trim().slice(0, 200) : '',
+      createdAt: nowMs,
+    }
+    this._checkpoints.push(checkpoint)
+    if (this._checkpoints.length > 200) this._checkpoints.splice(0, this._checkpoints.length - 200)
+    return { ok: true, checkpoint: structuredClone(checkpoint) }
+  }
+
+  async diffCheckpoint(checkpointId, query = {}) {
+    const cleanId = String(checkpointId ?? '').trim()
+    const cp = (this._checkpoints || []).find((c) => c.id === cleanId)
+    if (!cp) {
+      return { ok: false, status: 404, reason: 'checkpoint-not-found', message: `未找到快照：${cleanId}` }
+    }
+    const against = typeof query === 'string'
+      ? query
+      : (typeof query?.against === 'string' && query.against.trim() ? query.against.trim() : 'working-tree')
+    let toTreeSha = 'ffffffff00000000111111112222222233333333'
+    if (against !== 'working-tree' && against !== 'HEAD') {
+      const other = (this._checkpoints || []).find((c) => c.id === against)
+      if (!other) {
+        return { ok: false, status: 404, reason: 'target-not-found', message: `未找到对比快照：${against}` }
+      }
+      toTreeSha = other.treeSha
+    }
+    const targetFile = cp.dirtyFiles?.[0] || 'src/fleet/transport.js'
+    const diff = [
+      `diff --git a/${targetFile} b/${targetFile}`,
+      'index 1122334..5566778 100644',
+      `--- a/${targetFile}`,
+      `+++ b/${targetFile}`,
+      '@@ -1,3 +1,5 @@',
+      ' // checkpoint baseline',
+      '-export const version = 19',
+      '+export const version = 20',
+      '+export const timetravel = true',
+      '',
+    ].join('\n')
+    const stat = ` ${targetFile} | 3 ++-\n 1 file changed, 2 insertions(+), 1 deletion(-)`
+    return {
+      ok: true,
+      checkpointId: cp.id,
+      against,
+      fromTreeSha: cp.treeSha,
+      toTreeSha,
+      stat,
+      diff,
+      truncated: false,
+      bytes: diff.length,
+      maxBytes: 64 * 1024,
+      files: [{ path: targetFile, changes: 3, summary: '3 ++-' }],
+      summary: { filesChanged: 1, insertions: 2, deletions: 1 },
+    }
+  }
+
+  async restoreCheckpoint(checkpointId, body = {}) {
+    const payload = isPlainObject(body) ? body : {}
+    if (payload.confirm !== true) {
+      return { ok: false, status: 400, reason: 'confirm-required', message: '回滚快照需要显式确认（confirm: true）' }
+    }
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法回滚快照' }
+    }
+    const cleanId = String(checkpointId ?? '').trim()
+    const cp = (this._checkpoints || []).find((c) => c.id === cleanId)
+    if (!cp) {
+      return { ok: false, status: 404, reason: 'checkpoint-not-found', message: `未找到快照：${cleanId}` }
+    }
+    let safetyBackup = null
+    if (payload.createSafetyBackup !== false) {
+      const backupRes = await this.createCheckpoint({
+        sessionId: cp.sessionId,
+        paneId: cp.paneId,
+        cwd: cp.cwd,
+        turn: cp.turn,
+        step: cp.step,
+        seq: cp.seq,
+        label: 'pre-restore safety backup',
+      })
+      if (backupRes.ok) safetyBackup = backupRes.checkpoint
+    }
+    return { ok: true, restored: structuredClone(cp), safetyBackup }
+  }
+
+  async forkSessionAtStep(body = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '当前写策略为只读锁定，无法分叉会话' }
+    }
+    const payload = isPlainObject(body) ? body : {}
+    const rawId = typeof payload.sessionId === 'string' && payload.sessionId.trim()
+      ? payload.sessionId.trim()
+      : (typeof payload.paneId === 'string' && payload.paneId.trim() ? payload.paneId.trim() : '')
+    if (!rawId) {
+      return { ok: false, status: 400, reason: 'invalid-request', message: 'sessionId 不能为空' }
+    }
+    const bareSid = rawId.replace(/^(?:dsh|acp):/i, '')
+    const pane = this._state.panes.find((p) => p.id === rawId || p.sessionId === bareSid)
+    const cwd = typeof payload.cwd === 'string' && payload.cwd.trim()
+      ? payload.cwd.trim()
+      : (pane?.cwd || '~/demo/work/dsh-fleet')
+    const boundarySeq = payload.boundarySeq !== undefined && payload.boundarySeq !== null && Number.isFinite(Number(payload.boundarySeq))
+      ? Math.max(0, Math.trunc(Number(payload.boundarySeq)))
+      : 10
+    const childSessionId = `fork-${bareSid}-${this._seq++}`
+    let checkpoint = null
+    if (payload.createCheckpoint !== false) {
+      const cpRes = await this.createCheckpoint({
+        sessionId: bareSid,
+        paneId: pane?.id ?? null,
+        cwd,
+        seq: boundarySeq,
+        label: typeof payload.label === 'string' && payload.label.trim()
+          ? `fork: ${payload.label.trim()}`
+          : `fork @ seq ${boundarySeq}`,
+      })
+      if (cpRes.ok) checkpoint = cpRes.checkpoint
+    }
+    return {
+      ok: true,
+      parentSessionId: bareSid,
+      childSessionId,
+      boundarySeq,
+      checkpoint,
+      cwd,
+      workspaceId: pane?.workspaceId ?? 'w1',
+      mode: 'fixture-fork',
+      replayedEvents: boundarySeq,
+      label: typeof payload.label === 'string' && payload.label.trim() ? payload.label.trim() : null,
+      createdAt: this._now(),
+    }
+  }
+
+  async compareTrajectories(leftIdOrBody, rightId = undefined) {
+    if (isPlainObject(leftIdOrBody) && isPlainObject(leftIdOrBody.leftTrack) && isPlainObject(leftIdOrBody.rightTrack)) {
+      return fixtureCompareTrajectories(leftIdOrBody.leftTrack, leftIdOrBody.rightTrack)
+    }
+    const leftKey = isPlainObject(leftIdOrBody)
+      ? String(leftIdOrBody.leftSessionId ?? leftIdOrBody.left ?? '').trim()
+      : String(leftIdOrBody ?? '').trim()
+    const rightKey = isPlainObject(leftIdOrBody)
+      ? String(leftIdOrBody.rightSessionId ?? leftIdOrBody.right ?? '').trim()
+      : String(rightId ?? '').trim()
+    if (!leftKey || !rightKey) {
+      return { ok: false, status: 400, reason: 'invalid-request', message: 'left 与 right 会话 ID 不能为空' }
+    }
+    const wf = await this.getTrajectoryWaterfall()
+    const findTrack = (key) => {
+      const bare = key.replace(/^(?:dsh|acp):/i, '')
+      const found = (wf.tracks || []).find((t) => t.id === key || t.paneId === key || t.sessionId === key || t.sessionId === bare)
+      if (!found) return null
+      const anomalies = (wf.anomalies || []).filter((a) => a.paneId === found.paneId || a.sessionId === found.sessionId)
+      return { ...found, anomalies }
+    }
+    const leftTrack = findTrack(leftKey)
+    const rightTrack = findTrack(rightKey)
+    if (!leftTrack || !rightTrack) {
+      const missing = []
+      if (!leftTrack) missing.push(leftKey)
+      if (!rightTrack) missing.push(rightKey)
+      return { ok: false, status: 404, reason: 'session-not-found', message: `未找到轨迹会话：${missing.join(', ')}`, detail: { missing } }
+    }
+    return fixtureCompareTrajectories(leftTrack, rightTrack)
+  }
+
+  async getAcp() {
+    const sessions = structuredClone(this._acpSessions || [])
+    return { ok: true, enabled: true, sessions, activeSessions: sessions, persisted: [], presets: [], available: [] }
+  }
+
+  async listAcp() {
+    return await this.getAcp()
+  }
+
+  _findFixtureAcpSession(sessionId) {
+    const raw = String(sessionId ?? '').trim()
+    const bare = raw.replace(/^acp:/i, '')
+    return (this._acpSessions || []).find((s) => s.id === raw || s.paneId === raw || s.sessionId === bare) ?? null
+  }
+
+  async setAcpConfig(sessionId, payload = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止修改 ACP 会话配置' }
+    }
+    const body = isPlainObject(payload) ? payload : {}
+    const session = this._findFixtureAcpSession(sessionId)
+    if (!session) {
+      return { ok: false, status: 404, reason: 'unknown-session', message: `未找到 ACP 会话：${String(sessionId ?? '')}` }
+    }
+    const nextModel = typeof body.modelId === 'string' && body.modelId.trim()
+      ? body.modelId.trim()
+      : (body.configId === 'model' && typeof body.value === 'string' ? body.value.trim() : null)
+    const nextMode = typeof body.modeId === 'string' && body.modeId.trim()
+      ? body.modeId.trim()
+      : (body.configId === 'mode' && typeof body.value === 'string' ? body.value.trim() : null)
+    const nextSpeed = typeof body.speed === 'string' && body.speed.trim()
+      ? body.speed.trim()
+      : (body.configId === 'speed' && typeof body.value === 'string' ? body.value.trim() : null)
+    if (!nextModel && !nextMode && !nextSpeed && !(body.configId && body.value !== undefined)) {
+      return { ok: false, status: 400, reason: 'invalid-request', message: '至少需要提供 modelId、modeId、speed 或 configId/value' }
+    }
+    if (nextModel) {
+      session.runtime.model = nextModel
+      session.runtime.modelId = nextModel
+    }
+    if (nextMode) {
+      session.runtime.mode = nextMode
+      session.runtime.modeId = nextMode
+    }
+    if (nextSpeed) {
+      session.runtime.speed = nextSpeed
+    }
+    const pane = this._state.panes.find((p) => p.id === session.id || p.sessionId === session.sessionId)
+    if (pane) {
+      if (nextModel && pane.agent) pane.agent.model = nextModel
+      if (nextSpeed) pane.speed = nextSpeed
+      pane.revision += 1
+      this._state.revision += 1
+      this._notify()
+    }
+    return {
+      ok: true,
+      sessionId: session.id,
+      runtime: structuredClone(session.runtime),
+    }
+  }
+
+  async setAcpSessionConfig(sessionId, opts = {}) {
+    return await this.setAcpConfig(sessionId, opts)
+  }
+
+  async respondAcpElicitation(sessionId, body = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止响应 ACP 交互式提问' }
+    }
+    const payload = isPlainObject(body) ? body : {}
+    const session = this._findFixtureAcpSession(sessionId)
+    if (!session) {
+      return { ok: false, status: 404, reason: 'unknown-session', message: `未找到 ACP 会话：${String(sessionId ?? '')}` }
+    }
+    const pending = session.pendingElicitation
+    if (!pending) {
+      return { ok: false, status: 409, reason: 'no-pending-elicitation', message: '当前会话无待回答的交互式提问' }
+    }
+    if (payload.requestId && String(payload.requestId) !== String(pending.requestId)) {
+      return { ok: false, status: 409, reason: 'elicitation-mismatch', message: 'requestId 与当前待回答提问不匹配' }
+    }
+    const action = typeof payload.action === 'string' && payload.action.trim() ? payload.action.trim() : 'accept'
+    const content = isPlainObject(payload.content) ? structuredClone(payload.content) : {}
+    session.pendingElicitation = null
+    if (session.runtime) session.runtime.pendingElicitation = null
+    session.status = 'working'
+    const pane = this._state.panes.find((p) => p.id === session.id || p.sessionId === session.sessionId)
+    if (pane) {
+      pane.pendingElicitation = null
+      pane.status = 'working'
+      pane.revision += 1
+      this._state.revision += 1
+      this._notify()
+    }
+    return {
+      ok: true,
+      resolved: true,
+      sessionId: session.id,
+      requestId: pending.requestId,
+      action,
+      content,
+    }
+  }
+
+  async authenticateAcpSession(sessionId, body = {}) {
+    if (this._state.policy.write === 'read-only') {
+      return { ok: false, status: 403, reason: 'policy-denied', message: '只读策略下禁止触发 ACP 会话认证' }
+    }
+    const payload = isPlainObject(body) ? body : {}
+    const session = this._findFixtureAcpSession(sessionId)
+    if (!session) {
+      return { ok: false, status: 404, reason: 'unknown-session', message: `未找到 ACP 会话：${String(sessionId ?? '')}` }
+    }
+    const methodId = typeof payload.methodId === 'string' && payload.methodId.trim()
+      ? payload.methodId.trim()
+      : (session.authMethods?.[0]?.id ?? 'default')
+    session.authRequired = false
+    if (session.runtime) session.runtime.authRequired = false
+    const pane = this._state.panes.find((p) => p.id === session.id || p.sessionId === session.sessionId)
+    if (pane) {
+      pane.authRequired = false
+      pane.revision += 1
+      this._state.revision += 1
+      this._notify()
+    }
+    return {
+      ok: true,
+      authenticated: true,
+      sessionId: session.id,
+      methodId,
     }
   }
 
