@@ -3,7 +3,24 @@ import { createFleetApiClient } from '../sdk/fleet-api-client.js'
 import { getSharedFleetStore } from '../fleet/store-client.js'
 
 const FILTERS = new Set(['all', 'dsh', 'herdr', 'acp'])
-const DEFAULT_FILTER = Object.freeze({ engineFilter: 'all', activeOnly: false, hideShells: false })
+const STATUS_FILTERS = new Set(['all', 'working', 'blocked', 'pinned'])
+export const TAG_COLORS = Object.freeze(['blue', 'indigo', 'purple', 'emerald', 'amber', 'rose', 'teal', 'slate'])
+export const PRESET_TAGS = Object.freeze([
+  Object.freeze({ id: 'main-dev', label: '主力开发', color: 'blue' }),
+  Object.freeze({ id: 'research', label: '调研', color: 'purple' }),
+  Object.freeze({ id: 'review', label: '审校', color: 'amber' }),
+  Object.freeze({ id: 'followup', label: '待跟进', color: 'rose' }),
+  Object.freeze({ id: 'archive-ref', label: '归档参考', color: 'slate' }),
+])
+const DEFAULT_FILTER = Object.freeze({
+  engineFilter: 'all',
+  activeOnly: false,
+  hideShells: false,
+  statusFilter: 'all',
+  tagFilter: Object.freeze([]),
+  syncAcp: true,
+  syncHerdr: true,
+})
 const FLEET_BRIDGE_ID_RE = /^fleet-(herdr|acp)-/i
 const FRESH_SPAWN_GRACE_MS = 8000
 const api = createFleetApiClient()
@@ -12,6 +29,8 @@ const bindings = new Map()
 const archivedBindings = new Map()
 const knownBindings = new Map()
 const descriptorCache = new Map()
+const sessionTagsCache = new Map()
+const workspaceMetaCache = new Map()
 const panes = new Map()
 const freshSpawns = new Map()
 const hiddenSessions = new Set()
@@ -21,7 +40,21 @@ const sessionRefreshSeqs = new Map()
 const sessionHandlers = new Map()
 const listeners = new Set()
 let activePanesSnapshot = Object.freeze([])
-let filterState = { ...DEFAULT_FILTER }
+let workspaceCatalogSnapshot = Object.freeze([])
+let sidebarCountsSnapshot = Object.freeze({
+  acp: 0,
+  herdr: 0,
+  dsh: 0,
+  total: 0,
+  working: 0,
+  blocked: 0,
+  pinned: 0,
+  hiddenWorkspaces: 0,
+  hiddenSessions: 0,
+  hidden: 0,
+})
+let filterState = { ...DEFAULT_FILTER, tagFilter: [] }
+let workspaceSyncPrefs = createDefaultWorkspaceSyncPrefs()
 let sharedUnsubscribe = null
 let sharedSnapshot = null
 let serverLoadPending = null
@@ -29,6 +62,170 @@ let serverLoadInitiated = false
 let serverBindingsLoaded = false
 let bridgeNavigator = null
 let bridgeNativeDshStarter = null
+
+function normalizeTagColor(color) {
+  const c = String(color ?? '').trim().toLowerCase()
+  return TAG_COLORS.includes(c) ? c : 'blue'
+}
+
+function normalizeTagList(rawTags, tagsInitialized = false) {
+  if (!Array.isArray(rawTags)) {
+    return tagsInitialized ? [] : PRESET_TAGS.map((t) => ({ ...t }))
+  }
+  const seen = new Set()
+  const out = []
+  for (const item of rawTags) {
+    if (!item || typeof item !== 'object') continue
+    const id = String(item.id ?? '').trim()
+    const label = String(item.label ?? '').trim()
+    if (!id || !label || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, label, color: normalizeTagColor(item.color) })
+  }
+  if (out.length === 0 && !tagsInitialized) {
+    return PRESET_TAGS.map((t) => ({ ...t }))
+  }
+  return out
+}
+
+function normalizeStringArray(arr) {
+  if (!Array.isArray(arr)) return []
+  const out = []
+  const seen = new Set()
+  for (const v of arr) {
+    const s = String(v ?? '').trim()
+    if (!s || seen.has(s)) continue
+    seen.add(s)
+    out.push(s)
+  }
+  return out
+}
+
+function normalizeMetaMap(raw, isWorkspace = false) {
+  const out = {}
+  if (!raw || typeof raw !== 'object') return out
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k ?? '').trim()
+    if (!key || !v || typeof v !== 'object') continue
+    out[key] = {
+      tags: normalizeStringArray(v.tags),
+      pinned: v.pinned === true,
+      ...(isWorkspace && typeof v.alias === 'string' && v.alias.trim() ? { alias: v.alias.trim() } : {}),
+      ...(typeof v.note === 'string' && v.note.trim() ? { note: v.note.trim() } : {}),
+      ...(Number.isFinite(Number(v.hiddenAt)) && Number(v.hiddenAt) > 0 ? { hiddenAt: Number(v.hiddenAt) } : {}),
+    }
+  }
+  return out
+}
+
+function createDefaultWorkspaceSyncPrefs() {
+  return Object.freeze({
+    enabled: true,
+    syncMode: 'active-24h',
+    hideShells: true,
+    hideDormantHours: 24,
+    engineFilter: 'all',
+    activeOnly: false,
+    statusFilter: 'all',
+    tagFilter: [],
+    syncAcp: true,
+    syncHerdr: true,
+    tags: PRESET_TAGS.map((t) => ({ ...t })),
+    tagsInitialized: false,
+    workspaceMeta: {},
+    sessionMeta: {},
+    hiddenWorkspaces: [],
+    hiddenSessions: [],
+    includedWorkspaces: [],
+  })
+}
+
+function normalizeWorkspaceSyncPrefs(raw, fallback = workspaceSyncPrefs) {
+  const base = fallback && typeof fallback === 'object' ? fallback : createDefaultWorkspaceSyncPrefs()
+  if (!raw || typeof raw !== 'object') return base
+  const tagsInitialized = typeof raw.tagsInitialized === 'boolean'
+    ? raw.tagsInitialized
+    : (Array.isArray(raw.tags) && raw.tags.length > 0 ? true : base.tagsInitialized === true)
+  const tags = Array.isArray(raw.tags)
+    ? normalizeTagList(raw.tags, tagsInitialized)
+    : (Array.isArray(base.tags) ? base.tags : PRESET_TAGS.map((t) => ({ ...t })))
+  return Object.freeze({
+    ...base,
+    enabled: raw.enabled === undefined ? base.enabled !== false : raw.enabled !== false,
+    syncMode: typeof raw.syncMode === 'string' && raw.syncMode.trim() ? raw.syncMode.trim() : base.syncMode,
+    hideShells: typeof raw.hideShells === 'boolean' ? raw.hideShells : base.hideShells,
+    hideDormantHours: Number.isFinite(Number(raw.hideDormantHours)) ? Number(raw.hideDormantHours) : base.hideDormantHours,
+    engineFilter: FILTERS.has(raw.engineFilter) ? raw.engineFilter : base.engineFilter,
+    activeOnly: typeof raw.activeOnly === 'boolean' ? raw.activeOnly : base.activeOnly,
+    statusFilter: STATUS_FILTERS.has(raw.statusFilter) ? raw.statusFilter : base.statusFilter,
+    tagFilter: Array.isArray(raw.tagFilter) ? normalizeStringArray(raw.tagFilter) : (base.tagFilter || []),
+    syncAcp: typeof raw.syncAcp === 'boolean' ? raw.syncAcp : base.syncAcp !== false,
+    syncHerdr: typeof raw.syncHerdr === 'boolean' ? raw.syncHerdr : base.syncHerdr !== false,
+    tags,
+    tagsInitialized,
+    workspaceMeta: raw.workspaceMeta && typeof raw.workspaceMeta === 'object'
+      ? normalizeMetaMap(raw.workspaceMeta, true)
+      : (base.workspaceMeta || {}),
+    sessionMeta: raw.sessionMeta && typeof raw.sessionMeta === 'object'
+      ? normalizeMetaMap(raw.sessionMeta, false)
+      : (base.sessionMeta || {}),
+    hiddenWorkspaces: Array.isArray(raw.hiddenWorkspaces) ? normalizeStringArray(raw.hiddenWorkspaces) : (base.hiddenWorkspaces || []),
+    hiddenSessions: Array.isArray(raw.hiddenSessions) ? normalizeStringArray(raw.hiddenSessions) : (base.hiddenSessions || []),
+    includedWorkspaces: Array.isArray(raw.includedWorkspaces) ? normalizeStringArray(raw.includedWorkspaces) : (base.includedWorkspaces || []),
+  })
+}
+
+function invalidateDerivedCaches() {
+  descriptorCache.clear()
+  sessionTagsCache.clear()
+  workspaceMetaCache.clear()
+  rebuildSidebarCounts()
+}
+
+function isBindingPinned(binding) {
+  if (!binding) return false
+  const sid = String(binding.sessionId ?? '').trim()
+  if (sid && workspaceSyncPrefs.sessionMeta?.[sid]?.pinned === true) return true
+  const wsPath = String(binding.workspacePath || binding.cwd || binding.worktree || '').trim()
+  if (wsPath && workspaceSyncPrefs.workspaceMeta?.[wsPath]?.pinned === true) return true
+  return false
+}
+
+function rebuildSidebarCounts() {
+  let acp = 0
+  let herdr = 0
+  let working = 0
+  let blocked = 0
+  let pinned = 0
+  for (const b of bindings.values()) {
+    if (!b) continue
+    if (hiddenSessions.has(String(b.sessionId))) continue
+    const wsKey = String(b.workspacePath || b.cwd || b.worktree || '').trim()
+    if (wsKey && hiddenWorkspaces.has(wsKey)) continue
+    if (b.engine === 'acp') acp += 1
+    else if (b.engine === 'herdr') herdr += 1
+    const st = String(b.status ?? 'idle').toLowerCase()
+    if (st === 'working' || st === 'running') working += 1
+    if (st === 'blocked') blocked += 1
+    if (isBindingPinned(b)) pinned += 1
+  }
+  let dsh = 0
+  for (const ws of workspaceCatalogSnapshot) {
+    if (Number.isFinite(Number(ws?.dshCount))) dsh += Number(ws.dshCount)
+  }
+  sidebarCountsSnapshot = Object.freeze({
+    acp,
+    herdr,
+    dsh,
+    total: acp + herdr,
+    working,
+    blocked,
+    pinned,
+    hiddenWorkspaces: hiddenWorkspaces.size,
+    hiddenSessions: hiddenSessions.size,
+    hidden: hiddenWorkspaces.size + hiddenSessions.size,
+  })
+}
 
 function markFreshSpawn(sessionId, paneId = null, pane = null, ttlMs = FRESH_SPAWN_GRACE_MS) {
   const id = String(sessionId ?? '').trim()
@@ -263,10 +460,16 @@ function emit() {
 
 function setFilterAttribute(next) {
   try {
+    const docEl = globalThis.document?.documentElement
+    if (!docEl?.setAttribute) return
     const value = next.engineFilter === 'all' && !next.activeOnly
       ? 'all'
       : next.engineFilter + ':' + (next.activeOnly ? 'active' : 'all')
-    globalThis.document?.documentElement?.setAttribute('data-fl-ws-filter', value)
+    docEl.setAttribute('data-fl-ws-filter', value)
+    docEl.setAttribute('data-fl-ws-status', STATUS_FILTERS.has(next.statusFilter) ? next.statusFilter : 'all')
+    const tags = Array.isArray(next.tagFilter) ? next.tagFilter : []
+    docEl.setAttribute('data-fl-ws-tag-active', tags.length > 0 ? 'true' : 'false')
+    docEl.setAttribute('data-fl-ws-tags', tags.join(','))
   } catch { /* document is unavailable during SSR and tests */ }
 }
 
@@ -429,7 +632,7 @@ function rebuildBindings() {
     bindings.set(sessionId, { ...binding, bridgeState: 'live' })
   }
   rebuildActivePanesSnapshot()
-  descriptorCache.clear()
+  invalidateDerivedCaches()
   emit()
 }
 
@@ -442,15 +645,23 @@ export function applyServerBindingsPayload(payload) {
       if (item?.sessionId) serverBindings.set(String(item.sessionId), item)
     }
   }
+  if (Array.isArray(payload.workspaceCatalog)) {
+    workspaceCatalogSnapshot = Object.freeze(payload.workspaceCatalog.map((entry) => ({ ...entry })))
+  }
   if (payload.prefs && typeof payload.prefs === 'object') {
+    workspaceSyncPrefs = normalizeWorkspaceSyncPrefs(payload.prefs, workspaceSyncPrefs)
     hiddenSessions.clear()
-    for (const key of Array.isArray(payload.prefs.hiddenSessions) ? payload.prefs.hiddenSessions : []) hiddenSessions.add(String(key))
+    for (const key of workspaceSyncPrefs.hiddenSessions) hiddenSessions.add(String(key))
     hiddenWorkspaces.clear()
-    for (const key of Array.isArray(payload.prefs.hiddenWorkspaces) ? payload.prefs.hiddenWorkspaces : []) hiddenWorkspaces.add(String(key))
+    for (const key of workspaceSyncPrefs.hiddenWorkspaces) hiddenWorkspaces.add(String(key))
     const nextFilter = {
-      engineFilter: FILTERS.has(payload.prefs.engineFilter) ? payload.prefs.engineFilter : filterState.engineFilter,
-      activeOnly: typeof payload.prefs.activeOnly === 'boolean' ? payload.prefs.activeOnly : filterState.activeOnly,
-      hideShells: typeof payload.prefs.hideShells === 'boolean' ? payload.prefs.hideShells : filterState.hideShells,
+      engineFilter: FILTERS.has(workspaceSyncPrefs.engineFilter) ? workspaceSyncPrefs.engineFilter : filterState.engineFilter,
+      activeOnly: typeof workspaceSyncPrefs.activeOnly === 'boolean' ? workspaceSyncPrefs.activeOnly : filterState.activeOnly,
+      hideShells: typeof workspaceSyncPrefs.hideShells === 'boolean' ? workspaceSyncPrefs.hideShells : filterState.hideShells,
+      statusFilter: STATUS_FILTERS.has(workspaceSyncPrefs.statusFilter) ? workspaceSyncPrefs.statusFilter : filterState.statusFilter,
+      tagFilter: Array.isArray(workspaceSyncPrefs.tagFilter) ? [...workspaceSyncPrefs.tagFilter] : [...(filterState.tagFilter || [])],
+      syncAcp: typeof workspaceSyncPrefs.syncAcp === 'boolean' ? workspaceSyncPrefs.syncAcp : filterState.syncAcp !== false,
+      syncHerdr: typeof workspaceSyncPrefs.syncHerdr === 'boolean' ? workspaceSyncPrefs.syncHerdr : filterState.syncHerdr !== false,
     }
     filterState = nextFilter
     setFilterAttribute(filterState)
@@ -538,7 +749,10 @@ function subscribe(listener) {
 function filterVisible(binding) {
   if (!binding) return false
   if (hiddenSessions.has(String(binding.sessionId))) return false
-  if (binding.worktree && hiddenWorkspaces.has(String(binding.worktree))) return false
+  const wsKey = String(binding.workspacePath || binding.worktree || binding.cwd || '').trim()
+  if (wsKey && hiddenWorkspaces.has(wsKey)) return false
+  if (filterState.syncAcp === false && binding.engine === 'acp') return false
+  if (filterState.syncHerdr === false && binding.engine === 'herdr') return false
   if (filterState.engineFilter !== 'all' && binding.engine !== filterState.engineFilter) return false
   if (filterState.activeOnly && !binding.active) return false
   if (filterState.hideShells && binding.isShell) return false
@@ -795,19 +1009,229 @@ export function useBridgeFilterState() {
   return useSyncExternalStore(subscribe, () => filterState, () => filterState)
 }
 
+export function getWorkspaceSyncPrefs() {
+  ensureSharedSubscription()
+  return workspaceSyncPrefs
+}
+
+export function useWorkspaceSyncPrefs() {
+  return useSyncExternalStore(subscribe, () => getWorkspaceSyncPrefs(), () => getWorkspaceSyncPrefs())
+}
+
+export function getWorkspaceCatalog() {
+  ensureSharedSubscription()
+  return workspaceCatalogSnapshot
+}
+
+export function useWorkspaceCatalog() {
+  return useSyncExternalStore(subscribe, () => getWorkspaceCatalog(), () => getWorkspaceCatalog())
+}
+
+export function getSidebarCounts() {
+  ensureSharedSubscription()
+  return sidebarCountsSnapshot
+}
+
+export function useSidebarCounts() {
+  return useSyncExternalStore(subscribe, () => getSidebarCounts(), () => getSidebarCounts())
+}
+
+export function getSessionTags(sessionId) {
+  ensureSharedSubscription()
+  const id = String(sessionId ?? '').trim()
+  if (!id) return EMPTY_TAG_LIST
+  if (sessionTagsCache.has(id)) return sessionTagsCache.get(id)
+  const binding = bindings.get(id) ?? archivedBindings.get(id) ?? knownBindings.get(id) ?? null
+  const wsPath = String(binding?.workspacePath || binding?.cwd || binding?.worktree || '').trim()
+  const wsTagIds = wsPath && Array.isArray(workspaceSyncPrefs.workspaceMeta?.[wsPath]?.tags)
+    ? workspaceSyncPrefs.workspaceMeta[wsPath].tags
+    : []
+  const ownTagIds = Array.isArray(workspaceSyncPrefs.sessionMeta?.[id]?.tags)
+    ? workspaceSyncPrefs.sessionMeta[id].tags
+    : []
+  const catalogById = new Map()
+  for (const tag of Array.isArray(workspaceSyncPrefs.tags) ? workspaceSyncPrefs.tags : []) {
+    if (tag?.id) catalogById.set(tag.id, tag)
+  }
+  const ownSet = new Set(ownTagIds)
+  const wsSet = new Set(wsTagIds)
+  const merged = []
+  const seen = new Set()
+  for (const tagId of wsTagIds) {
+    const def = catalogById.get(tagId)
+    if (!def || seen.has(tagId)) continue
+    seen.add(tagId)
+    merged.push(Object.freeze({ ...def, inherited: true, own: ownSet.has(tagId) }))
+  }
+  for (const tagId of ownTagIds) {
+    const def = catalogById.get(tagId)
+    if (!def || seen.has(tagId)) continue
+    seen.add(tagId)
+    merged.push(Object.freeze({ ...def, inherited: wsSet.has(tagId), own: true }))
+  }
+  if (merged.length === 0 && Array.isArray(binding?.effectiveTags) && binding.effectiveTags.length > 0) {
+    for (const entry of binding.effectiveTags) {
+      if (!entry?.id || seen.has(entry.id)) continue
+      seen.add(entry.id)
+      merged.push(Object.freeze({
+        id: String(entry.id),
+        label: String(entry.label ?? entry.id),
+        color: normalizeTagColor(entry.color),
+        inherited: entry.inherited === true,
+        own: entry.inherited !== true,
+      }))
+    }
+  }
+  const frozen = Object.freeze(merged)
+  sessionTagsCache.set(id, frozen)
+  return frozen
+}
+
+const EMPTY_TAG_LIST = Object.freeze([])
+
+export function useSessionTags(sessionId) {
+  return useSyncExternalStore(subscribe, () => getSessionTags(sessionId), () => getSessionTags(sessionId))
+}
+
+export function getWorkspaceMeta(workspacePath) {
+  ensureSharedSubscription()
+  const key = String(workspacePath ?? '').trim()
+  if (workspaceMetaCache.has(key)) return workspaceMetaCache.get(key)
+  const raw = key ? (workspaceSyncPrefs.workspaceMeta?.[key] || null) : null
+  const catalogById = new Map()
+  for (const tag of Array.isArray(workspaceSyncPrefs.tags) ? workspaceSyncPrefs.tags : []) {
+    if (tag?.id) catalogById.set(tag.id, tag)
+  }
+  const tagIds = Array.isArray(raw?.tags) ? raw.tags : []
+  const resolvedTags = Object.freeze(
+    tagIds.map((tid) => catalogById.get(tid)).filter(Boolean).map((t) => Object.freeze({ ...t })),
+  )
+  const meta = Object.freeze({
+    path: key,
+    tagIds: Object.freeze([...tagIds]),
+    tags: resolvedTags,
+    pinned: raw?.pinned === true,
+    alias: typeof raw?.alias === 'string' ? raw.alias : '',
+    note: typeof raw?.note === 'string' ? raw.note : '',
+    hidden: key ? hiddenWorkspaces.has(key) : false,
+    hiddenAt: Number.isFinite(Number(raw?.hiddenAt)) ? Number(raw.hiddenAt) : null,
+    whitelisted: key ? (workspaceSyncPrefs.includedWorkspaces || []).includes(key) : false,
+  })
+  workspaceMetaCache.set(key, meta)
+  return meta
+}
+
+export function useWorkspaceMeta(workspacePath) {
+  return useSyncExternalStore(subscribe, () => getWorkspaceMeta(workspacePath), () => getWorkspaceMeta(workspacePath))
+}
+
+export function isSessionPinned(sessionId) {
+  ensureSharedSubscription()
+  const id = String(sessionId ?? '').trim()
+  if (!id) return false
+  if (workspaceSyncPrefs.sessionMeta?.[id]?.pinned === true) return true
+  const binding = bindings.get(id) ?? archivedBindings.get(id) ?? knownBindings.get(id) ?? null
+  const wsPath = String(binding?.workspacePath || binding?.cwd || binding?.worktree || '').trim()
+  return Boolean(wsPath && workspaceSyncPrefs.workspaceMeta?.[wsPath]?.pinned === true)
+}
+
+export function doesSessionMatchFilters(sessionId, filters = filterState) {
+  const id = String(sessionId ?? '').trim()
+  if (!id) return { matchStatus: true, matchTags: true, pinned: false }
+  const binding = bindings.get(id) ?? archivedBindings.get(id) ?? knownBindings.get(id) ?? getBridgeSessionDescriptor(id)
+  const pinned = isSessionPinned(id)
+  const st = String(binding?.status ?? 'idle').toLowerCase()
+  const statusFilter = STATUS_FILTERS.has(filters?.statusFilter) ? filters.statusFilter : 'all'
+  let matchStatus = true
+  if (statusFilter === 'working') matchStatus = st === 'working' || st === 'running'
+  else if (statusFilter === 'blocked') matchStatus = st === 'blocked'
+  else if (statusFilter === 'pinned') matchStatus = pinned
+
+  const activeTags = Array.isArray(filters?.tagFilter) ? filters.tagFilter : []
+  let matchTags = true
+  if (activeTags.length > 0) {
+    const effective = getSessionTags(id)
+    const effectiveIds = new Set(effective.map((t) => t.id))
+    matchTags = activeTags.some((tid) => effectiveIds.has(tid))
+  }
+  return { matchStatus, matchTags, pinned }
+}
+
+function updateWorkspaceSyncPrefsCache(updater) {
+  const nextRaw = typeof updater === 'function' ? updater(workspaceSyncPrefs) : updater
+  workspaceSyncPrefs = normalizeWorkspaceSyncPrefs(nextRaw, workspaceSyncPrefs)
+  invalidateDerivedCaches()
+}
+
+function sameStringArray(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
 export function setBridgeFilterState(patch = {}, { persist = false } = {}) {
   const next = {
     engineFilter: FILTERS.has(patch.engineFilter) ? patch.engineFilter : filterState.engineFilter,
     activeOnly: patch.activeOnly === undefined ? filterState.activeOnly : Boolean(patch.activeOnly),
     hideShells: patch.hideShells === undefined ? filterState.hideShells : Boolean(patch.hideShells),
+    statusFilter: STATUS_FILTERS.has(patch.statusFilter) ? patch.statusFilter : filterState.statusFilter,
+    tagFilter: Array.isArray(patch.tagFilter) ? normalizeStringArray(patch.tagFilter) : [...(filterState.tagFilter || [])],
+    syncAcp: patch.syncAcp === undefined ? filterState.syncAcp !== false : Boolean(patch.syncAcp),
+    syncHerdr: patch.syncHerdr === undefined ? filterState.syncHerdr !== false : Boolean(patch.syncHerdr),
   }
-  if (next.engineFilter === filterState.engineFilter && next.activeOnly === filterState.activeOnly && next.hideShells === filterState.hideShells) return filterState
+  if (
+    next.engineFilter === filterState.engineFilter
+    && next.activeOnly === filterState.activeOnly
+    && next.hideShells === filterState.hideShells
+    && next.statusFilter === filterState.statusFilter
+    && sameStringArray(next.tagFilter, filterState.tagFilter)
+    && next.syncAcp === filterState.syncAcp
+    && next.syncHerdr === filterState.syncHerdr
+  ) return filterState
   filterState = next
+  updateWorkspaceSyncPrefsCache({
+    ...workspaceSyncPrefs,
+    engineFilter: next.engineFilter,
+    activeOnly: next.activeOnly,
+    hideShells: next.hideShells,
+    statusFilter: next.statusFilter,
+    tagFilter: next.tagFilter,
+    syncAcp: next.syncAcp,
+    syncHerdr: next.syncHerdr,
+  })
   setFilterAttribute(filterState)
   emit()
   if (persist && typeof globalThis.window !== 'undefined' && typeof api.workspaceSync?.savePrefs === 'function') {
     void api.workspaceSync.savePrefs(next).then(() => loadServerBindings()).catch(() => {})
   }
+  return filterState
+}
+
+export function setTagFilter(tagIds = [], options = { persist: true }) {
+  return setBridgeFilterState({ tagFilter: normalizeStringArray(tagIds) }, options)
+}
+
+export function toggleTagFilter(tagId, options = { persist: true }) {
+  const clean = String(tagId ?? '').trim()
+  if (!clean) return filterState
+  const current = Array.isArray(filterState.tagFilter) ? filterState.tagFilter : []
+  const next = current.includes(clean)
+    ? current.filter((id) => id !== clean)
+    : [...current, clean]
+  return setBridgeFilterState({ tagFilter: next }, options)
+}
+
+export function setStatusFilter(status = 'all', options = { persist: true }) {
+  const clean = STATUS_FILTERS.has(status) ? status : 'all'
+  return setBridgeFilterState({ statusFilter: clean }, options)
+}
+
+export function setEngineSyncToggle(engine, enabled, options = { persist: true }) {
+  const key = String(engine ?? '').trim().toLowerCase()
+  if (key === 'acp') return setBridgeFilterState({ syncAcp: Boolean(enabled) }, options)
+  if (key === 'herdr') return setBridgeFilterState({ syncHerdr: Boolean(enabled) }, options)
   return filterState
 }
 
@@ -827,29 +1251,304 @@ export function refreshBridgeBindings({ reconcile = true } = {}) {
   }
 }
 
-export function hideBridgedSession(sessionId) {
+export function hideBridgedSession(sessionId, { client = api } = {}) {
   const id = String(sessionId ?? '').trim()
   if (!id) return Promise.resolve({ ok: false, reason: 'invalid-session' })
   hiddenSessions.add(id)
   if (serverBindings.has(id)) {
     serverBindings.set(id, { ...serverBindings.get(id), hidden: true })
   }
+  updateWorkspaceSyncPrefsCache((cur) => ({
+    ...cur,
+    hiddenSessions: normalizeStringArray([...(cur.hiddenSessions || []), id]),
+    sessionMeta: {
+      ...(cur.sessionMeta || {}),
+      [id]: { tags: [], pinned: false, ...(cur.sessionMeta?.[id] || {}), hiddenAt: Date.now() },
+    },
+  }))
   rebuildBindings()
-  return Promise.resolve(api.workspaceSync?.hideItem?.({ kind: 'session', key: id, sessionId: id })).then((res) => {
-    void loadServerBindings()
-    return res
+  return Promise.resolve(client?.workspaceSync?.hideItem?.({ kind: 'session', key: id, sessionId: id })).then((res) => {
+    if (client === api) void loadServerBindings()
+    return res ?? { ok: true }
   }).catch(() => ({ ok: false, reason: 'workspace-sync-failed' }))
 }
 
-export function hideBridgedWorkspace(path) {
+export function hideBridgedWorkspace(path, { client = api } = {}) {
   const value = String(path ?? '').trim()
   if (!value) return Promise.resolve({ ok: false, reason: 'invalid-workspace' })
   hiddenWorkspaces.add(value)
+  updateWorkspaceSyncPrefsCache((cur) => ({
+    ...cur,
+    hiddenWorkspaces: normalizeStringArray([...(cur.hiddenWorkspaces || []), value]),
+    workspaceMeta: {
+      ...(cur.workspaceMeta || {}),
+      [value]: { tags: [], pinned: false, ...(cur.workspaceMeta?.[value] || {}), hiddenAt: Date.now() },
+    },
+  }))
   rebuildBindings()
-  return Promise.resolve(api.workspaceSync?.hideItem?.({ kind: 'workspace', key: value, path: value })).then((res) => {
-    void loadServerBindings()
-    return res
+  return Promise.resolve(client?.workspaceSync?.hideItem?.({ kind: 'workspace', key: value, path: value })).then((res) => {
+    if (client === api) void loadServerBindings()
+    return res ?? { ok: true }
   }).catch(() => ({ ok: false, reason: 'workspace-sync-failed' }))
+}
+
+export function unhideBridgedItem(kind, key, { client = api } = {}) {
+  const cleanKind = kind === 'session' ? 'session' : 'workspace'
+  const cleanKey = String(key ?? '').trim()
+  if (!cleanKey) return Promise.resolve({ ok: false, reason: 'invalid-item' })
+  if (cleanKind === 'session') {
+    hiddenSessions.delete(cleanKey)
+    if (serverBindings.has(cleanKey)) {
+      serverBindings.set(cleanKey, { ...serverBindings.get(cleanKey), hidden: false })
+    }
+    updateWorkspaceSyncPrefsCache((cur) => {
+      const prevMeta = cur.sessionMeta?.[cleanKey]
+      const nextSessionMeta = { ...(cur.sessionMeta || {}) }
+      if (prevMeta) {
+        const { hiddenAt: _removed, ...rest } = prevMeta
+        nextSessionMeta[cleanKey] = rest
+      }
+      return {
+        ...cur,
+        hiddenSessions: (cur.hiddenSessions || []).filter((k) => k !== cleanKey),
+        sessionMeta: nextSessionMeta,
+      }
+    })
+  } else {
+    hiddenWorkspaces.delete(cleanKey)
+    updateWorkspaceSyncPrefsCache((cur) => {
+      const prevMeta = cur.workspaceMeta?.[cleanKey]
+      const nextWsMeta = { ...(cur.workspaceMeta || {}) }
+      if (prevMeta) {
+        const { hiddenAt: _removed, ...rest } = prevMeta
+        nextWsMeta[cleanKey] = rest
+      }
+      return {
+        ...cur,
+        hiddenWorkspaces: (cur.hiddenWorkspaces || []).filter((k) => k !== cleanKey),
+        workspaceMeta: nextWsMeta,
+      }
+    })
+  }
+  rebuildBindings()
+  const payload = cleanKind === 'session'
+    ? { kind: 'session', key: cleanKey, sessionId: cleanKey }
+    : { kind: 'workspace', key: cleanKey, path: cleanKey }
+  return Promise.resolve(client?.workspaceSync?.unhideItem?.(payload)).then((res) => {
+    if (client === api) void loadServerBindings()
+    return res ?? { ok: true }
+  }).catch(() => ({ ok: false, reason: 'workspace-sync-failed' }))
+}
+
+export function updateWorkspaceMetaAction(kind, key, patch = {}, { client = api } = {}) {
+  const cleanKind = kind === 'session' ? 'session' : 'workspace'
+  const cleanKey = String(key ?? '').trim()
+  if (!cleanKey) return Promise.resolve({ ok: false, reason: 'invalid-key' })
+  const metaField = cleanKind === 'session' ? 'sessionMeta' : 'workspaceMeta'
+  let mergedEntry = null
+  updateWorkspaceSyncPrefsCache((cur) => {
+    const prev = cur[metaField]?.[cleanKey] || { tags: [], pinned: false }
+    const nextEntry = {
+      ...prev,
+      ...(Array.isArray(patch.tags) ? { tags: normalizeStringArray(patch.tags) } : {}),
+      ...(patch.pinned !== undefined ? { pinned: Boolean(patch.pinned) } : {}),
+      ...(cleanKind === 'workspace' && patch.alias !== undefined ? { alias: String(patch.alias ?? '').trim() } : {}),
+      ...(patch.note !== undefined ? { note: String(patch.note ?? '').trim() } : {}),
+    }
+    mergedEntry = nextEntry
+    return {
+      ...cur,
+      [metaField]: {
+        ...(cur[metaField] || {}),
+        [cleanKey]: nextEntry,
+      },
+    }
+  })
+  emit()
+  return Promise.resolve(client?.workspaceSync?.updateWorkspaceMeta?.({ kind: cleanKind, key: cleanKey, patch }))
+    .then((res) => {
+      if (client === api && res?.prefs) applyServerBindingsPayload({ prefs: res.prefs })
+      return res ?? { ok: true, entry: mergedEntry }
+    })
+    .catch(() => ({ ok: false, reason: 'workspace-meta-failed', entry: mergedEntry }))
+}
+
+export function toggleSessionTag(sessionId, tagId, options = {}) {
+  const id = String(sessionId ?? '').trim()
+  const tid = String(tagId ?? '').trim()
+  if (!id || !tid) return Promise.resolve({ ok: false, reason: 'invalid-args' })
+  const current = Array.isArray(workspaceSyncPrefs.sessionMeta?.[id]?.tags)
+    ? workspaceSyncPrefs.sessionMeta[id].tags
+    : []
+  const nextTags = current.includes(tid) ? current.filter((t) => t !== tid) : [...current, tid]
+  return updateWorkspaceMetaAction('session', id, { tags: nextTags }, options)
+}
+
+export function toggleWorkspaceTag(workspacePath, tagId, options = {}) {
+  const key = String(workspacePath ?? '').trim()
+  const tid = String(tagId ?? '').trim()
+  if (!key || !tid) return Promise.resolve({ ok: false, reason: 'invalid-args' })
+  const current = Array.isArray(workspaceSyncPrefs.workspaceMeta?.[key]?.tags)
+    ? workspaceSyncPrefs.workspaceMeta[key].tags
+    : []
+  const nextTags = current.includes(tid) ? current.filter((t) => t !== tid) : [...current, tid]
+  return updateWorkspaceMetaAction('workspace', key, { tags: nextTags }, options)
+}
+
+export function toggleSessionPin(sessionId, options = {}) {
+  const id = String(sessionId ?? '').trim()
+  if (!id) return Promise.resolve({ ok: false, reason: 'invalid-session' })
+  const nextPinned = workspaceSyncPrefs.sessionMeta?.[id]?.pinned !== true
+  return updateWorkspaceMetaAction('session', id, { pinned: nextPinned }, options)
+}
+
+export function toggleWorkspacePin(workspacePath, options = {}) {
+  const key = String(workspacePath ?? '').trim()
+  if (!key) return Promise.resolve({ ok: false, reason: 'invalid-workspace' })
+  const nextPinned = workspaceSyncPrefs.workspaceMeta?.[key]?.pinned !== true
+  return updateWorkspaceMetaAction('workspace', key, { pinned: nextPinned }, options)
+}
+
+function makeTagId(label) {
+  const slug = String(label ?? '').trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-').replace(/^-+|-+$/g, '')
+  return `tag-${slug || 'custom'}-${Date.now().toString(36).slice(-4)}`
+}
+
+export function createSyncTag(tagInput = {}, { client = api } = {}) {
+  const label = String(tagInput?.label ?? '').trim()
+  if (!label) return Promise.resolve({ ok: false, reason: 'empty-label' })
+  const id = String(tagInput?.id ?? '').trim() || makeTagId(label)
+  const color = normalizeTagColor(tagInput?.color)
+  const tag = { id, label, color }
+  updateWorkspaceSyncPrefsCache((cur) => {
+    const existing = Array.isArray(cur.tags) ? cur.tags : []
+    const idx = existing.findIndex((t) => t.id === id)
+    const nextTags = idx >= 0
+      ? existing.map((t, i) => (i === idx ? tag : t))
+      : [...existing, tag]
+    return { ...cur, tags: nextTags, tagsInitialized: true }
+  })
+  emit()
+  return Promise.resolve(client?.workspaceSync?.saveWorkspaceTag?.(tag))
+    .then((res) => {
+      if (client === api && res?.prefs) applyServerBindingsPayload({ prefs: res.prefs })
+      return res ? { ...res, tag: res.tag || tag } : { ok: true, tag }
+    })
+    .catch(() => ({ ok: true, tag, localOnly: true }))
+}
+
+export function deleteSyncTag(tagId, { client = api } = {}) {
+  const id = String(tagId ?? '').trim()
+  if (!id) return Promise.resolve({ ok: false, reason: 'invalid-tag' })
+  updateWorkspaceSyncPrefsCache((cur) => {
+    const stripTags = (map) => {
+      const next = {}
+      for (const [k, v] of Object.entries(map || {})) {
+        next[k] = { ...v, tags: (v.tags || []).filter((t) => t !== id) }
+      }
+      return next
+    }
+    return {
+      ...cur,
+      tags: (cur.tags || []).filter((t) => t.id !== id),
+      tagsInitialized: true,
+      tagFilter: (cur.tagFilter || []).filter((t) => t !== id),
+      workspaceMeta: stripTags(cur.workspaceMeta),
+      sessionMeta: stripTags(cur.sessionMeta),
+    }
+  })
+  if (filterState.tagFilter.includes(id)) {
+    filterState = { ...filterState, tagFilter: filterState.tagFilter.filter((t) => t !== id) }
+    setFilterAttribute(filterState)
+  }
+  emit()
+  return Promise.resolve(client?.workspaceSync?.deleteWorkspaceTag?.(id))
+    .then((res) => {
+      if (client === api && res?.prefs) applyServerBindingsPayload({ prefs: res.prefs })
+      return res ?? { ok: true, deletedId: id }
+    })
+    .catch(() => ({ ok: true, deletedId: id, localOnly: true }))
+}
+
+export function batchWorkspaceAction(action, items = [], payload = {}, { client = api } = {}) {
+  const cleanAction = String(action ?? '').trim().toLowerCase()
+  const list = Array.isArray(items)
+    ? items
+        .map((item) => ({
+          kind: item?.kind === 'session' ? 'session' : 'workspace',
+          key: String(item?.key ?? item?.path ?? item?.sessionId ?? '').trim(),
+        }))
+        .filter((item) => item.key)
+    : []
+  if (!cleanAction || list.length === 0) return Promise.resolve({ ok: false, reason: 'invalid-batch' })
+  const tagIds = normalizeStringArray(payload?.tagIds || (payload?.tagId ? [payload.tagId] : []))
+  const now = Date.now()
+
+  updateWorkspaceSyncPrefsCache((cur) => {
+    const nextWsMeta = { ...(cur.workspaceMeta || {}) }
+    const nextSessMeta = { ...(cur.sessionMeta || {}) }
+    const nextHiddenWs = new Set(cur.hiddenWorkspaces || [])
+    const nextHiddenSess = new Set(cur.hiddenSessions || [])
+    const nextIncludedWs = new Set(cur.includedWorkspaces || [])
+
+    for (const item of list) {
+      const targetMeta = item.kind === 'session' ? nextSessMeta : nextWsMeta
+      const prev = targetMeta[item.key] || { tags: [], pinned: false }
+      if (cleanAction === 'hide') {
+        if (item.kind === 'session') {
+          hiddenSessions.add(item.key)
+          nextHiddenSess.add(item.key)
+          if (serverBindings.has(item.key)) serverBindings.set(item.key, { ...serverBindings.get(item.key), hidden: true })
+        } else {
+          hiddenWorkspaces.add(item.key)
+          nextHiddenWs.add(item.key)
+        }
+        targetMeta[item.key] = { ...prev, hiddenAt: now }
+      } else if (cleanAction === 'unhide') {
+        if (item.kind === 'session') {
+          hiddenSessions.delete(item.key)
+          nextHiddenSess.delete(item.key)
+          if (serverBindings.has(item.key)) serverBindings.set(item.key, { ...serverBindings.get(item.key), hidden: false })
+        } else {
+          hiddenWorkspaces.delete(item.key)
+          nextHiddenWs.delete(item.key)
+        }
+        const { hiddenAt: _removed, ...rest } = prev
+        targetMeta[item.key] = rest
+      } else if (cleanAction === 'tag' && tagIds.length > 0) {
+        targetMeta[item.key] = { ...prev, tags: normalizeStringArray([...(prev.tags || []), ...tagIds]) }
+      } else if (cleanAction === 'untag' && tagIds.length > 0) {
+        const drop = new Set(tagIds)
+        targetMeta[item.key] = { ...prev, tags: (prev.tags || []).filter((t) => !drop.has(t)) }
+      } else if (cleanAction === 'pin') {
+        targetMeta[item.key] = { ...prev, pinned: true }
+      } else if (cleanAction === 'unpin') {
+        targetMeta[item.key] = { ...prev, pinned: false }
+      } else if (cleanAction === 'whitelist-add' && item.kind === 'workspace') {
+        nextIncludedWs.add(item.key)
+      } else if (cleanAction === 'whitelist-remove' && item.kind === 'workspace') {
+        nextIncludedWs.delete(item.key)
+      }
+    }
+
+    return {
+      ...cur,
+      hiddenWorkspaces: [...nextHiddenWs],
+      hiddenSessions: [...nextHiddenSess],
+      includedWorkspaces: [...nextIncludedWs],
+      workspaceMeta: nextWsMeta,
+      sessionMeta: nextSessMeta,
+    }
+  })
+
+  rebuildBindings()
+  return Promise.resolve(client?.workspaceSync?.batchWorkspaceSync?.({ action: cleanAction, items: list, ...payload }))
+    .then((res) => {
+      if (client === api && res?.prefs) applyServerBindingsPayload({ prefs: res.prefs })
+      if (client === api) void loadServerBindings()
+      return res ?? { ok: true, count: list.length }
+    })
+    .catch(() => ({ ok: true, count: list.length, localOnly: true }))
 }
 
 function responseSessionId(response) {
@@ -1474,6 +2173,8 @@ export function resetBridgeStoreForTest() {
   archivedBindings.clear()
   knownBindings.clear()
   descriptorCache.clear()
+  sessionTagsCache.clear()
+  workspaceMetaCache.clear()
   panes.clear()
   freshSpawns.clear()
   hiddenSessions.clear()
@@ -1481,7 +2182,9 @@ export function resetBridgeStoreForTest() {
   sessionTabs.clear()
   sessionRefreshSeqs.clear()
   sessionHandlers.clear()
-  filterState = { ...DEFAULT_FILTER }
+  filterState = { ...DEFAULT_FILTER, tagFilter: [] }
+  workspaceSyncPrefs = createDefaultWorkspaceSyncPrefs()
+  workspaceCatalogSnapshot = Object.freeze([])
   sharedSnapshot = null
   serverLoadPending = null
   serverLoadInitiated = false
@@ -1489,6 +2192,7 @@ export function resetBridgeStoreForTest() {
   bridgeNavigator = null
   bridgeNativeDshStarter = null
   activePanesSnapshot = Object.freeze([])
+  rebuildSidebarCounts()
   setFilterAttribute(filterState)
   emit()
 }
