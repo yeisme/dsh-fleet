@@ -1,6 +1,4 @@
 import { useMemo } from 'react'
-import { registerDockEntry } from '../context-dock/registry.js'
-import { NodeDetailSheet } from './node-detail-sheet.jsx'
 import { costDisplay, coverageBadge } from '../../features/monitor/scope.js'
 
 const TONE_LABELS = { conflict: '冲突', blocked: '待审批', stalled: '停滞', working: '运行中', done: '已完成', dormant: '休眠' }
@@ -38,6 +36,3 @@ export function PlanetDetailSheet({ project = null, onClose, onSelectSatellite =
     </section>
   )
 }
-
-registerDockEntry('planet-detail', PlanetDetailSheet)
-registerDockEntry('node-detail', NodeDetailSheet)

@@ -80,9 +80,9 @@ describe('V8 Topology 2D Infinite Canvas Pan & Zoom Math', () => {
     assert.deepEqual(fallback, { x: 0, y: 0, scale: 1 })
   })
 
-  it('exports all 5 expected topology lenses and storage key', () => {
+  it('exports all 4 V19 topology lenses and storage key', () => {
     assert.equal(LENS_STORAGE_KEY, 'dsh-fleet:structure-lens')
-    assert.deepEqual(TOPOLOGY_LENSES, ['graph', '3d', 'worktrees', 'spatial', 'hierarchy'])
+    assert.deepEqual(TOPOLOGY_LENSES, ['canvas', 'teams', 'worktrees', 'hosts'])
   })
 })
 
@@ -203,7 +203,7 @@ describe('V8 Two-Stage Click State Machine (reduceInspectState)', () => {
     assert.equal(s5.navigatePaneId, null)
   })
 
-  it('ENTER (double-click or clicking 进入工作台对话) triggers navigation and closes sheet', () => {
+  it('ENTER (double-click or clicking 打开原生对话) triggers navigation and closes sheet', () => {
     const inspected = reduceInspectState(createInspectState(), { type: 'INSPECT', paneId: 'w1:p1' })
     assert.equal(inspected.navigatePaneId, null)
 

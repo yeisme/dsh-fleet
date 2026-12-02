@@ -8,7 +8,7 @@
  * Usage:
  *   bun run verify:taste
  *   node scripts/taste-gate.mjs [--port=3082] [--protect-port=3081]
- *     [--views=monitor,topology,workspace,connections,native] [--json]
+ *     [--views=monitor,topology,teams,connections] [--json]
  *   node scripts/taste-gate.mjs --dry-run [--json]
  *   node scripts/taste-gate.mjs --self-test [--json]
  *
@@ -28,9 +28,8 @@ export const DEFAULT_PROTECT_PORT = 3081
 export const DEFAULT_VIEWS = Object.freeze([
   'monitor',
   'topology',
-  'workspace',
+  'teams',
   'connections',
-  'native',
 ])
 export const DEFAULT_VIEWPORTS = Object.freeze([
   { width: 1440, height: 900, label: '1440x900' },
@@ -1026,11 +1025,10 @@ export async function runLiveTasteGate({
   let browserError = null
 
   const viewTabMatchers = {
-    monitor: ['监控', 'Monitor'],
-    topology: ['拓扑', 'Topology'],
-    workspace: ['工作台', 'Workbench', 'Workspace'],
-    connections: ['连接', '设置', 'Connections'],
-    native: ['对话', 'Native'],
+    monitor: ['监控大盘', '监控', 'Monitor'],
+    topology: ['拓扑结构', '拓扑', 'Topology'],
+    teams: ['编队管理', 'Agent Teams', 'Teams'],
+    connections: ['连接管理', '连接', '设置', 'Connections'],
   }
 
   const switchViewScript = (viewName) => {

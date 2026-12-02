@@ -18,8 +18,17 @@ import {
 import { derivePlanets } from '../../shared/contracts/planet-kernel.js'
 import { MonitorScope } from '../features/monitor/scope.js'
 import { createFleetApiClient, HttpAdapter } from '../sdk/fleet-api-client.js'
-import { pop, push } from '../ui/context-dock/index.js'
 import { AppleSelect } from '../ui/primitives/apple-select.jsx'
+import { PlanetDetailSheet } from '../ui/sheets/planet-detail-sheet.jsx'
+import {
+  engineKindOf,
+  engineMetaFor,
+  isAcpPane,
+  isBotPane,
+  isRemotePane,
+  matchesEngineFilter,
+} from './pane-helpers.js'
+import { detectWriteScopeOverlap } from './topology-helpers.js'
 import {
   AgentTraceWaterfall,
   CHART_COLORS,
@@ -62,20 +71,26 @@ import {
   IconClose,
   IconCoins,
   IconCpu,
+  IconDownload,
   IconFlame,
   IconFolderOpen,
   IconGauge,
+  IconGitConflict,
   IconGitMerge,
   IconLayers,
   IconMemory,
+  IconMessage,
   IconNetwork,
+  IconPlug,
   IconPulse,
   IconQueue,
   IconRefresh,
   IconServer,
+  IconStop,
   IconTile,
   IconTimer,
   IconTrash,
+  IconWarningTriangle,
   IconWaterfall,
 } from './icons.jsx'
 import { NodeDetailSheet } from './node-detail-sheet.jsx'
@@ -90,6 +105,152 @@ export const MONITOR_PERSPECTIVES = [
   { key: 'finops', label: '成本与效能', icon: IconCoins },
   { key: 'delivery', label: '交付与追踪', icon: IconWaterfall },
 ]
+
+export const ENGINE_FILTERS = Object.freeze([
+  { key: 'all', label: '全部' },
+  { key: 'dsh', label: 'DSH 原生' },
+  { key: 'acp', label: 'ACP' },
+  { key: 'herdr', label: 'Herdr' },
+  { key: 'remote', label: '远程' },
+  { key: 'bot', label: 'Bot' },
+])
+
+export function filterPanesByEngine(panes = [], engineFilter = 'all') {
+  const list = Array.isArray(panes) ? panes.filter(Boolean) : []
+  if (!engineFilter || engineFilter === 'all') return list
+  return list.filter((p) => matchesEngineFilter(p, engineFilter))
+}
+
+const ANOMALY_LABELS = Object.freeze({
+  tool_loop: '工具循环',
+  stalled: '长时卡顿',
+  context_spike: '上下文陡增',
+  retry_storm: '连续失败',
+})
+
+export function buildFallbackWaterfall(panes = [], now = Date.now()) {
+  const list = Array.isArray(panes) ? panes.filter((p) => p && p.agent !== null) : []
+  if (list.length === 0) {
+    return { startedAt: now - 60_000, endedAt: now, totalDurationMs: 60_000, tracks: [], anomalies: [] }
+  }
+  let minStart = now - 60_000
+  const tracks = []
+  const anomalies = []
+  for (const pane of list.slice(0, 16)) {
+    const startAt = finite(pane.stateSince) ? Math.min(pane.stateSince, now - 5_000) : now - 60_000
+    if (startAt < minStart) minStart = startAt
+    const dur = Math.max(5_000, now - startAt)
+    const status = effectiveStatus(pane, now)
+    const runtime = engineKindOf(pane)
+    const spanKind = status === 'blocked' ? 'wait' : status === 'stalled' ? 'error' : 'llm'
+    const ctxPct = pane?.metrics?.context?.percent ?? pane?.metrics?.contextPercent ?? pane?.contextPercent ?? null
+    if (status === 'stalled') {
+      anomalies.push({
+        id: `anom:stalled:${pane.id}`,
+        kind: 'stalled',
+        severity: 'high',
+        paneId: pane.id,
+        sessionId: pane.sessionId || pane.id,
+        runtime,
+        title: '长时卡顿',
+        detail: `${paneDisplayTitle(pane)} 超过 2 分钟无输出`,
+      })
+    }
+    if (finite(ctxPct) && ctxPct >= 85) {
+      anomalies.push({
+        id: `anom:ctx:${pane.id}`,
+        kind: 'context_spike',
+        severity: 'medium',
+        paneId: pane.id,
+        sessionId: pane.sessionId || pane.id,
+        runtime,
+        title: '上下文陡增',
+        detail: `${paneDisplayTitle(pane)} 上下文占用 ${Math.round(ctxPct)}%`,
+      })
+    }
+    if (Array.isArray(pane.anomalies)) {
+      for (const a of pane.anomalies) {
+        if (a && !anomalies.some((x) => x.id === a.id)) anomalies.push({ ...a, paneId: a.paneId || pane.id })
+      }
+    }
+    tracks.push({
+      id: pane.id,
+      paneId: pane.id,
+      sessionId: pane.sessionId || pane.id,
+      parentSessionId: pane.parentSessionId || null,
+      teamId: pane.teamId || null,
+      runtime,
+      label: paneDisplayTitle(pane),
+      status,
+      startedAt: startAt,
+      endedAt: now,
+      durationMs: dur,
+      spans: [{
+        id: `${pane.id}:main`,
+        kind: spanKind,
+        name: paneWorkBrief(pane) || STATUS_LABELS[status] || status,
+        startedAt: startAt,
+        endedAt: now,
+        durationMs: dur,
+        status,
+      }],
+    })
+  }
+  return {
+    startedAt: minStart,
+    endedAt: now,
+    totalDurationMs: Math.max(1000, now - minStart),
+    tracks,
+    anomalies,
+  }
+}
+
+export function summarizeConnectionHealth(diagnostics = null) {
+  const conn = diagnostics?.connections && typeof diagnostics.connections === 'object'
+    ? diagnostics.connections
+    : {}
+  const sh = conn.streamHub || null
+  const cl = conn.client || null
+  const ssh = conn.sshMux || null
+  const rc = conn.remoteCache || null
+  const acp = conn.acp || null
+
+  const rcHitRate = finite(rc?.hitRate)
+    ? Math.round((rc.hitRate <= 1 ? rc.hitRate * 100 : rc.hitRate) * 10) / 10
+    : (finite(rc?.hits) && finite(rc?.misses) && (rc.hits + rc.misses) > 0
+      ? Math.round((rc.hits / (rc.hits + rc.misses)) * 1000) / 10
+      : null)
+
+  return {
+    hasData: Boolean(sh || cl || ssh || rc || acp),
+    streamHub: {
+      activeClients: finite(sh?.activeClients) ? sh.activeClients : 0,
+      deltaReplays: finite(sh?.deltaReplays) ? sh.deltaReplays : 0,
+      fullResyncs: finite(sh?.fullResyncs) ? sh.fullResyncs : 0,
+    },
+    client: {
+      coalescedHits: finite(cl?.coalescedHits ?? cl?.singleflightHits ?? cl?.coalesced)
+        ? (cl.coalescedHits ?? cl.singleflightHits ?? cl.coalesced)
+        : 0,
+      idleProbes: finite(cl?.idleProbes ?? cl?.probes ?? cl?.state?.idleProbes)
+        ? (cl.idleProbes ?? cl.probes ?? cl.state?.idleProbes)
+        : 0,
+    },
+    sshMux: {
+      activeMasters: finite(ssh?.activeMasters ?? ssh?.masters) ? (ssh.activeMasters ?? ssh.masters) : 0,
+      keepalive: ssh?.keepalive !== undefined ? Boolean(ssh.keepalive) : null,
+    },
+    remoteCache: {
+      entries: finite(rc?.size ?? rc?.entries) ? (rc.size ?? rc.entries) : 0,
+      hitRatePct: rcHitRate,
+    },
+    acp: {
+      enabled: acp?.enabled === true,
+      liveSessions: finite(acp?.liveSessions) ? acp.liveSessions : 0,
+      catalogHits: finite(acp?.catalogCache?.hits) ? acp.catalogCache.hits : 0,
+    },
+  }
+}
 
 export function normalizeMonitorPerspective(raw) {
   const key = String(raw || '').toLowerCase().trim()
@@ -139,14 +300,6 @@ function formatCompactTokens(n) {
   if (n >= 10_000) return `${Math.round(n / 1_000)}K`
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
   return String(Math.round(n))
-}
-
-function isBotPane(pane) {
-  return Boolean(pane && (pane.id?.startsWith('bot:') || pane.workspaceId === 'bots'))
-}
-
-function isRemotePane(pane) {
-  return Boolean(pane?.isRemote || paneMachineKey(pane) !== 'local')
 }
 
 function effectiveStatus(pane, now) {
@@ -1021,33 +1174,277 @@ function TelemetryStrip({ model, onStatusFilter, onShowFinops, onShowPerf }) {
   )
 }
 
-function AttentionQueue({ panes, now, onView, onTakeOver, onApprove }) {
-  const blocked = panes.filter((pane) => effectiveStatus(pane, now) === 'blocked')
-  if (blocked.length === 0) return null
+function AttentionQueue({
+  panes = [],
+  anomalies = [],
+  conflicts = null,
+  now = Date.now(),
+  onView,
+  onTakeOver,
+  onApprove,
+  onDeny = null,
+  onInterrupt = null,
+}) {
+  const blocked = panes.filter((pane) => (
+    effectiveStatus(pane, now) === 'blocked'
+    || (Array.isArray(pane.pendingApprovals) && pane.pendingApprovals.length > 0)
+  ))
+  const anomalyList = Array.isArray(anomalies) ? anomalies.slice(0, 6) : []
+  const rawConflicts = Array.isArray(conflicts)
+    ? conflicts
+    : (Array.isArray(conflicts?.conflicts) ? conflicts.conflicts : [])
+
+  // Also detect client-side writeScope overlaps across panes when backend conflicts absent
+  const scopeConflictItems = useMemo(() => {
+    const out = []
+    for (let i = 0; i < panes.length; i += 1) {
+      const a = panes[i]
+      if (!Array.isArray(a?.writeScopes) || a.writeScopes.length === 0) continue
+      for (let j = i + 1; j < panes.length; j += 1) {
+        const b = panes[j]
+        if (!Array.isArray(b?.writeScopes) || b.writeScopes.length === 0) continue
+        const hits = detectWriteScopeOverlap(a.writeScopes, b.writeScopes)
+        if (hits.length > 0) {
+          out.push({
+            id: `scope:${a.id}:${b.id}`,
+            paneId: a.id,
+            title: `${paneDisplayTitle(a)} ↔ ${paneDisplayTitle(b)}`,
+            detail: `写范围重叠：${hits[0]}`,
+          })
+        }
+      }
+    }
+    return out
+  }, [panes])
+
+  const conflictItems = [
+    ...rawConflicts.slice(0, 4).map((c, idx) => ({
+      id: `git:${c.file || c.path || idx}`,
+      paneId: c.paneId || c.actors?.[0]?.paneId || c.actors?.[0] || null,
+      title: c.file || c.path || (Array.isArray(c.paths) ? c.paths[0] : '文件写冲突'),
+      detail: c.source === 'write-scope' ? '写范围冲突' : 'Git 脏文件冲突',
+    })),
+    ...scopeConflictItems.slice(0, 3),
+  ]
+
+  if (blocked.length === 0 && anomalyList.length === 0 && conflictItems.length === 0) return null
+
   return (
-    <section className="dsh-fleet-attention-queue" aria-label="待审批行动队列">
-      <div className="dsh-fleet-attention-heading">待审批</div>
+    <section className="dsh-fleet-attention-queue" data-monitor-triage="strip" aria-label="待处理与异常处置条">
+      <div className="dsh-fleet-attention-heading">
+        待处置 ({blocked.length + anomalyList.length + conflictItems.length})
+      </div>
       <div className="dsh-fleet-attention-list">
         {blocked.map((pane) => {
           const title = paneDisplayTitle(pane)
+          const meta = engineMetaFor(pane)
           const workspace = pane.workspaceLabel || pane.workspaceName || pane.projectName || paneMachineKey(pane) || '未命名工作区'
           const waited = formatElapsed(Math.max(0, now - (pane.stateSince ?? now)))
           return (
-            <div className="dsh-fleet-attention-row" key={pane.id}>
+            <div className="dsh-fleet-attention-row" key={`blk:${pane.id}`} data-triage-kind="approval">
               <AgentGlyph kind={pane.agent?.kind} isBot={isBotPane(pane)} isRemote={isRemotePane(pane)} size={14} />
-              <span className="dsh-fleet-attention-agent" title={title}>{title}</span>
+              <span className="dsh-fleet-attention-agent" title={title}>
+                {title} · {meta.shortLabel}
+              </span>
               <span className="dsh-fleet-attention-workspace" title={workspace}>{workspace}</span>
               <span className="dsh-fleet-attention-wait dsh-fleet-num">等待 {waited}</span>
               <div className="dsh-fleet-attention-actions">
                 <button type="button" className="dsh-fleet-queue-action" onClick={() => onView?.(pane.id)}>查看</button>
-                <button type="button" className="dsh-fleet-queue-action" onClick={() => onTakeOver?.(pane.id)}>接管</button>
-                <button type="button" className="dsh-fleet-queue-action dsh-fleet-queue-action--primary" onClick={() => onApprove?.(pane.id)}>批准</button>
+                <button type="button" className="dsh-fleet-queue-action" onClick={() => onTakeOver?.(pane)}>打开原生对话</button>
+                <button type="button" className="dsh-fleet-queue-action dsh-fleet-queue-action--primary" onClick={() => onApprove?.(pane)}>批准</button>
+                {onDeny && <button type="button" className="dsh-fleet-queue-action" onClick={() => onDeny(pane)}>拒绝</button>}
+                {onInterrupt && <button type="button" className="dsh-fleet-queue-action" onClick={() => onInterrupt(pane)}>中断</button>}
               </div>
             </div>
           )
         })}
+        {anomalyList.map((anom, idx) => (
+          <div className="dsh-fleet-attention-row" key={anom.id || `anom:${idx}`} data-triage-kind="anomaly">
+            <IconWarningTriangle size={13} style={{ color: CHART_COLORS.stalled }} />
+            <span className="dsh-fleet-attention-agent">{ANOMALY_LABELS[anom.kind] || anom.title || anom.kind}</span>
+            <span className="dsh-fleet-attention-workspace">{anom.detail || anom.sessionId || ''}</span>
+            <span className="dsh-fleet-attention-wait dsh-fleet-num">{anom.runtime || 'agent'}</span>
+            <div className="dsh-fleet-attention-actions">
+              {anom.paneId && (
+                <button type="button" className="dsh-fleet-queue-action" onClick={() => onTakeOver?.(anom.paneId)}>接管</button>
+              )}
+              {anom.paneId && onInterrupt && (
+                <button type="button" className="dsh-fleet-queue-action" onClick={() => onInterrupt({ id: anom.paneId })}>中断</button>
+              )}
+            </div>
+          </div>
+        ))}
+        {conflictItems.map((item) => (
+          <div className="dsh-fleet-attention-row" key={item.id} data-triage-kind="conflict">
+            <IconGitConflict size={13} style={{ color: CHART_COLORS.stalled }} />
+            <span className="dsh-fleet-attention-agent">{item.title}</span>
+            <span className="dsh-fleet-attention-workspace">{item.detail}</span>
+            <span className="dsh-fleet-attention-wait">冲突</span>
+            <div className="dsh-fleet-attention-actions">
+              {item.paneId && (
+                <button type="button" className="dsh-fleet-queue-action" onClick={() => onTakeOver?.(item.paneId)}>打开原生对话</button>
+              )}
+            </div>
+          </div>
+        ))}
       </div>
     </section>
+  )
+}
+
+function BuiltinMultiAgentWaterfall({
+  waterfall = null,
+  anomalies = [],
+  loading = false,
+  onOpenNativeChat = null,
+  onExportOtel = null,
+  compact = false,
+}) {
+  const tracks = Array.isArray(waterfall?.tracks) ? waterfall.tracks : []
+  const anomList = Array.isArray(anomalies) && anomalies.length > 0
+    ? anomalies
+    : (Array.isArray(waterfall?.anomalies) ? waterfall.anomalies : [])
+  const totalDur = Math.max(1000, Number(waterfall?.totalDurationMs) || 60_000)
+  const baseStart = Number(waterfall?.startedAt) || (Date.now() - totalDur)
+
+  const spanColor = (kind) => {
+    if (kind === 'error') return 'var(--fl-tone-conflict, #ff3b30)'
+    if (kind === 'wait' || kind === 'blocked') return 'var(--fl-tone-blocked, #ff9500)'
+    if (kind === 'tool') return 'var(--fl-tone-handoff, #0891b2)'
+    return 'var(--fl-tone-working, #007aff)'
+  }
+
+  return (
+    <div className="fl-wf" data-multi-agent-waterfall="builtin">
+      <div className="fl-wfh">
+        <span className="dsh-fleet-num" style={{ fontSize: 11, color: 'var(--fl-text-3)' }}>
+          {loading ? '正在加载跨代理轨迹…' : `${tracks.length} 条并发轨迹 · ${anomList.length} 项异常`}
+        </span>
+        {typeof onExportOtel === 'function' && (
+          <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" data-export-otel="true" onClick={onExportOtel}>
+            <IconDownload size={11} />
+            <span>导出 OTel JSON</span>
+          </button>
+        )}
+      </div>
+
+      {anomList.length > 0 && (
+        <div className="fl-wfa">
+          {anomList.slice(0, 6).map((a, idx) => (
+            <button
+              key={a.id || `wfa-${idx}`}
+              type="button"
+              className="dsh-fleet-queue-action"
+              onClick={() => a.paneId && onOpenNativeChat?.(a.paneId)}
+              title={a.detail || a.title}
+            >
+              <span>{ANOMALY_LABELS[a.kind] || a.title || a.kind}</span>
+              {a.paneId && <span> · 打开原生对话</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {tracks.length === 0 ? (
+        <div className="dsh-fleet-session-empty">当前筛选范围内暂无活跃代理轨迹</div>
+      ) : (
+        <div className="fl-wft">
+          {tracks.slice(0, compact ? 8 : 20).map((track) => {
+            const isChild = Boolean(track.parentSessionId)
+            const meta = engineMetaFor(track.runtime || 'herdr')
+            const spans = Array.isArray(track.spans) ? track.spans : []
+            return (
+              <div key={track.id || track.paneId} className="fl-wfr" style={{ paddingLeft: isChild ? 16 : 0 }}>
+                <button
+                  type="button"
+                  className="fl-wfl"
+                  onClick={() => onOpenNativeChat?.(track.paneId || track.sessionId)}
+                  title={`点击打开 ${track.label} 原生对话`}
+                >
+                  <span className={'dsh-fleet-session-dot dsh-fleet-session-dot--' + (track.status || 'idle')} />
+                  <span className="dsh-fleet-pill" style={{ fontSize: 9.5, padding: '0 4px' }}>{meta.shortLabel}</span>
+                  <span className="fl-wfn">{track.label || track.paneId}</span>
+                </button>
+                <div className="fl-wfb">
+                  {spans.map((sp, sIdx) => {
+                    const leftPct = Math.max(0, Math.min(96, (((Number(sp.startedAt) || baseStart) - baseStart) / totalDur) * 100))
+                    const widthPct = Math.max(3, Math.min(100 - leftPct, ((Number(sp.durationMs) || 2000) / totalDur) * 100))
+                    return (
+                      <span
+                        key={sp.id || sIdx}
+                        className="fl-wfs"
+                        title={`${sp.name || sp.kind} · ${formatElapsed(sp.durationMs || 0)}`}
+                        style={{
+                          left: `${leftPct.toFixed(1)}%`,
+                          width: `${widthPct.toFixed(1)}%`,
+                          background: spanColor(sp.kind),
+                        }}
+                      />
+                    )
+                  })}
+                </div>
+                <span className="dsh-fleet-num fl-wfd">{formatElapsed(track.durationMs || 0)}</span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ConnectionHealthCard({ diagnostics = null }) {
+  const health = useMemo(() => summarizeConnectionHealth(diagnostics), [diagnostics])
+  const items = [
+    {
+      key: 'streamHub',
+      label: 'SSE StreamHub',
+      value: `${health.streamHub.activeClients} 活跃`,
+      sub: `增量重放 ${health.streamHub.deltaReplays} · 全量 ${health.streamHub.fullResyncs}`,
+    },
+    {
+      key: 'client',
+      label: 'Herdr Singleflight',
+      value: `${health.client.coalescedHits} 合并命中`,
+      sub: `空闲探活 ${health.client.idleProbes}`,
+    },
+    {
+      key: 'sshMux',
+      label: 'SSH Mux 复用池',
+      value: `${health.sshMux.activeMasters} 主连接`,
+      sub: health.sshMux.keepalive === null ? '待连接' : (health.sshMux.keepalive ? 'Keepalive 活跃' : 'Keepalive 关闭'),
+    },
+    {
+      key: 'remoteCache',
+      label: '远端 LRU 缓存',
+      value: `${health.remoteCache.entries} 条`,
+      sub: health.remoteCache.hitRatePct !== null ? `命中率 ${health.remoteCache.hitRatePct}%` : '等待采样',
+    },
+    {
+      key: 'acp',
+      label: 'ACP 会话与目录',
+      value: `${health.acp.liveSessions} 活跃会话`,
+      sub: `Catalog 命中 ${health.acp.catalogHits}`,
+    },
+  ]
+
+  return (
+    <SectionCard
+      icon={IconPlug}
+      tone="teal"
+      title="长连接与缓存健康"
+      meta={health.hasData ? 'diagnostics.connections 实时采样' : '等待后端诊断回报'}
+    >
+      <div className="fl-cg" data-connection-health="card">
+        {items.map((it) => (
+          <div key={it.key} className="fl-ci">
+            <span className="dsh-fl-diag-l">{it.label}</span>
+            <strong className="dsh-fl-diag-v dsh-fleet-num">{it.value}</strong>
+            <span className="dsh-fl-diag-l dsh-fleet-num">{it.sub}</span>
+          </div>
+        ))}
+      </div>
+    </SectionCard>
   )
 }
 
@@ -1163,6 +1560,7 @@ export function MonitorView({
   state,
   telemetry = null,
   diagnostics = null,
+  conflicts = null,
   machines: externalMachines = [],
   now = Date.now(),
   seen = {},
@@ -1173,18 +1571,20 @@ export function MonitorView({
   onClearCache = null,
   onRefreshDiagnostics = null,
   onSelectPane,
+  onOpenNativeChat = null,
   onInspectPane = null,
   onPinPane,
   onPinRight,
   onOpenTerminal,
   onOpenDiff = null,
   onOpenFile = null,
-  onSplitCompare = null,
   onRenamePane = null,
   onAct = null,
+  onRespondAcpPermission = null,
   onRefreshTelemetry,
   section: sectionProp = undefined,
   initialSection = 'overview',
+  WaterfallComponent = null,
 }) {
   const controlledRaw = perspective !== undefined ? perspective : sectionProp
   const [internalPerspective, setInternalPerspective] = useState(() =>
@@ -1204,15 +1604,25 @@ export function MonitorView({
   )
 
   const [heroMode, setHeroMode] = useState('matrix') // 'matrix' | 'donut'
+  const [engineFilter, setEngineFilter] = useState('all') // 'all' | 'dsh' | 'acp' | 'herdr' | 'remote' | 'bot'
   const [eventFilter, setEventFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState(null)
   const [machineFilter, setMachineFilter] = useState(null)
   const [radarPaneId, setRadarPaneId] = useState(null)
   const [tracePaneId, setTracePaneId] = useState(ALL_TRACE_PANES)
   const [inspectedPaneId, setInspectedPaneId] = useState(null)
+  const [selectedProject, setSelectedProject] = useState(null)
   const [localDiagnostics, setLocalDiagnostics] = useState(null)
+  const [waterfallData, setWaterfallData] = useState(null)
+  const [waterfallLoading, setWaterfallLoading] = useState(false)
   const [diagBusy, setDiagBusy] = useState(false)
   const [diagNotice, setDiagNotice] = useState(null)
+
+  const openNativeChat = useCallback((paneOrId) => {
+    if (!paneOrId) return
+    if (typeof onOpenNativeChat === 'function') onOpenNativeChat(paneOrId)
+    else onSelectPane?.(typeof paneOrId === 'string' ? paneOrId : paneOrId.id)
+  }, [onOpenNativeChat, onSelectPane])
 
   const sdkClient = useMemo(() => {
     if (!transport && !baseUrl) return null
@@ -1225,13 +1635,38 @@ export function MonitorView({
     }
   }, [transport, baseUrl])
 
+  const filteredAllPanes = useMemo(
+    () => filterPanesByEngine(Array.isArray(state?.panes) ? state.panes : [], engineFilter),
+    [state?.panes, engineFilter],
+  )
+
   const monitorScopeRef = useRef(null)
-  const planetary = state?.planetaryState || derivePlanets({ ...state, panes: Array.isArray(state?.panes) ? state.panes : [] })
+  const planetary = engineFilter === 'all' && state?.planetaryState
+    ? state.planetaryState
+    : derivePlanets({ ...state, panes: filteredAllPanes })
   const planetaryProjects = Array.isArray(planetary?.projects)
     ? planetary.projects
     : Array.isArray(state?.projects) ? state.projects : []
   if (!monitorScopeRef.current) monitorScopeRef.current = new MonitorScope({ projects: planetaryProjects, telemetry })
   useEffect(() => { monitorScopeRef.current?.update({ projects: planetaryProjects, telemetry }) }, [planetaryProjects, telemetry])
+
+  useEffect(() => {
+    if (typeof transport?.getTrajectoryWaterfall !== 'function') {
+      setWaterfallData(null)
+      return undefined
+    }
+    let cancelled = false
+    setWaterfallLoading(true)
+    Promise.resolve(transport.getTrajectoryWaterfall())
+      .then((res) => {
+        if (!cancelled && res && res.ok !== false) {
+          setWaterfallData(res.waterfall || res)
+        }
+      })
+      .catch(() => {})
+      .finally(() => { if (!cancelled) setWaterfallLoading(false) })
+    return () => { cancelled = true }
+  }, [transport, activePerspective])
 
   const effectivePin = onPinRight || onPinPane
   const effectiveDiagnostics = diagnostics || localDiagnostics
@@ -1299,24 +1734,24 @@ export function MonitorView({
   }, [activePerspective, diagnostics, localDiagnostics, telemetry?.cacheStats, sdkClient])
 
   const model = useMemo(() => {
-    const panes = Array.isArray(state?.panes) ? state.panes : []
+    const panes = filteredAllPanes
+    const scopedState = engineFilter === 'all' ? state : { ...state, panes }
     const agentPanes = sortByAttention(
       panes.filter((p) => p && p.agent !== null),
       { now, seen },
     )
     const paneById = new Map(panes.filter(Boolean).map((p) => [p.id, p]))
-    const fallback = buildFallbackTelemetry(state, now, seen)
+    const fallback = buildFallbackTelemetry(scopedState, now, seen)
     const isLiveTelemetry = Boolean(telemetry && typeof telemetry === 'object')
     const windowMs = finite(telemetry?.windowMs) && telemetry.windowMs > 0
       ? telemetry.windowMs
       : WINDOW_MS_DEFAULT
 
     const rawKpis = telemetry?.kpis || {}
-    // Reconcile local + remote pane counts cleanly: when live state.panes includes panes
-    // not yet reflected in a lagged/local-only telemetry snapshot, trust live state.panes
-    // so Monitor's active working count always agrees with the global topbar.
-    const preferLivePaneCounts = agentPanes.length > 0
+    const preferLivePaneCounts = engineFilter !== 'all' || (
+      agentPanes.length > 0
       && (!finite(rawKpis.agents) || rawKpis.agents !== agentPanes.length)
+    )
 
     const statusCounts = !preferLivePaneCounts && telemetry?.statusCounts && typeof telemetry.statusCounts === 'object'
       ? {
@@ -1517,7 +1952,61 @@ export function MonitorView({
       contextMatrix,
       diagSummary,
     }
-  }, [state, telemetry, effectiveDiagnostics, externalMachines, now, seen])
+  }, [state, filteredAllPanes, engineFilter, telemetry, effectiveDiagnostics, externalMachines, now, seen])
+
+  const effectiveWaterfall = useMemo(() => {
+    if (waterfallData && Array.isArray(waterfallData.tracks) && waterfallData.tracks.length > 0) {
+      if (engineFilter === 'all') return waterfallData
+      const allowedIds = new Set(model.agentPanes.map((p) => p.id))
+      const tracks = waterfallData.tracks.filter((t) => !t.paneId || allowedIds.has(t.paneId))
+      return { ...waterfallData, tracks }
+    }
+    return buildFallbackWaterfall(model.agentPanes, now)
+  }, [waterfallData, engineFilter, model.agentPanes, now])
+
+  const effectiveAnomalies = useMemo(() => {
+    if (Array.isArray(effectiveWaterfall?.anomalies) && effectiveWaterfall.anomalies.length > 0) {
+      return effectiveWaterfall.anomalies
+    }
+    return Array.isArray(telemetry?.anomalies) ? telemetry.anomalies : []
+  }, [effectiveWaterfall, telemetry])
+
+  const handleExportOtel = useCallback(async () => {
+    let payload = null
+    if (typeof transport?.exportOtelTrace === 'function') {
+      try {
+        const res = await transport.exportOtelTrace()
+        payload = res?.trace || res
+      } catch { /* fallback below */ }
+    }
+    if (!payload) {
+      payload = {
+        resourceSpans: [{
+          resource: { attributes: [{ key: 'service.name', value: { stringValue: 'dsh-fleet' } }] },
+          scopeSpans: [{
+            scope: { name: 'dsh-fleet', version: '19.0.0' },
+            spans: (effectiveWaterfall?.tracks || []).flatMap((t) => (t.spans || []).map((sp) => ({
+              spanId: String(sp.id || t.id),
+              name: String(sp.name || sp.kind || 'agent.span'),
+              startTimeUnixNano: String(Math.max(0, Math.round((sp.startedAt || now) * 1e6))),
+              endTimeUnixNano: String(Math.max(0, Math.round((sp.endedAt || now) * 1e6))),
+              attributes: [
+                { key: 'dsh.session.id', value: { stringValue: String(t.sessionId || t.paneId || '') } },
+                { key: 'dsh.runtime', value: { stringValue: String(t.runtime || 'herdr') } },
+              ],
+            }))),
+          }],
+        }],
+      }
+    }
+    const json = JSON.stringify(payload, null, 2)
+    try {
+      await globalThis.navigator?.clipboard?.writeText?.(json)
+      setDiagNotice('已复制 OTel JSON')
+    } catch {
+      setDiagNotice('已生成 OTel JSON')
+    }
+  }, [transport, effectiveWaterfall, now])
 
   const handleInspectPane = useCallback(
     (paneOrId) => {
@@ -1536,19 +2025,8 @@ export function MonitorView({
   const handleSelectProject = useCallback((project) => {
     if (!project) return
     monitorScopeRef.current?.selectProject(project.id)
-    push({
-      type: 'planet-detail',
-      id: project.id || 'planet-detail',
-      props: {
-        project,
-        onClose: pop,
-        onSelectSatellite: (satellite) => {
-          const paneId = satellite?.paneId || satellite?.id
-          if (paneId) onSelectPane?.(paneId)
-        },
-      },
-    })
-  }, [onSelectPane])
+    setSelectedProject((cur) => (cur?.id === project.id ? null : project))
+  }, [])
 
   const inspectedPane = inspectedPaneId ? (model.paneById.get(inspectedPaneId) ?? null) : null
 
@@ -1741,6 +2219,31 @@ export function MonitorView({
         </div>
       </header>
 
+      {/* Engine Dimension Filter Pills */}
+      <div className="fl-eb" data-engine-filters="bar" role="tablist" aria-label="引擎维度筛选">
+        {ENGINE_FILTERS.map((ef) => {
+          const active = engineFilter === ef.key
+          const count = filterPanesByEngine(
+            (Array.isArray(state?.panes) ? state.panes : []).filter((p) => p && p.agent !== null),
+            ef.key,
+          ).length
+          return (
+            <button
+              key={ef.key}
+              type="button"
+              role="tab"
+              data-engine-filter={ef.key}
+              aria-selected={active}
+              className={`dsh-fleet-source-pill${active ? ' dsh-fleet-source-pill--active' : ''}`}
+              onClick={() => setEngineFilter(ef.key)}
+            >
+              <span>{ef.label}</span>
+              <span className="dsh-fleet-num">{count}</span>
+            </button>
+          )
+        })}
+      </div>
+
       <TelemetryStrip
         model={model}
         onStatusFilter={(next) => setStatusFilter((current) => (current === next ? null : next))}
@@ -1750,11 +2253,35 @@ export function MonitorView({
 
       <AttentionQueue
         panes={model.agentPanes}
+        anomalies={effectiveAnomalies}
+        conflicts={conflicts}
         now={now}
         onView={handleInspectPane}
-        onTakeOver={(id) => onSelectPane?.(id)}
-        onApprove={(id) => {
-          const request = { verb: 'answer', pane: id, text: 'yes', enter: true }
+        onTakeOver={openNativeChat}
+        onApprove={(paneOrId) => {
+          const p = typeof paneOrId === 'string' ? model.paneById.get(paneOrId) : paneOrId
+          const pid = typeof paneOrId === 'string' ? paneOrId : paneOrId?.id
+          if (!pid) return undefined
+          if (p && isAcpPane(p) && typeof onRespondAcpPermission === 'function') {
+            return onRespondAcpPermission(pid, { decision: 'allow_once' })
+          }
+          const request = { verb: 'answer', pane: pid, text: 'y', enter: true, expectRevision: p?.revision }
+          return typeof onAct === 'function' ? onAct(request) : transport?.act?.(request)
+        }}
+        onDeny={(paneOrId) => {
+          const p = typeof paneOrId === 'string' ? model.paneById.get(paneOrId) : paneOrId
+          const pid = typeof paneOrId === 'string' ? paneOrId : paneOrId?.id
+          if (!pid) return undefined
+          if (p && isAcpPane(p) && typeof onRespondAcpPermission === 'function') {
+            return onRespondAcpPermission(pid, { decision: 'reject_once' })
+          }
+          const request = { verb: 'answer', pane: pid, text: 'n', enter: true, expectRevision: p?.revision }
+          return typeof onAct === 'function' ? onAct(request) : transport?.act?.(request)
+        }}
+        onInterrupt={(paneOrId) => {
+          const pid = typeof paneOrId === 'string' ? paneOrId : paneOrId?.id
+          if (!pid) return undefined
+          const request = { verb: 'interrupt', pane: pid }
           return typeof onAct === 'function' ? onAct(request) : transport?.act?.(request)
         }}
       />
@@ -1888,6 +2415,30 @@ export function MonitorView({
               <SessionStatusTable lanes={filteredLanes} now={now} onSelectPane={handleInspectPane} />
             </SectionCard>
           </section>
+
+          <section data-monitor-waterfall="section" aria-label="跨代理轨迹与异常">
+            <SectionCard icon={IconWaterfall} tone="teal" title="跨代理轨迹与异常" meta={`${effectiveWaterfall.tracks.length} 轨迹 · ${effectiveAnomalies.length} 异常`}>
+              {WaterfallComponent ? (
+                <WaterfallComponent
+                  waterfall={effectiveWaterfall}
+                  anomalies={effectiveAnomalies}
+                  loading={waterfallLoading}
+                  onOpenNativeChat={openNativeChat}
+                  onExportOtel={handleExportOtel}
+                  compact={true}
+                />
+              ) : (
+                <BuiltinMultiAgentWaterfall
+                  waterfall={effectiveWaterfall}
+                  anomalies={effectiveAnomalies}
+                  loading={waterfallLoading}
+                  onOpenNativeChat={openNativeChat}
+                  onExportOtel={handleExportOtel}
+                  compact={true}
+                />
+              )}
+            </SectionCard>
+          </section>
         </>
       )}
 
@@ -1901,6 +2452,8 @@ export function MonitorView({
             onClearCache={handleClearCache}
             onRefreshDiagnostics={handleRefreshDiagnostics}
           />
+
+          <ConnectionHealthCard diagnostics={effectiveDiagnostics} />
 
           <section aria-label="缓存效率与分位延迟带" className="dsh-fleet-monitor-grid-analysis">
             <SectionCard
@@ -2049,6 +2602,28 @@ export function MonitorView({
       {/* Perspective 4: 交付与追踪 (delivery) */}
       {activePerspective === 'delivery' && (
         <>
+          <SectionCard icon={IconWaterfall} tone="teal" title="跨代理轨迹与异常" meta={`${effectiveWaterfall.tracks.length} 轨迹 · ${effectiveAnomalies.length} 异常`}>
+            {WaterfallComponent ? (
+              <WaterfallComponent
+                waterfall={effectiveWaterfall}
+                anomalies={effectiveAnomalies}
+                loading={waterfallLoading}
+                onOpenNativeChat={openNativeChat}
+                onExportOtel={handleExportOtel}
+                compact={false}
+              />
+            ) : (
+              <BuiltinMultiAgentWaterfall
+                waterfall={effectiveWaterfall}
+                anomalies={effectiveAnomalies}
+                loading={waterfallLoading}
+                onOpenNativeChat={openNativeChat}
+                onExportOtel={handleExportOtel}
+                compact={false}
+              />
+            )}
+          </SectionCard>
+
           <SectionCard
             icon={IconWaterfall}
             tone="blue"
@@ -2254,6 +2829,37 @@ export function MonitorView({
         </>
       )}
 
+      {/* Inline Opaque Project Detail Sheet */}
+      {selectedProject && (
+        <div
+          style={{
+            position: 'fixed',
+            top: 56,
+            right: 16,
+            bottom: 34,
+            width: 360,
+            maxWidth: 'calc(100vw - 32px)',
+            zIndex: 960,
+            background: 'var(--fl-bg-sheet-solid, var(--fleet-bg))',
+            border: '1px solid var(--fl-edge-strong)',
+            borderRadius: 12,
+            padding: 14,
+            overflowY: 'auto',
+            boxShadow: '0 16px 40px rgba(0, 0, 0, 0.18)',
+          }}
+        >
+          <PlanetDetailSheet
+            project={selectedProject}
+            onClose={() => setSelectedProject(null)}
+            onSelectSatellite={(satellite) => {
+              const paneId = satellite?.paneId || satellite?.id
+              setSelectedProject(null)
+              if (paneId) openNativeChat(paneId)
+            }}
+          />
+        </div>
+      )}
+
       {/* In-Place Opaque Solid Detail Sheet when inspecting a node from charts */}
       {inspectedPane && !onInspectPane && (
         <NodeDetailSheet
@@ -2263,10 +2869,16 @@ export function MonitorView({
           transport={transport}
           baseUrl={baseUrl}
           onClose={() => setInspectedPaneId(null)}
+          onOpenNativeChat={(target) => {
+            setInspectedPaneId(null)
+            openNativeChat(target || inspectedPane)
+          }}
           onEnterWorkbench={(id) => {
             setInspectedPaneId(null)
-            onSelectPane?.(id || inspectedPane.id)
+            openNativeChat(id || inspectedPane.id)
           }}
+          onAct={onAct}
+          onRespondAcpPermission={onRespondAcpPermission}
           onOpenTerminal={(p) => {
             setInspectedPaneId(null)
             onOpenTerminal?.(p || inspectedPane)
@@ -2280,7 +2892,6 @@ export function MonitorView({
             onOpenFile(req, targetPane || inspectedPane)
           } : null}
           onPinRight={effectivePin ? (id) => effectivePin(id || inspectedPane.id) : null}
-          onSplitCompare={onSplitCompare}
           onRenamePane={onRenamePane}
         />
       )}

@@ -1,19 +1,18 @@
 /**
- * Interactive Multi-Dimensional Structure & Semantic Topology Center (macOS Sequoia).
+ * Interactive Multi-Dimensional Structure & Semantic Topology Center (V19).
  *
- * 4-lens macOS segmented switcher persisted to `localStorage['dsh-fleet:structure-lens']`:
- *   1. 'graph'     : 2D 画布 — Infinite Pan & Zoom dot-grid canvas with crisp opaque cards,
- *                    animated directional flow dashes on working Bézier edges, and hover
- *                    upstream/downstream chain highlighting.
- *   2. 'worktrees' : Worktree 树 — `WorktreeTreeView`.
- *   3. 'spatial'   : Tab 分屏蓝图 — `TabSpatialBlueprint`.
- *   4. 'hierarchy' : 主机层级树 — `HostHierarchyTree`.
+ * 4-lens segmented switcher persisted to `localStorage['dsh-fleet:structure-lens']`:
+ *   1. 'canvas'    : 2D 语义画布 — Infinite Pan & Zoom dot-grid canvas with crisp opaque cards,
+ *                    Team enclosure frames, 3 semantic edge types (solid delegation arrow,
+ *                    flowing dashed cyan handoff, dashed crimson write-conflict), and chain highlighting.
+ *   2. 'teams'     : 编队委派树 — `TeamDelegationTreeView` (Lead -> Subagents -> writeScopes).
+ *   3. 'worktrees' : Worktree 树 — `WorktreeTreeView` (cross-engine isolated worktrees + dirty counts).
+ *   4. 'hosts'     : 主机层级树 — `HostHierarchyTree` (local + remote hosts + SSH Mux pool status).
  *
  * UNIFIED TWO-STAGE INTERACTION ACROSS ALL 4 LENSES:
- *   - 1st click on ANY node opens/switches `<NodeDetailSheet />` in-place
- *     (NEVER navigates away abruptly!).
- *   - Double-click on a node OR clicking `进入工作台对话` inside `NodeDetailSheet`
- *     calls `onSelectPane?.(pane.id)` to enter Workbench.
+ *   - 1st click on ANY node opens/switches `<NodeDetailSheet />` in-place.
+ *   - Double-click on a node OR clicking `打开原生对话` inside `NodeDetailSheet`
+ *     calls `openNativeChat(pane)` to jump directly to DSH native chat.
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
@@ -43,7 +42,6 @@ import {
   IconPanelRight,
   IconSearch,
   IconServer,
-  IconSplit,
   IconTile,
   IconWorkflow,
   IconWorktree,
@@ -51,9 +49,10 @@ import {
   IconZoomOut,
 } from './icons.jsx'
 import { NodeDetailSheet } from './node-detail-sheet.jsx'
+import { engineMetaFor, isAcpPane, isBotPane, isHerdrPane, isRemotePane } from './pane-helpers.js'
 import {
   HostHierarchyTree,
-  TabSpatialBlueprint,
+  TeamDelegationTreeView,
   WorktreeTreeView,
 } from './structure-views.jsx'
 import { FlyPalette } from '../features/topology/flyto/fly-palette.jsx'
@@ -66,15 +65,18 @@ import {
   ZOOM_STEP,
   classifyNodeTone,
   computeRelatedNodeIds,
+  computeTopologySemanticEdges,
   createCanvasTransform,
   createInspectState,
+  detectWriteScopeOverlap,
   fitCanvasTransform,
+  normalizeTopologyLens,
   panTransform,
   reduceInspectState,
   zoomAroundPoint,
 } from './topology-helpers.js'
 
-const VALID_LENSES = new Set(TOPOLOGY_LENSES.filter((k) => k !== '3d'))
+const VALID_LENSES = new Set(TOPOLOGY_LENSES)
 export const TOPOLOGY_CULL_THRESHOLD = 30
 
 /**
@@ -123,10 +125,10 @@ export function computeViewportCulledNodes(
 }
 
 const LENS_TABS = [
-  { key: 'graph', label: '2D 语义画布', icon: 'graph' },
+  { key: 'canvas', label: '2D 语义画布', icon: 'canvas' },
+  { key: 'teams', label: '编队委派树', icon: 'teams' },
   { key: 'worktrees', label: 'Worktree 树', icon: 'worktrees' },
-  { key: 'spatial', label: 'Tab 分屏蓝图', icon: 'spatial' },
-  { key: 'hierarchy', label: '主机层级树', icon: 'hierarchy' },
+  { key: 'hosts', label: '主机层级树', icon: 'hosts' },
 ]
 
 const STATUS_COLORS = {
@@ -149,36 +151,18 @@ const SWARM_STATE_LABELS = {
   idle: '空闲',
 }
 
-function loadStoredLens(fallback = 'graph') {
+function loadStoredLens(fallback = 'canvas') {
   try {
     const raw = globalThis.localStorage?.getItem(LENS_STORAGE_KEY)
-    if (raw && VALID_LENSES.has(raw)) return raw
+    if (raw) return normalizeTopologyLens(raw, fallback)
   } catch { /* ignore */ }
-  return VALID_LENSES.has(fallback) ? fallback : 'graph'
+  return normalizeTopologyLens(fallback, 'canvas')
 }
 
 function saveStoredLens(lens) {
   try {
     globalThis.localStorage?.setItem(LENS_STORAGE_KEY, lens)
   } catch { /* ignore */ }
-}
-
-function isBotPane(pane) {
-  return Boolean(pane && (pane.id?.startsWith('bot:') || pane.workspaceId === 'bots'))
-}
-
-function isAcpPane(pane) {
-  return Boolean(
-    pane && (
-      pane.id?.startsWith('acp:') ||
-      pane.agent?.kind === 'acp' ||
-      pane.agent?.session?.source?.startsWith?.('acp')
-    ),
-  )
-}
-
-function isRemotePane(pane) {
-  return Boolean(pane?.isRemote || paneMachineKey(pane) !== 'local')
 }
 
 function workspaceNameFor(pane) {
@@ -204,7 +188,10 @@ function worktreeLabelFor(pane) {
   return null
 }
 
-function edgeStroke(status, highlighted) {
+function edgeStroke(status, highlighted, edgeKind = 'workspace') {
+  if (edgeKind === 'conflict') return 'var(--fl-tone-conflict, #ff3b30)'
+  if (edgeKind === 'handoff') return 'var(--fl-tone-handoff, #0891b2)'
+  if (edgeKind === 'delegation') return highlighted ? 'var(--fl-accent, #007aff)' : 'var(--fl-tone-working, #007aff)'
   if (highlighted) return 'var(--fl-accent, var(--fleet-accent, #007AFF))'
   if (status === 'blocked') return STATUS_COLORS.blocked
   if (status === 'stalled') return STATUS_COLORS.stalled
@@ -212,27 +199,36 @@ function edgeStroke(status, highlighted) {
   return 'var(--fl-edge-strong, var(--fleet-border-strong, rgba(128, 128, 128, 0.24)))'
 }
 
-function bezierPath(x1, y1, x2, y2) {
+function bezierPath(x1, y1, x2, y2, sameColumn = false) {
+  if (sameColumn) {
+    const arc = Math.max(28, Math.min(68, Math.abs(y2 - y1) * 0.35 + 24))
+    return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + arc).toFixed(1)} ${y1.toFixed(1)}, ${(x2 + arc).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`
+  }
   const dx = Math.max(32, Math.abs(x2 - x1) * 0.46)
   return `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`
 }
 
 function LensIcon({ kind }) {
+  if (kind === 'teams') return <IconWorkflow size={13} />
   if (kind === 'worktrees') return <IconWorktree size={13} />
-  if (kind === 'spatial') return <IconSplit size={13} />
-  if (kind === 'hierarchy') return <IconListTree size={13} />
+  if (kind === 'hosts') return <IconListTree size={13} />
   return <IconNetwork size={13} />
 }
 
 export function TopologyView({
   state,
   telemetry = null,
+  conflicts = null,
+  diagnostics = null,
   transport = null,
   baseUrl = '',
   seen = {},
   now = Date.now(),
   selectedId = null,
   onSelectPane,
+  onOpenNativeChat = null,
+  onAct = null,
+  onRespondAcpPermission = null,
   onPinPane,
   onPinRight,
   onOpenTerminal,
@@ -241,7 +237,6 @@ export function TopologyView({
   onSpawnInWorktree,
   onZoomPane,
   onRenamePane = null,
-  onSplitCompare = null,
   worktrees = null,
   machines = null,
   initialLens = null,
@@ -263,7 +258,7 @@ export function TopologyView({
   graphNowRef.current = now
 
   const [lens, setLens] = useState(() => (
-    initialLens && VALID_LENSES.has(initialLens) ? initialLens : loadStoredLens('graph')
+    initialLens ? normalizeTopologyLens(initialLens, 'canvas') : loadStoredLens('canvas')
   ))
   const [activeWorkspace, setActiveWorkspace] = useState(null)
   const [activeMachine, setActiveMachine] = useState(null)
@@ -284,9 +279,10 @@ export function TopologyView({
   const effectivePin = onPinRight || onPinPane
 
   const switchLens = (nextLens) => {
-    if (!VALID_LENSES.has(nextLens)) return
-    setLens(nextLens)
-    saveStoredLens(nextLens)
+    const resolved = normalizeTopologyLens(nextLens, 'canvas')
+    if (!VALID_LENSES.has(resolved)) return
+    setLens(resolved)
+    saveStoredLens(resolved)
   }
 
   const allPanes = useMemo(
@@ -318,13 +314,15 @@ export function TopologyView({
     dispatchInspect({ type: 'INSPECT', paneId: id, toggleSame })
   }, [])
 
-  // Stage 2: Explicit navigation to Workbench (double-click or `进入工作台对话`)
-  const enterWorkbench = useCallback((paneOrId) => {
-    const id = typeof paneOrId === 'string' ? paneOrId : paneOrId?.id
+  // Stage 2: Open DSH Native Chat (double-click or `打开原生对话`)
+  const openNativeChat = useCallback((paneOrId) => {
+    const target = typeof paneOrId === 'string' ? (paneById.get(paneOrId) || paneOrId) : paneOrId
+    const id = typeof target === 'string' ? target : target?.id
     if (!id) return
     dispatchInspect({ type: 'ENTER', paneId: id })
-    onSelectPane?.(id)
-  }, [onSelectPane])
+    if (typeof onOpenNativeChat === 'function') onOpenNativeChat(target)
+    else onSelectPane?.(id)
+  }, [paneById, onOpenNativeChat, onSelectPane])
 
   const closeDetail = useCallback(() => {
     dispatchInspect({ type: 'CLOSE' })
@@ -476,6 +474,7 @@ export function TopologyView({
         const targetId = `node:${pane.id}`
         edges.push({
           id: `${ws.id}->${targetId}`,
+          edgeKind: 'workspace',
           from: ws.id,
           to: targetId,
           paneId: pane.id,
@@ -489,6 +488,7 @@ export function TopologyView({
     for (const sw of swarmNodes) {
       edges.push({
         id: `node:${sw.pane.id}->${sw.id}`,
+        edgeKind: 'delegation',
         from: `node:${sw.pane.id}`,
         to: sw.id,
         paneId: sw.pane.id,
@@ -499,6 +499,49 @@ export function TopologyView({
       })
     }
 
+    const semanticEdges = computeTopologySemanticEdges(agentPanes, conflicts, graphNowRef.current)
+    for (const se of semanticEdges) {
+      const targetPane = paneById.get(se.paneId)
+      edges.push({
+        ...se,
+        wsId: targetPane ? workspaceIdFor(targetPane) : null,
+        machine: targetPane ? paneMachineKey(targetPane) : 'local',
+      })
+    }
+
+    // Group coding agents by teamId for subtle dashed Team enclosure frames
+    const teamGroupMap = new Map()
+    const ungroupedCodingAgents = []
+    for (const pane of codingAgents) {
+      if (pane.teamId) {
+        const tKey = String(pane.teamId)
+        if (!teamGroupMap.has(tKey)) {
+          teamGroupMap.set(tKey, { id: tKey, label: pane.teamName || tKey, panes: [] })
+        }
+        teamGroupMap.get(tKey).panes.push(pane)
+      } else {
+        ungroupedCodingAgents.push(pane)
+      }
+    }
+    const teamGroups = Array.from(teamGroupMap.values())
+
+    // Compute per-pane overlapping writeScope warnings
+    const writeScopeWarningsByPane = new Map()
+    for (let i = 0; i < agentPanes.length; i += 1) {
+      const a = agentPanes[i]
+      if (!Array.isArray(a.writeScopes) || a.writeScopes.length === 0) continue
+      for (let j = i + 1; j < agentPanes.length; j += 1) {
+        const b = agentPanes[j]
+        if (!Array.isArray(b.writeScopes) || b.writeScopes.length === 0) continue
+        const hits = detectWriteScopeOverlap(a.writeScopes, b.writeScopes)
+        if (hits.length === 0) continue
+        for (const pId of [a.id, b.id]) {
+          if (!writeScopeWarningsByPane.has(pId)) writeScopeWarningsByPane.set(pId, new Set())
+          for (const h of hits) writeScopeWarningsByPane.get(pId).add(h)
+        }
+      }
+    }
+
     return {
       agentPanes,
       totalAgentPanes: allAgentPanes.length,
@@ -507,10 +550,13 @@ export function TopologyView({
       workspaces,
       codingAgents,
       codingGroups,
+      teamGroups,
+      ungroupedCodingAgents,
       tier3Items,
       edges,
+      writeScopeWarningsByPane,
     }
-  }, [allPanes, state?.machine?.label, seen, selectedId, inspectedPaneId, focusActive])
+  }, [allPanes, paneById, state?.machine?.label, seen, selectedId, inspectedPaneId, focusActive, conflicts])
 
   const focusChainNodeId = hoveredNodeId || (inspectedPaneId ? `node:${inspectedPaneId}` : null)
   const relatedChain = useMemo(
@@ -578,11 +624,12 @@ export function TopologyView({
       const fr = nextRects.get(edge.from)
       const tr = nextRects.get(edge.to)
       if (!fr || !tr) continue
+      const sameColumn = Math.abs(fr.x - tr.x) < 48
       const x1 = fr.x + fr.width
       const y1 = fr.y + fr.height / 2
-      const x2 = tr.x
+      const x2 = sameColumn ? (tr.x + tr.width) : tr.x
       const y2 = tr.y + tr.height / 2
-      nextEdges.push({ ...edge, x1, y1, x2, y2 })
+      nextEdges.push({ ...edge, x1, y1, x2, y2, sameColumn })
     }
     const vp = viewportRef.current
     setMeasured({
@@ -606,7 +653,7 @@ export function TopologyView({
   }, [measureEdgesNow])
 
   useLayoutEffect(() => {
-    if (lens !== 'graph') return
+    if (lens !== 'canvas') return
     measureEdges()
     return () => {
       if (measureFrameRef.current) cancelAnimationFrame(measureFrameRef.current)
@@ -615,7 +662,7 @@ export function TopologyView({
   }, [lens, topologyKey, measureEdges])
 
   useEffect(() => {
-    if (lens !== 'graph') return undefined
+    if (lens !== 'canvas') return undefined
     const stage = stageRef.current
     if (!stage || typeof ResizeObserver === 'undefined') return undefined
     const ro = new ResizeObserver(() => {
@@ -774,7 +821,7 @@ export function TopologyView({
   }, [applyTransformDirect])
 
   useEffect(() => {
-    if (lens !== 'graph') return undefined
+    if (lens !== 'canvas') return undefined
     const vp = viewportRef.current
     if (!vp) return undefined
     vp.addEventListener('wheel', handleViewportWheel, { passive: false })
@@ -801,6 +848,7 @@ export function TopologyView({
       let y1 = 56
       let x2 = 345
       let y2 = 56
+      const sameColumn = agentIdx.has(edge.from) && agentIdx.has(edge.to)
       if (wsIdx.has(edge.from)) {
         x1 = 235
         y1 = wsIdx.get(edge.from) * rowH + 56
@@ -809,13 +857,13 @@ export function TopologyView({
         y1 = agentIdx.get(edge.from) * rowH + 56
       }
       if (agentIdx.has(edge.to)) {
-        x2 = 335
+        x2 = sameColumn ? 610 : 335
         y2 = agentIdx.get(edge.to) * rowH + 56
       } else if (t3Idx.has(edge.to)) {
         x2 = 695
         y2 = t3Idx.get(edge.to) * rowH + 56
       }
-      return { ...edge, x1, y1, x2, y2 }
+      return { ...edge, x1, y1, x2, y2, sameColumn }
     })
 
     return { width, height, edges }
@@ -863,7 +911,7 @@ export function TopologyView({
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const showHostFilters = lens === 'graph' && graph.hasRemoteMachines
+  const showHostFilters = lens === 'canvas' && graph.hasRemoteMachines
   const zoomPercent = Math.round(transform.scale * 100)
 
   return (
@@ -985,7 +1033,7 @@ export function TopologyView({
             </div>
           )}
 
-          {(activeWorkspace || activeMachine) && lens === 'graph' && (
+          {(activeWorkspace || activeMachine) && lens === 'canvas' && (
             <button
               type="button"
               className="dsh-fleet-btn dsh-fleet-btn--sm"
@@ -1030,7 +1078,20 @@ export function TopologyView({
           }}
         />
 
-        {/* Lens 2: Worktree Tree */}
+        {/* Lens 2: 编队委派树 (Team Delegation Tree) */}
+        {lens === 'teams' && (
+          <TeamDelegationTreeView
+            panes={allPanes}
+            now={now}
+            selectedId={selectedId}
+            inspectedId={inspectedPaneId}
+            onInspectPane={(pane) => openDetail(pane)}
+            onEnterPane={openNativeChat}
+            onSelectPane={openNativeChat}
+          />
+        )}
+
+        {/* Lens 3: Worktree 树 */}
         {lens === 'worktrees' && (
           <WorktreeTreeView
             panes={allPanes}
@@ -1039,8 +1100,8 @@ export function TopologyView({
             selectedId={selectedId}
             inspectedId={inspectedPaneId}
             onInspectPane={(pane) => openDetail(pane)}
-            onEnterPane={enterWorkbench}
-            onSelectPane={enterWorkbench}
+            onEnterPane={openNativeChat}
+            onSelectPane={openNativeChat}
             onOpenDiff={onOpenDiff}
             onOpenFile={onOpenFile}
             onSpawnInWorktree={onSpawnInWorktree}
@@ -1050,44 +1111,26 @@ export function TopologyView({
           />
         )}
 
-        {/* Lens 4: Tab Spatial Layout Blueprint */}
-        {lens === 'spatial' && (
-          <TabSpatialBlueprint
-            panes={allPanes}
-            layouts={state?.layouts || []}
-            workspaces={state?.workspaces || []}
-            now={now}
-            selectedId={selectedId}
-            inspectedId={inspectedPaneId}
-            onInspectPane={(pane) => openDetail(pane)}
-            onEnterPane={enterWorkbench}
-            onSelectPane={enterWorkbench}
-            onZoomPane={onZoomPane}
-            onPinRight={effectivePin}
-            onOpenTerminal={onOpenTerminal}
-            onRenamePane={onRenamePane}
-          />
-        )}
-
-        {/* Lens 5: 4-Tier Host Hierarchy Tree */}
-        {lens === 'hierarchy' && (
+        {/* Lens 4: 主机层级树 */}
+        {lens === 'hosts' && (
           <HostHierarchyTree
             panes={allPanes}
             machines={machines || state?.machines || []}
+            sshMux={diagnostics?.connections?.sshMux || null}
             now={now}
             selectedId={selectedId}
             inspectedId={inspectedPaneId}
             onInspectPane={(pane) => openDetail(pane)}
-            onEnterPane={enterWorkbench}
-            onSelectPane={enterWorkbench}
+            onEnterPane={openNativeChat}
+            onSelectPane={openNativeChat}
             onPinRight={effectivePin}
             onOpenTerminal={onOpenTerminal}
             onRenamePane={onRenamePane}
           />
         )}
 
-        {/* Lens 1: 2D Interactive macOS Infinite Pan & Zoom Canvas */}
-        {lens === 'graph' && (
+        {/* Lens 1: 2D 语义画布 */}
+        {lens === 'canvas' && (
           graph.agentPanes.length === 0 ? (
             <div className="dsh-fleet-empty">
               <strong>暂无语义拓扑节点</strong>
@@ -1242,7 +1285,7 @@ export function TopologyView({
                   willChange: 'transform',
                 }}
               >
-                {/* Hairline + Animated Flow Bézier Connector Overlay */}
+                {/* Hairline + Semantic V19 Bézier Connector Overlay */}
                 <svg
                   viewBox={`0 0 ${svgModel.width} ${svgModel.height}`}
                   width={measured.width > 0 ? measured.width : '100%'}
@@ -1257,36 +1300,60 @@ export function TopologyView({
                     zIndex: 0,
                   }}
                 >
+                  <defs>
+                    <marker
+                      id="fl-topo-arrow"
+                      viewBox="0 0 10 10"
+                      refX="8"
+                      refY="5"
+                      markerWidth="6"
+                      markerHeight="6"
+                      orient="auto-start-reverse"
+                    >
+                      <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="context-stroke" />
+                    </marker>
+                  </defs>
                   {svgModel.edges.map((edge) => {
                     if (culledNodeIds.size > 0 && culledNodeIds.has(edge.from) && culledNodeIds.has(edge.to)) {
                       return null
                     }
-                    const filterDimmed = (activeWorkspace && edge.wsId !== activeWorkspace)
-                      || (activeMachine && edge.machine !== activeMachine)
+                    const filterDimmed = (activeWorkspace && edge.wsId && edge.wsId !== activeWorkspace)
+                      || (activeMachine && edge.machine && edge.machine !== activeMachine)
                     const chainHit = hasChainFocus && relatedChain.edgeIds.has(edge.id)
                     const dimmed = Boolean(filterDimmed || (hasChainFocus && !chainHit))
                     const highlighted = !dimmed && (
                       chainHit ||
                       edge.paneId === inspectedPaneId ||
                       edge.paneId === selectedId ||
+                      edge.edgeKind === 'conflict' ||
                       (activeWorkspace && edge.wsId === activeWorkspace) ||
                       (activeMachine && edge.machine === activeMachine)
                     )
-                    const stroke = edgeStroke(edge.status, highlighted)
-                    const opacity = dimmed ? 0.12 : (highlighted ? 0.92 : (edge.active ? 0.68 : 0.42))
+                    const edgeKind = edge.edgeKind || 'workspace'
+                    const stroke = edgeStroke(edge.status, highlighted, edgeKind)
+                    const opacity = dimmed ? 0.12 : (highlighted ? 0.92 : (edge.active ? 0.72 : 0.44))
                     const strokeWidth = highlighted ? 1.75 : 1
-                    const d = bezierPath(edge.x1, edge.y1, edge.x2, edge.y2)
-                    const isFlowing = !dimmed && edge.status === 'working'
+                    const d = bezierPath(edge.x1, edge.y1, edge.x2, edge.y2, Boolean(edge.sameColumn))
+                    const isDelegation = edgeKind === 'delegation'
+                    const isHandoff = edgeKind === 'handoff'
+                    const isConflict = edgeKind === 'conflict'
+                    const isFlowing = !dimmed && (isHandoff || (!isConflict && edge.status === 'working'))
+                    const dashArray = isConflict
+                      ? '4 3'
+                      : isHandoff
+                        ? '6 6'
+                        : (edge.status === 'blocked' ? '5 4' : undefined)
 
                     return (
-                      <g key={edge.id}>
+                      <g key={edge.id} data-edge-kind={edgeKind}>
                         <path
                           d={d}
                           fill="none"
                           stroke={stroke}
                           strokeWidth={strokeWidth}
-                          strokeOpacity={isFlowing ? opacity * 0.45 : opacity}
-                          strokeDasharray={edge.status === 'blocked' ? '5 4' : undefined}
+                          strokeOpacity={isFlowing && !isHandoff ? opacity * 0.45 : opacity}
+                          strokeDasharray={dashArray}
+                          markerEnd={isDelegation ? 'url(#fl-topo-arrow)' : undefined}
                         />
                         {isFlowing && (
                           <path
@@ -1294,14 +1361,17 @@ export function TopologyView({
                             fill="none"
                             stroke={stroke}
                             strokeWidth={highlighted ? 1.85 : 1.25}
-                            strokeOpacity={0.88}
-                            strokeDasharray="6 9"
+                            strokeOpacity={0.9}
+                            strokeDasharray={isHandoff ? '6 6' : '6 9'}
                             strokeLinecap="round"
                             className="dsh-fleet-edge-flow"
+                            markerEnd={isDelegation ? 'url(#fl-topo-arrow)' : undefined}
                           />
                         )}
                         <circle cx={edge.x1} cy={edge.y1} r={highlighted ? 2.5 : 1.75} fill={stroke} fillOpacity={opacity} />
-                        <circle cx={edge.x2} cy={edge.y2} r={highlighted ? 2.5 : 1.75} fill={stroke} fillOpacity={opacity} />
+                        {!isDelegation && (
+                          <circle cx={edge.x2} cy={edge.y2} r={highlighted ? 2.5 : 1.75} fill={stroke} fillOpacity={opacity} />
+                        )}
                       </g>
                     )
                   })}
@@ -1391,7 +1461,7 @@ export function TopologyView({
                                 culled={culledNodeIds.has(nodeId)}
                                 culledHeight={measured.rects?.get?.(nodeId)?.height || 96}
                                 onInspect={openDetail}
-                                onEnter={enterWorkbench}
+                                onEnter={openNativeChat}
                                 onPinRight={effectivePin}
                                 onOpenTerminal={onOpenTerminal}
                                 onHoverStart={handleHoverStart}
@@ -1403,30 +1473,71 @@ export function TopologyView({
                       )
                     })
                   ) : (
-                    graph.codingAgents.map((pane) => {
-                      const nodeId = `node:${pane.id}`
-                      return (
-                        <AgentTopologyCard
-                          key={pane.id}
-                          refCb={registerNode(nodeId)}
-                          nodeId={nodeId}
-                          pane={pane}
-                          now={now}
-                          seen={seen}
-                          inspected={pane.id === inspectedPaneId}
-                          selected={pane.id === selectedId}
-                          dimmed={isDimmedByFilter(workspaceIdFor(pane), paneMachineKey(pane), nodeId)}
-                          culled={culledNodeIds.has(nodeId)}
-                          culledHeight={measured.rects?.get?.(nodeId)?.height || 96}
-                          onInspect={openDetail}
-                          onEnter={enterWorkbench}
-                          onPinRight={effectivePin}
-                          onOpenTerminal={onOpenTerminal}
-                          onHoverStart={handleHoverStart}
-                          onHoverEnd={handleHoverEnd}
-                        />
-                      )
-                    })
+                    <>
+                      {graph.teamGroups.map((team) => (
+                        <div
+                          key={team.id}
+                          className="dsh-fleet-topology-team-group"
+                          data-topology-team-group={team.id}
+                        >
+                          <div className="dsh-fleet-topology-team-head">
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                              <IconWorkflow size={11} />
+                              <span>编队 · {team.label}</span>
+                            </span>
+                            <span className="dsh-fleet-num">{team.panes.length} 成员</span>
+                          </div>
+                          {team.panes.map((pane) => {
+                            const nodeId = `node:${pane.id}`
+                            return (
+                              <AgentTopologyCard
+                                key={pane.id}
+                                refCb={registerNode(nodeId)}
+                                nodeId={nodeId}
+                                pane={pane}
+                                now={now}
+                                seen={seen}
+                                inspected={pane.id === inspectedPaneId}
+                                selected={pane.id === selectedId}
+                                dimmed={isDimmedByFilter(workspaceIdFor(pane), paneMachineKey(pane), nodeId)}
+                                culled={culledNodeIds.has(nodeId)}
+                                culledHeight={measured.rects?.get?.(nodeId)?.height || 96}
+                                onInspect={openDetail}
+                                onEnter={openNativeChat}
+                                onPinRight={effectivePin}
+                                onOpenTerminal={onOpenTerminal}
+                                onHoverStart={handleHoverStart}
+                                onHoverEnd={handleHoverEnd}
+                              />
+                            )
+                          })}
+                        </div>
+                      ))}
+                      {graph.ungroupedCodingAgents.map((pane) => {
+                        const nodeId = `node:${pane.id}`
+                        return (
+                          <AgentTopologyCard
+                            key={pane.id}
+                            refCb={registerNode(nodeId)}
+                            nodeId={nodeId}
+                            pane={pane}
+                            now={now}
+                            seen={seen}
+                            inspected={pane.id === inspectedPaneId}
+                            selected={pane.id === selectedId}
+                            dimmed={isDimmedByFilter(workspaceIdFor(pane), paneMachineKey(pane), nodeId)}
+                            culled={culledNodeIds.has(nodeId)}
+                            culledHeight={measured.rects?.get?.(nodeId)?.height || 96}
+                            onInspect={openDetail}
+                            onEnter={openNativeChat}
+                            onPinRight={effectivePin}
+                            onOpenTerminal={onOpenTerminal}
+                            onHoverStart={handleHoverStart}
+                            onHoverEnd={handleHoverEnd}
+                          />
+                        )
+                      })}
+                    </>
                   )}
                 </div>
 
@@ -1450,7 +1561,7 @@ export function TopologyView({
                             culled={culledNodeIds.has(item.id)}
                             culledHeight={measured.rects?.get?.(item.id)?.height || 96}
                             onInspect={openDetail}
-                            onEnter={enterWorkbench}
+                            onEnter={openNativeChat}
                             onPinRight={effectivePin}
                             onOpenTerminal={onOpenTerminal}
                             onHoverStart={handleHoverStart}
@@ -1469,7 +1580,7 @@ export function TopologyView({
                           culled={culledNodeIds.has(item.id)}
                           culledHeight={measured.rects?.get?.(item.id)?.height || 86}
                           onInspect={openDetail}
-                          onEnter={enterWorkbench}
+                          onEnter={openNativeChat}
                           onPinRight={effectivePin}
                           onOpenTerminal={onOpenTerminal}
                           onHoverStart={handleHoverStart}
@@ -1484,7 +1595,7 @@ export function TopologyView({
           )
         )}
 
-        {/* Unified In-Place Frosted Glass NodeDetailSheet across ALL 5 Lenses */}
+        {/* Unified In-Place NodeDetailSheet across ALL 4 Lenses */}
         {inspectedPane && (
           <NodeDetailSheet
             pane={inspectedPane}
@@ -1492,13 +1603,16 @@ export function TopologyView({
             transport={transport}
             baseUrl={baseUrl}
             onClose={closeDetail}
-            onEnterWorkbench={enterWorkbench}
+            onOpenNativeChat={openNativeChat}
+            onEnterWorkbench={openNativeChat}
+            onAct={onAct}
+            onRespondAcpPermission={onRespondAcpPermission}
             onOpenTerminal={onOpenTerminal}
             onOpenDiff={onOpenDiff}
             onOpenFile={onOpenFile}
             onPinRight={effectivePin}
-            onSplitCompare={onSplitCompare}
             onRenamePane={onRenamePane}
+            writeScopeWarnings={Array.from(graph.writeScopeWarningsByPane.get(inspectedPane.id) || [])}
           />
         )}
       </div>
@@ -1820,6 +1934,8 @@ const AgentTopologyCard = memo(function AgentTopologyCard({
   const bot = isBotPane(pane)
   const acp = isAcpPane(pane)
   const remote = isRemotePane(pane)
+  const herdr = isHerdrPane(pane)
+  const engineMeta = engineMetaFor(pane)
   const wt = worktreeLabelFor(pane)
   const branch = typeof pane.branch === 'string' && pane.branch.trim() ? pane.branch.trim() : null
   const dirtyCount = typeof pane.dirtyCount === 'number' && pane.dirtyCount > 0 ? pane.dirtyCount : 0
@@ -1834,7 +1950,7 @@ const AgentTopologyCard = memo(function AgentTopologyCard({
       now={now}
       disabled={inspected}
       onSelect={onEnter}
-      onPinRight={onPinRight}
+      onPinRight={herdr ? onPinRight : null}
       onOpenTerminal={onOpenTerminal}
       placement="right"
     >
@@ -1843,6 +1959,7 @@ const AgentTopologyCard = memo(function AgentTopologyCard({
         role="button"
         tabIndex={0}
         data-topology-interactive="true"
+        data-engine-kind={engineMeta.kind}
         className={`dsh-fleet-topology-node dsh-fleet-glass-card${inspected ? ' dsh-fleet-topology-node--inspected' : ''}${selected ? ' dsh-fleet-topology-node--selected' : ''}${remote ? ' dsh-fleet-topology-node--remote' : ''}`}
         onClick={(e) => {
           e.stopPropagation()
@@ -1941,11 +2058,19 @@ const AgentTopologyCard = memo(function AgentTopologyCard({
           </div>
         )}
 
-        {/* Metadata Badges: Runtime / Worktree / Branch / Host / Swarm */}
+        {/* Metadata Badges: Engine / Runtime / Worktree / Branch / Host / Swarm */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-          {pane.agent?.kind && (
-            <span className={`dsh-fleet-pill${bot ? ' dsh-fleet-pill--bot' : ''}`}>
-              {bot ? 'Bot' : acp ? 'ACP' : pane.agent.kind}
+          <span className={`dsh-fleet-pill${bot ? ' dsh-fleet-pill--bot' : ''}`} data-engine-badge={engineMeta.kind}>
+            {engineMeta.label}
+          </span>
+          {pane.teamRole && (
+            <span className="dsh-fleet-pill">
+              {pane.teamRole === 'lead' ? 'Lead' : '子代理'}
+            </span>
+          )}
+          {pane.agent?.kind && !acp && !bot && engineMeta.kind === 'herdr' && (
+            <span className="dsh-fleet-pill">
+              {pane.agent.kind}
             </span>
           )}
           {runtime?.model && (
@@ -1976,6 +2101,11 @@ const AgentTopologyCard = memo(function AgentTopologyCard({
               +{dirtyCount}
             </span>
           )}
+          {Array.isArray(pane.writeScopes) && pane.writeScopes.length > 0 && (
+            <span className="dsh-fleet-pill dsh-fleet-num" title={pane.writeScopes.join(', ')}>
+              写范围 {pane.writeScopes.length}
+            </span>
+          )}
           {swarm && (
             <span className="dsh-fleet-pill dsh-fleet-pill--running">
               Swarm{swarm.totalWorkers > 0 ? ` · ${swarm.totalWorkers}` : ''}
@@ -1984,7 +2114,7 @@ const AgentTopologyCard = memo(function AgentTopologyCard({
           {unread && (
             <span className="dsh-fleet-pill dsh-fleet-pill--passed">未读</span>
           )}
-          {onPinRight && (
+          {onPinRight && herdr && (
             <button
               type="button"
               className="dsh-fleet-btn dsh-fleet-btn--sm"

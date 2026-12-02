@@ -1,9 +1,9 @@
 /**
- * macOS Sequoia Frosted Glass Node Detail Sheet (V8).
- * Opens in-place on 1st click across all 5 Topology lenses and Monitor charts —
- * NEVER navigates away abruptly! Users inspect full task brief, coordinates, runtime
- * telemetry, warnings, Swarm state, and a read-only 6-line live screen preview, then
- * explicitly click `进入工作台对话` (or double-click a node) to jump to Workbench.
+ * V19 Opaque Node Detail Sheet.
+ * Opens in-place on 1st click across all Topology lenses and Monitor views —
+ * displays engine badge, parent/team delegation metadata, writeScopes warnings,
+ * anomalies, metrics, and in-place actions (`打开原生对话`, `批准`/`拒绝`, `中断`,
+ * `发送交接`, and Herdr-only `钉到右栏`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatElapsed } from '../../shared/fleet/attention.js'
@@ -22,15 +22,11 @@ import {
   IconCheck,
   IconClock,
   IconClose,
-  IconCodeFile,
-  IconColumns,
-  IconCopy,
   IconDiff,
   IconEdit,
   IconFile,
   IconFolderOpen,
   IconGitBranch,
-  IconGlobe,
   IconHistory,
   IconLayout,
   IconLock,
@@ -40,12 +36,15 @@ import {
   IconRefresh,
   IconServer,
   IconSliders,
+  IconStop,
   IconTerminal,
   IconTile,
+  IconTransfer,
   IconWarningTriangle,
   IconWorkflow,
   IconWorktree,
 } from './icons.jsx'
+import { engineMetaFor, isAcpPane, isBotPane, isHerdrPane } from './pane-helpers.js'
 import { extractRuntimeFooter, mergeRuntimeInfo } from './screen-digest.js'
 import { classifyNodeTone, cleanScreenExcerpt, sanitizeWorkBrief } from './topology-helpers.js'
 import { collectDetailQuickFiles, DetailActionRow, DetailCwdBar, DetailQuickFilesBar, DetailRichExcerpt, DetailRichText } from './detail-render.jsx'
@@ -53,10 +52,6 @@ import { collectDetailQuickFiles, DetailActionRow, DetailCwdBar, DetailQuickFile
 const finite = (v) => typeof v === 'number' && Number.isFinite(v)
 const RING_R = 5.5
 const RING_C = 2 * Math.PI * RING_R
-
-function isBotPane(pane) {
-  return Boolean(pane && (pane.id?.startsWith('bot:') || pane.workspaceId === 'bots'))
-}
 
 function inferWorktreeName(pane) {
   if (typeof pane?.worktree === 'string' && pane.worktree.trim()) return pane.worktree.trim()
@@ -71,10 +66,10 @@ function SheetContextRing({ percent }) {
   const clamped = Math.max(0, Math.min(100, Math.round(percent)))
   const offset = RING_C * (1 - clamped / 100)
   const stroke = clamped >= 80
-    ? 'var(--dsw-alias-state-error-primary, var(--fleet-c-error, #FF453A))'
+    ? 'var(--fleet-c-error, #FF453A)'
     : clamped >= 65
-      ? 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, var(--fleet-c-blocked, #FF9F0A)))'
-      : 'var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))'
+      ? 'var(--fleet-c-blocked, #FF9F0A)'
+      : 'var(--fleet-accent, #0A84FF)'
 
   return (
     <svg width={15} height={15} viewBox="0 0 16 16" aria-hidden="true" style={{ flexShrink: 0 }}>
@@ -83,7 +78,7 @@ function SheetContextRing({ percent }) {
         cy="8"
         r={RING_R}
         fill="none"
-        stroke="var(--dsw-alias-border-l2, var(--fleet-border-strong, rgba(128,128,128,0.22)))"
+        stroke="var(--fleet-border-strong, rgba(128,128,128,0.22))"
         strokeWidth="1.9"
       />
       <circle
@@ -165,13 +160,20 @@ export function NodeDetailSheet({
   transport = null,
   baseUrl = '',
   onClose,
-  onEnterWorkbench,
-  onOpenTerminal,
-  onOpenDiff,
+  onOpenNativeChat = null,
+  onEnterWorkbench = null,
+  onAct = null,
+  onRespondAcpPermission = null,
+  onApprove = null,
+  onDeny = null,
+  onInterrupt = null,
+  onSendHandoff = null,
+  onOpenTerminal = null,
+  onOpenDiff = null,
   onOpenFile = null,
-  onPinRight,
-  onSplitCompare,
+  onPinRight = null,
   onRenamePane = null,
+  writeScopeWarnings = [],
   className = '',
   style,
 }) {
@@ -185,6 +187,10 @@ export function NodeDetailSheet({
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [titleOverride, setTitleOverride] = useState(null)
+  const [actionBusy, setActionBusy] = useState(false)
+  const [actionNotice, setActionNotice] = useState(null)
+  const [handoffOpen, setHandoffOpen] = useState(false)
+  const [handoffText, setHandoffText] = useState('')
   const renameInputRef = useRef(null)
   const copyTimerRef = useRef(null)
 
@@ -199,6 +205,9 @@ export function NodeDetailSheet({
     setLiveMetrics(null)
     setPreviewUnavailable(false)
     setPreviewMode('rendered')
+    setActionNotice(null)
+    setHandoffOpen(false)
+    setHandoffText('')
   }, [paneId])
 
   useEffect(() => () => {
@@ -339,8 +348,11 @@ export function NodeDetailSheet({
   if (!pane) return null
 
   const toneInfo = classifyNodeTone(pane, now)
+  const engineMeta = engineMetaFor(pane)
   const isShell = toneInfo.isShell
   const bot = isBotPane(pane)
+  const herdr = isHerdrPane(pane)
+  const acp = isAcpPane(pane)
   const machine = paneMachineKey(pane)
   const isRemote = Boolean(pane.isRemote || machine !== 'local')
   const title = titleOverride || paneDisplayTitle(pane)
@@ -362,6 +374,11 @@ export function NodeDetailSheet({
   const metricsSummary = resolveMetricsSummary(pane, effectiveMetrics, mergedRuntime)
   const warnings = mergedRuntime?.warnings || screenFooter?.runtime?.warnings || null
   const warningCount = finite(warnings?.count) ? warnings.count : 0
+  const writeScopes = Array.isArray(pane.writeScopes) ? pane.writeScopes.filter(Boolean) : []
+  const anomalies = Array.isArray(pane.anomalies) ? pane.anomalies.filter(Boolean) : []
+  const pendingApprovals = Array.isArray(pane.pendingApprovals) ? pane.pendingApprovals.filter(Boolean) : []
+  const needsApproval = pane.status === 'blocked' || pendingApprovals.length > 0
+  const canInterrupt = !readOnly && (pane.status === 'working' || needsApproval)
   const recentActions = Array.isArray(pane.recentActions) && pane.recentActions.length > 0
     ? pane.recentActions.slice(0, 4)
     : (Array.isArray(effectiveMetrics?.recentActions) ? effectiveMetrics.recentActions.slice(0, 4) : [])
@@ -374,7 +391,99 @@ export function NodeDetailSheet({
   const openDetailFile = useCallback((request) => onOpenFile?.(request, pane), [onOpenFile, pane])
   const resolveRawUrl = (filePath, opts = {}) => (typeof transport?.getFileRawUrl === 'function' && pane?.id ? transport.getFileRawUrl(pane.id, filePath, opts) : '')
 
-  const headerTileTone = isShell ? 'slate' : (bot ? 'violet' : toneInfo.iconTone)
+  const handleOpenChat = () => {
+    if (typeof onOpenNativeChat === 'function') onOpenNativeChat(pane)
+    else onEnterWorkbench?.(pane.id, pane)
+  }
+
+  const dispatchAct = async (request) => {
+    if (typeof onAct === 'function') return await onAct(request)
+    if (typeof transport?.act === 'function') return await transport.act(request)
+    return { ok: false, message: '当前传输层不支持该操作' }
+  }
+
+  const handleApprovalDecision = async (approved) => {
+    if (actionBusy) return
+    setActionBusy(true)
+    setActionNotice(null)
+    try {
+      if (approved && typeof onApprove === 'function') {
+        await onApprove(pane)
+        setActionNotice('已发送批准')
+        return
+      }
+      if (!approved && typeof onDeny === 'function') {
+        await onDeny(pane)
+        setActionNotice('已发送拒绝')
+        return
+      }
+      const firstApproval = pendingApprovals[0] || null
+      if (acp && typeof onRespondAcpPermission === 'function') {
+        const res = await onRespondAcpPermission(pane.id, {
+          requestId: firstApproval?.requestId || firstApproval?.id,
+          decision: approved ? 'allow_once' : 'reject_once',
+        })
+        setActionNotice(res?.ok !== false ? (approved ? '已批准 ACP 权限' : '已拒绝 ACP 权限') : (res?.message || '操作失败'))
+        return
+      }
+      const res = await dispatchAct({
+        verb: 'answer',
+        pane: pane.id,
+        text: approved ? 'y' : 'n',
+        enter: true,
+        expectRevision: pane.revision,
+      })
+      setActionNotice(res?.ok !== false ? (approved ? '已发送批准' : '已发送拒绝') : (res?.message || '操作失败'))
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleInterruptClick = async () => {
+    if (actionBusy) return
+    setActionBusy(true)
+    setActionNotice(null)
+    try {
+      if (typeof onInterrupt === 'function') {
+        await onInterrupt(pane)
+        setActionNotice('已发送中断信号')
+        return
+      }
+      const res = await dispatchAct({ verb: 'interrupt', pane: pane.id })
+      setActionNotice(res?.ok !== false ? '已发送中断信号' : (res?.message || '中断失败'))
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleHandoffSubmit = async (e) => {
+    e.preventDefault()
+    const clean = handoffText.trim()
+    if (!clean || actionBusy) return
+    setActionBusy(true)
+    setActionNotice(null)
+    try {
+      if (typeof onSendHandoff === 'function') {
+        await onSendHandoff(pane, clean)
+        setActionNotice('已发送交接指令')
+        setHandoffText('')
+        setHandoffOpen(false)
+        return
+      }
+      const res = await dispatchAct({ verb: 'prompt', pane: pane.id, text: clean })
+      if (res?.ok !== false) {
+        setActionNotice('已发送交接指令')
+        setHandoffText('')
+        setHandoffOpen(false)
+      } else {
+        setActionNotice(res?.message || '交接发送失败')
+      }
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const headerTileTone = isShell ? 'slate' : (bot ? 'teal' : toneInfo.iconTone)
 
   return (
     <aside
@@ -382,6 +491,7 @@ export function NodeDetailSheet({
       aria-label={`节点详情：${title}`}
       data-node-detail-sheet={pane.id}
       data-node-tone={toneInfo.tone}
+      data-engine-kind={engineMeta.kind}
       className={`dsh-fleet-node-sheet dsh-fleet-node-sheet--${toneInfo.tone}${className ? ` ${className}` : ''}`}
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
@@ -396,10 +506,10 @@ export function NodeDetailSheet({
         display: 'flex',
         flexDirection: 'column',
         borderRadius: 16,
-        border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border-strong, rgba(128, 128, 128, 0.24)))',
+        border: '0.5px solid var(--fleet-border-strong, rgba(128, 128, 128, 0.24))',
         background: 'var(--fl-bg-sheet-solid, var(--fleet-bg, #ffffff))',
         boxShadow: '0 20px 52px rgba(0, 0, 0, 0.22), 0 4px 14px rgba(0, 0, 0, 0.10)',
-        color: 'var(--dsw-alias-label-primary, var(--fleet-text))',
+        color: 'var(--fleet-text)',
         overflow: 'hidden',
         zIndex: 980,
         ...style,
@@ -425,7 +535,7 @@ export function NodeDetailSheet({
           alignItems: 'flex-start',
           gap: 10,
           padding: '13px 14px 11px',
-          borderBottom: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+          borderBottom: '0.5px solid var(--fleet-border)',
           flexShrink: 0,
         }}
       >
@@ -465,7 +575,7 @@ export function NodeDetailSheet({
                   fontWeight: 620,
                   padding: '2px 7px',
                   borderRadius: 6,
-                  border: '1px solid var(--dsw-alias-state-business-primary, var(--fleet-accent, #0A84FF))',
+                  border: '1px solid var(--fleet-accent, #0A84FF)',
                   background: 'var(--fleet-bg)',
                   color: 'var(--fleet-text)',
                   outline: 'none',
@@ -537,9 +647,14 @@ export function NodeDetailSheet({
               <span>{toneInfo.label}</span>
             </span>
 
-            <span className="dsh-fleet-pill" style={{ fontSize: 10.5, padding: '1px 7px' }}>
-              {isShell ? 'Shell' : (bot ? 'Bot' : (pane.agent?.kind || 'Agent'))}
+            <span className="dsh-fleet-pill" data-engine-badge={engineMeta.kind} style={{ fontSize: 10.5, padding: '1px 7px' }}>
+              {engineMeta.label}
             </span>
+            {pane.teamRole && (
+              <span className="dsh-fleet-pill" style={{ fontSize: 10.5, padding: '1px 7px' }}>
+                {pane.teamRole === 'lead' ? 'Lead' : pane.teamRole}
+              </span>
+            )}
 
             <span
               className="dsh-fleet-num"
@@ -570,8 +685,8 @@ export function NodeDetailSheet({
             width: 26,
             height: 26,
             borderRadius: 999,
-            border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
-            background: 'var(--dsw-alias-bg-layer-1, var(--fleet-bg-elev))',
+            border: '0.5px solid var(--fleet-border)',
+            background: 'var(--fleet-bg-elev)',
             color: 'var(--fleet-text-2)',
             cursor: 'pointer',
             flexShrink: 0,
@@ -599,7 +714,7 @@ export function NodeDetailSheet({
           style={{
             padding: '10px 12px',
             borderRadius: 11,
-            border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+            border: '0.5px solid var(--fleet-border)',
             background: 'color-mix(in srgb, var(--fleet-bg-elev) 76%, transparent)',
           }}
         >
@@ -607,9 +722,69 @@ export function NodeDetailSheet({
             任务摘要
           </div>
           <div className="dsh-fleet-node-sheet-brief" style={{ fontSize: 12.5, lineHeight: 1.56, color: brief ? 'var(--fleet-text)' : 'var(--fleet-text-3)', wordBreak: 'break-word' }}>
-            <DetailRichText text={brief} onOpenFile={openDetailFile} resolveRawUrl={resolveRawUrl} fallbackText={isShell ? '交互式终端 Shell 面板，随时可切入终端执行命令。' : '当前会话暂无详细工作摘要，可查看下方实时屏幕动态或进入工作台对话。'} />
+            <DetailRichText text={brief} onOpenFile={openDetailFile} resolveRawUrl={resolveRawUrl} fallbackText={isShell ? '交互式终端 Shell 面板，随时可切入终端执行命令。' : '当前会话暂无详细工作摘要，可点击下方按钮打开原生对话。'} />
           </div>
         </section>
+
+        {/* Delegation / Team / WriteScopes / Anomalies */}
+        {(pane.parentSessionId || pane.teamId || writeScopes.length > 0 || writeScopeWarnings.length > 0 || anomalies.length > 0) && (
+          <section
+            className="dsh-fleet-node-sheet-meta-v19"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              padding: '9px 11px',
+              borderRadius: 11,
+              border: '0.5px solid var(--fleet-border)',
+              background: 'color-mix(in srgb, var(--fleet-bg-elev) 72%, transparent)',
+            }}
+          >
+            {(pane.teamId || pane.parentSessionId) && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, fontSize: 11 }}>
+                {pane.teamId && (
+                  <span className="dsh-fleet-pill" title={`编队 ID: ${pane.teamId}`}>
+                    <IconWorkflow size={10} />
+                    <span>编队 · {pane.teamId}</span>
+                  </span>
+                )}
+                {pane.parentSessionId && (
+                  <span className="dsh-fleet-pill" style={{ fontFamily: 'var(--fleet-mono)' }} title={`父会话: ${pane.parentSessionId}`}>
+                    父会话 · {pane.parentSessionId}
+                  </span>
+                )}
+              </div>
+            )}
+            {writeScopes.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 10.5, fontWeight: 600, color: writeScopeWarnings.length > 0 ? 'var(--fl-tone-conflict, #ff3b30)' : 'var(--fleet-text-3)' }}>
+                  写范围 (writeScopes){writeScopeWarnings.length > 0 ? ` · ${writeScopeWarnings.length} 处重叠告警` : ''}
+                </span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {writeScopes.map((sc) => (
+                    <span
+                      key={sc}
+                      className={`dsh-fleet-pill${writeScopeWarnings.includes(sc) ? ' dsh-fleet-pill--failed' : ''}`}
+                      style={{ fontSize: 10.5, fontFamily: 'var(--fleet-mono)' }}
+                    >
+                      {sc}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {anomalies.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {anomalies.map((anom, idx) => (
+                  <span key={anom.id || `${anom.kind}-${idx}`} className="dsh-fleet-pill dsh-fleet-pill--failed" style={{ fontSize: 10.5 }}>
+                    <IconWarningTriangle size={10} />
+                    <span>{anom.title || anom.kind}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
         <DetailQuickFilesBar files={quickFiles} onOpenFile={openDetailFile} onOpenDiff={onOpenDiff ? (target) => onOpenDiff(pane.id, target) : null} />
 
         {/* Runtime Badges (Model / Effort / Branch / Context Ring / Warnings) */}
@@ -697,7 +872,7 @@ export function NodeDetailSheet({
                   padding: '3px 8px',
                   fontSize: 11,
                   fontWeight: 560,
-                  color: 'var(--dsw-alias-state-warning-primary, var(--dsw-alias-state-warn-primary, var(--fleet-c-blocked, #FF9F0A)))',
+                  color: 'var(--fleet-c-blocked, #FF9F0A)',
                   border: '0.5px solid color-mix(in srgb, var(--fleet-c-blocked, #FF9F0A) 40%, transparent)',
                   background: 'color-mix(in srgb, var(--fleet-c-blocked, #FF9F0A) 12%, transparent)',
                   cursor: onOpenTerminal ? 'pointer' : 'default',
@@ -720,7 +895,7 @@ export function NodeDetailSheet({
               gap: 8,
               padding: '8px 10px',
               borderRadius: 10,
-              border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+              border: '0.5px solid var(--fleet-border)',
               background: 'color-mix(in srgb, var(--fleet-bg-elev) 72%, transparent)',
             }}
           >
@@ -737,7 +912,7 @@ export function NodeDetailSheet({
                   fontSize: 13,
                   fontWeight: 620,
                   color: metricsSummary.cacheHitPercent !== null && metricsSummary.cacheHitPercent >= 70
-                    ? 'var(--dsw-alias-state-success-primary, var(--fleet-c-success, #30D158))'
+                    ? 'var(--fleet-c-success, #30D158)'
                     : 'var(--fleet-text)',
                 }}
               >
@@ -762,7 +937,7 @@ export function NodeDetailSheet({
             gap: 8,
             padding: '10px 11px',
             borderRadius: 11,
-            border: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+            border: '0.5px solid var(--fleet-border)',
             background: 'color-mix(in srgb, var(--fleet-bg-elev) 68%, transparent)',
           }}
         >
@@ -858,8 +1033,8 @@ export function NodeDetailSheet({
               gap: 6,
               padding: '9px 11px',
               borderRadius: 11,
-              border: '0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 30%, var(--fleet-border))',
-              background: 'color-mix(in srgb, var(--dsw-alias-state-business-primary, #0A84FF) 7%, transparent)',
+              border: '0.5px solid color-mix(in srgb, var(--fleet-accent, #0A84FF) 30%, var(--fleet-border))',
+              background: 'color-mix(in srgb, var(--fleet-accent, #0A84FF) 7%, transparent)',
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
@@ -970,12 +1145,12 @@ export function NodeDetailSheet({
         </section>
       </div>
 
-      {/* Primary macOS Action Bar */}
+      {/* Primary Action Bar */}
       <footer
         className="dsh-fleet-node-sheet-footer"
         style={{
           padding: '11px 14px 13px',
-          borderTop: '0.5px solid var(--dsw-alias-border-l2, var(--fleet-border))',
+          borderTop: '0.5px solid var(--fleet-border)',
           background: 'color-mix(in srgb, var(--fleet-bg-elev) 72%, transparent)',
           display: 'flex',
           flexDirection: 'column',
@@ -983,11 +1158,33 @@ export function NodeDetailSheet({
           flexShrink: 0,
         }}
       >
+        {actionNotice && (
+          <div style={{ fontSize: 11, color: 'var(--fleet-text-2)' }} role="status">{actionNotice}</div>
+        )}
+
+        {handoffOpen && (
+          <form onSubmit={(e) => void handleHandoffSubmit(e)} style={{ display: 'flex', gap: 6 }}>
+            <input
+              type="text"
+              className="dsh-fleet-input"
+              value={handoffText}
+              onChange={(e) => setHandoffText(e.target.value)}
+              placeholder="输入交接说明并发送给此 Agent…"
+              aria-label="交接消息内容"
+              disabled={actionBusy}
+              style={{ flex: 1, fontSize: 11.5, padding: '5px 8px' }}
+            />
+            <button type="submit" className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm" disabled={actionBusy || !handoffText.trim()}>
+              发送
+            </button>
+          </form>
+        )}
+
         <button
           type="button"
           className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-node-sheet-enter-btn"
-          data-node-sheet-action="enter-workbench"
-          onClick={() => onEnterWorkbench?.(pane.id, pane)}
+          data-node-sheet-action="open-native-chat"
+          onClick={handleOpenChat}
           style={{
             width: '100%',
             justifyContent: 'center',
@@ -999,14 +1196,78 @@ export function NodeDetailSheet({
           }}
         >
           <IconMessage size={13} />
-          <span>进入工作台对话</span>
+          <span>打开原生对话</span>
         </button>
 
         <div
           className="dsh-fleet-node-sheet-secondary-actions"
           style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}
         >
-          {typeof onOpenTerminal === 'function' && (
+          {needsApproval && (
+            <>
+              <button
+                type="button"
+                className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
+                data-node-sheet-action="approve"
+                disabled={actionBusy}
+                onClick={() => void handleApprovalDecision(true)}
+                style={{ flex: '1 1 auto', justifyContent: 'center' }}
+              >
+                <IconCheck size={11} />
+                <span>批准</span>
+              </button>
+              <button
+                type="button"
+                className="dsh-fleet-btn dsh-fleet-btn--sm"
+                data-node-sheet-action="deny"
+                disabled={actionBusy}
+                onClick={() => void handleApprovalDecision(false)}
+                style={{ flex: '1 1 auto', justifyContent: 'center' }}
+              >
+                <IconClose size={11} />
+                <span>拒绝</span>
+              </button>
+            </>
+          )}
+          {canInterrupt && (
+            <button
+              type="button"
+              className="dsh-fleet-btn dsh-fleet-btn--sm"
+              data-node-sheet-action="interrupt"
+              disabled={actionBusy}
+              onClick={() => void handleInterruptClick()}
+              style={{ flex: '1 1 auto', justifyContent: 'center', color: 'var(--fleet-c-error)' }}
+            >
+              <IconStop size={11} />
+              <span>中断</span>
+            </button>
+          )}
+          {!readOnly && !isShell && (
+            <button
+              type="button"
+              className="dsh-fleet-btn dsh-fleet-btn--sm"
+              data-node-sheet-action="send-handoff"
+              disabled={actionBusy}
+              onClick={() => setHandoffOpen((v) => !v)}
+              style={{ flex: '1 1 auto', justifyContent: 'center' }}
+            >
+              <IconTransfer size={11} />
+              <span>发送交接</span>
+            </button>
+          )}
+          {typeof onPinRight === 'function' && herdr && (
+            <button
+              type="button"
+              className="dsh-fleet-btn dsh-fleet-btn--sm"
+              data-node-sheet-action="pin-right"
+              onClick={() => onPinRight(pane.id, pane)}
+              style={{ flex: '1 1 auto', justifyContent: 'center' }}
+            >
+              <IconPanelRight size={11} />
+              <span>钉到右栏</span>
+            </button>
+          )}
+          {typeof onOpenTerminal === 'function' && herdr && (
             <button
               type="button"
               className="dsh-fleet-btn dsh-fleet-btn--sm"
@@ -1028,31 +1289,6 @@ export function NodeDetailSheet({
             >
               <IconDiff size={11} />
               <span>变更 Diff</span>
-            </button>
-          )}
-          {typeof onPinRight === 'function' && (
-            <button
-              type="button"
-              className="dsh-fleet-btn dsh-fleet-btn--sm"
-              data-node-sheet-action="pin-right"
-              onClick={() => onPinRight(pane.id, pane)}
-              style={{ flex: '1 1 auto', justifyContent: 'center' }}
-            >
-              <IconPanelRight size={11} />
-              <span>钉到右栏</span>
-            </button>
-          )}
-
-          {typeof onSplitCompare === 'function' && (
-            <button
-              type="button"
-              className="dsh-fleet-btn dsh-fleet-btn--sm"
-              data-node-sheet-action="split-compare"
-              onClick={() => onSplitCompare(pane)}
-              style={{ flex: '1 1 auto', justifyContent: 'center' }}
-            >
-              <IconColumns size={11} />
-              <span>双屏对比</span>
             </button>
           )}
         </div>

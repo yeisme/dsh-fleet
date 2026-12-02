@@ -526,7 +526,6 @@ describe('State selectors & useAdaptiveInterval visibility gating', () => {
 
 describe('Hot UI paths & hard-rule compliance', () => {
   const fleetViewSrc = fs.readFileSync(path.join(ROOT, 'src/app/fleet-view-impl.jsx'), 'utf8')
-  const rosterSrc = fs.readFileSync(path.join(ROOT, 'src/fleet/roster.jsx'), 'utf8')
   const topologySrc = fs.readFileSync(path.join(ROOT, 'src/fleet/topology-view.jsx'), 'utf8')
 
   it('fleet-view-impl uses useAdaptiveInterval, gates telemetry strictly on monitor route, and passes V13 MonitorView props', () => {
@@ -543,16 +542,6 @@ describe('Hot UI paths & hard-rule compliance', () => {
       'onRefreshDiagnostics={refreshDiagnostics}',
     ]) {
       assert.ok(fleetViewSrc.includes(prop), `MonitorView must receive ${prop}`)
-    }
-  })
-
-  it('roster wraps RosterRow in memo with shallow pane comparator and windows > 48 rows', () => {
-    assert.match(rosterSrc, /export const ROSTER_WINDOW_THRESHOLD = 48/)
-    assert.match(rosterSrc, /export const RosterRow = memo\(/)
-    assert.match(rosterSrc, /export function areRosterRowPropsEqual\(/)
-    assert.match(rosterSrc, /export function computeRosterWindow\(/)
-    for (const field of ['p.id', 'p.status', 'p.revision', 'p.title', 'p.summary', 'stalled', 'isUnread', 'selected']) {
-      assert.ok(rosterSrc.includes(field), `RosterRow comparator must inspect ${field}`)
     }
   })
 
@@ -576,7 +565,7 @@ describe('Hot UI paths & hard-rule compliance', () => {
     const stateDoneRe = new RegExp(['state', 'done'].join('-'))
     const ownedUiFiles = [
       'src/state/selectors.js',
-      'src/fleet/roster.jsx',
+      'src/fleet/pane-helpers.js',
       'src/fleet/topology-view.jsx',
       'src/app/fleet-view-impl.jsx',
     ]
