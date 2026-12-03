@@ -12,17 +12,26 @@ import { ensureFleetStyles } from './styles.js'
 
 export function FleetNavIcon({ size = 16, active = false }) {
   useEffect(() => { ensureFleetStyles() }, [])
-  const { summary } = useFleetStore()
+  const { state, summary } = useFleetStore()
   const { blocked, unread, working } = summary
+  const panes = Array.isArray(state?.panes) ? state.panes : []
+  const attentionPanes = panes.filter((p) => (
+    p && p.agent !== null && (
+      p.status === 'blocked'
+      || Boolean(p.pendingElicitation || p.runtime?.pendingElicitation)
+    )
+  )).length
+  const pendingAlerts = Math.max(blocked || 0, attentionPanes)
 
   let badge = null
-  if (blocked > 0) {
+  if (pendingAlerts > 0) {
     badge = (
       <span
         className="dsh-fleet-nav-badge dsh-fleet-nav-badge--blocked dsh-fleet-num"
-        aria-label={`${blocked} 个等待审批`}
+        data-fleet-nav-alert-count={pendingAlerts}
+        aria-label={blocked > 0 && pendingAlerts === blocked ? `${blocked} 个等待审批` : `${pendingAlerts} 个待处理`}
       >
-        {blocked > 9 ? '9+' : blocked}
+        {pendingAlerts > 9 ? '9+' : pendingAlerts}
       </span>
     )
   } else if (unread > 0) {

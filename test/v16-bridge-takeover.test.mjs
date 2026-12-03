@@ -432,12 +432,9 @@ describe('V16 Deterministic Bridge Store & Spawn/Resume', () => {
     assert.equal(getBridgeSessionDescriptor('fleet-acp-oc-1').bridgeState, 'live')
 
     const herdrRes = await resumeBridgedSession('fleet-herdr-h1', { client: mockClient })
-    assert.equal(herdrRes.ok, true)
-    assert.equal(herdrRes.sessionId, 'fleet-herdr-h2')
-    assert.equal(spawnCalls.length, 1)
-    assert.equal(spawnCalls[0].engine, 'herdr')
-    assert.equal(spawnCalls[0].workspacePath, '/workspace/project-a')
-    assert.equal(spawnCalls[0].confirm, true)
+    assert.equal(herdrRes.ok, false)
+    assert.equal(herdrRes.reason, 'herdr-zero-write')
+    assert.equal(spawnCalls.length, 0)
 
     // Navigator registration
     const navigated = []
@@ -648,12 +645,10 @@ describe('V16 Main Navigation, Native Takeover & Connections UI', { skip: !hasBu
     // Native DSH session -> null
     assert.equal(harness.render(FleetBridgeInputDock, { sessionId: 'ordinary-dsh-chat' }), null)
 
-    // Hydrating state (before serverBindings loaded)
-    const hydratingDock = harness.render(FleetBridgeInputDock, { sessionId: 'fleet-acp-hydrating-1' })
-    assert.equal(hydratingDock.props['data-fleet-bridge-state'], 'hydrating')
-    assert.ok(extractText(hydratingDock).includes('正在同步会话状态…'))
+    // Hydrating state (before serverBindings loaded) -> null (zero flash in V25)
+    assert.equal(harness.render(FleetBridgeInputDock, { sessionId: 'fleet-acp-hydrating-1' }), null)
 
-    // Offline state via matched descriptor for dock
+    // Offline state via matched descriptor -> V25 minimal AcpInlineAlert disconnected bar
     const offlineHarness = createHookHarness()
     const { plugin: offlinePlugin } = loadBundle(bridgeBundleCode, offlineHarness.seeds, {
       fileName: 'native-chat-bridge-offline.js',
@@ -663,11 +658,10 @@ describe('V16 Main Navigation, Native Takeover & Connections UI', { skip: !hasBu
       sessionId: 'custom-offline-session',
       matched: { sessionId: 'custom-offline-session', paneId: 'acp:s1', engine: 'acp', title: 'OpenCode', bridgeState: 'offline' },
     })
-    assert.equal(offlineDock.props['data-fleet-bridge-state'], 'offline')
+    assert.equal(offlineDock.props['data-fleet-inline-alert'], 'disconnected')
     const dockText = extractText(offlineDock)
-    assert.ok(dockText.includes('底层进程已停止 · 直接发消息将自动恢复会话'))
-    assert.ok(dockText.includes('立即恢复会话'))
-    assert.ok(dockText.includes('从侧栏移出'))
+    assert.ok(dockText.includes('ACP 进程已断开'))
+    assert.ok(dockText.includes('重新连接'))
     assert.equal(dockText.includes('正在加载模型'), false)
 
     harness.unmount()

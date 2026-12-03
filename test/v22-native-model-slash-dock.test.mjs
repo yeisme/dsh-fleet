@@ -169,16 +169,14 @@ describe('V22 ModelDirectory Bridge — deriveSessionModelDirectoryState', () =>
     assert.equal(derived.failures.length, 0)
   })
 
-  it('Herdr session exposes ONLY fleet-herdr and hides DSH native & acp-* providers', () => {
+  it('V25 removes fleet-herdr virtual provider branch and filters virtual Fleet providers for non-ACP sessions', () => {
     const derived = deriveSessionModelDirectoryState(SAMPLE_BASE_STATE, {
       sessionId: 'fleet-herdr-1',
       binding: { sessionId: 'fleet-herdr-1', engine: 'herdr', agentKind: 'claude' },
     })
 
-    assert.equal(derived.groups.length, 1)
-    assert.equal(derived.groups[0].id, 'fleet-herdr')
-    assert.equal(derived.current?.provider, 'fleet-herdr')
-    assert.equal(derived.failures.length, 0)
+    assert.equal(derived.groups.some((g) => g.id === 'fleet-herdr'), false)
+    assert.deepEqual(clonePlain(derived.groups.map((g) => g.id)), ['deepseek-account', 'openai'])
   })
 
   it('DSH native session filters out all virtual Fleet providers (acp-* and fleet-herdr)', () => {
@@ -608,23 +606,23 @@ describe('V22 FleetModelEngineOptions (Zero-Clip <= 2 Rows)', { skip: !hasBun },
     assert.ok(itemIds.includes('dsh'))
     assert.ok(itemIds.includes('acp:claude'))
     assert.ok(itemIds.includes('acp:codex'))
-    assert.ok(itemIds.includes('herdr:claude'))
-    assert.ok(itemIds.includes('herdr:codex'))
-    assert.ok(itemIds.includes('herdr:agy'))
+    assert.ok(itemIds.includes('handoff:claude'))
+    assert.ok(itemIds.includes('handoff:codex'))
+    assert.equal(itemIds.some((id) => id.startsWith('herdr:')), false)
   })
 })
 
-describe('V22 Option A Slim FleetBridgeInputDock', { skip: !hasBun }, () => {
-  it('deletes duplicated mode/thought/speed/slash controls while keeping Handoff switcher, icon actions, and on-demand cards', async () => {
+describe('V25 Zero-Chrome AcpInlineAlert (conversation.input.dock)', { skip: !hasBun }, () => {
+  it('returns null for healthy live ACP sessions and renders fallback userQuestions only when host lacks userQuestions', async () => {
     const harness = createHookHarness()
-    const { FleetBridgeInputDock } = await bundleComponentModule('src/bridge/native-chat-bridge.jsx', harness.seeds)
+    const { AcpInlineAlert } = await bundleComponentModule('src/bridge/native-chat-bridge.jsx', harness.seeds)
 
     // 1. DSH native session returns null
-    const nativeTree = harness.render(FleetBridgeInputDock, { sessionId: 'sess-native-1', matched: null })
+    const nativeTree = harness.render(AcpInlineAlert, { sessionId: 'sess-native-1', matched: null })
     assert.equal(nativeTree, null)
 
-    // 2. Online ACP session with full runtime (mode, thought, speed, commands, plan, elicitation)
-    const acpMatched = {
+    // 2. Healthy live ACP session returns null (0 DOM nodes)
+    const healthyMatched = {
       sessionId: 'fleet-acp-codex-1',
       paneId: 'acp:codex-1',
       engine: 'acp',
@@ -634,63 +632,32 @@ describe('V22 Option A Slim FleetBridgeInputDock', { skip: !hasBun }, () => {
       cwd: '/tmp/repo',
       pane: {
         id: 'acp:codex-1',
+        runtime: { ...SAMPLE_CODEX_RUNTIME },
+      },
+    }
+    assert.equal(harness.render(AcpInlineAlert, { sessionId: 'fleet-acp-codex-1', matched: healthyMatched }), null)
+
+    // 3. Pending elicitation with host userQuestions service -> null; without host service -> fallback form
+    const elicitMatched = {
+      ...healthyMatched,
+      pane: {
+        id: 'acp:codex-1',
         runtime: {
           ...SAMPLE_CODEX_RUNTIME,
-          currentModeId: 'full-access',
-          modeOptions: [{ value: 'full-access', label: 'Full access' }],
-          currentSpeed: 'fast',
-          speedOptions: [{ value: 'standard', label: 'Standard' }, { value: 'fast', label: 'Fast' }],
-          availableCommands: [{ name: 'init', description: 'Init' }],
-          plan: {
-            entries: [
-              { id: 'p1', title: 'Step 1', status: 'completed' },
-              { id: 'p2', title: 'Step 2', status: 'in_progress' },
-            ],
-          },
-          pendingElicitation: {
-            requestId: 'elicit-1',
-            title: 'Need confirmation',
-            message: 'Proceed?',
-          },
+          pendingElicitation: { requestId: 'elicit-1', title: 'Need confirmation', message: 'Proceed?' },
         },
       },
     }
-
-    const tree = harness.render(FleetBridgeInputDock, {
+    assert.equal(
+      harness.render(AcpInlineAlert, { sessionId: 'fleet-acp-codex-1', matched: elicitMatched, hasHostUserQuestions: true }),
+      null,
+    )
+    const fallbackTree = harness.render(AcpInlineAlert, {
       sessionId: 'fleet-acp-codex-1',
-      matched: acpMatched,
+      matched: elicitMatched,
+      hasHostUserQuestions: false,
     })
-
-    // ZERO duplicated controls
-    assert.equal(harness.findAll(tree, (n) => n.props?.['data-fleet-dock-mode']).length, 0, 'mode pill removed')
-    assert.equal(harness.findAll(tree, (n) => n.props?.['data-fleet-dock-thought']).length, 0, 'thought pill removed')
-    assert.equal(harness.findAll(tree, (n) => n.props?.['data-fleet-dock-speed']).length, 0, 'speed pill removed')
-    assert.equal(harness.findAll(tree, (n) => n.props?.['data-fleet-dock-commands']).length, 0, 'slash button removed')
-    assert.equal(harness.findAll(tree, (n) => n.props?.['data-fleet-dock-commands-popover']).length, 0, 'slash popover removed')
-
-    // Slim single row controls preserved
-    assert.equal(harness.findAll(tree, (n) => n.props?.['data-fleet-dock-runtime'] === 'true').length, 1)
-    assert.equal(harness.findAll(tree, (n) => n.props?.['data-fleet-dock-checkpoint'] === 'true').length, 1)
-    assert.equal(harness.findAll(tree, (n) => n.props?.['data-fleet-dock-locate'] === 'true').length, 1)
-    assert.equal(harness.findAll(tree, (n) => n.props?.['data-fleet-dock-terminal'] === 'true').length, 0, 'ACP has no Herdr terminal button')
-
-    // On-demand contextual cards preserved
-    assert.equal(harness.findAll(tree, (n) => n.props?.['data-fleet-dock-plan-toggle'] === 'true').length, 1)
-    assert.equal(harness.findAll(tree, (n) => n.props?.['data-fleet-dock-elicitation'] === 'true').length, 1)
-
-    // 3. Herdr session shows 打开终端 button
-    const herdrHarness = createHookHarness()
-    const { FleetBridgeInputDock: HerdrDock } = await bundleComponentModule('src/bridge/native-chat-bridge.jsx', herdrHarness.seeds)
-    const herdrTree = herdrHarness.render(HerdrDock, {
-      sessionId: 'fleet-herdr-1',
-      matched: {
-        sessionId: 'fleet-herdr-1',
-        paneId: 'pane-1',
-        engine: 'herdr',
-        agentKind: 'claude',
-        bridgeState: 'live',
-      },
-    })
-    assert.equal(herdrHarness.findAll(herdrTree, (n) => n.props?.['data-fleet-dock-terminal'] === 'true').length, 1)
+    assert.equal(fallbackTree.props['data-fleet-inline-alert'], 'user-questions')
+    assert.equal(harness.findAll(fallbackTree, (n) => n.props?.['data-fleet-inline-elicit-accept'] === 'true').length, 1)
   })
 })

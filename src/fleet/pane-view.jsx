@@ -1,18 +1,12 @@
 /**
- * Slim Right Sidebar Pin Pane, Tab Title, and Guide Launchpad Card for Fleet (V19):
- *  - `FleetPaneView`: compact right-pane surface powered by `<SessionSurface />` (`terminal` / `diff`),
- *    featuring an attention-sorted Agent quick switcher, prominent `打开原生对话` CTA,
- *    compact telemetry micro-strip, inline assets drawer, quick interrupt & handoff controls.
+ * Slim Right Sidebar Pin Pane and Tab Title for Fleet (V25):
+ *  - `FleetPaneView`: compact right-pane surface powered by `<SessionSurface />` (`transcript` / `terminal` / `diff`),
+ *    featuring an attention-sorted Agent quick switcher, compact telemetry micro-strip,
+ *    inline assets drawer, quick interrupt & context handoff controls.
  *  - `FleetPaneTitle`: status dot + truncated name (<= 18 chars) + readonly indicator.
- *  - `FleetGuideCard`: launchpad card with live attention counters & top-3 quick-pin rows.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatElapsed, isStalled, isUnread, sortByAttention } from '../../shared/fleet/attention.js'
-import {
-  bridgePaneToNativeSession,
-  findBridgeSessionIdByPaneId,
-  requestBridgeOpenSession,
-} from '../bridge/fleet-bridge-store.js'
 import { GitDiffView } from './diff-view.jsx'
 import { collectSessionAssets, decideOpenStrategy } from './file-link-helpers.js'
 import { FilePreviewWorkbench } from './file-preview-pane.jsx'
@@ -22,13 +16,10 @@ import {
   FileTypeIcon,
   IconActivity,
   IconChevronDown,
-  IconDiff,
   IconExpand,
   IconEye,
   IconGitBranch,
   IconLayers,
-  IconMessage,
-  IconSpinner,
   IconStop,
   IconTerminal,
   IconTile,
@@ -40,7 +31,6 @@ import {
   formatHandoffContext,
   isAcpPane,
   isBotPane,
-  resolveNativeSessionIdForPane,
 } from './pane-helpers.js'
 import { SessionSurface } from './session-surface.jsx'
 import { useFleetStore } from './store-client.js'
@@ -123,12 +113,10 @@ export function FleetPaneView({
   paneId,
   onOpenMain,
   onOpenPane,
-  onOpenNativeChat = null,
   onHandoffContinue,
   onRenamePane = null,
   onOpenOfficialTerminal = null,
   onOpenDshFile = null,
-  bridgePane = bridgePaneToNativeSession,
   fleetStore = undefined,
 }) {
   useEffect(() => { ensureFleetStyles() }, [])
@@ -140,7 +128,6 @@ export function FleetPaneView({
   const [assetsDrawerOpen, setAssetsDrawerOpen] = useState(false)
   const [surfaceMode, setSurfaceMode] = useState('terminal') // 'transcript' | 'terminal' | 'diff'
   const [userSurfaceModeByPane, setUserSurfaceModeByPane] = useState({})
-  const [bridgingNative, setBridgingNative] = useState(false)
   const [framesData, setFramesData] = useState(null)
   const [screenData, setScreenData] = useState(null)
   const [toast, setToast] = useState(null)
@@ -240,36 +227,6 @@ export function FleetPaneView({
     }
     return () => { cancelled = true }
   }, [pane?.id, pane?.revision, pane?.status, paneIsAcp, transport, refreshScreen])
-
-  const handleOpenNative = useCallback(async (targetPane = pane) => {
-    if (!targetPane || bridgingNative) return
-    if (typeof onOpenNativeChat === 'function') {
-      onOpenNativeChat(targetPane)
-      return
-    }
-    const sid = resolveNativeSessionIdForPane(targetPane, findBridgeSessionIdByPaneId)
-    if (sid && requestBridgeOpenSession(sid)) return
-    setBridgingNative(true)
-    try {
-      const res = await bridgePane(targetPane.id)
-      if (res?.ok && res.sessionId) {
-        if (requestBridgeOpenSession(res.sessionId)) return
-        setToast({ kind: 'success', text: '已桥接到 DSH 原生侧栏对话，请在左侧会话列表打开。' })
-        return
-      }
-      setToast({
-        kind: 'error',
-        text: res?.message || '自动桥接原生对话失败，请稍后重试。',
-      })
-    } catch (err) {
-      setToast({
-        kind: 'error',
-        text: String(err?.message || err || '自动桥接原生对话失败'),
-      })
-    } finally {
-      setBridgingNative(false)
-    }
-  }, [pane, bridgingNative, onOpenNativeChat, bridgePane])
 
   const handleAct = useCallback(async (request) => {
     const res = await transport.act(request)
@@ -449,20 +406,6 @@ export function FleetPaneView({
         </button>
 
         <div className="dsh-fleet-pane-actions">
-          <button
-            type="button"
-            className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
-            data-pane-action="open-native-chat"
-            disabled={bridgingNative}
-            onClick={() => void handleOpenNative(pane)}
-            title="在 DSH 原生对话标签页中打开"
-            style={{ padding: '2px 8px', fontSize: 11 }}
-          >
-            {bridgingNative
-              ? <IconSpinner size={11} className="dsh-fleet-spin" />
-              : <IconMessage size={11} />}
-            <span>{bridgingNative ? '桥接中…' : '打开原生对话'}</span>
-          </button>
           <div className="fl-udiff-seg" role="tablist" aria-label="视图模式" data-pane-surface-toggle="true">
             {pane.agent !== null && (
               <button
@@ -754,7 +697,6 @@ export function FleetPaneView({
             setSurfaceModeForPane('diff')
           }}
           onOpenDshFile={onOpenDshFile}
-          onOpenNativeChat={handleOpenNative}
           onRenamePane={onRenamePane}
           compact={true}
           overlay={true}

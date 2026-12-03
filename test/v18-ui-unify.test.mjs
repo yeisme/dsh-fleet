@@ -405,92 +405,38 @@ describe('V18 Unified Native Chat UI & Default Lexical Composer Reuse', { skip: 
     assert.deepEqual(JSON.parse(storageMap.get('dsh.conversation.fleet-acp-opencode-1')), { draft: 'hello' })
     assert.equal(events.some((e) => e[0] === 'uiConversation.activate' && e[2] === 'fleet-session'), false)
 
-    // 3. Switching to a Herdr session dynamically registers lightweight 终端 tab (order 25, label '终端')
+    // 3. V25: conversation.view is never registered even when switching sessions
     switchMainSession('fleet-herdr-p9')
-    const termSlot = activeSlots.get('conversation.view:fleet-terminal')
-    assert.ok(termSlot, 'Herdr session must register fleet-terminal auxiliary tab')
-    assert.equal(termSlot.def.order, 25)
-    assert.equal(termSlot.def.label(), '终端')
-
-    // 4. Switching back to ACP or native DSH immediately disposes fleet-terminal tab!
-    switchMainSession('fleet-acp-opencode-1')
-    assert.equal(activeSlots.get('conversation.view:fleet-terminal'), undefined, 'switching Herdr -> ACP must remove 终端 tab')
-
-    switchMainSession('fleet-herdr-p9')
-    assert.ok(activeSlots.get('conversation.view:fleet-terminal'))
-    modelSlot.comp({ sessionId: 'fleet-herdr-p9', cwd: '/ws/alpha' }).props.onSelectNativeDsh('/ws/alpha')
-    assert.equal(activeSlots.get('conversation.view:fleet-terminal'), undefined, 'switching Herdr -> DSH 原生 must remove 终端 tab')
+    assert.equal(activeSlots.get('conversation.view:fleet-terminal'), undefined, 'V25 removes conversation.view Herdr terminal tab')
   })
 
-  it('FleetBridgeInputDock renders null for native DSH, compact pills for live ACP/Herdr, and recovery actions for offline sessions', async () => {
+  it('AcpInlineAlert returns null for native DSH and healthy live ACP, and renders minimal recovery bar for offline ACP', async () => {
     const harness = createHookHarness()
     const { plugin } = loadBundle(bridgeBundleCode, harness.seeds, {
       fileName: 'v18-dock.js',
       document: createFakeDoc(),
     })
-    const { FleetBridgeInputDock } = plugin
+    const { AcpInlineAlert } = plugin
 
     // 1. Native DSH session -> null
-    assert.equal(harness.render(FleetBridgeInputDock, { sessionId: 'ordinary-dsh-session' }), null)
-    assert.equal(harness.render(FleetBridgeInputDock, { sessionId: '' }), null)
+    assert.equal(harness.render(AcpInlineAlert, { sessionId: 'ordinary-dsh-session' }), null)
+    assert.equal(harness.render(AcpInlineAlert, { sessionId: '' }), null)
 
-    // 2. Online ACP session -> runtime glyph + branch + live mode badge + locate button, ZERO 终端 button
-    const located = []
-    const acpTree = harness.render(FleetBridgeInputDock, {
+    // 2. Healthy live ACP session -> null (0 DOM nodes in V25!)
+    assert.equal(harness.render(AcpInlineAlert, {
       sessionId: 'fleet-acp-opencode-1',
       matched: {
         sessionId: 'fleet-acp-opencode-1',
         paneId: 'acp:opencode-1',
         engine: 'acp',
         agentKind: 'opencode',
-        branch: 'feat/v18',
         status: 'working',
         bridgeState: 'live',
-        pane: {
-          id: 'acp:opencode-1',
-          status: 'working',
-          runtime: {
-            currentModeId: 'plan',
-            modeOptions: [{ value: 'build', label: 'Build' }, { value: 'plan', label: 'Plan' }],
-          },
-        },
       },
-      onOpenInFleet: (b) => located.push(b.paneId),
-    })
-    assert.equal(acpTree.props['data-fleet-bridge-dock'], 'true')
-    assert.equal(acpTree.props['data-fleet-bridge-state'], 'live')
-    assert.ok(extractText(acpTree).includes('OpenCode'))
-    // V22 Option A slim dock removes duplicated mode pills (delegated to official PermissionSelect / PlanChip)
-    assert.equal(collectNodes(acpTree, (n) => n.props?.['data-fleet-dock-terminal'] === 'true').length, 0, 'ACP dock must not show 终端 button')
-    const acpLocateBtn = collectNodes(acpTree, (n) => n.props?.['data-fleet-dock-locate'] === 'true')[0]
-    acpLocateBtn.props.onClick()
-    assert.deepEqual(located, ['acp:opencode-1'])
+    }), null)
 
-    // 3. Online Herdr session -> Herdr · Claude + 终端 button + locate button
-    const termClicks = []
-    const herdrTree = harness.render(FleetBridgeInputDock, {
-      sessionId: 'fleet-herdr-p5',
-      matched: {
-        sessionId: 'fleet-herdr-p5',
-        paneId: 'w1:p5',
-        engine: 'herdr',
-        agentKind: 'claude',
-        branch: 'main',
-        status: 'idle',
-        bridgeState: 'live',
-      },
-      onOpenTerminalTab: (sid) => termClicks.push(sid),
-    })
-    assert.ok(extractText(herdrTree).includes('Herdr · Claude'))
-    const termBtn = collectNodes(herdrTree, (n) => n.props?.['data-fleet-dock-terminal'] === 'true')[0]
-    assert.ok(termBtn, 'Herdr dock must include compact 终端 button')
-    termBtn.props.onClick()
-    assert.deepEqual(termClicks, ['fleet-herdr-p5'])
-
-    // 4. Offline session -> honest status message + 立即恢复会话 + 从侧栏移出 + inline error on resume fail
-    const resumed = []
-    const hidden = []
-    let nextResume = { ok: false, message: 'ACP 进程启动超时' }
+    // 3. Offline ACP session -> minimal inline bar with 重新连接 + inline error on reconnect fail
+    const reconnected = []
     const offlineProps = {
       sessionId: 'fleet-acp-gemini-2',
       matched: {
@@ -500,77 +446,30 @@ describe('V18 Unified Native Chat UI & Default Lexical Composer Reuse', { skip: 
         agentKind: 'gemini',
         bridgeState: 'offline',
       },
-      onResumeSession: async (sid) => { resumed.push(sid); return nextResume },
-      onHideSession: async (sid) => { hidden.push(sid) },
+      onReconnect: async (sid) => { reconnected.push(sid); return { ok: false, message: 'ACP 进程启动超时' } },
     }
-    const offTree1 = harness.render(FleetBridgeInputDock, offlineProps)
-    assert.equal(offTree1.props['data-fleet-bridge-state'], 'offline')
-    assert.ok(extractText(offTree1).includes('底层进程已停止 · 直接发消息将自动恢复会话'))
-    const resumeBtn = collectNodes(offTree1, (n) => n.props?.['data-fleet-dock-resume'] === 'true')[0]
-    const hideBtn = collectNodes(offTree1, (n) => n.props?.['data-fleet-dock-hide'] === 'true')[0]
-    assert.ok(resumeBtn)
-    assert.ok(hideBtn)
+    const offTree1 = harness.render(AcpInlineAlert, offlineProps)
+    assert.equal(offTree1.props['data-fleet-inline-alert'], 'disconnected')
+    assert.ok(extractText(offTree1).includes('ACP 进程已断开'))
+    const reconnectBtn = collectNodes(offTree1, (n) => n.props?.['data-fleet-inline-reconnect'] === 'true')[0]
+    assert.ok(reconnectBtn)
 
-    resumeBtn.props.onClick()
+    reconnectBtn.props.onClick()
     await flushMicrotasks()
-    const offTreeErr = harness.render(FleetBridgeInputDock, offlineProps)
+    const offTreeErr = harness.render(AcpInlineAlert, offlineProps)
     assert.ok(extractText(offTreeErr).includes('ACP 进程启动超时'))
-
-    hideBtn.props.onClick()
-    await flushMicrotasks()
-    assert.deepEqual(resumed, ['fleet-acp-gemini-2'])
-    assert.deepEqual(hidden, ['fleet-acp-gemini-2'])
+    assert.deepEqual(reconnected, ['fleet-acp-gemini-2'])
 
     harness.unmount()
   })
 
-  it('FleetHerdrTerminalView renders 60fps InteractiveTui with 返回对话 & 钉到右栏 for Herdr, and safe guard for non-Herdr', () => {
+  it('FleetHerdrTerminalView is removed in V25', () => {
     const harness = createHookHarness()
     const { plugin } = loadBundle(bridgeBundleCode, harness.seeds, {
       fileName: 'v18-terminal-view.js',
       document: createFakeDoc(),
     })
-    const { FleetHerdrTerminalView } = plugin
-
-    const actions = []
-    const liveTree = harness.render(FleetHerdrTerminalView, {
-      sessionId: 'fleet-herdr-p9',
-      matched: {
-        sessionId: 'fleet-herdr-p9',
-        paneId: 'w2:p9',
-        engine: 'herdr',
-        agentKind: 'codex',
-        title: 'Codex Worker',
-        branch: 'feat/tui',
-        bridgeState: 'live',
-        pane: { id: 'w2:p9', cwd: '/ws/demo', writable: true },
-      },
-      openView: (view) => actions.push(['openView', view]),
-      onBackToChat: (sid) => actions.push(['back', sid]),
-      onPinToRightPane: (paneId) => actions.push(['pin', paneId]),
-    })
-    assert.equal(liveTree.props['data-fleet-terminal-view'], 'true')
-    assert.ok(extractText(liveTree).includes('Herdr · Codex'))
-    assert.ok(extractText(liveTree).includes('Codex Worker'))
-    const tuiNodes = collectNodes(liveTree, (n) => n.type === 'InteractiveTuiStub')
-    assert.equal(tuiNodes.length, 1, 'must mount InteractiveTui for live Herdr pane')
-    assert.equal(tuiNodes[0].props.pane.id, 'w2:p9')
-
-    collectNodes(liveTree, (n) => n.props?.['data-fleet-terminal-back'] === 'true')[0].props.onClick()
-    collectNodes(liveTree, (n) => n.props?.['data-fleet-terminal-pin'] === 'true')[0].props.onClick()
-    assert.deepEqual(actions, [
-      ['openView', 'chat'],
-      ['back', 'fleet-herdr-p9'],
-      ['pin', 'w2:p9'],
-    ])
-
-    // Render guard for ACP session -> unavailable card, NO InteractiveTui
-    const acpTree = harness.render(FleetHerdrTerminalView, {
-      sessionId: 'fleet-acp-opencode-1',
-      matched: { sessionId: 'fleet-acp-opencode-1', engine: 'acp', bridgeState: 'live' },
-    })
-    assert.equal(acpTree.props['data-fleet-terminal-unavailable'], 'true')
-    assert.equal(collectNodes(acpTree, (n) => n.type === 'InteractiveTuiStub').length, 0)
+    assert.equal(plugin.FleetHerdrTerminalView, undefined)
     harness.unmount()
   })
 

@@ -24,23 +24,22 @@ describe('V12 native Chat bridge', () => {
       'sidebar.session.row.leading',
       'sidebar.session.row.trailing',
       'sidebar.workspaces.session.menu.item',
-      'conversation.view',
       'conversation.input.dock',
       'conversation.input.model.options',
     ]) assert.match(main, new RegExp(slot.replaceAll('.', '\\.'), 'u'))
-    // V18 unified native chat: zero conversation.composer takeover, zero duplicate Herdr / ACP tab
+    // V25 unified native chat: zero conversation.composer takeover, zero conversation.view Herdr terminal tab
     assert.doesNotMatch(main, /'conversation\.composer'/u)
+    assert.doesNotMatch(main, /'conversation\.view'/u)
     assert.doesNotMatch(main, /id:\s*['"]fleet-bridge-composer['"]|id:\s*['"]fleet-session['"]|Herdr \/ ACP/u)
     assert.match(main, /id:\s*'fleet-bridge-dock'/u)
-    assert.match(main, /id:\s*'fleet-terminal'/u)
   })
 
-  it('uses lightweight FleetBridgeInputDock and FleetHerdrTerminalView with InteractiveTui', async () => {
+  it('uses lightweight AcpInlineAlert via native-chat-bridge', async () => {
     const bridge = await source('src/bridge/native-chat-bridge.jsx')
-    assert.match(bridge, /export function FleetBridgeInputDock/u)
-    assert.match(bridge, /export function FleetHerdrTerminalView/u)
-    assert.match(bridge, /InteractiveTui/u)
-    assert.doesNotMatch(bridge, /FleetNativeComposer|useBridgeData/u)
+    const alertSrc = await source('src/bridge/acp-inline-alert.jsx')
+    assert.match(bridge, /AcpInlineAlert/u)
+    assert.match(alertSrc, /export function AcpInlineAlert/u)
+    assert.doesNotMatch(bridge + alertSrc, /FleetNativeComposer|useBridgeData|FleetHerdrTerminalView/u)
   })
 
   it('keeps bridge additions inside the transport and visual hard rules', async () => {

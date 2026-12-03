@@ -17,13 +17,11 @@
  * run inside an isolated try/catch + React ErrorBoundary so a Fleet error can never break legacy panes or render blank.
  */
 import React, { useEffect, useState } from 'react'
-import { FleetComposerAlert, FleetComposerChip } from './fleet/composer-chip.jsx'
 import { FleetErrorBoundary } from './fleet/error-boundary.jsx'
 import { FleetShell } from './app/fleet-shell.jsx'
 import { FleetNavIcon } from './fleet/nav-icon.jsx'
 import {
   FLEET_PANE_PREFIX,
-  FleetGuideCard,
   FleetPaneTitle,
   FleetPaneView,
   fleetPaneAddress,
@@ -32,11 +30,12 @@ import {
 import { FleetPluginBadge, FleetPluginConfig } from './fleet/plugin-config.jsx'
 import { resolveNativeSessionIdForPane } from './fleet/pane-helpers.js'
 import { getSharedFleetStore } from './fleet/store-client.js'
-import { FleetBridgeInputDock, FleetHerdrTerminalView } from './bridge/native-chat-bridge.jsx'
+import { createFleetApiClient } from './sdk/fleet-api-client.js'
+import { AcpInlineAlert } from './bridge/acp-inline-alert.jsx'
 import { FleetModelEngineOptions } from './bridge/model-engine-options.jsx'
 import { installModelDirectoryBridge } from './bridge/model-directory-bridge.js'
 import { registerAcpSlashTrigger } from './bridge/acp-slash-trigger.js'
-import { FleetSidebarSessionHover, FleetSidebarSessionLeading, FleetSidebarSessionMenuItem, FleetSidebarSessionTrailing, FleetViewOptionsIntegrator } from './bridge/sidebar-workspace-slots.jsx'
+import { FleetSidebarSessionLeading, FleetSidebarSessionMenuItem, FleetSidebarSessionTrailing, FleetViewOptionsIntegrator } from './bridge/sidebar-workspace-slots.jsx'
 import {
   findBridgeSessionIdByPaneId,
   getBindingForSession,
@@ -44,7 +43,6 @@ import {
   hideBridgedSession,
   hideBridgedWorkspace,
   isFleetBridgeSessionId,
-  isHerdrBridgeSession,
   registerBridgeNativeDshStarter,
   registerBridgeNavigator,
 } from './bridge/fleet-bridge-store.js'
@@ -58,7 +56,7 @@ export const inject = legacy.inject
 const FLEET_PANEL_KEY = 'fleet'
 const FLEET_VIEW_NAMES = new Set(['monitor', 'topology', 'teams', 'connections'])
 const FLEET_PANE_TAB_ID = '@local/dsh-threads/fleet-pane'
-const FLEET_GUIDE_TAB_ID = '@local/dsh-threads/fleet-guide'
+const LEGACY_HERDR_AGENT_STORAGE_KEY = 'dsh-fleet:herdr-agent-kind'
 
 function createSignalBus() {
   let seq = 0
@@ -91,6 +89,10 @@ function waitForAbort(signal) {
 }
 
 function registerFleet(ctx) {
+  try {
+    globalThis.localStorage?.removeItem?.(LEGACY_HERDR_AGENT_STORAGE_KEY)
+  } catch { /* localStorage is optional */ }
+
   const jumpBus = createSignalBus()
   const viewBus = createSignalBus()
   let pendingSelectedPaneId = null
@@ -341,41 +343,6 @@ function registerFleet(ctx) {
       label: () => 'Agent 舰队',
     }, FleetNavIcon)), 'fleet: register left nav icon')
 
-    /* 2. Global Fleet Status Tray (`conversation.input.left`) & Right Alert (`conversation.input.right`) */
-    function ComposerLeftEntry(props) {
-      return React.createElement(FleetComposerChip, {
-        ...props,
-        onOpenMain: (view) => openMainFleet(scope, view),
-        onOpenPane: (paneId) => openRightPane(scope, paneId),
-        onOpenNativeChat: openNativeChat,
-        onAct: (req) => getSharedFleetStore().transport.act(req),
-      })
-    }
-
-    function ComposerRightEntry(props) {
-      return React.createElement(FleetComposerAlert, {
-        ...props,
-        onJumpNext: () => {
-          openMainFleet(scope, 'monitor')
-          jumpBus.trigger()
-        },
-      })
-    }
-
-    scope.effect(() => scope.slots.inject('conversation.input.left', () => scope.slots.register({
-      name: 'conversation.input.left',
-      id: 'fleet-target',
-      order: 60,
-      label: () => 'Agent 舰队',
-    }, ComposerLeftEntry)), 'fleet: register composer left chip')
-
-    scope.effect(() => scope.slots.inject('conversation.input.right', () => scope.slots.register({
-      name: 'conversation.input.right',
-      id: 'fleet-alert',
-      order: 20,
-      label: () => 'Agent 舰队提醒',
-    }, ComposerRightEntry)), 'fleet: register composer right alert')
-
     /* Official DSH Plugin Center Slots (`plugins.bundle.config` + `plugins.detail.badge`) */
     function PluginConfigEntry({ view, form }) {
       return React.createElement(
@@ -423,16 +390,10 @@ function registerFleet(ctx) {
         console.warn('[dsh-fleet] optional bridge slot unavailable:', slotName, error)
       }
     }
-    let uiConversationService = null
     let uiWorkspaceService = null
     let workspacesService = null
     let clientSessionsService = null
-    try {
-      ctx.inject(['uiConversation'], (s) => {
-        uiConversationService = s.uiConversation
-        return () => { uiConversationService = null }
-      })
-    } catch { /* uiConversation is optional */ }
+    let hasHostUserQuestions = false
     try {
       ctx.inject(['uiWorkspace'], (s) => {
         uiWorkspaceService = s.uiWorkspace
@@ -451,8 +412,27 @@ function registerFleet(ctx) {
         return () => { clientSessionsService = null }
       })
     } catch { /* client sessions service is optional */ }
+    try {
+      ctx.inject(['userQuestions'], (s) => {
+        hasHostUserQuestions = Boolean(s?.userQuestions)
+        return () => { hasHostUserQuestions = false }
+      })
+    } catch { /* userQuestions service is optional */ }
     const openBridgeInFleet = (binding) => openMainFleet(scope, binding?.paneId || binding?.sessionId)
     const openBridgeTerminal = (binding) => openOfficialTerminal(scope, binding)
+    const createSessionCheckpoint = async (binding) => {
+      try {
+        const client = createFleetApiClient()
+        if (typeof client?.timetravel?.createCheckpoint !== 'function') return { ok: false }
+        return await client.timetravel.createCheckpoint({
+          sessionId: binding?.sessionId || '',
+          paneId: binding?.paneId || binding?.sessionId || '',
+          cwd: binding?.cwd || binding?.workspacePath || '',
+        })
+      } catch {
+        return { ok: false }
+      }
+    }
     const openSyncHub = () => openMainFleet(scope)
     const clearLegacyFleetViewPreference = (sessionId) => {
       if (!sessionId) return
@@ -469,108 +449,10 @@ function registerFleet(ctx) {
         }
       } catch { /* localStorage is optional */ }
     }
-    const clickConversationTabInDom = (label) => {
-      try {
-        const doc = globalThis.document
-        if (!doc || typeof doc.querySelectorAll !== 'function') return false
-        const tabs = doc.querySelectorAll('[data-conversation-tabs] [role="tab"], [role="tab"]')
-        for (const tab of tabs) {
-          const text = String(tab?.textContent ?? '').trim()
-          if (text === label) {
-            if (tab.getAttribute?.('aria-selected') === 'true') return true
-            tab.click?.()
-            return true
-          }
-        }
-      } catch { /* DOM tab activation is best-effort */ }
-      return false
-    }
-    const activateConversationView = (sessionId, viewId, domLabel = '') => {
-      try {
-        const uiConv = uiConversationService ?? scope.uiConversation ?? ctx.uiConversation
-        uiConv?.binding?.(sessionId)?.activate?.(viewId)
-      } catch { /* host uiConversation is optional */ }
-      if (domLabel) clickConversationTabInDom(domLabel)
-    }
-    let disposeHerdrTerminalView = null
-    const unregisterHerdrTerminalView = () => {
-      if (typeof disposeHerdrTerminalView !== 'function') return
-      const dispose = disposeHerdrTerminalView
-      disposeHerdrTerminalView = null
-      try { dispose() } catch { /* ignore */ }
-    }
-    const syncHerdrTerminalViewSlot = (isHerdr) => {
-      if (!isHerdr) {
-        unregisterHerdrTerminalView()
-        return
-      }
-      if (disposeHerdrTerminalView) return
-      try {
-        const dispose = scope.slots.inject('conversation.view', () => scope.slots.register({
-          name: 'conversation.view',
-          id: 'fleet-terminal',
-          order: 25,
-          label: () => '终端',
-          inject: (sessionId) => ({ sessionId }),
-        }, (props) => React.createElement(FleetHerdrTerminalView, {
-          ...props,
-          onBackToChat: (sid) => activateConversationView(sid || props.sessionId, 'chat', '对话'),
-          onPinToRightPane: (paneId) => openRightPane(scope, paneId),
-          onOpenInFleet: openBridgeInFleet,
-          onOpenOfficialTerminal: openBridgeTerminal,
-          onOpenFile: (file) => openDshFile(scope, file?.target || file?.path || file),
-        })))
-        disposeHerdrTerminalView = typeof dispose === 'function' ? dispose : () => {}
-      } catch (error) {
-        console.warn('[dsh-fleet] optional bridge slot registration failed:', 'conversation.view', error)
-      }
-    }
-    try {
-      scope.effect?.(() => () => unregisterHerdrTerminalView(), 'fleet: herdr terminal view lifecycle')
-    } catch { /* optional */ }
-    const detectMainSessionId = () => {
-      try {
-        const sessSvc = clientSessionsService ?? sessionsService ?? safeProp(scope, 'sessions') ?? safeProp(ctx, 'sessions')
-        const byId = sessSvc?.list?.getSnapshot?.()?.byId
-        if (!byId || typeof byId !== 'object') return ''
-        for (const row of Object.values(byId)) {
-          if (!row || typeof row !== 'object') continue
-          if ((row.retainedBy?.mainView ?? 0) > 0 || (row.retainedBy?.main ?? 0) > 0) {
-            return String(row.id ?? '')
-          }
-        }
-      } catch { /* ignore */ }
-      return ''
-    }
-    const syncHerdrSlotFromMainSession = () => {
-      const mainId = detectMainSessionId()
-      syncHerdrTerminalViewSlot(Boolean(mainId && isHerdrBridgeSession(mainId)))
-    }
-    try {
-      ctx.inject(['sessions'], (s) => {
-        const unsub = typeof s.sessions?.list?.subscribe === 'function'
-          ? s.sessions.list.subscribe(syncHerdrSlotFromMainSession)
-          : null
-        syncHerdrSlotFromMainSession()
-        return () => {
-          try { unsub?.() } catch { /* ignore */ }
-        }
-      })
-    } catch { /* sessions list subscription is optional */ }
-    const openHerdrTerminalTab = (sessionId) => {
-      const id = typeof sessionId === 'string' ? sessionId.trim() : ''
-      if (!id || !isHerdrBridgeSession(id)) return
-      syncHerdrTerminalViewSlot(true)
-      activateConversationView(id, 'fleet-terminal', '终端')
-      try {
-        setTimeout(() => activateConversationView(id, 'fleet-terminal', '终端'), 40)
-      } catch { /* timers optional */ }
-    }
     const openBridgedSession = async (sessionId) => {
       const id = typeof sessionId === 'string' ? sessionId.trim() : ''
       if (!id) return
       clearLegacyFleetViewPreference(id)
-      syncHerdrTerminalViewSlot(isHerdrBridgeSession(id))
       try {
         const layout = layoutService ?? safeProp(scope, 'layout')
         if (typeof layout?.selectPanel === 'function') {
@@ -600,7 +482,6 @@ function registerFleet(ctx) {
     }
     openNativeSessionRef = openBridgedSession
     const startNativeDshSession = (cwd = '') => {
-      syncHerdrTerminalViewSlot(false)
       try {
         const layout = layoutService ?? safeProp(scope, 'layout')
         if (typeof layout?.selectPanel === 'function') {
@@ -767,66 +648,23 @@ function registerFleet(ctx) {
     bridgeEffect('fleet: register workspace trailing bridge slot', 'sidebar.session.row.trailing', {
       name: 'sidebar.session.row.trailing', id: 'fleet-bridge-trailing', order: 10,
     }, FleetSidebarSessionTrailing)
-    bridgeEffect('fleet: register workspace hover bridge slot', 'sidebar.session.row.hover', {
-      name: 'sidebar.session.row.hover', id: 'fleet-bridge-hover', order: 10,
-    }, FleetSidebarSessionHover)
     bridgeEffect('fleet: register workspace menu bridge slot', 'sidebar.workspaces.session.menu.item', {
       name: 'sidebar.workspaces.session.menu.item', id: 'fleet-bridge-menu', order: 10,
     }, (props) => React.createElement(FleetSidebarSessionMenuItem, {
       ...props,
       onOpenInFleet: openBridgeInFleet,
       onOpenTerminal: openBridgeTerminal,
+      onCreateCheckpoint: createSessionCheckpoint,
     }))
     bridgeEffect('fleet: register view options integrator overlay', 'shell.overlay', {
       name: 'shell.overlay', id: 'fleet-view-options-integrator', order: 20,
     }, () => React.createElement(FleetViewOptionsIntegrator, { onOpenSyncHub: openSyncHub }))
-    const insertTextIntoComposer = (sid, text) => {
-      const snippet = String(text ?? '')
-      if (!snippet) return
-      try {
-        const sessSvc = clientSessionsService ?? sessionsService ?? safeProp(scope, 'sessions') ?? safeProp(ctx, 'sessions')
-        const convSvc = conversationService ?? safeProp(scope, 'conversation') ?? safeProp(ctx, 'conversation')
-        const binding = sid ? sessSvc?.binding?.(sid) : null
-        const inputHandle = binding?.ctx ? convSvc?.input?.for?.(binding.ctx) : null
-        if (typeof inputHandle?.insertText === 'function') {
-          inputHandle.insertText(snippet)
-          return
-        }
-        if (typeof inputHandle?.setDraft === 'function') {
-          inputHandle.setDraft(snippet)
-          return
-        }
-      } catch { /* fall through to DOM / clipboard */ }
-      try {
-        const doc = globalThis.document
-        const ta = doc?.querySelector?.('textarea:not([disabled]):not([readonly])')
-        if (ta && typeof ta.focus === 'function') {
-          ta.focus()
-          const setter = Object.getOwnPropertyDescriptor(globalThis.HTMLTextAreaElement?.prototype ?? {}, 'value')?.set
-          const nextVal = `${snippet}${ta.value || ''}`
-          if (setter) setter.call(ta, nextVal)
-          else ta.value = nextVal
-          ta.dispatchEvent(new Event('input', { bubbles: true }))
-          return
-        }
-      } catch { /* fall through to clipboard */ }
-      try {
-        void globalThis.navigator?.clipboard?.writeText?.(snippet)
-      } catch { /* ignore */ }
-    }
-    bridgeEffect('fleet: register native bridge input dock', 'conversation.input.dock', {
+    bridgeEffect('fleet: register acp inline alert dock', 'conversation.input.dock', {
       name: 'conversation.input.dock', id: 'fleet-bridge-dock', order: 10,
       inject: (sessionId) => ({ sessionId }),
-    }, (props) => React.createElement(FleetBridgeInputDock, {
+    }, (props) => React.createElement(AcpInlineAlert, {
       ...props,
-      onInsertText: (text) => insertTextIntoComposer(props.sessionId, text),
-      onOpenInFleet: openBridgeInFleet,
-      onOpenTerminalTab: (sid) => openHerdrTerminalTab(sid || props.sessionId),
-      onActiveSessionChange: (sid, desc) => {
-        const mainId = detectMainSessionId()
-        if (mainId && sid && mainId !== sid) return
-        syncHerdrTerminalViewSlot(Boolean(sid && (desc?.engine === 'herdr' || isHerdrBridgeSession(sid))))
-      },
+      hasHostUserQuestions,
     }))
     bridgeEffect('fleet: register model selector engine options', 'conversation.input.model.options', {
       name: 'conversation.input.model.options', id: 'fleet-model-engine-options', order: 40,
@@ -896,6 +734,15 @@ function registerFleet(ctx) {
           if (!binding) return []
           return [
             {
+              id: 'fleet-bridge-session-checkpoint',
+              label: 'Git 快照',
+              run: () => createFleetApiClient().timetravel?.createCheckpoint?.({
+                sessionId,
+                paneId: binding.paneId || sessionId,
+                cwd: binding.cwd || binding.workspacePath || '',
+              }),
+            },
+            {
               id: 'fleet-bridge-session-terminal',
               label: '打开真终端',
               run: () => openOfficialTerminal(scope, binding),
@@ -944,7 +791,7 @@ function registerFleet(ctx) {
     }), 'fleet: register fleet resource protocol')
   })
 
-  /* 4. Right Sidebar Pane (`sidebar.right.pane.tab`), Tab Title, and `+` Guide Entry */
+  /* 4. Right Sidebar Pane (`sidebar.right.pane.tab`) and Tab Title */
   ctx.inject(['sidebarRightTabs', 'sidebarRight', 'slots'], (scope) => {
     scope.effect(() => scope.sidebarRightTabs.register({
       id: FLEET_PANE_TAB_ID,
@@ -959,18 +806,6 @@ function registerFleet(ctx) {
         return found?.agent?.name || found?.agent?.display || found?.title || paneId || 'Agent 面板'
       },
     }), 'fleet: register right pane tab type')
-
-    scope.effect(() => scope.sidebarRightTabs.register({
-      id: FLEET_GUIDE_TAB_ID,
-      kind: 'fleet-guide',
-      title: () => 'Agent 舰队',
-      guide: [{
-        id: 'fleet-agent-launchpad',
-        order: 5,
-        title: () => 'Agent 舰队',
-        description: () => '打开全宽指挥部，或钉选正在运行的 Agent/Bot 到右栏',
-      }],
-    }), 'fleet: register right guide entry')
 
     function RightPaneBody({ useTabInfo }) {
       const info = useTabInfo ? useTabInfo() : null
@@ -995,13 +830,6 @@ function registerFleet(ctx) {
       return React.createElement(FleetPaneTitle, { paneId: paneId ?? '' })
     }
 
-    function RightGuideCard() {
-      return React.createElement(FleetGuideCard, {
-        onOpenMain: () => openMainFleet(scope),
-        onOpenPane: (paneId) => openRightPane(scope, paneId),
-      })
-    }
-
     scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
       name: 'sidebar.right.pane.tab',
       key: FLEET_PANE_TAB_ID,
@@ -1011,11 +839,6 @@ function registerFleet(ctx) {
       name: 'sidebar.right.pane.tab.title',
       key: FLEET_PANE_TAB_ID,
     }, RightPaneTitle)), 'fleet: register right pane title')
-
-    scope.effect(() => scope.slots.inject('sidebar.right.tab.guide.entry', () => scope.slots.register({
-      name: 'sidebar.right.tab.guide.entry',
-      key: FLEET_GUIDE_TAB_ID,
-    }, RightGuideCard)), 'fleet: register right guide card')
   })
 
   /* 5. `/fleet` Command & `⌘⌥A` Global Attention Jump Shortcut */

@@ -1556,7 +1556,10 @@ function responseSessionId(response) {
 }
 
 export async function spawnBridgedSession(opts = {}, { client = api } = {}) {
-  const engine = String(opts.engine ?? opts.engineType ?? 'herdr').toLowerCase()
+  const engine = String(opts.engine ?? opts.engineType ?? 'acp').toLowerCase()
+  if (engine === 'herdr') {
+    return { ok: false, reason: 'herdr-zero-write', message: 'Herdr 视口已解耦，不再写入 DSH 原生会话' }
+  }
   const rawWorkspacePath = opts.workspacePath || opts.cwd || ''
   const workspacePath = typeof rawWorkspacePath === 'string' ? rawWorkspacePath.trim() : ''
   let response
@@ -1564,19 +1567,15 @@ export async function spawnBridgedSession(opts = {}, { client = api } = {}) {
     if (typeof client?.workspaceSync?.spawnSession === 'function') {
       response = await client.workspaceSync.spawnSession({
         ...opts,
-        engine,
+        engine: 'acp',
         ...(workspacePath ? { workspacePath } : {}),
         confirm: true,
       })
       if (response?.ok === false && (response.reason === 'unsupported' || response.reason === 'host-unavailable')) {
-        response = engine === 'acp'
-          ? await client.acp?.connectAcp?.({ ...opts, engine: 'acp', confirm: true })
-          : await client.spawn?.spawn?.({ ...opts, engine: 'herdr', bridge: true, confirm: true })
+        response = await client.acp?.connectAcp?.({ ...opts, engine: 'acp', confirm: true })
       }
     } else {
-      response = engine === 'acp'
-        ? await client.acp?.connectAcp?.({ ...opts, engine: 'acp', confirm: true })
-        : await client.spawn?.spawn?.({ ...opts, engine: 'herdr', bridge: true, confirm: true })
+      response = await client.acp?.connectAcp?.({ ...opts, engine: 'acp', confirm: true })
     }
   } catch (error) {
     return { ok: false, reason: 'bridge-unavailable', message: String(error?.message ?? error) }
@@ -1633,6 +1632,9 @@ export async function spawnBridgedSession(opts = {}, { client = api } = {}) {
 
 export async function switchBridgedSessionEngine(opts = {}, { client = api } = {}) {
   const engine = String(opts.engine ?? opts.engineType ?? 'acp').toLowerCase()
+  if (engine === 'herdr') {
+    return { ok: false, reason: 'herdr-zero-write', message: 'Herdr 视口已解耦，不再写入 DSH 原生会话' }
+  }
   const mode = opts.mode === 'fresh' ? 'fresh' : 'handoff'
   let response
   try {
@@ -1745,21 +1747,11 @@ export async function resumeBridgedSession(sessionId, { descriptor = null, clien
     }
   }
 
-  const cwd = desc.cwd || desc.worktree || desc.workspacePath || ''
-  const spawnRes = await spawnBridgedSession({
-    engine: 'herdr',
-    ...(cwd ? { cwd, workspacePath: cwd } : {}),
-    ...(desc.agentKind && desc.agentKind !== 'herdr' && desc.agentKind !== 'default' ? { agentKind: desc.agentKind } : {}),
-    ...(desc.title ? { title: desc.title } : {}),
-  }, { client })
-  if (!spawnRes || spawnRes.ok === false) {
-    return {
-      ok: false,
-      reason: spawnRes?.reason || 'herdr-spawn-failed',
-      message: spawnRes?.message || '重新拉起 Herdr 会话失败',
-    }
+  return {
+    ok: false,
+    reason: 'herdr-zero-write',
+    message: '仅支持恢复 ACP 桥接会话',
   }
-  return { ...spawnRes, ok: true, spawned: true }
 }
 
 function patchOptimisticRuntime(prevRuntime, payload, nextRuntime) {

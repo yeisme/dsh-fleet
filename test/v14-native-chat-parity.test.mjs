@@ -61,9 +61,10 @@ describe('V14 Native Chat Parity (Track B1)', () => {
     surfaceMod = simulateLoader(surfaceBuild.code, seedStubs(), { fileName: 'session-surface.js' }).plugin
   })
 
-  it('exports slim V18 bridge UI helpers (FleetBridgeInputDock, FleetHerdrTerminalView, runtime labels) without duplicate composer/transcript', () => {
+  it('exports slim V25 bridge UI helpers (AcpInlineAlert, runtime labels) without duplicate composer/transcript or Herdr terminal view', () => {
+    assert.equal(typeof bridgeMod.AcpInlineAlert, 'function')
     assert.equal(typeof bridgeMod.FleetBridgeInputDock, 'function')
-    assert.equal(typeof bridgeMod.FleetHerdrTerminalView, 'function')
+    assert.equal(bridgeMod.FleetHerdrTerminalView, undefined)
     assert.equal(typeof bridgeMod.extractRuntimeOptions, 'function')
     assert.equal(bridgeMod.FleetNativeComposer, undefined)
     assert.equal(bridgeMod.FleetNativeSessionView, undefined)
@@ -71,10 +72,6 @@ describe('V14 Native Chat Parity (Track B1)', () => {
     assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'acp', agentKind: 'opencode' }), 'OpenCode')
     assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'acp', agentKind: 'claude' }), 'Claude Code ACP')
     assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'acp', agentKind: 'codex' }), 'Codex ACP')
-    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'acp', agentKind: 'dsh' }), 'DSH ACP')
-    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'herdr', agentKind: 'claude' }), 'Herdr · Claude Code')
-    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'herdr', agentKind: 'codex' }), 'Herdr · Codex')
-    assert.equal(bridgeMod.formatBridgeRuntimeLabel({ engine: 'herdr', agentKind: 'agy' }), 'Herdr · AGY')
     assert.equal(bridgeMod.formatBridgeBranchBadge({ branch: 'feat/v18', cwd: '/ws/repo' }), 'feat/v18')
     assert.equal(bridgeMod.formatBridgeBranchBadge({ worktree: '/ws/repo-wt', cwd: '/ws/repo' }), 'repo-wt')
     assert.equal(bridgeMod.formatBridgeBranchBadge({ worktree: '/ws/repo', cwd: '/ws/repo' }), '')
@@ -235,17 +232,18 @@ describe('V14 Native Chat Parity (Track B1)', () => {
     ]
 
     const bridgeSrc = readSource('src/bridge/native-chat-bridge.jsx')
+    const alertSrc = readSource('src/bridge/acp-inline-alert.jsx')
     const surfaceSrc = readSource('src/fleet/session-surface.jsx')
 
-    // V18 eliminates polling in native-chat-bridge.jsx (zero setInterval, zero useBridgeData polling)
-    assert.doesNotMatch(bridgeSrc, /\bsetInterval\s*\(/)
-    assert.doesNotMatch(bridgeSrc, /useBridgeData|useAdaptiveInterval/)
-    assert.match(bridgeSrc, /FleetBridgeInputDock/)
-    assert.match(bridgeSrc, /FleetHerdrTerminalView/)
+    // V25 eliminates polling & FleetHerdrTerminalView in native-chat-bridge / acp-inline-alert
+    assert.doesNotMatch(bridgeSrc + alertSrc, /\bsetInterval\s*\(/)
+    assert.doesNotMatch(bridgeSrc + alertSrc, /useBridgeData|useAdaptiveInterval/)
+    assert.match(bridgeSrc, /AcpInlineAlert/)
+    assert.match(alertSrc, /export function AcpInlineAlert/)
 
-    // V2 icons in bridge dock & terminal view
-    for (const iconName of ['AgentGlyph', 'IconTerminal', 'IconTarget', 'IconWifiOff', 'IconRefresh', 'IconMessage', 'IconPin']) {
-      assert.ok(bridgeSrc.includes(iconName), `native-chat-bridge.jsx must use ${iconName}`)
+    // V2 icons in inline alert
+    for (const iconName of ['IconWifiOff', 'IconRefresh', 'IconMessage', 'IconLock', 'IconGitBranch']) {
+      assert.ok(alertSrc.includes(iconName), `acp-inline-alert.jsx must use ${iconName}`)
     }
 
     // SessionSurface & OvisApprovalCard wire distinct onApprove / onDeny / onAlwaysAllow actions cleanly

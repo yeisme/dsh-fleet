@@ -210,7 +210,7 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
     const composerLeftChip = slotRegs.find(
       (c) => c.args?.[0]?.name === 'conversation.input.left' && c.args?.[0]?.id === 'fleet-target',
     )
-    assert.ok(composerLeftChip, 'existing fleet-target composer chip must stay registered')
+    assert.equal(composerLeftChip, undefined, 'V25 removes conversation.input.left composer chip')
   })
 
   it('renders DSH 原生, installed ACP presets with V2 glyphs & 已安装 tags, and Herdr 新开 Pane, and wires dismiss/onOpenedSession', async () => {
@@ -253,6 +253,12 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
       return { ok: true, sessionId: 'herdr:pane-42' }
     }
 
+    const switchCalls = []
+    const switchEngine = async (opts) => {
+      switchCalls.push(clonePlain(opts))
+      return { ok: true, sessionId: `acp:handoff-${opts.presetId || 'default'}` }
+    }
+
     const baseProps = {
       locked: false,
       dismiss: () => dismissed.push(true),
@@ -262,6 +268,7 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
       onOpenedSession: (sid, res) => opened.push({ sid, res }),
       apiClient,
       spawnSession,
+      switchEngine,
     }
 
     // Initial mount triggers ensureFleetStyles() + listAcp()
@@ -318,18 +325,21 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
     assert.equal(opened.length, 1)
     assert.equal(opened[0].sid, 'acp:opencode-acp')
 
-    // 3. Herdr 终端 items inside engine submenu
+    // 3. V25: zero Herdr group; handoff items inside engine submenu
     engineTrigger.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
     const openTree3 = harness.render(FleetModelEngineOptions, baseProps)
     const herdrBtn = collectNodes(openTree3, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('herdr:'))[0]
-    assert.ok(herdrBtn)
-    herdrBtn.props.onClick()
+    assert.equal(herdrBtn, undefined, 'V25 removes Herdr 终端 group from engine submenu')
+    const handoffBtn = collectNodes(openTree3, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('handoff:'))[0]
+    assert.ok(handoffBtn, 'V25 includes 续接当前上下文 handoff items in engine submenu')
+    handoffBtn.props.onClick()
     await flushMicrotasks()
-    assert.equal(spawnCalls[1].engine, 'herdr')
-    assert.equal(spawnCalls[1].cwd, '/workspace/demo')
-    assert.equal(dismissed.length, 3, 'successful Herdr spawn must call dismiss()')
+    assert.equal(switchCalls[0].engine, 'acp')
+    assert.equal(switchCalls[0].mode, 'handoff')
+    assert.equal(switchCalls[0].cwd, '/workspace/demo')
+    assert.equal(dismissed.length, 3, 'successful handoff switch must call dismiss()')
     assert.equal(opened.length, 2)
-    assert.equal(opened[1].sid, 'herdr:pane-42')
+    assert.equal(opened[1].sid, 'acp:handoff-opencode-acp')
     assert.deepEqual(failures, [])
 
     harness.unmount()
@@ -413,8 +423,8 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
     const triggerBtn = collectNodes(preBusyTree, (n) => n.type === 'button' && n.props?.['data-fleet-engine-trigger'] === 'true')[0]
     triggerBtn.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
     const openPendingTree = harness.render(FleetModelEngineOptions, pendingProps)
-    const herdrPendingBtn = collectNodes(openPendingTree, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('herdr:'))[0]
-    herdrPendingBtn.props.onClick()
+    const acpPendingBtn = collectNodes(openPendingTree, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('acp:'))[0]
+    acpPendingBtn.props.onClick()
     const busyTree = harness.render(FleetModelEngineOptions, pendingProps)
     for (const btn of collectNodes(busyTree, (n) => n.type === 'button')) {
       assert.equal(btn.props.disabled, true, 'all rows must be disabled while busy')
@@ -449,8 +459,8 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
     const throwTree0 = harness.render(FleetModelEngineOptions, throwProps)
     collectNodes(throwTree0, (n) => n.type === 'button' && n.props?.['data-fleet-engine-trigger'] === 'true')[0].props.onClick?.({ stopPropagation() {}, preventDefault() {} })
     const throwTree = harness.render(FleetModelEngineOptions, throwProps)
-    const herdrBtn = collectNodes(throwTree, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('herdr:'))[0]
-    herdrBtn.props.onClick()
+    const acpThrowBtn = collectNodes(throwTree, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('acp:'))[0]
+    acpThrowBtn.props.onClick()
     await flushMicrotasks()
     assert.deepEqual(failures, ['ACP executable unavailable', 'herdr socket closed'])
     assert.equal(dismissed.length, 1)
