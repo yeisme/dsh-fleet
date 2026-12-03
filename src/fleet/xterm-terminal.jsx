@@ -1399,7 +1399,7 @@ export function XtermTerminal({
       data-xterm-readonly={!writable ? '' : undefined}
     >
       {ptyStatus.cwdFallback && (
-        <div className="dsh-fleet-ovis-cwd-note" role="status" style={{ padding: '6px 10px', background: '#fff', color: '#1d1d1f' }}>
+        <div className="dsh-fleet-ovis-cwd-note" role="status" style={{ padding: '6px 10px', background: 'var(--fl-bg-panel-solid, #fff)', color: 'var(--fl-text-1, #1d1d1f)' }}>
           工作目录在本机不可访问，已自动切至主目录
           <button type="button" aria-label="关闭工作目录提示" onClick={() => setPtyStatus((prev) => ({ ...prev, cwdFallback: false }))}>×</button>
         </div>

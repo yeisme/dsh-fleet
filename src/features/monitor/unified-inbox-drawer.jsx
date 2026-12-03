@@ -282,8 +282,8 @@ function FallbackSwitch({ checked, onCheckedChange, ariaLabel }) {
         width: 36,
         height: 20,
         borderRadius: 999,
-        border: '1px solid var(--dsh-fleet-border, #d1d5db)',
-        background: checked ? 'var(--dsh-fleet-accent, #007aff)' : 'var(--dsh-fleet-surface-3, #e5e7eb)',
+        border: '1px solid var(--fl-edge-strong, #d1d5db)',
+        background: checked ? 'var(--fl-accent, #007aff)' : 'var(--fl-edge-strong, #e5e7eb)',
         padding: 2,
         display: 'inline-flex',
         alignItems: 'center',
@@ -512,9 +512,9 @@ export function UnifiedInboxDrawer({
         style={{
           width: 'min(620px, 96vw)',
           height: '100%',
-          background: 'var(--dsh-fleet-surface-1, #ffffff)',
-          color: 'var(--dsh-fleet-text-1, #111827)',
-          borderLeft: '1px solid var(--dsh-fleet-border, #e5e7eb)',
+          background: 'var(--fl-bg-panel-solid, #ffffff)',
+          color: 'var(--fl-text-1, #111827)',
+          borderLeft: '1px solid var(--fl-edge, #e5e7eb)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
@@ -524,8 +524,8 @@ export function UnifiedInboxDrawer({
         <header
           style={{
             padding: '14px 16px',
-            borderBottom: '1px solid var(--dsh-fleet-border, #e5e7eb)',
-            background: 'var(--dsh-fleet-surface-1, #ffffff)',
+            borderBottom: '1px solid var(--fl-edge, #e5e7eb)',
+            background: 'var(--fl-bg-panel-solid, #ffffff)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -543,8 +543,8 @@ export function UnifiedInboxDrawer({
                 fontWeight: 600,
                 padding: '2px 7px',
                 borderRadius: 999,
-                background: 'var(--dsh-fleet-surface-2, #f3f4f6)',
-                border: '1px solid var(--dsh-fleet-border, #e5e7eb)',
+                background: 'var(--fl-bg-sheet-solid, #f3f4f6)',
+                border: '1px solid var(--fl-edge, #e5e7eb)',
               }}
             >
               {totalCount}
@@ -600,8 +600,8 @@ export function UnifiedInboxDrawer({
         <div
           style={{
             padding: '10px 16px',
-            borderBottom: '1px solid var(--dsh-fleet-border, #e5e7eb)',
-            background: 'var(--dsh-fleet-surface-2, #f8fafc)',
+            borderBottom: '1px solid var(--fl-edge, #e5e7eb)',
+            background: 'var(--fl-bg-sheet-solid, #f8fafc)',
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
@@ -615,7 +615,7 @@ export function UnifiedInboxDrawer({
                 ${Number(budget.dailySpentUsd || 0).toFixed(2)} / ${Number(budget.dailyBudgetUsd || 0).toFixed(2)}
               </strong>
             </span>
-            <span style={{ color: 'var(--dsh-fleet-text-2, #6b7280)' }}>
+            <span style={{ color: 'var(--fl-text-2, #6b7280)' }}>
               上下文阈值 {policyDraft.contextSpikePct}% · 卡顿 {policyDraft.stallThresholdSec}s
             </span>
           </div>
@@ -650,8 +650,8 @@ export function UnifiedInboxDrawer({
                 fontSize: 12,
                 padding: '6px 10px',
                 borderRadius: 6,
-                background: 'var(--dsh-fleet-surface-1, #ffffff)',
-                border: '1px solid var(--dsh-fleet-border, #e5e7eb)',
+                background: 'var(--fl-bg-panel-solid, #ffffff)',
+                border: '1px solid var(--fl-edge, #e5e7eb)',
               }}
             >
               {notice}
@@ -666,8 +666,8 @@ export function UnifiedInboxDrawer({
             aria-label="护栏策略配置"
             style={{
               padding: '12px 16px',
-              borderBottom: '1px solid var(--dsh-fleet-border, #e5e7eb)',
-              background: 'var(--dsh-fleet-surface-1, #ffffff)',
+              borderBottom: '1px solid var(--fl-edge, #e5e7eb)',
+              background: 'var(--fl-bg-panel-solid, #ffffff)',
               display: 'flex',
               flexDirection: 'column',
               gap: 10,
@@ -685,8 +685,8 @@ export function UnifiedInboxDrawer({
                   style={{
                     padding: '5px 8px',
                     borderRadius: 6,
-                    border: '1px solid var(--dsh-fleet-border, #d1d5db)',
-                    background: 'var(--dsh-fleet-surface-2, #f9fafb)',
+                    border: '1px solid var(--fl-edge-strong, #d1d5db)',
+                    background: 'var(--fl-bg-sheet-solid, #f9fafb)',
                   }}
                 />
               </label>
@@ -701,8 +701,8 @@ export function UnifiedInboxDrawer({
                   style={{
                     padding: '5px 8px',
                     borderRadius: 6,
-                    border: '1px solid var(--dsh-fleet-border, #d1d5db)',
-                    background: 'var(--dsh-fleet-surface-2, #f9fafb)',
+                    border: '1px solid var(--fl-edge-strong, #d1d5db)',
+                    background: 'var(--fl-bg-sheet-solid, #f9fafb)',
                   }}
                 />
               </label>
@@ -717,8 +717,8 @@ export function UnifiedInboxDrawer({
                   style={{
                     padding: '5px 8px',
                     borderRadius: 6,
-                    border: '1px solid var(--dsh-fleet-border, #d1d5db)',
-                    background: 'var(--dsh-fleet-surface-2, #f9fafb)',
+                    border: '1px solid var(--fl-edge-strong, #d1d5db)',
+                    background: 'var(--fl-bg-sheet-solid, #f9fafb)',
                   }}
                 />
               </label>
@@ -736,8 +736,8 @@ export function UnifiedInboxDrawer({
                   style={{
                     padding: '5px 8px',
                     borderRadius: 6,
-                    border: '1px solid var(--dsh-fleet-border, #d1d5db)',
-                    background: 'var(--dsh-fleet-surface-2, #f9fafb)',
+                    border: '1px solid var(--fl-edge-strong, #d1d5db)',
+                    background: 'var(--fl-bg-sheet-solid, #f9fafb)',
                   }}
                 />
               </label>
@@ -752,8 +752,8 @@ export function UnifiedInboxDrawer({
                   style={{
                     padding: '5px 8px',
                     borderRadius: 6,
-                    border: '1px solid var(--dsh-fleet-border, #d1d5db)',
-                    background: 'var(--dsh-fleet-surface-2, #f9fafb)',
+                    border: '1px solid var(--fl-edge-strong, #d1d5db)',
+                    background: 'var(--fl-bg-sheet-solid, #f9fafb)',
                   }}
                 />
               </label>
@@ -801,7 +801,7 @@ export function UnifiedInboxDrawer({
             display: 'flex',
             flexDirection: 'column',
             gap: 10,
-            background: 'var(--dsh-fleet-surface-2, #f8fafc)',
+            background: 'var(--fl-bg-sheet-solid, #f8fafc)',
           }}
         >
           {visibleItems.length === 0 ? (
@@ -811,10 +811,10 @@ export function UnifiedInboxDrawer({
                 padding: '32px 16px',
                 textAlign: 'center',
                 fontSize: 13,
-                color: 'var(--dsh-fleet-text-2, #6b7280)',
-                background: 'var(--dsh-fleet-surface-1, #ffffff)',
+                color: 'var(--fl-text-2, #6b7280)',
+                background: 'var(--fl-bg-panel-solid, #ffffff)',
                 borderRadius: 10,
-                border: '1px solid var(--dsh-fleet-border, #e5e7eb)',
+                border: '1px solid var(--fl-edge, #e5e7eb)',
               }}
             >
               当前分类下暂无待处理审批或护栏告警
@@ -831,8 +831,8 @@ export function UnifiedInboxDrawer({
                 data-inbox-card={item.kind}
                 data-inbox-low-risk={item.lowRisk ? 'true' : 'false'}
                 style={{
-                  background: 'var(--dsh-fleet-surface-1, #ffffff)',
-                  border: '1px solid var(--dsh-fleet-border, #e5e7eb)',
+                  background: 'var(--fl-bg-panel-solid, #ffffff)',
+                  border: '1px solid var(--fl-edge, #e5e7eb)',
                   borderLeft: `3px solid ${severityToneColor(item.severity)}`,
                   borderRadius: 10,
                   padding: '12px 14px',
@@ -851,8 +851,8 @@ export function UnifiedInboxDrawer({
                         textTransform: 'uppercase',
                         padding: '1px 6px',
                         borderRadius: 4,
-                        background: 'var(--dsh-fleet-surface-2, #f3f4f6)',
-                        border: '1px solid var(--dsh-fleet-border, #e5e7eb)',
+                        background: 'var(--fl-bg-sheet-solid, #f3f4f6)',
+                        border: '1px solid var(--fl-edge, #e5e7eb)',
                       }}
                     >
                       {item.engine || item.kind}
@@ -878,7 +878,7 @@ export function UnifiedInboxDrawer({
                   )}
                 </div>
 
-                <div style={{ fontSize: 12, color: 'var(--dsh-fleet-text-2, #4b5563)', lineHeight: 1.5 }}>
+                <div style={{ fontSize: 12, color: 'var(--fl-text-2, #4b5563)', lineHeight: 1.5 }}>
                   {item.summary}
                 </div>
 
@@ -902,8 +902,8 @@ export function UnifiedInboxDrawer({
                         padding: '5px 8px',
                         fontSize: 12,
                         borderRadius: 6,
-                        border: '1px solid var(--dsh-fleet-border, #d1d5db)',
-                        background: 'var(--dsh-fleet-surface-2, #f9fafb)',
+                        border: '1px solid var(--fl-edge-strong, #d1d5db)',
+                        background: 'var(--fl-bg-sheet-solid, #f9fafb)',
                       }}
                     />
                     <button

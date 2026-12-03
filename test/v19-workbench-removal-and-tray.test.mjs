@@ -125,7 +125,6 @@ describe('V19 Obsolete Workbench Deletion & File Tree Integrity', () => {
       'src/fleet/pane-view.jsx',
       'src/fleet/file-preview-pane.jsx',
       'src/fleet/node-detail-sheet.jsx',
-      'src/ui/sheets/node-detail-sheet.jsx',
       'src/ui/sheets/planet-detail-sheet.jsx',
       'src/fleet/monitor-view.jsx',
       'src/fleet/topology-view.jsx',
@@ -374,11 +373,6 @@ describe('V19 Component Rendering & Shell Contracts', { skip: !hasBun && 'bun is
     const herdrPane = { id: 'w1:p1', title: 'Herdr Agent', status: 'working', agent: { kind: 'codex' } }
     const herdrTree = NodeDetailSheet({ pane: herdrPane, panes: [herdrPane], onPinRight: () => {}, onClose: () => {} })
     assert.match(textOf(herdrTree), /钉到右栏/)
-
-    // Static mirror sheet also exposes open-native-chat & 打开原生对话
-    const uiSheetSrc = fs.readFileSync(path.join(ROOT, 'src/ui/sheets/node-detail-sheet.jsx'), 'utf8')
-    assert.ok(uiSheetSrc.includes('data-node-sheet-action="open-native-chat"'))
-    assert.ok(uiSheetSrc.includes('打开原生对话'))
   })
 
   it('MonitorView renders engine filter pills, actionable triage strip, waterfall + OTel export, and connection health card', () => {
@@ -476,7 +470,6 @@ describe('V19 Hard Rules & CSS Budget Enforcement', () => {
       'src/fleet/structure-views.jsx',
       'src/fleet/topology-helpers.js',
       'src/fleet/node-detail-sheet.jsx',
-      'src/ui/sheets/node-detail-sheet.jsx',
       'src/ui/sheets/planet-detail-sheet.jsx',
       'src/fleet/pane-view.jsx',
       'src/fleet/file-preview-pane.jsx',

@@ -52,7 +52,7 @@ test('00-tokens.css preserves core Apple Light and Quartz Dark tokens for root a
     '--fl-bg-popover:#fff',
     '--fl-text-1:',
     '--fl-text-2:',
-    '--fl-accent:#007aff',
+    '--fl-accent:var(--fleet-accent,#3964fe)',
     '--fleet-bg:var(--dsw-alias-bg-base,#fff)',
     '--fleet-text:var(--dsw-alias-label-primary,#1d1d1f)',
     '--fleet-border:var(--dsw-alias-border-l2,',

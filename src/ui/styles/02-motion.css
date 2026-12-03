@@ -1,13 +1,13 @@
 .dsh-fleet-root,[data-fl-portal]{--m-in:150ms;--m-out:120ms;--m-press:90ms;--m-panel:180ms;--m-ease:cubic-bezier(.2,.8,.2,1);--m-ease-enter:cubic-bezier(.22,1,.36,1)}
-:is(.dsh-fleet-btn,.connections-primary,.dsh-fleet-send-circle){transition:transform var(--m-out) var(--m-ease),background-color var(--m-in) var(--m-ease),border-color var(--m-in) var(--m-ease),color var(--m-in) var(--m-ease),opacity var(--m-out) var(--m-ease)}
-:is(.dsh-fleet-ghost-btn,.dsh-fleet-tab,.dsh-fleet-mac-seg-btn,.dsh-fleet-proj-row,.dsh-fleet-row){transition:background-color var(--m-in) var(--m-ease),border-color var(--m-in) var(--m-ease),color var(--m-in) var(--m-ease)}
-:is(.dsh-fleet-kpi-card--interactive,.dsh-fleet-monitor-card--interactive,.dsh-fleet-topology-node){transition:transform var(--m-in) var(--m-ease),border-color var(--m-in) var(--m-ease),background-color var(--m-in) var(--m-ease)}
+:is(.dsh-fleet-btn,.connections-primary){transition:transform var(--m-out) var(--m-ease),background-color var(--m-in) var(--m-ease),border-color var(--m-in) var(--m-ease),color var(--m-in) var(--m-ease),opacity var(--m-out) var(--m-ease)}
+:is(.dsh-fleet-ghost-btn,.dsh-fleet-tab,.dsh-fleet-mac-seg-btn){transition:background-color var(--m-in) var(--m-ease),border-color var(--m-in) var(--m-ease),color var(--m-in) var(--m-ease)}
+:is(.dsh-fleet-topology-node){transition:transform var(--m-in) var(--m-ease),border-color var(--m-in) var(--m-ease),background-color var(--m-in) var(--m-ease)}
 @media(hover:hover) and (pointer:fine){
-:is(.dsh-fleet-btn,.connections-primary,.dsh-fleet-send-circle):hover:not(:disabled){transform:translateY(-0.5px)}
+:is(.dsh-fleet-btn,.connections-primary):hover:not(:disabled){transform:translateY(-0.5px)}
 .dsh-fleet-btn:hover:not(:disabled){border-color:var(--fl-edge-strong)}
-:is(.dsh-fleet-btn,.connections-primary,.dsh-fleet-send-circle):active:not(:disabled){transform:translateY(1px) scale(0.985);transition-duration:var(--m-press)}
-:is(.dsh-fleet-kpi-card--interactive,.dsh-fleet-monitor-card--interactive,.dsh-fleet-topology-node):hover{border-color:var(--fl-edge-strong);transform:translateY(-1px)}
-:is(.dsh-fleet-kpi-card--interactive,.dsh-fleet-monitor-card--interactive,.dsh-fleet-topology-node):active{transform:translateY(0);transition-duration:var(--m-press)}
+:is(.dsh-fleet-btn,.connections-primary):active:not(:disabled){transform:translateY(1px) scale(0.985);transition-duration:var(--m-press)}
+:is(.dsh-fleet-topology-node):hover{border-color:var(--fl-edge-strong);transform:translateY(-1px)}
+:is(.dsh-fleet-topology-node):active{transform:translateY(0);transition-duration:var(--m-press)}
 }
 @keyframes dsh-fl-pop{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 :is(.dsh-fleet-menu-surface,.dsh-fleet-mention-menu,.dsh-fleet-palette-surface,.dsh-fleet-approval-modal,.dsh-fleet-apple-select-popover,.dsh-fleet-topbar-overflow,.topology-fly-palette){animation:dsh-fl-pop var(--m-panel) var(--m-ease-enter) both}
@@ -15,6 +15,6 @@
 @keyframes dsh-fl-dot-breath{0%,100%{opacity:1}50%{opacity:.45}}
 .dsh-fleet-dot--working{animation:dsh-fl-dot-breath 3.2s ease-in-out infinite}
 @media(prefers-reduced-motion:reduce){
-.dsh-fleet-root,[data-fl-portal]{--fl-duration-fast:1ms;--fl-duration-standard:1ms;--fl-duration-slow:1ms;--m-in:1ms;--m-out:1ms;--m-press:1ms;--m-panel:1ms}
+.dsh-fleet-root,[data-fl-portal]{--m-in:1ms;--m-out:1ms;--m-press:1ms;--m-panel:1ms}
 :is(.dsh-fleet-root,[data-fl-portal]) *,:is(.dsh-fleet-root,[data-fl-portal]) *::before,:is(.dsh-fleet-root,[data-fl-portal]) *::after{animation:none!important;transition:none!important;transform:none!important}
 }
