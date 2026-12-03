@@ -1298,6 +1298,16 @@ export class HttpAdapter {
     this.cache.invalidate({ ns: 'workspace-sync' })
     return res
   }
+  async bridgePaneToNative(paneId) {
+    const cleanId = isPlainObject(paneId) ? String(paneId.paneId ?? paneId.id ?? '').trim() : String(paneId ?? '').trim()
+    const res = await this._json(`${this.baseUrl}/workspace-sync/bridge-pane`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ paneId: cleanId }),
+    })
+    this.cache.invalidate({ ns: 'workspace-sync' })
+    return res
+  }
 
   async getTeams(options = {}) {
     const opts = isPlainObject(options) ? options : {}

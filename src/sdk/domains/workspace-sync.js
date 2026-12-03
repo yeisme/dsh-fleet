@@ -10,6 +10,7 @@ const PATHS = Object.freeze({
   batch: '/workspace-sync/batch',
   reconcile: '/workspace-sync/reconcile',
   spawn: '/workspace-sync/spawn',
+  bridgePane: '/workspace-sync/bridge-pane',
   switchEngine: '/workspace-sync/switch-engine',
   cleanup: '/workspace-sync/cleanup',
 })
@@ -41,6 +42,10 @@ export function createWorkspaceSyncDomain(adapter) {
     batchWorkspaceSync: (body = {}) => request(adapter, PATHS.batch, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) }),
     reconcile: () => request(adapter, PATHS.reconcile, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) }),
     spawnSession: (body = {}) => request(adapter, PATHS.spawn, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) }),
+    bridgePaneToNative: (paneId) => {
+      const cleanId = paneId && typeof paneId === 'object' ? (paneId.paneId ?? paneId.id ?? '') : paneId
+      return request(adapter, PATHS.bridgePane, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ paneId: String(cleanId ?? '').trim() }) })
+    },
     switchEngine: (body = {}) => request(adapter, PATHS.switchEngine, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, confirm: true }) }),
     cleanupWorkspaces: () => request(adapter, PATHS.cleanup, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirm: true }) }),
   }
@@ -56,6 +61,7 @@ export function createWorkspaceSyncDomain(adapter) {
     'batchWorkspaceSync',
     'reconcileWorkspaceSync',
     'spawnWorkspaceSession',
+    'bridgePaneToNative',
     'switchWorkspaceEngine',
     'cleanupWorkspaces',
   ])
@@ -71,6 +77,7 @@ export function createWorkspaceSyncDomain(adapter) {
     batchWorkspaceSync: typeof adapter?.batchWorkspaceSync === 'function' ? methods.batchWorkspaceSync : fallback.batchWorkspaceSync,
     reconcile: typeof adapter?.reconcileWorkspaceSync === 'function' ? methods.reconcileWorkspaceSync : fallback.reconcile,
     spawnSession: typeof adapter?.spawnWorkspaceSession === 'function' ? methods.spawnWorkspaceSession : fallback.spawnSession,
+    bridgePaneToNative: typeof adapter?.bridgePaneToNative === 'function' ? methods.bridgePaneToNative : fallback.bridgePaneToNative,
     switchEngine: typeof adapter?.switchWorkspaceEngine === 'function' ? methods.switchWorkspaceEngine : fallback.switchEngine,
     cleanupWorkspaces: typeof adapter?.cleanupWorkspaces === 'function' ? methods.cleanupWorkspaces : fallback.cleanupWorkspaces,
   }
