@@ -38,11 +38,12 @@ import {
   IconTrash,
   IconWebhook,
 } from '../../fleet/icons.jsx'
+import { BotsSection } from './bots-section.jsx'
 import { TeamTaskBoard } from './team-board.jsx'
 import { DEFAULT_TEAM_BLUEPRINTS, TeamLauncherDrawer } from './team-launcher-drawer.jsx'
 import { MultiAgentWaterfall } from './team-waterfall.jsx'
 
-export { TeamTaskBoard, TeamLauncherDrawer, MultiAgentWaterfall }
+export { BotsSection, TeamTaskBoard, TeamLauncherDrawer, MultiAgentWaterfall }
 
 const SUB_TABS = Object.freeze([
   { id: 'overview', label: '总览与成员' },
@@ -334,6 +335,7 @@ export function TeamsView({
   const [snapshot, setSnapshot] = useState(null)
   const [loading, setLoading] = useState(false)
   const [selectedTeamId, setSelectedTeamId] = useState(null)
+  const [sectionMode, setSectionMode] = useState('teams')
   const [subTab, setSubTab] = useState('overview')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [drawerBlueprintId, setDrawerBlueprintId] = useState('')
@@ -1001,9 +1003,33 @@ export function TeamsView({
   )
 
   return (
-    <div className="fl-team-page fl-team-c" data-fleet-view="teams" aria-label="编队管理">
+    <div className="fl-team-page fl-team-c" data-fleet-view="teams" aria-label="团队协作">
       <header className="fl-team-strip fl-team-b">
         <div className="fl-team-r" style={{ minWidth: 0, flex: 1, gap: '8px' }}>
+          <div className="fl-team-seg" role="tablist" aria-label="团队协作分区" style={{ flexShrink: 0 }}>
+            <button
+              type="button"
+              role="tab"
+              data-teams-mode="teams"
+              aria-selected={sectionMode === 'teams'}
+              className={sectionMode === 'teams' ? 'is-active' : ''}
+              onClick={() => setSectionMode('teams')}
+            >
+              <span>编队协作</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-teams-mode="bots"
+              aria-selected={sectionMode === 'bots'}
+              className={sectionMode === 'bots' ? 'is-active' : ''}
+              onClick={() => setSectionMode('bots')}
+            >
+              <span>外部 Bot 与通知</span>
+              {externalBots.length > 0 && <span className="fl-team-tag dsh-fleet-num">{externalBots.length}</span>}
+            </button>
+          </div>
+          {sectionMode === 'teams' && (
           <div className="fl-team-pills fl-team-r" role="tablist" aria-label="编队列表" data-team-primary-pills="true">
             {primaryTeams.map((team) => {
               const active = selectedTeam && String(team.id) === String(selectedTeam.id)
@@ -1030,8 +1056,9 @@ export function TeamsView({
               )
             })}
           </div>
+          )}
 
-          {soloSwarmTeams.length > 0 && (
+          {sectionMode === 'teams' && soloSwarmTeams.length > 0 && (
             <div className="fl-team-r" data-team-solo-picker="true" style={{ flexShrink: 0 }}>
               <span className="fl-team-d dsh-fleet-num" style={{ fontSize: '11.5px', whiteSpace: 'nowrap' }}>
                 单人会话 ({soloSwarmTeams.length})
@@ -1085,7 +1112,14 @@ export function TeamsView({
 
       {feedback && <div className="fl-team-note fl-team-ac" role="status">{feedback}</div>}
 
-      {!selectedTeam ? (
+      {sectionMode === 'bots' ? (
+        <div className="fl-team-main fl-team-c fl-team-g" data-teams-bots-panel="true">
+          <BotsSection
+            bots={externalBots}
+            transport={transport}
+          />
+        </div>
+      ) : !selectedTeam ? (
         <div className="fl-team-empty fl-team-c">
           <div className="fl-team-c" style={{ alignItems: 'center', textAlign: 'center', maxWidth: '480px' }}>
             <IconNetwork size={20} />
@@ -1115,7 +1149,7 @@ export function TeamsView({
             ))}
           </div>
           {typeof onNavigateView === 'function' && (
-            <button type="button" className="dsh-fleet-ghost-btn" onClick={() => onNavigateView('monitor')}>返回监控大盘查看单代理会话</button>
+            <button type="button" className="dsh-fleet-ghost-btn" onClick={() => onNavigateView('live')}>返回实时运行查看单代理会话</button>
           )}
         </div>
       ) : (

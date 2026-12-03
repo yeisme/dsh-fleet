@@ -532,7 +532,7 @@ describe('Hot UI paths & hard-rule compliance', () => {
     assert.doesNotMatch(fleetViewSrc, /\bsetInterval\s*\(/, 'no blind setInterval loops in fleet-view-impl.jsx')
     assert.match(fleetViewSrc, /import\s+\{\s*useAdaptiveInterval\s*\}\s+from\s+['"]\.\.\/state\/selectors\.js['"]/)
     assert.match(fleetViewSrc, /getTelemetry\(\{\s*section,/)
-    assert.match(fleetViewSrc, /pageView\s*===\s*['"]monitor['"]/)
+    assert.match(fleetViewSrc, /pageView\s*===\s*['"]live['"]/)
     assert.doesNotMatch(fleetViewSrc, /if\s*\(\s*pageView\s*!==\s*['"]monitor['"]\s*&&\s*pageView\s*!==\s*['"]topology['"]\s*\)/)
     for (const prop of [
       'perspective={monitorPerspective}',

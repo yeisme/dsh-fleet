@@ -306,7 +306,7 @@ describe('V22-B Bots Interactive Console & Cards UI', { skip: !hasBun && 'bun is
   let botsCode
 
   before(() => {
-    const built = build(['--entry', path.join(ROOT, 'src/features/connections/sections/bots/index.jsx'), '--no-legacy'])
+    const built = build(['--entry', path.join(ROOT, 'src/features/teams/bots-section.jsx'), '--no-legacy'])
     assert.equal(built.status, 0, `bots/index.jsx bundle failed:\n${built.stderr}`)
     botsCode = built.code
   })
@@ -593,7 +593,7 @@ describe('V22-B Bots Interactive Console & Cards UI', { skip: !hasBun && 'bun is
   })
 
   it('satisfies hard rules: zero raw fetch, zero /plugin/fleet/, zero native select, zero backdrop-filter, zero --dsw-*, zero emoji', () => {
-    const filePath = path.join(ROOT, 'src/features/connections/sections/bots/index.jsx')
+    const filePath = path.join(ROOT, 'src/features/teams/bots-section.jsx')
     const src = readFileSync(filePath, 'utf8')
     assert.deepEqual(scanText(src), [])
     assert.doesNotMatch(src, /\bfetch\s*\(/)

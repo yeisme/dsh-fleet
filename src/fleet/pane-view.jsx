@@ -35,6 +35,25 @@ import {
 import { SessionSurface } from './session-surface.jsx'
 import { useFleetStore } from './store-client.js'
 import { ensureFleetStyles } from './styles.js'
+import { createFleetApiClient } from '../sdk/fleet-api-client.js'
+
+const ACTIVE_VIEWPORT_LEASES = new Map()
+
+export async function releaseViewportLeaseForPane(paneId) {
+  if (!paneId) return false
+  const entry = ACTIVE_VIEWPORT_LEASES.get(paneId)
+  if (!entry) return false
+  ACTIVE_VIEWPORT_LEASES.delete(paneId)
+  try { entry.dispose?.() } catch { /* ignore */ }
+  try {
+    if (entry.viewportId && typeof entry.close === 'function') {
+      await entry.close(entry.viewportId)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
 
 export const FLEET_PANE_PREFIX = 'dsh-resource://fleet/pane/'
 
@@ -217,15 +236,124 @@ export function FleetPaneView({
       return undefined
     }
     let cancelled = false
-    if (typeof transport?.getFrames === 'function' && pane.agent !== null) {
-      transport.getFrames(pane.id, { limit: 40 })
-        .then((res) => { if (!cancelled && res?.ok) setFramesData(res) })
-        .catch(() => {})
+    let leaseViewportId = null
+    let unsubscribeStream = null
+    let heartbeatTimer = null
+
+    const loadFallback = () => {
+      if (typeof transport?.getFrames === 'function' && pane.agent !== null) {
+        transport.getFrames(pane.id, { limit: 40 })
+          .then((res) => { if (!cancelled && res?.ok) setFramesData(res) })
+          .catch(() => {})
+      }
+      if (!paneIsAcp && pane.status !== 'offline') {
+        void refreshScreen()
+      }
     }
-    if (!paneIsAcp && pane.status !== 'offline') {
-      void refreshScreen()
+
+    const client = transport ? createFleetApiClient({ adapter: transport }) : null
+    const canUseViewport = Boolean(
+      !paneIsAcp
+      && pane.agent !== null
+      && pane.status !== 'offline'
+      && typeof client?.viewports?.open === 'function',
+    )
+
+    if (!canUseViewport) {
+      loadFallback()
+      return () => { cancelled = true }
     }
-    return () => { cancelled = true }
+
+    const cleanupLease = () => {
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer)
+        heartbeatTimer = null
+      }
+      if (typeof unsubscribeStream === 'function') {
+        try { unsubscribeStream() } catch { /* ignore */ }
+        unsubscribeStream = null
+      }
+    }
+
+    client.viewports.open({
+      paneId: pane.id,
+      machine: paneMachineKey(pane) || 'local',
+      channels: ['transcript', 'screen', 'diff', 'status'],
+    }).then((res) => {
+      if (cancelled) {
+        const vid = res?.viewportId || res?.id
+        if (res?.ok && vid) void client.viewports.close(vid).catch(() => {})
+        return
+      }
+      const vid = res?.viewportId || res?.id
+      if (!res?.ok || !vid) {
+        loadFallback()
+        return
+      }
+      leaseViewportId = vid
+      if (Array.isArray(res.frames)) {
+        setFramesData({ ok: true, frames: res.frames, cursor: res.cursor ?? null })
+      } else {
+        loadFallback()
+      }
+      if (res.screen) setScreenData(res.screen)
+
+      ACTIVE_VIEWPORT_LEASES.set(pane.id, {
+        viewportId: vid,
+        dispose: cleanupLease,
+        close: (id) => client.viewports.close(id),
+      })
+
+      if (typeof client.viewports.stream === 'function') {
+        const sub = client.viewports.stream(vid, {
+          onEvent(ev) {
+            if (cancelled || !ev) return
+            const type = ev.type || ev.event || ''
+            if (type === 'reset' || type === 'snapshot') {
+              if (Array.isArray(ev.frames)) {
+                setFramesData({ ok: true, frames: ev.frames, cursor: ev.cursor ?? null })
+              }
+            } else if (type === 'frames' || type === 'transcript') {
+              const incoming = Array.isArray(ev.frames) ? ev.frames : (ev.frame ? [ev.frame] : [])
+              if (incoming.length > 0) {
+                setFramesData((prev) => ({
+                  ...(prev || { ok: true }),
+                  ok: true,
+                  frames: [...(Array.isArray(prev?.frames) ? prev.frames : []), ...incoming].slice(-200),
+                  cursor: ev.cursor ?? prev?.cursor ?? null,
+                }))
+              }
+            } else if (type === 'screen' && ev.screen) {
+              setScreenData(ev.screen)
+            }
+          },
+        })
+        if (typeof sub === 'function') unsubscribeStream = sub
+        else if (typeof sub?.close === 'function') unsubscribeStream = () => sub.close()
+      }
+
+      if (typeof client.viewports.heartbeat === 'function') {
+        heartbeatTimer = setInterval(() => {
+          if (!cancelled && leaseViewportId) {
+            void client.viewports.heartbeat(leaseViewportId).catch(() => {})
+          }
+        }, 10_000)
+      }
+    }).catch(() => {
+      if (!cancelled) loadFallback()
+    })
+
+    return () => {
+      cancelled = true
+      cleanupLease()
+      if (leaseViewportId) {
+        const current = ACTIVE_VIEWPORT_LEASES.get(pane.id)
+        if (current?.viewportId === leaseViewportId) {
+          ACTIVE_VIEWPORT_LEASES.delete(pane.id)
+        }
+        void client?.viewports?.close?.(leaseViewportId).catch(() => {})
+      }
+    }
   }, [pane?.id, pane?.revision, pane?.status, paneIsAcp, transport, refreshScreen])
 
   const handleAct = useCallback(async (request) => {

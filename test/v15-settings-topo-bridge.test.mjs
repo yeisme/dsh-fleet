@@ -25,7 +25,7 @@ const CONNECTION_FILES = [
   'src/features/connections/connections-view.jsx',
   'src/features/connections/model.js',
   'src/features/connections/sections/acp/index.jsx',
-  'src/features/connections/sections/bots/index.jsx',
+  'src/features/teams/bots-section.jsx',
   'src/features/connections/sections/herdr/index.jsx',
   'src/features/connections/sections/toolchain/index.jsx',
   'src/features/connections/sections/workspace-sync/index.jsx',
@@ -56,18 +56,18 @@ describe('V15 Settings, Topology & Native Bridge Polish', () => {
     assert.doesNotMatch(acpSection, /tone=['"]violet['"]/, 'ACP section header icon must not use violet tone')
     assert.match(acpSection, /tone=['"]teal['"]/, 'ACP section header icon must use teal tone')
 
-    assert.match(connectionsView, /引擎与同步/)
+    assert.match(connectionsView, /节点与引擎/)
     assert.match(acpSection, /ACP 引擎/)
-    assert.match(readSource('src/features/connections/sections/workspace-sync/index.jsx'), /工作区同步与隐藏/)
+    assert.match(readSource('src/features/connections/sections/workspace-sync/index.jsx'), /工作区与标签管理/)
     assert.match(readSource('src/features/connections/sections/herdr/index.jsx'), /Herdr 守护进程/)
-    assert.match(readSource('src/features/connections/sections/bots/index.jsx'), /外部 Bot 与通知/)
+    assert.match(readSource('src/features/teams/bots-section.jsx'), /外部 Bot 与通知/)
     assert.match(readSource('src/features/connections/sections/toolchain/index.jsx'), /工具链与编队蓝图/)
   })
 
   it('uses macOS Settings grouped hairline .connections-group list instead of floating boxes', () => {
     const connectionsCss = readSource('src/ui/styles/13-connections.css')
     const acpSection = readSource('src/features/connections/sections/acp/index.jsx')
-    const botsSection = readSource('src/features/connections/sections/bots/index.jsx')
+    const botsSection = readSource('src/features/teams/bots-section.jsx')
     const toolchainSection = readSource('src/features/connections/sections/toolchain/index.jsx')
 
     assert.match(connectionsCss, /\.connections-group/, '13-connections.css must define .connections-group')

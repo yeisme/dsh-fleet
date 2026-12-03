@@ -14,7 +14,6 @@
  * - Re-exports `CompactionCard`, `SwarmMissionCard`, and `parseCompactionSystemText`.
  */
 import { useMemo, useState } from 'react'
-import { EChartsInlineTableChart } from './echarts-suite.jsx'
 import {
   FileTypeIcon,
   IconActivity,
@@ -569,108 +568,56 @@ function RichTableBlock({ block, onOpenFile }) {
 
   return (
     <div className="dsh-fleet-md-table-card">
-      {isChartable && (
-        <div className="dsh-fleet-md-table-bar">
-          <span className="dsh-fleet-md-table-meta">
-            <IconTable size={12} />
-            <span>数据表 · {block.rows.length} 行</span>
-          </span>
-          <div className="dsh-fleet-md-table-seg" role="tablist" aria-label="表格可视化模式">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'table'}
-              className={`dsh-fleet-md-table-seg-btn ${viewMode === 'table' ? 'dsh-fleet-md-table-seg-btn--active' : ''}`}
-              onClick={() => setViewMode('table')}
-            >
-              <IconTable size={11} />
-              <span>表格</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'bar'}
-              className={`dsh-fleet-md-table-seg-btn ${viewMode === 'bar' ? 'dsh-fleet-md-table-seg-btn--active' : ''}`}
-              onClick={() => setViewMode('bar')}
-            >
-              <IconBarChart size={11} />
-              <span>柱状图</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === 'line'}
-              className={`dsh-fleet-md-table-seg-btn ${viewMode === 'line' ? 'dsh-fleet-md-table-seg-btn--active' : ''}`}
-              onClick={() => setViewMode('line')}
-            >
-              <IconActivity size={11} />
-              <span>折线图</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {viewMode === 'table' || !isChartable ? (
-        <div className="dsh-fleet-md-table-scroll">
-          <table className="dsh-fleet-md-table">
-            <thead>
-              <tr>
-                {block.header.map((h, hi) => {
-                  const align = alignments[hi] || (numericColSet.has(hi) ? 'right' : 'left')
+      <div className="dsh-fleet-md-table-scroll">
+        <table className="dsh-fleet-md-table">
+          <thead>
+            <tr>
+              {block.header.map((h, hi) => {
+                const align = alignments[hi] || (numericColSet.has(hi) ? 'right' : 'left')
+                return (
+                  <th key={hi} style={{ textAlign: align }}>
+                    {renderInline(h, onOpenFile)}
+                  </th>
+                )
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {block.rows.map((r, ri) => (
+              <tr key={ri}>
+                {block.header.map((_, ci) => {
+                  const cell = r[ci] ?? ''
+                  const isNum = numericColSet.has(ci)
+                  const align = alignments[ci] || (isNum ? 'right' : 'left')
+                  const pctVal = extractPercentCellValue(cell)
                   return (
-                    <th key={hi} style={{ textAlign: align }}>
-                      {renderInline(h, onOpenFile)}
-                    </th>
+                    <td
+                      key={ci}
+                      className={isNum ? 'dsh-fleet-md-td-num dsh-fleet-num' : undefined}
+                      style={{ textAlign: align }}
+                    >
+                      {pctVal !== null ? (
+                        <span className="dsh-fleet-md-pct-cell">
+                          <span
+                            className="dsh-fleet-md-pct-bar"
+                            style={{ width: `${pctVal}%` }}
+                            aria-hidden="true"
+                          />
+                          <span className="dsh-fleet-md-pct-val dsh-fleet-num">
+                            {renderInline(cell, onOpenFile)}
+                          </span>
+                        </span>
+                      ) : (
+                        renderInline(cell, onOpenFile)
+                      )}
+                    </td>
                   )
                 })}
               </tr>
-            </thead>
-            <tbody>
-              {block.rows.map((r, ri) => (
-                <tr key={ri}>
-                  {block.header.map((_, ci) => {
-                    const cell = r[ci] ?? ''
-                    const isNum = numericColSet.has(ci)
-                    const align = alignments[ci] || (isNum ? 'right' : 'left')
-                    const pctVal = extractPercentCellValue(cell)
-                    return (
-                      <td
-                        key={ci}
-                        className={isNum ? 'dsh-fleet-md-td-num dsh-fleet-num' : undefined}
-                        style={{ textAlign: align }}
-                      >
-                        {pctVal !== null ? (
-                          <span className="dsh-fleet-md-pct-cell">
-                            <span
-                              className="dsh-fleet-md-pct-bar"
-                              style={{ width: `${pctVal}%` }}
-                              aria-hidden="true"
-                            />
-                            <span className="dsh-fleet-md-pct-val dsh-fleet-num">
-                              {renderInline(cell, onOpenFile)}
-                            </span>
-                          </span>
-                        ) : (
-                          renderInline(cell, onOpenFile)
-                        )}
-                      </td>
-                    )
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <div className="dsh-fleet-md-table-chart">
-          <EChartsInlineTableChart
-            headers={block.header}
-            rows={block.rows}
-            chartType={viewMode}
-            height={240}
-          />
-        </div>
-      )}
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }

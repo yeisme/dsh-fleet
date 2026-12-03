@@ -30,36 +30,11 @@ import {
 } from './pane-helpers.js'
 import { detectWriteScopeOverlap } from './topology-helpers.js'
 import {
-  AgentTraceWaterfall,
-  CHART_COLORS,
-  FleetSwimlaneChart,
-  FleetVelocityStrip,
-  MachineLoadChart,
-} from './charts.jsx'
-import {
-  EChartsActivityArea,
-  EChartsActivityHeatmap,
-  EChartsAgentRadar,
-  EChartsBulkheadSaturation,
-  EChartsCacheEfficiencyChart,
-  EChartsCodeChurnChart,
-  EChartsContextScatter,
-  EChartsCostWaterfall,
-  EChartsPercentileBandChart,
-  EChartsProviderBenchmark,
-  EChartsReliabilityFunnel,
-  EChartsStatusDonut,
-  EChartsTokenCacheBar,
-  EChartsTokenSankey,
-  EChartsToolTreemap,
-  KpiSparkCard,
-} from './echarts-suite.jsx'
-import {
   WithTaskHover,
   paneDisplayTitle,
   paneMachineKey,
   paneWorkBrief,
-} from './hover-card.jsx'
+} from '../ui/primitives/hover-card.jsx'
 import {
   AgentGlyph,
   IconActivity,
@@ -97,6 +72,69 @@ import {
 import { NodeDetailSheet } from './node-detail-sheet.jsx'
 import { TrajectoryComparePanel } from '../features/teams/trajectory-compare.jsx'
 import { UnifiedInboxDrawer, deriveFallbackUnifiedInbox } from '../features/monitor/unified-inbox-drawer.jsx'
+
+const CHART_COLORS = Object.freeze({
+  working: 'var(--fl-tone-working, #007AFF)',
+  blocked: 'var(--fl-tone-blocked, #FF9500)',
+  stalled: 'var(--fl-tone-conflict, #FF3B30)',
+  done: 'var(--fl-tone-done, #34C759)',
+  idle: 'var(--fl-tone-dormant, #8E8E93)',
+  textSecondary: 'var(--fl-text-2, #636366)',
+})
+
+function KpiStatCard({ icon: Icon, tone = 'blue', title, value, subtitle, delta, onClick }) {
+  return (
+    <button
+      type="button"
+      className="dsh-fleet-kpi-card"
+      onClick={onClick}
+      style={{ textAlign: 'left', cursor: onClick ? 'pointer' : 'default' }}
+    >
+      <div className="dsh-fleet-kpi-head">
+        <span className="dsh-fleet-kpi-title">
+          {Icon && <IconTile icon={Icon} tone={tone} size={20} />}
+          <span>{title}</span>
+        </span>
+        {delta && <span className="dsh-fleet-pill dsh-fleet-num">{delta}</span>}
+      </div>
+      <div className="dsh-fleet-kpi-val dsh-fleet-num">{value}</div>
+      {subtitle && <div className="dsh-fleet-kpi-sub">{subtitle}</div>}
+    </button>
+  )
+}
+
+function MachineLoadList({ machines = [], activeMachineFilter = null, onSelectMachine }) {
+  const list = Array.isArray(machines) ? machines : []
+  if (list.length === 0) {
+    return <div className="dsh-fleet-session-empty">暂无主机节点数据</div>
+  }
+  return (
+    <div className="dsh-fleet-session-table">
+      {list.map((m) => {
+        const key = m.label || m.id || 'local'
+        const active = activeMachineFilter === key
+        const total = m.agents ?? m.total ?? 0
+        const working = m.working ?? 0
+        const blocked = m.blocked ?? 0
+        return (
+          <button
+            key={key}
+            type="button"
+            className={`dsh-fleet-session-row${active ? ' dsh-fleet-session-row--active' : ''}`}
+            onClick={() => onSelectMachine?.(active ? null : key)}
+            style={{ width: '100%', textAlign: 'left' }}
+          >
+            <span className={`dsh-fleet-dot ${m.connected === false ? 'dsh-fleet-dot--idle' : (blocked > 0 ? 'dsh-fleet-dot--blocked' : (working > 0 ? 'dsh-fleet-dot--working' : 'dsh-fleet-dot--success'))}`} />
+            <strong style={{ minWidth: 100 }}>{key}</strong>
+            <span className="dsh-fleet-pill dsh-fleet-num">在线 {total}</span>
+            <span className="dsh-fleet-pill dsh-fleet-num">运行 {working}</span>
+            {blocked > 0 && <span className="dsh-fleet-pill dsh-fleet-pill--stale dsh-fleet-num">待审批 {blocked}</span>}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
 
 const WINDOW_MS_DEFAULT = 3_600_000
 const SERIES_BUCKETS = 30
@@ -2401,7 +2439,7 @@ export function MonitorView({
       {activePerspective === 'overview' && (
         <>
           <section className="dsh-fleet-kpi-grid" aria-label="核心执行 KPI 概览">
-            <KpiSparkCard
+            <KpiStatCard
               icon={IconPulse}
               tone="blue"
               title="活跃 Agent"
@@ -2412,10 +2450,9 @@ export function MonitorView({
                   : `在线 ${model.kpis.agents} · 待审批 ${model.kpis.blocked}`
               }
               delta={model.kpis.stalled > 0 ? `停滞 ${model.kpis.stalled}` : `完成 ${model.kpis.done}`}
-              values={workingSpark}
               onClick={() => setStatusFilter((cur) => (cur === 'working' ? null : 'working'))}
             />
-            <KpiSparkCard
+            <KpiStatCard
               icon={IconFlame}
               tone="teal"
               title="Token 吞吐"
@@ -2431,104 +2468,39 @@ export function MonitorView({
                 return `等待采样 · ${count} 会话`
               })()}
               delta={effectiveCacheHitPct !== null ? `缓存命中 ${effectiveCacheHitPct}%` : 'FinOps'}
-              values={tokenHourSpark}
               onClick={() => handleSelectPerspective('finops')}
             />
-            <KpiSparkCard
+            <KpiStatCard
               icon={IconCacheHit}
               tone="emerald"
               title="缓存命中率"
               value={effectiveCacheHitPct !== null ? `${effectiveCacheHitPct}%` : '—'}
               subtitle={model.diagSummary.savedSpawns > 0 ? `L1 节省 ${model.diagSummary.savedSpawns} 次加载` : 'Prompt + L1 缓存'}
               delta={model.diagSummary.hitRatePct !== null ? `L1 ${model.diagSummary.hitRatePct.toFixed(0)}%` : 'Cache'}
-              values={cacheSpark}
               onClick={() => handleSelectPerspective('perf')}
             />
-            <KpiSparkCard
+            <KpiStatCard
               icon={IconServer}
               tone="teal"
               title="节点与并发"
               value={`${connectedHosts} / ${model.machines.length}`}
               subtitle={`${model.remoteCount > 0 ? `远程 ${model.remoteCount} · ` : ''}Bot ${model.botCount}`}
               delta={model.diagSummary.capacitySlots > 0 ? `槽位 ${model.diagSummary.activeSlots}/${model.diagSummary.capacitySlots}` : '主机在线'}
-              values={activeSpark}
               onClick={() => handleSelectPerspective('perf')}
             />
           </section>
 
-          <section aria-label="活跃项目与 60 分钟活跃趋势" className="dsh-fleet-monitor-grid-hero">
+          <section aria-label="活跃项目与会话状态" className="dsh-fleet-monitor-grid-command">
             <SectionCard
-              icon={heroMode === 'matrix' ? IconFolderOpen : IconBarChart}
+              icon={IconFolderOpen}
               tone="blue"
-              title={heroMode === 'matrix' ? '活跃项目' : '状态分布环'}
-              meta={heroMode === 'matrix' ? `${planetaryProjects.length} 个项目 · 单击查看详情` : '点击扇区筛选泳道'}
-              actions={
-                <div className="dsh-fleet-mac-segmented dsh-fleet-mac-segmented--sm" role="tablist" aria-label="态势总览模式">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={heroMode === 'matrix'}
-                    className={`dsh-fleet-mac-seg-btn ${heroMode === 'matrix' ? 'dsh-fleet-mac-seg-btn--active' : ''}`}
-                    onClick={() => setHeroMode('matrix')}
-                  >
-                    <IconLayers size={11} />
-                    <span>项目矩阵</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={heroMode === 'donut'}
-                    className={`dsh-fleet-mac-seg-btn ${heroMode === 'donut' ? 'dsh-fleet-mac-seg-btn--active' : ''}`}
-                    onClick={() => setHeroMode('donut')}
-                  >
-                    <IconBarChart size={11} />
-                    <span>状态分布环</span>
-                  </button>
-                </div>
-              }
+              title="活跃项目"
+              meta={`${planetaryProjects.length} 个项目 · 单击查看详情`}
             >
-              {heroMode === 'matrix' ? (
-                <ProjectHealthMatrix
-                  projects={planetaryProjects}
-                  machineFilter={machineFilter}
-                  onSelectProject={handleSelectProject}
-                />
-              ) : (
-                <EChartsStatusDonut
-                  statusCounts={model.statusCounts}
-                  panes={model.agentPanes}
-                  activeStatusFilter={statusFilter}
-                  onSelectStatus={setStatusFilter}
-                  height={280}
-                />
-              )}
-            </SectionCard>
-
-            <SectionCard
-              icon={IconActivity}
-              tone="blue"
-              title="60 分钟活跃趋势"
-              meta={`运行 ${model.kpis.working}${model.kpis.stalled > 0 ? `（停滞 ${model.kpis.stalled}）` : ''} · 待审批 ${model.kpis.blocked} · 完成 ${model.kpis.done}`}
-            >
-              <EChartsActivityArea series={model.series} height={280} />
-            </SectionCard>
-          </section>
-
-          <section aria-label="舰队吞吐与完成健康" className="dsh-fleet-monitor-card">
-            <FleetVelocityStrip panes={model.agentPanes} telemetry={telemetry || model} now={now} />
-          </section>
-
-          <section className="dsh-fleet-monitor-grid-command" aria-label="实时活动与会话状态">
-            <SectionCard icon={IconClock} tone="blue" title="60 分钟实时泳道" meta={`${filteredLanes.length} / ${model.lanes.length} 个 Agent`}>
-              <FleetSwimlaneChart
-                lanes={filteredLanes}
-                panes={model.agentPanes}
-                windowStart={model.windowStart}
-                windowMs={model.windowMs}
-                now={now}
-                onSelectPane={handleInspectPane}
-                onPinPane={effectivePin}
-                onOpenTerminal={onOpenTerminal}
+              <ProjectHealthMatrix
+                projects={planetaryProjects}
+                machineFilter={machineFilter}
+                onSelectProject={handleSelectProject}
               />
             </SectionCard>
             <SectionCard icon={IconLayers} tone="slate" title="会话状态" meta={`${model.agentPanes.length} 个会话`}>
@@ -2575,147 +2547,56 @@ export function MonitorView({
 
           <ConnectionHealthCard diagnostics={effectiveDiagnostics} />
 
-          <section aria-label="缓存效率与分位延迟带" className="dsh-fleet-monitor-grid-analysis">
-            <SectionCard
-              icon={IconCacheHit}
-              tone="emerald"
-              title="缓存命中与合并"
-              meta="L1 · SWR · Singleflight · Miss"
-            >
-              <EChartsCacheEfficiencyChart cacheStats={model.diagSummary.cacheStats} height={248} />
-            </SectionCard>
-
-            <SectionCard
-              icon={IconTimer}
-              tone="blue"
-              title="分位延迟带与并发 (P50 / P90 / P99)"
-              meta={`SLO ${model.latencySloMs}ms 基准`}
-            >
-              <EChartsPercentileBandChart
-                latencySeries={model.latencySeries}
-                sloMs={model.latencySloMs}
-                height={248}
-              />
-            </SectionCard>
-          </section>
-
-          <section aria-label="并发通道与多机负载" className="dsh-fleet-monitor-grid-split">
-            <SectionCard
-              icon={IconCircuit}
-              tone="amber"
-              title="并发通道与熔断"
-              meta="git-read · git-write · fs-io · probe"
-            >
-              <EChartsBulkheadSaturation schedulerStats={model.diagSummary.schedulerStats} height={232} />
-            </SectionCard>
-
-            <SectionCard
-              icon={IconServer}
-              tone="slate"
-              title="多机健康与节点负载"
-              meta={`${model.machines.length} 台主机 · 点击按主机筛选`}
-            >
-              <MachineLoadChart
-                machines={model.machines}
-                activeMachineFilter={machineFilter}
-                onSelectMachine={setMachineFilter}
-              />
-            </SectionCard>
-          </section>
+          <SectionCard
+            icon={IconServer}
+            tone="slate"
+            title="多机健康与节点负载"
+            meta={`${model.machines.length} 台主机 · 点击按主机筛选`}
+          >
+            <MachineLoadList
+              machines={model.machines}
+              activeMachineFilter={machineFilter}
+              onSelectMachine={setMachineFilter}
+            />
+          </SectionCard>
         </>
       )}
 
       {/* Perspective 3: 成本与效能 (finops) */}
       {activePerspective === 'finops' && (
         <>
-          <section aria-label="FinOps 成本瀑布与多引擎基准" className="dsh-fleet-monitor-grid-analysis">
-            <SectionCard
-              icon={IconCoins}
-              tone="emerald"
-              title="FinOps 成本与缓存省费瀑布"
-              meta="原始输入 → 缓存减免 → 输出 → 净额"
-              actions={<span className="dsh-fl-est" data-finops-estimate="true">估算参考</span>}
-            >
-              <EChartsCostWaterfall
-                costWaterfall={model.costWaterfall}
-                usageLeaders={filteredUsageLeaders}
-                panes={model.agentPanes}
-                height={252}
-              />
-            </SectionCard>
-
-            <SectionCard
-              icon={IconBolt}
-              tone="blue"
-              title="多引擎效能基准对比"
-              meta="Claude · Codex · Gemini · OpenCode · Pi · DSH"
-            >
-              <EChartsProviderBenchmark providerBenchmark={model.providerBenchmark} height={252} />
-            </SectionCard>
-          </section>
-
-          <section aria-label="Token 成本桑基图与缓存命中排行" className="dsh-fleet-monitor-grid-weighted">
-            <SectionCard
-              icon={IconNetwork}
-              tone="teal"
-              title="Token 成本流向桑基图"
-              meta="主机 → Agent → 缓存/输入/输出"
-            >
-              <EChartsTokenSankey
-                sankeyFlows={model.sankeyFlows}
-                panes={model.agentPanes}
-                usageLeaders={filteredUsageLeaders}
-                height={252}
-                onSelectNode={(node) => {
-                  if (node.col === 0 && node.key) {
-                    setMachineFilter((cur) => (cur === node.key ? null : node.key))
-                  }
-                }}
-              />
-            </SectionCard>
-
-            <SectionCard
-              icon={IconFlame}
-              tone="teal"
-              title="Token 消耗与缓存命中排行"
-              meta={`${filteredUsageLeaders.length} 个会话 · 点击查看详情`}
-            >
-              <EChartsTokenCacheBar
-                usageLeaders={filteredUsageLeaders}
-                onSelectPane={handleInspectPane}
-                height={252}
-              />
-            </SectionCard>
-          </section>
-
-          <section aria-label="上下文水位矩阵与工具调用分布" className="dsh-fleet-monitor-grid-split">
-            <SectionCard
-              icon={IconLayers}
-              tone="amber"
-              title="上下文水位气泡矩阵"
-              meta="轮次 × 上下文% · 80% 预警线"
-            >
-              <EChartsContextScatter
-                contextMatrix={model.contextMatrix}
-                panes={model.agentPanes}
-                height={236}
-                onSelectPane={handleInspectPane}
-              />
-            </SectionCard>
-
-            <SectionCard
-              icon={IconBarChart}
-              tone="emerald"
-              title="工具调用分布矩形树图"
-              meta="Read · Edit · Bash · Search · MCP"
-            >
-              <EChartsToolTreemap
-                toolMix={model.toolMix}
-                panes={model.agentPanes}
-                height={236}
-              />
-            </SectionCard>
-          </section>
+          <SectionCard
+            icon={IconCoins}
+            tone="emerald"
+            title="Token 消耗与成本排行"
+            meta={`${filteredUsageLeaders.length} 个会话 · 点击查看详情`}
+            actions={<span className="dsh-fl-est" data-finops-estimate="true">估算参考</span>}
+          >
+            {filteredUsageLeaders.length === 0 ? (
+              <div className="dsh-fleet-session-empty">当前暂无 Token 采样记录</div>
+            ) : (
+              <div className="dsh-fleet-session-table">
+                {filteredUsageLeaders.slice(0, 16).map((item, idx) => (
+                  <button
+                    key={item.paneId || idx}
+                    type="button"
+                    className="dsh-fleet-session-row"
+                    style={{ width: '100%', textAlign: 'left' }}
+                    onClick={() => item.paneId && handleInspectPane(item.paneId)}
+                  >
+                    <strong style={{ minWidth: 140 }}>{item.label || item.paneId}</strong>
+                    <span className="dsh-fleet-pill dsh-fleet-num">{formatCompactTokens(item.totalTokens || 0)} tok</span>
+                    {finite(item.cacheHitPercent) && (
+                      <span className="dsh-fleet-pill dsh-fleet-num">缓存 {Math.round(item.cacheHitPercent)}%</span>
+                    )}
+                    {finite(item.costUsd) && item.costUsd > 0 && (
+                      <span className="dsh-fleet-pill dsh-fleet-num">${item.costUsd.toFixed(4)}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </SectionCard>
         </>
       )}
 
@@ -2782,118 +2663,6 @@ export function MonitorView({
                   />
                 )}
               </SectionCard>
-
-          <SectionCard
-            icon={IconWaterfall}
-            tone="blue"
-            title="Agent Turn 追踪瀑布流"
-            meta="OpenTelemetry Span 时间线"
-            actions={
-              <label className="dsh-fl-tpick">
-                <span>会话范围</span>
-                <AppleSelect
-                  size="compact"
-                  value={tracePaneId}
-                  onChange={setTracePaneId}
-                  ariaLabel="选择追踪瀑布流会话"
-                  options={tracePaneOptions}
-                />
-              </label>
-            }
-          >
-            <AgentTraceWaterfall
-              traceSpans={scopedTraceSpans}
-              panes={model.agentPanes}
-              selectedPaneId={tracePaneId === ALL_TRACE_PANES ? null : tracePaneId}
-              onSelectPane={handleInspectPane}
-            />
-          </SectionCard>
-
-          <section aria-label="代码变更统计与任务执行漏斗" className="dsh-fleet-monitor-grid-split">
-            <SectionCard
-              icon={IconGitMerge}
-              tone="emerald"
-              title="代码变更统计"
-              meta="+新增行 / -删除行 / 修改文件数"
-            >
-              <EChartsCodeChurnChart
-                codeChurn={model.codeChurn}
-                onSelectPane={handleInspectPane}
-                height={244}
-              />
-            </SectionCard>
-
-            <SectionCard
-              icon={IconPulse}
-              tone="blue"
-              title="任务执行漏斗"
-              meta={(() => {
-                const rf = model.reliabilityFunnel
-                const parts = ['总任务 → 活跃执行 → 通过检查 → 完成']
-                if (finite(rf?.toolCallsTotal) && rf.toolCallsTotal > 0) {
-                  parts.push(`工具 ${formatCompactTokens(rf.toolCallsTotal)}`)
-                }
-                if (finite(rf?.toolSuccessRate)) {
-                  parts.push(`成功率 ${rf.toolSuccessRate.toFixed(1)}%`)
-                }
-                return parts.join(' · ')
-              })()}
-              actions={(() => {
-                const rf = model.reliabilityFunnel
-                const err = finite(rf?.errorCount) ? rf.errorCount : 0
-                const intr = finite(rf?.interruptedCount) ? rf.interruptedCount : 0
-                if (err <= 0 && intr <= 0) return null
-                return (
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    {err > 0 && (
-                      <span className="dsh-fleet-pill dsh-fleet-num" style={{ color: CHART_COLORS.stalled }}>
-                        异常 {err}
-                      </span>
-                    )}
-                    {intr > 0 && (
-                      <span className="dsh-fleet-pill dsh-fleet-num" style={{ color: CHART_COLORS.textSecondary }}>
-                        中断 {intr}
-                      </span>
-                    )}
-                  </div>
-                )
-              })()}
-            >
-              <EChartsReliabilityFunnel reliabilityFunnel={model.reliabilityFunnel} height={244} />
-            </SectionCard>
-          </section>
-
-          <section aria-label="24 小时活跃节律与五维效能雷达" className="dsh-fleet-monitor-grid-split">
-            <SectionCard
-              icon={IconFlame}
-              tone="amber"
-              title="24 小时活跃节律热力图"
-              meta="活跃样本 · 事件 · Token 分位"
-            >
-              <EChartsActivityHeatmap
-                heatmap24h={model.heatmap24h}
-                panes={model.agentPanes}
-                events={model.events}
-                now={now}
-                height={232}
-              />
-            </SectionCard>
-
-            <SectionCard
-              icon={IconGauge}
-              tone="teal"
-              title="五维效能雷达罗盘"
-              meta="Agent 个体 vs 舰队基线"
-            >
-              <EChartsAgentRadar
-                radarSeries={model.radarSeries}
-                panes={model.agentPanes}
-                selectedPaneId={radarPaneId}
-                onSelectPane={(pid) => setRadarPaneId(pid)}
-                height={232}
-              />
-            </SectionCard>
-          </section>
 
           <SectionCard
             icon={IconActivity}

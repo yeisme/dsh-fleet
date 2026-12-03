@@ -212,19 +212,9 @@ describe('V21 Chinese Anomaly Localization & Clean DSH Native Fallback Titles', 
 })
 
 describe('V21 Status Tray Deduplication, Elicitation/Plan Surfacing & Monitor byEngine Backfill', () => {
-  it('verifies status-tray deduplicates stalled/unread from FleetTrayAlert and surfaces ACP elicitation + plan badges', () => {
-    const traySrc = fs.readFileSync(path.join(ROOT, 'src/fleet/status-tray.jsx'), 'utf8')
-    assert.ok(traySrc.includes('isPanePendingElicitation'), 'status-tray must detect ACP pendingElicitation')
-    assert.ok(traySrc.includes('planProgressOf'), 'status-tray must extract ACP plan progress')
-    assert.ok(traySrc.includes('data-fleet-tray-elicitations="true"'), 'status-tray renders elicitation section')
-    assert.ok(traySrc.includes('data-fleet-tray-plan="true"'), 'status-tray renders plan progress badge')
-    // FleetTrayAlert must not duplicate stalled or unread counts
-    const alertIdx = traySrc.indexOf('export function FleetTrayAlert')
-    assert.ok(alertIdx > 0)
-    const alertSrc = traySrc.slice(alertIdx)
-    assert.equal(alertSrc.includes('卡顿'), false, 'FleetTrayAlert must not duplicate stalled badge')
-    assert.equal(alertSrc.includes('就绪'), false, 'FleetTrayAlert must not duplicate unread badge')
-    assert.ok(alertSrc.includes('待审批') && alertSrc.includes('待回答'), 'FleetTrayAlert handles urgent approval + elicitation only')
+  it('verifies status-tray.jsx and composer-chip.jsx are removed in V25 Phase 3B', () => {
+    assert.equal(fs.existsSync(path.join(ROOT, 'src/fleet/status-tray.jsx')), false)
+    assert.equal(fs.existsSync(path.join(ROOT, 'src/fleet/composer-chip.jsx')), false)
   })
 
   it('verifies monitor-view backfills live token/cost/cache KPIs from telemetry.byEngine when usageLeaders is omitted', () => {

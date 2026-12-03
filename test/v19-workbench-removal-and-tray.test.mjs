@@ -127,8 +127,6 @@ describe('V19 Obsolete Workbench Deletion & File Tree Integrity', () => {
       'src/fleet/node-detail-sheet.jsx',
       'src/ui/sheets/node-detail-sheet.jsx',
       'src/ui/sheets/planet-detail-sheet.jsx',
-      'src/ui/primitives/command-palette.jsx',
-      'src/fleet/charts.jsx',
       'src/fleet/monitor-view.jsx',
       'src/fleet/topology-view.jsx',
       'src/fleet/structure-views.jsx',
@@ -141,10 +139,12 @@ describe('V19 Obsolete Workbench Deletion & File Tree Integrity', () => {
     }
   })
 
-  it('updates scripts/taste-gate.mjs to crawl strictly 4 views without workspace', () => {
-    assert.deepEqual([...TASTE_DEFAULT_VIEWS], ['monitor', 'topology', 'teams', 'connections'])
+  it('updates scripts/taste-gate.mjs to crawl strictly 3 views without workspace', () => {
+    assert.deepEqual([...TASTE_DEFAULT_VIEWS], ['live', 'teams', 'nodes'])
     const tasteSrc = fs.readFileSync(path.join(ROOT, 'scripts/taste-gate.mjs'), 'utf8')
-    assert.ok(tasteSrc.includes("teams: ['编队管理', 'Agent Teams', 'Teams']"))
+    assert.ok(tasteSrc.includes("live: ['实时运行'"))
+    assert.ok(tasteSrc.includes("teams: ['团队协作'"))
+    assert.ok(tasteSrc.includes("nodes: ['节点与引擎'"))
     assert.doesNotMatch(tasteSrc, /workspace:\s*\[/)
   })
 })
@@ -300,18 +300,21 @@ describe('V19 Component Rendering & Shell Contracts', { skip: !hasBun && 'bun is
     paneViewMod = buildMod('src/fleet/pane-view.jsx', 'v19-pane-view.bundle.js')
   })
 
-  it('FleetView exposes strictly 4 nav tabs, V19_TEAMS_VIEW_MOUNT, initialView/requestedView, and zero 工作台', () => {
+  it('FleetView exposes strictly 3 nav tabs, V19_TEAMS_VIEW_MOUNT, initialView/requestedView, route aliases, and zero 工作台', () => {
     const { FleetView, FLEET_PAGE_VIEWS, normalizePageView } = fleetMod
-    assert.deepEqual([...FLEET_PAGE_VIEWS], ['monitor', 'topology', 'teams', 'connections'])
-    assert.equal(normalizePageView('workspace'), 'monitor')
+    assert.deepEqual([...FLEET_PAGE_VIEWS], ['live', 'teams', 'nodes'])
+    assert.equal(normalizePageView('workspace'), 'live')
+    assert.equal(normalizePageView('monitor'), 'live')
+    assert.equal(normalizePageView('topology'), 'live')
+    assert.equal(normalizePageView('connections'), 'nodes')
     assert.equal(normalizePageView('teams'), 'teams')
 
     const stubTransport = { subscribe: () => () => {}, close: () => {}, getMachines: async () => ({ ok: true, machines: [] }) }
     const rawTree = FleetView({ transport: stubTransport, initialView: 'teams' })
     const expandedTree = expandTree(rawTree)
-    const tabs = collectNodes(expandedTree, (n) => n.props?.role === 'tab')
-    assert.equal(tabs.length, 4)
-    assert.deepEqual(tabs.map((t) => textOf(t).trim()), ['监控大盘', '拓扑结构', '编队管理', '连接管理'])
+    const tabs = collectNodes(expandedTree, (n) => n.props?.role === 'tab' && n.props?.['data-fleet-nav'])
+    assert.equal(tabs.length, 3)
+    assert.deepEqual(tabs.map((t) => textOf(t).trim()), ['实时运行', '团队协作', '节点与引擎'])
 
     const teamsPane = collectNodes(expandedTree, (n) => n.props?.['data-fleet-view'] === 'teams')
     assert.equal(teamsPane.length, 1, 'TeamsView should mount cleanly with data-fleet-view="teams"')
@@ -469,7 +472,6 @@ describe('V19 Hard Rules & CSS Budget Enforcement', () => {
       'src/app/fleet-view-impl.jsx',
       'src/fleet/monitor-view.jsx',
       'src/features/monitor/index.js',
-      'src/fleet/charts.jsx',
       'src/fleet/topology-view.jsx',
       'src/fleet/structure-views.jsx',
       'src/fleet/topology-helpers.js',
@@ -478,13 +480,11 @@ describe('V19 Hard Rules & CSS Budget Enforcement', () => {
       'src/ui/sheets/planet-detail-sheet.jsx',
       'src/fleet/pane-view.jsx',
       'src/fleet/file-preview-pane.jsx',
-      'src/ui/primitives/command-palette.jsx',
       'src/features/teams/index.jsx',
+      'src/features/teams/bots-section.jsx',
       'src/features/teams/team-board.jsx',
       'src/features/teams/team-launcher-drawer.jsx',
       'src/features/teams/team-waterfall.jsx',
-      'src/fleet/status-tray.jsx',
-      'src/fleet/composer-chip.jsx',
     ]
     const emojiRe = /[\u{1F000}-\u{1FAFF}]/u
     const stateDoneRe = new RegExp(['state', 'done'].join('-'))

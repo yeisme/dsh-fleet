@@ -5,10 +5,8 @@ import fs from 'node:fs'
 const component = fs.readFileSync(new URL('../src/ui/primitives/apple-select.jsx', import.meta.url), 'utf8')
 const consumers = [
   '../src/app/fleet-view-impl.jsx',
-  '../src/features/connections/sections/bots/index.jsx',
-  '../src/fleet/echarts-suite.jsx',
+  '../src/features/teams/bots-section.jsx',
   '../src/fleet/plugin-config.jsx',
-  '../src/fleet/charts.jsx',
 ]
 
 test('AppleSelect contains the Sequoia interaction surface', () => {

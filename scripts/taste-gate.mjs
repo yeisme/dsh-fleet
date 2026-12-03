@@ -26,10 +26,9 @@ export const TASTE_REPORT_VERSION = 'v15-taste-gate/1'
 export const DEFAULT_PORT = 3082
 export const DEFAULT_PROTECT_PORT = 3081
 export const DEFAULT_VIEWS = Object.freeze([
-  'monitor',
-  'topology',
+  'live',
   'teams',
-  'connections',
+  'nodes',
 ])
 export const DEFAULT_VIEWPORTS = Object.freeze([
   { width: 1440, height: 900, label: '1440x900' },
@@ -542,9 +541,11 @@ function buildDomSnapshotScript() {
       return true;
     };
     const scopeRoots = document.querySelectorAll('.dsh-fleet-monitor, .dsh-fleet-connections, .connections-page, .dsh-fleet-root');
+    let visibleScopeRootCount = 0;
     const seenLeaves = new Set();
     for (const scope of scopeRoots) {
       if (!isVisible(scope)) continue;
+      visibleScopeRootCount += 1;
       const cards = scope.querySelectorAll('[class*="card"], [class*="group"], [class*="panel"], [class*="diag"], [class*="matrix"]');
       for (const el of cards) {
         if (!isVisible(el) || seenLeaves.has(el)) continue;
@@ -645,6 +646,7 @@ function buildDomSnapshotScript() {
     const visibleText = (rootEl ? rootEl.innerText : document.body.innerText) || '';
 
     return {
+      scopeRootCount: visibleScopeRootCount,
       collisionGroups,
       clippingGroups,
       nestingChains,
@@ -775,7 +777,12 @@ export function evaluateDomSnapshot(snapshot, contextLabel = 'default') {
     || (snapshot?.motion?.transitionDuration && snapshot.motion.transitionDuration !== '0s'),
   )
 
+  const scopeRootCount = Number.isFinite(snapshot?.scopeRootCount) ? snapshot.scopeRootCount : null
+  const missingScopeRoot = scopeRootCount === 0
+
   return {
+    scopeRootCount,
+    missingScopeRoot,
     collisions,
     clippings,
     nestingViolations,
@@ -1017,6 +1024,7 @@ export async function runLiveTasteGate({
   const allOpacity = []
   const allContrast = []
   const allCopy = []
+  const missingScopeContexts = []
   const consoleErrors = []
   const pageErrors = []
   let motionActiveCount = 0
@@ -1025,10 +1033,12 @@ export async function runLiveTasteGate({
   let browserError = null
 
   const viewTabMatchers = {
-    monitor: ['监控大盘', '监控', 'Monitor'],
+    live: ['实时运行', '监控大盘', 'Live'],
+    teams: ['团队协作', '编队管理', 'Agent Teams', 'Teams'],
+    nodes: ['节点与引擎', '连接管理', 'Nodes', 'Connections'],
+    monitor: ['实时运行', '监控大盘', 'Monitor'],
     topology: ['拓扑结构', '拓扑', 'Topology'],
-    teams: ['编队管理', 'Agent Teams', 'Teams'],
-    connections: ['连接管理', '连接', '设置', 'Connections'],
+    connections: ['节点与引擎', '连接管理', 'Connections'],
   }
 
   const switchViewScript = (viewName) => {
@@ -1076,6 +1086,7 @@ export async function runLiveTasteGate({
             const snapshot = parseAgentBrowserEval(evalRes.stdout)
             if (snapshot && typeof snapshot === 'object') {
               const ev = evaluateDomSnapshot(snapshot, ctx)
+              if (ev.missingScopeRoot) missingScopeContexts.push(ctx)
               allCollisions.push(...ev.collisions)
               allClippings.push(...ev.clippings)
               allNesting.push(...ev.nestingViolations)
@@ -1168,15 +1179,17 @@ export async function runLiveTasteGate({
       id: 'nesting',
       category: 'taste',
       name: 'Card nesting depth <= 2 (nesting)',
-      status: !browserError && allNesting.length === 0 ? 'pass' : 'fail',
-      ok: !browserError && allNesting.length === 0,
+      status: !browserError && missingScopeContexts.length === 0 && allNesting.length === 0 ? 'pass' : 'fail',
+      ok: !browserError && missingScopeContexts.length === 0 && allNesting.length === 0,
       summary: browserError
         ? `browser error: ${browserError}`
-        : allNesting.length === 0
-          ? 'all sampled cards <= 2 bordered frames'
-          : `${allNesting.length} over-nested card(s) (> 2 frames)`,
+        : missingScopeContexts.length > 0
+          ? `0 scope roots found in ${missingScopeContexts.length} view snapshot(s): ${missingScopeContexts.slice(0, 4).join(', ')}`
+          : allNesting.length === 0
+            ? 'all sampled cards <= 2 bordered frames'
+            : `${allNesting.length} over-nested card(s) (> 2 frames)`,
       durationMs: 0,
-      details: { count: allNesting.length, hits: allNesting.slice(0, 20) },
+      details: { count: allNesting.length, missingScopeContexts, hits: allNesting.slice(0, 20) },
     },
     {
       id: 'no-violet-chrome',

@@ -60,7 +60,7 @@ describe('V13 Monitor 4-Views & Sync Diagnostics Static Gates', () => {
   const syncSrc = readFileSync(SYNC_PATH, 'utf8')
   const monitorCss = readFileSync(MONITOR_CSS_PATH, 'utf8')
 
-  it('wires all 4 segmented perspectives, all V13 charts, and all required V2 industry icons', () => {
+  it('wires all 4 segmented perspectives, zero ECharts, and all required V2 industry icons', () => {
     for (const perspective of [
       "key: 'overview', label: '总览'",
       "key: 'perf', label: '性能与缓存'",
@@ -70,30 +70,17 @@ describe('V13 Monitor 4-Views & Sync Diagnostics Static Gates', () => {
       assert.ok(monitorSrc.includes(perspective), `missing perspective definition: ${perspective}`)
     }
 
-    for (const chart of [
-      'KpiSparkCard',
-      'EChartsStatusDonut',
-      'EChartsActivityArea',
-      'FleetSwimlaneChart',
-      'FleetVelocityStrip',
-      'EChartsCacheEfficiencyChart',
-      'EChartsPercentileBandChart',
-      'EChartsBulkheadSaturation',
-      'MachineLoadChart',
-      'EChartsCostWaterfall',
-      'EChartsProviderBenchmark',
-      'EChartsTokenSankey',
-      'EChartsTokenCacheBar',
-      'EChartsContextScatter',
-      'EChartsToolTreemap',
-      'AgentTraceWaterfall',
-      'EChartsCodeChurnChart',
-      'EChartsReliabilityFunnel',
-      'EChartsActivityHeatmap',
-      'EChartsAgentRadar',
+    assert.equal(/ECharts|echarts-suite|charts\.jsx/i.test(monitorSrc), false, 'monitor-view.jsx must contain zero ECharts')
+    for (const component of [
+      'KpiStatCard',
+      'MachineLoadList',
+      'ProjectHealthMatrix',
+      'SessionStatusTable',
+      'RuntimeDiagnosticsStrip',
+      'ConnectionHealthCard',
       'AppleSelect',
     ]) {
-      assert.match(monitorSrc, new RegExp(`\\b${chart}\\b`), `monitor-view.jsx must wire ${chart}`)
+      assert.match(monitorSrc, new RegExp(`\\b${component}\\b`), `monitor-view.jsx must wire ${component}`)
     }
 
     for (const icon of [
@@ -333,25 +320,22 @@ describe('V13 Monitor 4-Views & Sync Diagnostics Runtime Rendering', { skip: !ha
     assert.equal(filterTraceSpansByPane(sampleTelemetry.traceSpans, 'p99'), null)
   })
 
-  it('renders all 4 perspectives cleanly end-to-end with expected V13 charts and zero native <select>', () => {
+  it('renders all 4 perspectives cleanly end-to-end without ECharts and with zero native <select>', () => {
     const { MonitorView } = monitorMod
-    const ariaLabels = (tree) => tree.props.map((n) => n.props?.['aria-label']).filter(Boolean)
 
     // 1. Overview
     const overviewEl = renderTree(
       MonitorView({ state: sampleState, telemetry: sampleTelemetry, diagnostics: sampleDiagnostics, now, perspective: 'overview' }),
     )
     const overview = collectTree(overviewEl)
-    const overviewAria = ariaLabels(overview).join(' | ')
     assert.equal(overviewEl.props['data-monitor-perspective'], 'overview')
     assert.equal(
-      overview.props.filter((n) => typeof n.props?.className === 'string' && n.props.className.includes('dsh-fleet-kpi-card ')).length,
+      overview.props.filter((n) => typeof n.props?.className === 'string' && n.props.className.includes('dsh-fleet-kpi-card')).length,
       4,
-      'overview must render 4 executive KpiSparkCards',
+      'overview must render 4 executive KpiStatCards',
     )
-    assert.ok(overviewAria.includes('最近 60 分钟舰队多序列活跃面积图'))
-    assert.ok(overviewAria.includes('舰队吞吐与完成健康'))
-    assert.ok(overview.texts.join(' ').includes('60 分钟实时泳道'))
+    assert.ok(overview.texts.join(' ').includes('活跃项目'))
+    assert.ok(overview.texts.join(' ').includes('会话状态'))
     assert.ok(overview.texts.join(' ').includes('待处理'))
     assert.equal(overview.tags.includes('select'), false)
 
@@ -360,16 +344,13 @@ describe('V13 Monitor 4-Views & Sync Diagnostics Runtime Rendering', { skip: !ha
       MonitorView({ state: sampleState, telemetry: sampleTelemetry, now, perspective: 'perf' }),
     )
     const perf = collectTree(perfEl)
-    const perfAria = ariaLabels(perf).join(' | ')
     assert.equal(perfEl.props['data-monitor-perspective'], 'perf')
-    assert.ok(perfAria.includes('多级缓存命中与请求合并效率图'))
-    assert.ok(perfAria.includes('P50/P90/P99 分位延迟带与并发叠加图'))
-    assert.ok(perfAria.includes('并发舱壁车道饱和度与熔断状态图'))
     assert.ok(perf.texts.join(' ').includes('清空缓存'))
     assert.ok(perf.texts.join(' ').includes('刷新诊断'))
     assert.ok(perf.texts.join(' ').includes('87.5%'))
     assert.ok(perf.texts.join(' ').includes('175 次'))
     assert.ok(perf.texts.join(' ').includes('3 / 15'))
+    assert.ok(perf.texts.join(' ').includes('多机健康与节点负载'))
     assert.equal(perf.tags.includes('select'), false)
 
     // 3. FinOps (also verifies legacy section="efficiency" mapping)
@@ -377,30 +358,19 @@ describe('V13 Monitor 4-Views & Sync Diagnostics Runtime Rendering', { skip: !ha
       MonitorView({ state: sampleState, telemetry: sampleTelemetry, now, section: 'efficiency' }),
     )
     const finops = collectTree(finopsEl)
-    const finopsAria = ariaLabels(finops).join(' | ')
     assert.equal(finopsEl.props['data-monitor-perspective'], 'finops')
-    assert.ok(finopsAria.includes('FinOps Token 成本与 Prompt Cache 省费瀑布图'))
-    assert.ok(finopsAria.includes('多引擎效能对比图'))
-    assert.ok(finopsAria.includes('Token 成本流向桑基图'))
-    assert.ok(finopsAria.includes('Token 消耗与缓存构成堆叠柱状图'))
-    assert.ok(finopsAria.includes('上下文水位气泡散点矩阵'))
-    assert.ok(finopsAria.includes('工具调用分布矩形树图'))
+    assert.ok(finops.texts.join(' ').includes('Token 消耗与成本排行'))
     assert.ok(finops.texts.includes('估算参考'))
     assert.equal(finops.tags.includes('select'), false)
 
-    // 4. Delivery (verifies AgentTraceWaterfall + AppleSelect pane selector & zero <select>)
+    // 4. Delivery (verifies waterfall + event stream & zero <select>)
     const deliveryEl = renderTree(
       MonitorView({ state: sampleState, telemetry: sampleTelemetry, now, perspective: 'delivery' }),
     )
     const delivery = collectTree(deliveryEl)
-    const deliveryAria = ariaLabels(delivery).join(' | ')
     assert.equal(deliveryEl.props['data-monitor-perspective'], 'delivery')
-    assert.ok(deliveryAria.includes('OpenTelemetry Agent Turn 耗时瀑布流'))
-    assert.ok(deliveryAria.includes('选择追踪瀑布流会话'))
-    assert.ok(deliveryAria.includes('多 Worktree 代码增删变动双向柱状图'))
-    assert.ok(deliveryAria.includes('任务生命周期与审批流转漏斗图'))
-    assert.ok(deliveryAria.includes('24 小时活跃强度热力图'))
-    assert.ok(deliveryAria.includes('五维效能雷达罗盘'))
+    assert.ok(delivery.texts.join(' ').includes('跨代理轨迹与异常'))
+    assert.ok(delivery.texts.join(' ').includes('全局实时事件流'))
     assert.equal(delivery.tags.includes('select'), false)
   })
 
