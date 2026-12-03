@@ -313,7 +313,8 @@ describe('V25 Phase 0: Safety Net & Characterization', () => {
     })
 
     assert.equal(res.ok, true)
-    assert.equal(res.syncedSessions, 2)
+    // V25 dual-track: only the ACP session is synced; Herdr pane is never written to DSH
+    assert.equal(res.syncedSessions, 1)
     assert.equal(nativeSession.seq, nativeSeqBefore)
 
     const acpBinding = await bindingStore.get('fleet-acp-claude-42')

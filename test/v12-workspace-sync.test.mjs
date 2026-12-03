@@ -33,39 +33,44 @@ async function fixture() {
   return { root, project, bindingsPath, workspaceRegistry, sessions, workspaces, attached, archived, bindingStore: createBindingStore({ bindingsPath }) }
 }
 
-function pane(id, project, extra = {}) {
-  return { id, paneId: id, workspaceId: 'herdr-project', tabId: `tab-${id}`, cwd: project, workspaceLabel: 'Project', agent: { kind: 'claude' }, status: 'working', lastActivityAt: 1_700_000_000_000, ...extra }
+function acpSession(id, project, extra = {}) {
+  return { id, paneId: id, workspaceId: 'acp-project', tabId: `tab-${id}`, cwd: project, workspaceLabel: 'Project', agent: { kind: 'claude' }, status: 'working', lastActivityAt: 1_700_000_000_000, ...extra }
 }
 
-test('binding ids are stable, safe, and bounded', () => {
-  const id = bindingSessionId('herdr', 'pane/with spaces?')
-  assert.equal(id, bindingSessionId('herdr', 'pane/with spaces?'))
-  assert.match(id, /^fleet-herdr-[a-zA-Z0-9_-]+$/)
+test('binding ids are stable, safe, bounded, and ACP-only', () => {
+  const id = bindingSessionId('acp', 'pane/with spaces?')
+  assert.equal(id, bindingSessionId('acp', 'pane/with spaces?'))
+  assert.match(id, /^fleet-acp-[a-zA-Z0-9_-]+$/)
   assert.ok(id.length <= 64)
+  assert.throws(() => bindingSessionId('herdr', 'p1'), /only supports runtime="acp"/)
 })
 
-test('one project maps to one native workspace and each pane attaches idempotently', async (t) => {
+test('one project maps to one native workspace and each ACP session attaches idempotently', async (t) => {
   const f = await fixture()
   t.after(() => fs.rm(f.root, { recursive: true, force: true }))
-  const panes = [pane('pane-a', f.project), pane('pane-b', f.project, { tabId: 'tab-2' }), pane('shell', f.project, { agent: null, engine: 'shell' }), pane('remote', f.project, { machineId: 'other-machine' }), pane('old', f.project, { status: 'idle', lastActivityAt: 1_600_000_000_000 })]
-  const first = await reconcileHerdrToDshWorkspaces({ panes, prefs: DEFAULT_SYNC_PREFS, workspaceRegistry: f.workspaceRegistry, sessions: f.sessions, bindingStore: f.bindingStore, now: () => 1_700_000_000_000 })
-  const second = await reconcileHerdrToDshWorkspaces({ panes, prefs: DEFAULT_SYNC_PREFS, workspaceRegistry: f.workspaceRegistry, sessions: f.sessions, bindingStore: f.bindingStore, now: () => 1_700_000_000_000 })
+  const acpSessions = [
+    acpSession('acp-a', f.project),
+    acpSession('acp-b', f.project, { tabId: 'tab-2' }),
+    acpSession('team-c', f.project, { origin: 'team' }),
+  ]
+  const first = await reconcileHerdrToDshWorkspaces({ acpSessions, prefs: DEFAULT_SYNC_PREFS, workspaceRegistry: f.workspaceRegistry, sessions: f.sessions, bindingStore: f.bindingStore, now: () => 1_700_000_000_000 })
+  const second = await reconcileHerdrToDshWorkspaces({ acpSessions, prefs: DEFAULT_SYNC_PREFS, workspaceRegistry: f.workspaceRegistry, sessions: f.sessions, bindingStore: f.bindingStore, now: () => 1_700_000_000_000 })
   assert.equal(first.syncedWorkspaces, 1)
   assert.equal(first.syncedSessions, 2)
   assert.equal(second.syncedWorkspaces, 1)
   assert.equal(f.workspaces.size, 1)
-  assert.deepEqual(f.attached, [bindingSessionId('herdr', 'pane-a'), bindingSessionId('herdr', 'pane-b')])
+  assert.deepEqual(f.attached, [bindingSessionId('acp', 'acp-a'), bindingSessionId('acp', 'acp-b')])
   assert.equal((await f.bindingStore.list()).length, 2)
 })
 
 test('hidden project archives bindings without killing a process', async (t) => {
   const f = await fixture()
   t.after(() => fs.rm(f.root, { recursive: true, force: true }))
-  await reconcileHerdrToDshWorkspaces({ panes: [pane('pane-a', f.project)], prefs: DEFAULT_SYNC_PREFS, workspaceRegistry: f.workspaceRegistry, sessions: f.sessions, bindingStore: f.bindingStore, now: () => 1_700_000_000_000 })
-  const result = await reconcileHerdrToDshWorkspaces({ panes: [pane('pane-a', f.project)], prefs: { ...DEFAULT_SYNC_PREFS, hiddenWorkspaces: [f.project] }, workspaceRegistry: f.workspaceRegistry, sessions: f.sessions, bindingStore: f.bindingStore, now: () => 1_700_000_000_000 })
+  await reconcileHerdrToDshWorkspaces({ acpSessions: [acpSession('acp-a', f.project)], prefs: DEFAULT_SYNC_PREFS, workspaceRegistry: f.workspaceRegistry, sessions: f.sessions, bindingStore: f.bindingStore, now: () => 1_700_000_000_000 })
+  const result = await reconcileHerdrToDshWorkspaces({ acpSessions: [acpSession('acp-a', f.project)], prefs: { ...DEFAULT_SYNC_PREFS, hiddenWorkspaces: [f.project] }, workspaceRegistry: f.workspaceRegistry, sessions: f.sessions, bindingStore: f.bindingStore, now: () => 1_700_000_000_000 })
   assert.equal(result.hiddenCount, 1)
-  assert.deepEqual(f.archived, [bindingSessionId('herdr', 'pane-a')])
-  assert.equal((await f.bindingStore.get(bindingSessionId('herdr', 'pane-a'))).hidden, true)
+  assert.deepEqual(f.archived, [bindingSessionId('acp', 'acp-a')])
+  assert.equal((await f.bindingStore.get(bindingSessionId('acp', 'acp-a'))).hidden, true)
 })
 
 test('ACP spawn creates and mounts a bridged DSH session', async (t) => {
@@ -86,7 +91,7 @@ test('ACP spawn creates and mounts a bridged DSH session', async (t) => {
 test('missing DSH host services gracefully degrades to binding store mode', async (t) => {
   const f = await fixture()
   t.after(() => fs.rm(f.root, { recursive: true, force: true }))
-  const result = await reconcileHerdrToDshWorkspaces({ panes: [pane('pane-a', f.project)], prefs: DEFAULT_SYNC_PREFS, bindingStore: f.bindingStore, now: () => 1_700_000_000_000 })
+  const result = await reconcileHerdrToDshWorkspaces({ acpSessions: [acpSession('acp-a', f.project)], prefs: DEFAULT_SYNC_PREFS, bindingStore: f.bindingStore, now: () => 1_700_000_000_000 })
   assert.equal(result.ok, true)
   assert.equal(result.syncedWorkspaces, 1)
   assert.equal(result.syncedSessions, 1)

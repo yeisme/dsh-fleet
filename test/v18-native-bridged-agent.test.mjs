@@ -427,7 +427,7 @@ describe('V18 Native Bridged Agent & SessionEventMirror', () => {
     mirror.dispose()
   })
 
-  it('cancels ACP turns via cancel/interrupt and cancels Herdr panes strictly with ctrl+c (plus-separated)', async () => {
+  it('cancels ACP turns via cancel/interrupt and rejects non-ACP (herdr) FleetBridgedAgent fail-closed', async () => {
     const host = createMockHost()
 
     // 1. ACP cancel
@@ -454,28 +454,15 @@ describe('V18 Native Bridged Agent & SessionEventMirror', () => {
     assert.equal(acpActs.some((c) => c.verb === 'cancel' || c.verb === 'interrupt'), true)
     assert.equal(acpSession.snapshotEvents().some((e) => e.type === 'turn/end' && e.data.reason.kind === 'aborted'), true)
 
-    // 2. Herdr cancel MUST use plus-separated 'ctrl+c'
+    // 2. V25 fail-closed: Herdr runtime MUST NOT instantiate FleetBridgedAgent
     const herdrSession = host.sessions.create('fleet-herdr-w1-p1', { cwd: '/tmp/b' })
-    const sentKeys = []
-    const herdr = {
-      async prompt() { await new Promise(() => {}) },
-      async sendKey(paneId, key) { sentKeys.push({ paneId, key }) },
-    }
-    const herdrAgent = new FleetBridgedAgent({
+    assert.throws(() => new FleetBridgedAgent({
       ctx: host.ctx,
       session: herdrSession,
       binding: { sessionId: herdrSession.id, runtime: 'herdr', paneId: 'w1:p1', cwd: '/tmp/b', agentKind: 'claude' },
-      herdr,
-    })
-    herdrAgent.followup({ id: 'u2', role: 'user', content: [{ type: 'text', text: 'Run build' }], source: { kind: 'user' } })
-    await flushMicrotasks()
-    herdrAgent.cancel({ kind: 'user' })
-    await flushMicrotasks()
-    assert.deepEqual(sentKeys, [{ paneId: 'w1:p1', key: 'ctrl+c' }])
-    assert.equal(herdrAgent.status, 'idle')
+    }), /only supports runtime="acp"/)
 
     acpAgent.dispose()
-    herdrAgent.dispose()
     acpMirror.dispose()
   })
 
@@ -683,69 +670,43 @@ describe('V18 Native Bridged Agent & SessionEventMirror', () => {
     mirror2.dispose()
   })
 
-  it('incrementally mirrors Herdr transcripts via readFrames cursor without polling loops', async (t) => {
-    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'v18-herdr-mirror-'))
+  it('incrementally imports transcript frames via importTranscriptFrames with cursor watermark', async (t) => {
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'v18-import-frames-'))
     t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }))
     const bindingStore = createBindingStore({ bindingsPath: path.join(tmpDir, 'bindings.json') })
     const host = createMockHost()
-    const session = host.sessions.create('fleet-herdr-w1-p9', { cwd: tmpDir })
+    const session = host.sessions.create('fleet-acp-import-9', { cwd: tmpDir })
     const binding = await bindingStore.set({
       sessionId: session.id,
-      runtime: 'herdr',
-      paneId: 'w1:p9',
+      runtime: 'acp',
+      paneId: 'acp:import-9',
       cwd: tmpDir,
       agentKind: 'claude',
     })
-
-    const readCalls = []
-    let phase = 1
-    const fakeTranscripts = {
-      supportsKind: () => true,
-      async readFrames(opts) {
-        readCalls.push(opts)
-        if (phase === 1) {
-          return {
-            status: 'ok',
-            frames: [
-              { id: 'h1', kind: 'text', role: 'user', text: 'Fix bug', at: 1000 },
-              { id: 'h2', kind: 'reasoning', text: 'Analyzing stack trace', at: 1100 },
-              { id: 'h3', kind: 'work', summary: 'Read', rows: [{ verb: 'Read', object: 'index.js', outcome: 'ok', ms: 12 }], at: 1200 },
-              { id: 'h4', kind: 'final', text: 'Fixed the bug.', reason: 'completed', at: 1500 },
-            ],
-            cursor: { start: 'c0', end: 'cursor-v1' },
-          }
-        }
-        return {
-          status: 'ok',
-          frames: [
-            { id: 'h5', kind: 'text', role: 'user', text: 'Add test', at: 2000 },
-            { id: 'h6', kind: 'text', role: 'assistant', text: 'Added test.', at: 2200 },
-          ],
-          cursor: { start: 'cursor-v1', end: 'cursor-v2' },
-        }
-      },
-    }
 
     const mirror = new SessionEventMirror({
       ctx: host.ctx,
       sessions: host.sessions,
       bindingStore,
-      transcripts: fakeTranscripts,
     })
 
-    await mirror.ensureSessionMirrored({ session, binding, title: 'Claude Pane' })
-    assert.equal(readCalls.length, 1)
-    assert.equal(readCalls[0].after, undefined)
+    await mirror.importTranscriptFrames(session.id, [
+      { id: 'h1', kind: 'text', role: 'user', text: 'Fix bug', at: 1000 },
+      { id: 'h2', kind: 'reasoning', text: 'Analyzing stack trace', at: 1100 },
+      { id: 'h3', kind: 'work', summary: 'Read', rows: [{ verb: 'Read', object: 'index.js', outcome: 'ok', ms: 12 }], at: 1200 },
+      { id: 'h4', kind: 'final', text: 'Fixed the bug.', reason: 'completed', at: 1500 },
+    ], { session, binding, cursorEnd: 'cursor-v1' })
+
     assert.equal(session.snapshotEvents().filter((e) => e.type === 'user/message').length, 1)
     assert.equal(session.snapshotEvents().filter((e) => e.type === 'tool/call').length, 1)
     assert.equal(session.snapshotEvents().filter((e) => e.type === 'tool/result').length, 1)
     assert.equal(session.snapshotEvents().filter((e) => e.type === 'assistant/message').length, 1)
 
-    // Trigger incremental sync on pane activity
-    phase = 2
-    await mirror.syncHerdrSession(session.id, { session, binding })
-    assert.equal(readCalls.length, 2)
-    assert.equal(readCalls[1].after, 'cursor-v1')
+    // Second incremental batch updates cursor and avoids duplicates
+    await mirror.importTranscriptFrames(session.id, [
+      { id: 'h5', kind: 'text', role: 'user', text: 'Add test', at: 2000 },
+      { id: 'h6', kind: 'text', role: 'assistant', text: 'Added test.', at: 2200 },
+    ], { session, binding, cursorEnd: 'cursor-v2' })
     assert.equal(session.snapshotEvents().filter((e) => e.type === 'user/message').length, 2)
     assert.equal(session.snapshotEvents().filter((e) => e.type === 'assistant/message').length, 2)
     assert.equal((await bindingStore.get(session.id)).mirrorWatermark.transcriptCursor, 'cursor-v2')
@@ -753,28 +714,23 @@ describe('V18 Native Bridged Agent & SessionEventMirror', () => {
     mirror.dispose()
   })
 
-  it('wires attachDshWorkspaceSync end-to-end: registers agents + LLM adapter, syncs reverse session/title renames, and disposes cleanly', async (t) => {
+  it('wires attachDshWorkspaceSync end-to-end: registers ACP agents + LLM adapter, syncs reverse session/title renames, and disposes cleanly', async (t) => {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'v18-sync-e2e-'))
     t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }))
     const repoDir = path.join(tmpDir, 'my-project')
     await fsp.mkdir(repoDir, { recursive: true })
     const historyDir = path.join(tmpDir, 'acp-history')
-    const paneNameStore = new PaneNameStore({ configPath: path.join(tmpDir, 'pane-names.json') })
     const host = createMockHost()
 
-    let panes = [
-      { id: 'w1:p1', cwd: repoDir, status: 'idle', agentKind: 'claude', title: 'Claude Initial', lastActivityAt: Date.now() },
-    ]
     let acpSessions = [
       { id: 'opencode-xyz', cwd: repoDir, status: 'idle', running: true, agentKind: 'opencode', title: 'OpenCode Initial', lastActivityAt: Date.now() },
     ]
 
     const sync = attachDshWorkspaceSync(host.ctx, {
-      panes: () => panes,
       acpSessions: () => acpSessions,
-      paneNameStore,
       bindingsPath: path.join(tmpDir, 'bindings.json'),
       prefsPath: path.join(tmpDir, 'prefs.json'),
+      migrationJournalPath: path.join(tmpDir, 'migration.json'),
       historyDir,
       autoStart: false,
       home: tmpDir,
@@ -782,30 +738,23 @@ describe('V18 Native Bridged Agent & SessionEventMirror', () => {
 
     const summary = await sync.reconcile({ force: true })
     assert.equal(summary.ok, true)
-    assert.equal(summary.syncedSessions, 2)
+    assert.equal(summary.syncedSessions, 1)
 
-    const herdrSid = bindingSessionId('herdr', 'w1:p1')
     const acpSid = bindingSessionId('acp', 'opencode-xyz')
 
-    // Both bridged agents registered in ctx.agents and LLM providers registered in ctx.llm
-    assert.ok(host.agents.get(herdrSid))
+    // ACP bridged agent registered in ctx.agents and ACP LLM providers registered in ctx.llm
     assert.ok(host.agents.get(acpSid))
-    assert.deepEqual(host.llm.listProviders().map((p) => p.id), ['acp-claude', 'acp-codex', 'acp-opencode', 'acp-dsh', 'acp-custom', 'fleet-herdr'])
-
-    // Both sessions have initial model/selection matching their provider route
-    const herdrSel = host.sessions.get(herdrSid).snapshotEvents().find((e) => e.type === 'model/selection')
-    assert.equal(herdrSel.data.provider, 'fleet-herdr')
-    assert.equal(herdrSel.data.model, 'herdr/claude')
+    assert.deepEqual(host.llm.listProviders().map((p) => p.id), ['acp-claude', 'acp-codex', 'acp-opencode', 'acp-custom'])
 
     const acpSel = host.sessions.get(acpSid).snapshotEvents().find((e) => e.type === 'model/selection')
     assert.equal(acpSel.data.provider, 'acp-opencode')
 
-    // Reverse session/title rename sync -> Herdr paneNameStore & ACP acp-history
-    host.sessions.get(herdrSid).append('session/title', { title: 'Renamed Herdr', messageSeqs: [], source: { kind: 'user' } })
+    // Reverse session/title rename sync -> ACP acp-history
     host.sessions.get(acpSid).append('session/title', { title: 'Renamed OpenCode', messageSeqs: [], source: { kind: 'user' } })
-    await waitUntil(() => paneNameStore.get('w1:p1') === 'Renamed Herdr' && getPersistedAcpSession('opencode-xyz', { historyDir })?.title === 'Renamed OpenCode')
+    await waitUntil(() => getPersistedAcpSession('opencode-xyz', { historyDir })?.title === 'Renamed OpenCode')
+    await flushMicrotasks(10)
+    await sync.bindingStore.save()
 
-    assert.equal(paneNameStore.get('w1:p1'), 'Renamed Herdr')
     const persistedAcp = getPersistedAcpSession('opencode-xyz', { historyDir })
     assert.equal(persistedAcp?.title, 'Renamed OpenCode')
 
@@ -815,7 +764,7 @@ describe('V18 Native Bridged Agent & SessionEventMirror', () => {
     assert.equal(host.llm.listProviders().length, 0)
   })
 
-  it('covers spawnSession registration, keepInbox cancel, cancel->interrupt fallback, resume->start fallback, and fleetService.onChange Herdr mirroring', async (t) => {
+  it('covers spawnSession registration, keepInbox cancel, cancel->interrupt fallback, and resume->start fallback', async (t) => {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'v18-edge-cases-'))
     t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }))
     const repoDir = path.join(tmpDir, 'edge-repo')
@@ -843,44 +792,15 @@ describe('V18 Native Bridged Agent & SessionEventMirror', () => {
       },
     }
 
-    const fleetChangeListeners = new Set()
-    const fleetService = {
-      onChange: (fn) => { fleetChangeListeners.add(fn); return () => fleetChangeListeners.delete(fn) },
-      async act() { return { ok: true } },
-    }
-    let herdrSyncCalls = 0
-    const fakeTranscripts = {
-      supportsKind: () => true,
-      async readFrames() {
-        herdrSyncCalls += 1
-        return {
-          status: 'ok',
-          frames: [{ id: `hf-${herdrSyncCalls}`, kind: 'text', role: 'assistant', text: `Update ${herdrSyncCalls}`, at: Date.now() }],
-          cursor: { start: 's', end: `c-${herdrSyncCalls}` },
-        }
-      },
-    }
-
     const sync = attachDshWorkspaceSync(host.ctx, {
-      panes: () => [{ id: 'w2:p2', cwd: repoDir, status: 'working', revision: 1, agentKind: 'codex', lastActivityAt: Date.now() }],
       acpSessions: () => [],
       acp: acpMock,
-      fleetService,
-      transcripts: fakeTranscripts,
       bindingsPath: path.join(tmpDir, 'bindings.json'),
       prefsPath: path.join(tmpDir, 'prefs.json'),
+      migrationJournalPath: path.join(tmpDir, 'migration.json'),
       autoStart: false,
       home: tmpDir,
     })
-
-    // Reconcile registers Herdr agent, then fleetService.onChange triggers incremental Herdr sync without polling
-    await sync.reconcile({ force: true })
-    const initialCalls = herdrSyncCalls
-    for (const fn of fleetChangeListeners) {
-      fn({ panes: [{ id: 'w2:p2', cwd: repoDir, status: 'working', revision: 2, outputAt: Date.now(), agentKind: 'codex' }] })
-    }
-    await flushMicrotasks(10)
-    assert.equal(herdrSyncCalls, initialCalls + 1)
 
     // spawnSession creates + registers FleetBridgedAgent + seeds model/selection immediately
     const spawned = await sync.spawnSession({ engine: 'acp', workspacePath: repoDir, agentKind: 'opencode', title: 'Spawned ACP' })
@@ -963,15 +883,14 @@ describe('V18 Native Bridged Agent & SessionEventMirror', () => {
     const strictCtx = makeStrictScope(new Set(['inject', 'on', 'emit', 'events', 'logger', 'extend', 'plugin', 'root']))
 
     const sync = attachDshWorkspaceSync(strictCtx, {
-      panes: () => [
-        { id: 'w1:p1', cwd: repoDir, status: 'idle', agentKind: 'claude', lastActivityAt: Date.now() },
-        { id: 'w1:p2', cwd: repoDir, status: 'idle', agentKind: 'codex', lastActivityAt: Date.now() },
-      ],
       acpSessions: () => [
+        { id: 'claude-cordis', cwd: repoDir, status: 'idle', running: true, agentKind: 'claude', lastActivityAt: Date.now() },
+        { id: 'codex-cordis', cwd: repoDir, status: 'idle', running: true, agentKind: 'codex', lastActivityAt: Date.now() },
         { id: 'opencode-cordis', cwd: repoDir, status: 'idle', running: true, agentKind: 'opencode', lastActivityAt: Date.now() },
       ],
       bindingsPath: path.join(tmpDir, 'bindings.json'),
       prefsPath: path.join(tmpDir, 'prefs.json'),
+      migrationJournalPath: path.join(tmpDir, 'migration.json'),
       autoStart: false,
       home: tmpDir,
     })

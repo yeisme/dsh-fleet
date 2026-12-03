@@ -7,9 +7,7 @@ export const FLEET_LLM_PROVIDERS = Object.freeze([
   'acp-claude',
   'acp-codex',
   'acp-opencode',
-  'acp-dsh',
   'acp-custom',
-  'fleet-herdr',
 ])
 
 const PROVIDER_SET = new Set(FLEET_LLM_PROVIDERS)
@@ -18,9 +16,7 @@ const PROVIDER_DISPLAY_NAMES = Object.freeze({
   'acp-claude': 'Claude Code (ACP)',
   'acp-codex': 'Codex (ACP)',
   'acp-opencode': 'OpenCode (ACP)',
-  'acp-dsh': 'DSH (ACP)',
   'acp-custom': 'ACP Agent',
-  'fleet-herdr': 'Herdr Agents',
 })
 
 function text(value, fallback = '') {
@@ -68,17 +64,14 @@ function matchModeCandidate(modes, candidates) {
 }
 
 /**
- * Resolve the DSH LLM provider route for a bridged Fleet session.
+ * Resolve the DSH LLM provider route for a bridged Fleet ACP session.
  *
  * @param {object} [input]
- * @returns {'acp-claude' | 'acp-codex' | 'acp-opencode' | 'acp-dsh' | 'acp-custom' | 'fleet-herdr'}
+ * @returns {'acp-claude' | 'acp-codex' | 'acp-opencode' | 'acp-custom'}
  */
 export function resolveFleetProviderRoute(input = {}) {
   const explicit = text(input?.provider)
   if (PROVIDER_SET.has(explicit)) return explicit
-
-  const runtime = text(input?.runtime ?? input?.engine).toLowerCase()
-  if (runtime === 'herdr') return 'fleet-herdr'
 
   const hints = [
     input?.presetId,
@@ -97,9 +90,7 @@ export function resolveFleetProviderRoute(input = {}) {
   if (hints.includes('claude')) return 'acp-claude'
   if (hints.includes('codex')) return 'acp-codex'
   if (hints.includes('opencode')) return 'acp-opencode'
-  if (hints.includes('dsh') || hints.includes('deepseek')) return 'acp-dsh'
-  if (runtime === 'acp' || hints.includes('acp')) return 'acp-custom'
-  return 'fleet-herdr'
+  return 'acp-custom'
 }
 
 /**
@@ -109,7 +100,7 @@ export function resolveFleetProviderRoute(input = {}) {
  * @returns {{ id: string, name: string }}
  */
 export function fleetProviderDisplayInfo(provider) {
-  const id = text(provider, 'fleet-herdr')
+  const id = text(provider, 'acp-custom')
   return {
     id,
     name: PROVIDER_DISPLAY_NAMES[id] ?? id,
@@ -134,11 +125,6 @@ export function resolveDefaultModelForBinding(binding = {}, runtimeMeta = null) 
   if (runtimeModel) {
     return { provider, model: runtimeModel }
   }
-  if (provider === 'fleet-herdr') {
-    const kind = text(binding?.agentKind ?? binding?.kind, 'agent').toLowerCase()
-    const normalizedKind = kind === 'herdr' ? 'agent' : kind
-    return { provider, model: `herdr/${normalizedKind}` }
-  }
   if (provider === 'acp-claude') {
     return { provider, model: 'claude/default' }
   }
@@ -147,9 +133,6 @@ export function resolveDefaultModelForBinding(binding = {}, runtimeMeta = null) 
   }
   if (provider === 'acp-opencode') {
     return { provider, model: 'opencode/default' }
-  }
-  if (provider === 'acp-dsh') {
-    return { provider, model: 'dsh-acp/default' }
   }
   return { provider, model: 'acp/default' }
 }
@@ -188,9 +171,6 @@ export function dshPlanToAcpMode({ active, providerRoute = '', availableModes = 
   }
   if (route === 'acp-opencode') {
     return matchModeCandidate(modes, ['build', 'code', 'default', 'agent']) ?? 'build'
-  }
-  if (route === 'acp-dsh') {
-    return matchModeCandidate(modes, ['default', 'build', 'code', 'agent']) ?? 'default'
   }
   return matchModeCandidate(modes, ['build', 'default', 'code', 'agent']) ?? 'default'
 }
@@ -255,20 +235,20 @@ export function dshPermissionToAcpMode({ preset, providerRoute = '', availableMo
     return matchModeCandidate(modes, ['build', 'default', 'code']) ?? 'build'
   }
 
-  // Generic / acp-dsh / acp-custom
+  // Generic / acp-custom
   if (key === 'danger-full-access') {
     return matchModeCandidate(modes, ['danger-full-access', 'full-access', 'bypassPermissions', 'bypass', 'yolo', 'build', 'default'])
-      ?? (route === 'acp-dsh' ? 'danger-full-access' : 'default')
+      ?? 'default'
   }
   if (key === 'auto') {
     return matchModeCandidate(modes, ['auto', 'acceptEdits', 'autoEdit', 'auto_edit', 'default'])
-      ?? (route === 'acp-dsh' ? 'auto' : 'default')
+      ?? 'default'
   }
   if (key === 'read-only') {
     return matchModeCandidate(modes, ['read-only', 'plan', 'readonly']) ?? 'plan'
   }
   return matchModeCandidate(modes, ['workspace-write', 'default', 'build'])
-    ?? (route === 'acp-dsh' ? 'workspace-write' : 'default')
+    ?? 'default'
 }
 
 /**

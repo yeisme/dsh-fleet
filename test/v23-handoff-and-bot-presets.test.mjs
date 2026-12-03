@@ -461,8 +461,23 @@ describe('V23 Workspace Catalog Title Disambiguation & Handoff Routes', () => {
     assert.equal(edgesRes.body.edges[0].fromSessionId, 'dsh:old-1')
     assert.equal(edgesRes.body.edges[0].toSessionId, 'new-acp-session-9')
 
-    // atomic: false preserves direct switchEngine behavior without handoff object
+    // atomic: false preserves direct switchEngine behavior without handoff object (ACP)
     const plainRes = await invokeRoute(router, {
+      method: 'POST',
+      url: '/plugin/fleet/workspace-sync/switch-engine',
+      body: {
+        confirm: true,
+        atomic: false,
+        sessionId: 'dsh:old-2',
+        targetEngine: 'acp',
+      },
+    })
+    assert.equal(plainRes.status, 200)
+    assert.equal(plainRes.body.ok, true)
+    assert.equal(plainRes.body.handoff, undefined)
+
+    // V25 dual-track: switching engine to herdr returns 409 herdr-zero-write
+    const herdrRes = await invokeRoute(router, {
       method: 'POST',
       url: '/plugin/fleet/workspace-sync/switch-engine',
       body: {
@@ -472,9 +487,9 @@ describe('V23 Workspace Catalog Title Disambiguation & Handoff Routes', () => {
         targetEngine: 'herdr',
       },
     })
-    assert.equal(plainRes.status, 200)
-    assert.equal(plainRes.body.ok, true)
-    assert.equal(plainRes.body.handoff, undefined)
+    assert.equal(herdrRes.status, 409)
+    assert.equal(herdrRes.body.ok, false)
+    assert.equal(herdrRes.body.reason, 'herdr-zero-write')
   })
 })
 

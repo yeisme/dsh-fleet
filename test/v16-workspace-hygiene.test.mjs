@@ -292,7 +292,7 @@ describe('V16 Workspace Hygiene: blocked non-project dirs & tilde expansion', ()
 
     const host = createStrictHost()
     const bindingStore = createBindingStore({ bindingsPath: path.join(root, 'bindings.json') })
-    const panes = [
+    const acpSessions = [
       makePane('p-root', '/'),
       makePane('p-users', '/Users'),
       makePane('p-tilde', '~'),
@@ -303,7 +303,7 @@ describe('V16 Workspace Hygiene: blocked non-project dirs & tilde expansion', ()
     ]
 
     const res = await reconcileHerdrToDshWorkspaces({
-      panes,
+      acpSessions,
       prefs: DEFAULT_SYNC_PREFS,
       workspaceRegistry: host.workspaceRegistry,
       sessions: host.sessions,
@@ -319,7 +319,7 @@ describe('V16 Workspace Hygiene: blocked non-project dirs & tilde expansion', ()
 
     // Explicit inclusion in prefs.includedWorkspaces overrides non-project block
     const resIncluded = await reconcileHerdrToDshWorkspaces({
-      panes: [makePane('p-ws-container', '~/workspace'), makePane('p-real', '~/workspace/demo-app')],
+      acpSessions: [makePane('p-ws-container', '~/workspace'), makePane('p-real', '~/workspace/demo-app')],
       prefs: { ...DEFAULT_SYNC_PREFS, includedWorkspaces: ['~/workspace'] },
       workspaceRegistry: host.workspaceRegistry,
       sessions: host.sessions,
@@ -345,11 +345,9 @@ describe('V16 Workspace Hygiene: Git worktree grouping & zero fake turns', () =>
     const bindingStore = createBindingStore({ bindingsPath: path.join(root, 'bindings.json') })
 
     const res = await reconcileHerdrToDshWorkspaces({
-      panes: [
-        makePane('w1:p1', worktrees['feat-alpha'], { workspaceLabel: 'feat-alpha', branch: 'feat/alpha' }),
-        makePane('w2:p2', worktrees['feat-beta'], { workspaceLabel: 'feat-beta', branch: 'feat/beta' }),
-      ],
       acpSessions: [
+        makePane('acp-alpha', worktrees['feat-alpha'], { workspaceLabel: 'feat-alpha', branch: 'feat/alpha' }),
+        makePane('acp-beta', worktrees['feat-beta'], { workspaceLabel: 'feat-beta', branch: 'feat/beta' }),
         { id: 'acp-sub', cwd: subDir, title: 'OpenCode UI', agentKind: 'opencode', status: 'working', lastActivityAt: 1_760_000_000_000 },
       ],
       prefs: DEFAULT_SYNC_PREFS,
@@ -369,7 +367,7 @@ describe('V16 Workspace Hygiene: Git worktree grouping & zero fake turns', () =>
     assert.equal(workspaces[0].title, 'noemi-director')
     assert.equal(workspaces[0].sessionIds.length, 3, 'all 3 sessions must pass strict header.cwd === workspace.path attachSession check')
 
-    const bAlpha = await bindingStore.get(bindingSessionId('herdr', 'w1:p1'))
+    const bAlpha = await bindingStore.get(bindingSessionId('acp', 'acp-alpha'))
     assert.equal(bAlpha.workspacePath, mainRepo)
     assert.equal(bAlpha.workspaceTitle, 'noemi-director')
     assert.equal(bAlpha.cwd, worktrees['feat-alpha'])
@@ -380,8 +378,8 @@ describe('V16 Workspace Hygiene: Git worktree grouping & zero fake turns', () =>
     assert.equal(sAlpha.header.cwd, mainRepo)
     assert.equal(sAlpha.meta.originalCwd, worktrees['feat-alpha'])
     assert.equal(sAlpha.meta.fleetBridge, true)
-    assert.equal(sAlpha.meta.engine, 'herdr')
-    assert.equal(sAlpha.meta.paneId, 'w1:p1')
+    assert.equal(sAlpha.meta.engine, 'acp')
+    assert.equal(sAlpha.meta.paneId, 'acp-alpha')
 
     // DSH marks sessions `blank: true` until `turn/start` is committed; omit `turn/end` so TurnProcessNodeView never renders "已完成，用时 1 秒".
     for (const [sid, events] of host.eventsLog.entries()) {
@@ -395,7 +393,7 @@ describe('V16 Workspace Hygiene: Git worktree grouping & zero fake turns', () =>
 
     // Re-reconcile does not duplicate seed events when seq > 0
     await reconcileHerdrToDshWorkspaces({
-      panes: [makePane('w1:p1', worktrees['feat-alpha'])],
+      acpSessions: [makePane('acp-alpha', worktrees['feat-alpha'])],
       prefs: DEFAULT_SYNC_PREFS,
       workspaceRegistry: host.workspaceRegistry,
       sessions: host.sessions,
@@ -406,8 +404,8 @@ describe('V16 Workspace Hygiene: Git worktree grouping & zero fake turns', () =>
   })
 })
 
-describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupStaleWorkspaces', () => {
-  it('archives, detaches, and deletes managed workspace automatically when its last session closes', async (t) => {
+describe('V16 Workspace Hygiene: strict R2 workspace cleanup & additive-only ACP', () => {
+  it('reconcile is additive-only for ACP and never auto-deletes workspaces when ACP stops', async (t) => {
     const root = await makeTempRoot('v16-auto-delete-')
     const project = path.join(root, 'ephemeral-app')
     await fsp.mkdir(project)
@@ -417,7 +415,7 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
     const bindingStore = createBindingStore({ bindingsPath: path.join(root, 'bindings.json') })
 
     const r1 = await reconcileHerdrToDshWorkspaces({
-      panes: [makePane('p-close', project)],
+      acpSessions: [makePane('p-close', project)],
       prefs: DEFAULT_SYNC_PREFS,
       workspaceRegistry: host.workspaceRegistry,
       sessions: host.sessions,
@@ -426,12 +424,11 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
     })
     assert.equal(r1.syncedWorkspaces, 1)
     assert.equal(host.workspaceRegistry.list().length, 1)
-    const wsId = host.workspaceRegistry.list()[0].id
-    const sid = bindingSessionId('herdr', 'p-close')
+    const sid = bindingSessionId('acp', 'p-close')
 
-    // Pane closes -> reconcile archives, detaches, and deletes empty managed workspace
+    // ACP process stops -> V25 R1 additive-only: MUST NOT archive, detach, or delete workspace
     const r2 = await reconcileHerdrToDshWorkspaces({
-      panes: [],
+      acpSessions: [],
       prefs: DEFAULT_SYNC_PREFS,
       workspaceRegistry: host.workspaceRegistry,
       sessions: host.sessions,
@@ -439,15 +436,14 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
       now: () => 1_760_000_005_000,
     })
 
-    assert.equal(r2.hiddenCount, 1)
-    assert.deepEqual(host.archiveCalls, [sid], 'must archive once without duplicate calls')
-    assert.deepEqual(host.detachCalls, [{ workspaceId: wsId, sessionId: sid }], 'must detach once without duplicate calls')
-    assert.deepEqual(host.deleteCalls, [wsId], 'must delete now-empty managed workspace')
-    assert.equal(host.workspaceRegistry.list().length, 0)
-    assert.equal((await bindingStore.get(sid)).hidden, true)
+    assert.equal(r2.hiddenCount, 0)
+    assert.deepEqual(host.archiveCalls, [])
+    assert.deepEqual(host.deleteCalls, [])
+    assert.equal(host.workspaceRegistry.list().length, 1)
+    assert.equal((await bindingStore.get(sid)).hidden, false)
   })
 
-  it('cleanupStaleWorkspaces removes blocked, fragmented, and empty fleet workspaces while strictly protecting default-workspace, demo-play, and active native workspaces', async (t) => {
+  it('cleanupStaleWorkspaces strictly enforces V25 R2 (only deletes empty managed workspaces, never protected or unmanaged)', async (t) => {
     const root = await makeTempRoot('v16-cleanup-safe-')
     const fakeHome = path.join(root, 'fake-home')
     const dshHome = path.join(root, 'dsh-test')
@@ -458,15 +454,10 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
     const emptyFleetRepo = path.join(wsContainer, 'old-fleet-repo')
     const defaultWsPath = path.join(dshHome, 'default-workspace')
     const demoPlayPath = path.join(wsContainer, 'demo-play')
-    const wtEmpty = path.join(fakeHome, '.herdr', 'worktrees', 'noemi-director', 'wt-empty')
-    const wtBlankNative = path.join(fakeHome, '.herdr', 'worktrees', 'noemi-director', 'wt-blank-native')
-    const wtRealNative = path.join(fakeHome, '.herdr', 'worktrees', 'noemi-director', 'wt-real-native')
-    const wtColdNative = path.join(fakeHome, '.herdr', 'worktrees', 'noemi-director', 'wt-cold-native')
-    const wtMigrated = path.join(fakeHome, '.herdr', 'worktrees', 'noemi-director', 'wt-migrated')
 
     for (const dir of [
       wsContainer, mainRepo, nativeRepo, manualEmpty, emptyFleetRepo,
-      defaultWsPath, demoPlayPath, wtEmpty, wtBlankNative, wtRealNative, wtColdNative, wtMigrated,
+      defaultWsPath, demoPlayPath,
     ]) {
       await fsp.mkdir(dir, { recursive: true })
     }
@@ -474,7 +465,8 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
 
     const bindingStore = createBindingStore({ bindingsPath: path.join(root, 'bindings.json') })
     await bindingStore.set({
-      sessionId: 'fleet-herdr-live',
+      sessionId: 'fleet-acp-live',
+      runtime: 'acp',
       workspaceId: 'ws-main',
       workspacePath: mainRepo,
       hidden: false,
@@ -485,24 +477,13 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
       archivedIds: ['fleet-herdr-archived'],
       preseededSessions: [
         { id: 'native-active-1', cwd: nativeRepo, seq: 8, messages: [{ role: 'user', content: 'hello' }] },
-        { id: 'native-blank-wt', cwd: wtBlankNative, seq: 1, events: [{ type: 'session/title', data: { title: 'Empty' } }], messages: [] },
-        { id: 'native-real-wt', cwd: wtRealNative, seq: 12, events: [{ type: 'user/message', data: { text: 'keep me' } }], messages: [{ role: 'user', content: 'keep me' }] },
-        // native-cold-wt intentionally NOT in live sessionsMap (uninspectable -> fail-safe keep!)
       ],
       preseededWorkspaces: [
         { id: 'default-workspace', path: defaultWsPath, title: 'default-workspace', sessionIds: ['fleet-herdr-ghost'] },
         { id: 'ws-demo', path: demoPlayPath, title: 'demo-play', sessionIds: [] },
         { id: 'ws-native-active', path: nativeRepo, title: 'user-native-app', sessionIds: ['native-active-1'] },
         { id: 'ws-manual-empty', path: manualEmpty, title: 'manual-empty-folder', sessionIds: [] },
-        { id: 'ws-main', path: mainRepo, title: 'noemi-director', sessionIds: ['fleet-herdr-live'] },
-        { id: 'ws-blocked-users', path: '/Users', title: 'Users', sessionIds: [] },
-        { id: 'ws-blocked-home', path: fakeHome, title: 'fake-home', sessionIds: ['fleet-herdr-stale-home'] },
-        { id: 'ws-blocked-container', path: wsContainer, title: 'workspace', sessionIds: ['fleet-herdr-archived'] },
-        { id: 'ws-wt-empty', path: wtEmpty, title: 'wt-empty', sessionIds: ['fleet-herdr-wt-stale'] },
-        { id: 'ws-wt-blank', path: wtBlankNative, title: 'wt-blank-native', sessionIds: ['native-blank-wt'] },
-        { id: 'ws-wt-real', path: wtRealNative, title: 'wt-real-native', sessionIds: ['native-real-wt'] },
-        { id: 'ws-wt-cold', path: wtColdNative, title: 'wt-cold-native', sessionIds: ['native-cold-wt'] },
-        { id: 'ws-wt-migrated', path: wtMigrated, title: 'wt-migrated', sessionIds: ['fleet-herdr-live'] },
+        { id: 'ws-main', path: mainRepo, title: 'noemi-director', sessionIds: ['fleet-acp-live'] },
         { id: 'ws-empty-fleet', path: emptyFleetRepo, title: 'old-fleet-repo', sessionIds: ['fleet-herdr-archived'] },
       ],
     })
@@ -519,89 +500,62 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
     assert.equal(cleanup.ok, true)
     const remainingIds = new Set(host.workspaceRegistry.list().map((w) => w.id))
 
-    // Protected & native workspaces MUST remain untouched
+    // Protected, native, unmanaged, and active workspaces MUST remain untouched
     assert.ok(remainingIds.has('default-workspace'), 'default-workspace must NEVER be deleted')
     assert.ok(remainingIds.has('ws-demo'), 'demo-play must NEVER be deleted')
     assert.ok(remainingIds.has('ws-native-active'), 'active native workspace must NEVER be deleted')
     assert.ok(remainingIds.has('ws-manual-empty'), 'user manual empty folder must NEVER be deleted')
     assert.ok(remainingIds.has('ws-main'), 'active main repo workspace must remain')
-    assert.ok(remainingIds.has('ws-wt-real'), 'fragmented dir with real native conversation must NEVER be deleted')
-    assert.ok(remainingIds.has('ws-wt-cold'), 'fragmented dir with uninspectable cold native session must NEVER be deleted')
 
-    // Stale/blocked/fragmented/empty-managed workspaces MUST be deleted
-    assert.equal(remainingIds.has('ws-blocked-users'), false)
-    assert.equal(remainingIds.has('ws-blocked-home'), false)
-    assert.equal(remainingIds.has('ws-blocked-container'), false)
-    assert.equal(remainingIds.has('ws-wt-empty'), false)
-    assert.equal(remainingIds.has('ws-wt-blank'), false)
-    assert.equal(remainingIds.has('ws-wt-migrated'), false)
+    // Strictly empty managed workspace IS deleted
     assert.equal(remainingIds.has('ws-empty-fleet'), false)
-    assert.equal(cleanup.removedCount, 7)
+    assert.equal(cleanup.removedCount, 1)
 
-    // Ghost session on default-workspace was archived & detached, while live migrated session was NOT globally archived
+    // Ghost session on default-workspace was archived & detached
     assert.ok(host.archivedSet.has('fleet-herdr-ghost'))
     assert.equal(host.workspacesById.get('default-workspace').sessionIds.includes('fleet-herdr-ghost'), false)
-    assert.equal(host.archivedSet.has('fleet-herdr-live'), false, 'live session migrated from worktree must NOT be globally archived')
-    assert.deepEqual(host.workspacesById.get('ws-main').sessionIds, ['fleet-herdr-live'])
+    assert.deepEqual(host.workspacesById.get('ws-main').sessionIds, ['fleet-acp-live'])
   })
 
-  it('inspects persisted cold worktree shells via sessionQuery and raw workspace.json fleet history safely', async (t) => {
+  it('inspects persisted raw workspace.json and never deletes unmanaged workspaces or workspaces with native sessions', async (t) => {
     const root = await makeTempRoot('v16-cold-query-')
     const fakeHome = path.join(root, 'fake-home')
     const dshHome = path.join(root, 'dsh-test')
     const storagesDir = path.join(dshHome, 'storages')
-    const wtColdBlank = path.join(fakeHome, '.herdr', 'worktrees', 'lares', 'wt-cold-blank')
-    const wtColdReal = path.join(fakeHome, '.herdr', 'worktrees', 'lares', 'wt-cold-real')
-    const emptyRawFleet = path.join(fakeHome, 'workspace', 'solocut')
+    const emptyManagedFleet = path.join(fakeHome, 'workspace', 'solocut')
     const manualEmpty = path.join(fakeHome, 'workspace', 'manual-empty')
-    for (const dir of [storagesDir, wtColdBlank, wtColdReal, emptyRawFleet, manualEmpty]) {
+    const archivedNativeWs = path.join(fakeHome, 'workspace', 'archived-native')
+    for (const dir of [storagesDir, emptyManagedFleet, manualEmpty, archivedNativeWs]) {
       await fsp.mkdir(dir, { recursive: true })
     }
     await fsp.writeFile(path.join(storagesDir, 'workspace.json'), JSON.stringify({
       tables: {
         workspaces: {
-          'ws-raw-fleet-empty': { path: emptyRawFleet, sessionIds: ['fleet-herdr-old-gone'] },
+          'ws-raw-fleet-empty': { path: emptyManagedFleet, sessionIds: ['fleet-herdr-old-gone'] },
           'ws-manual-empty': { path: manualEmpty, sessionIds: [] },
+          'ws-archived-native': { path: archivedNativeWs, sessionIds: ['native-archived-1'] },
         },
       },
     }), 'utf8')
     t.after(() => fsp.rm(root, { recursive: true, force: true }))
 
+    const bindingStore = createBindingStore({ bindingsPath: path.join(root, 'bindings.json') })
+    await bindingStore.trackManagedWorkspace({ id: 'ws-raw-fleet-empty', path: emptyManagedFleet })
+    await bindingStore.trackManagedWorkspace({ id: 'ws-archived-native', path: archivedNativeWs })
+
     const host = createStrictHost({
+      archivedIds: ['native-archived-1'],
       preseededWorkspaces: [
-        { id: 'ws-wt-cold-blank', path: wtColdBlank, title: 'wt-cold-blank', sessionIds: ['session-cold-blank'] },
-        { id: 'ws-wt-cold-real', path: wtColdReal, title: 'wt-cold-real', sessionIds: ['session-cold-real'] },
-        { id: 'ws-raw-fleet-empty', path: emptyRawFleet, title: 'solocut', sessionIds: [] },
+        { id: 'ws-raw-fleet-empty', path: emptyManagedFleet, title: 'solocut', sessionIds: [] },
         { id: 'ws-manual-empty', path: manualEmpty, title: 'manual-empty', sessionIds: [] },
+        { id: 'ws-archived-native', path: archivedNativeWs, title: 'archived-native', sessionIds: ['native-archived-1'] },
       ],
     })
-
-    const sessionQuery = {
-      async listEvents(sid) {
-        if (sid === 'session-cold-blank') {
-          return [
-            { type: 'permission/preset', seq: 0 },
-            { type: 'sandbox/mode', seq: 1 },
-            { type: 'approval/policy', seq: 2 },
-            { type: 'session/end-seed', seq: 3 },
-          ]
-        }
-        if (sid === 'session-cold-real') {
-          return [
-            { type: 'permission/preset', seq: 0 },
-            { type: 'turn/start', seq: 1 },
-            { type: 'user/message', seq: 2 },
-          ]
-        }
-        return []
-      },
-    }
 
     const res = await cleanupStaleWorkspaces({
       workspaceRegistry: host.workspaceRegistry,
       sessions: host.sessions,
-      sessionQuery,
-      bindingStore: createBindingStore({ bindingsPath: path.join(root, 'bindings.json') }),
+      bindingStore,
       prefs: DEFAULT_SYNC_PREFS,
       home: fakeHome,
       env: { DSH_HOME: dshHome },
@@ -609,20 +563,19 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
 
     assert.equal(res.ok, true)
     const remaining = new Set(host.workspaceRegistry.list().map((w) => w.id))
-    assert.equal(remaining.has('ws-wt-cold-blank'), false, 'cold blank 0-turn worktree shell must be removed when sessionQuery confirms zero turns')
-    assert.equal(remaining.has('ws-raw-fleet-empty'), false, 'empty workspace whose raw workspace.json only had fleet-* sessions must be removed')
-    assert.equal(remaining.has('ws-wt-cold-real'), true, 'cold worktree with real user/message must NEVER be removed')
-    assert.equal(remaining.has('ws-manual-empty'), true, 'manual empty workspace with zero fleet history must NEVER be removed')
+    assert.equal(remaining.has('ws-raw-fleet-empty'), false, 'managed workspace with 0 remaining live+raw sessions is deleted')
+    assert.equal(remaining.has('ws-manual-empty'), true, 'manual unmanaged empty workspace must NEVER be deleted')
+    assert.equal(remaining.has('ws-archived-native'), true, 'workspace with archived native session must NEVER be deleted')
   })
 
-  it('detaches a migrated fleet session from its prior worktree even when DSH sessionIds getter hides cwd-mismatched rows', async (t) => {
+  it('detaches a migrated ACP session from its prior worktree even when DSH sessionIds getter hides cwd-mismatched rows', async (t) => {
     const root = await makeTempRoot('v16-raw-detach-')
     const dshHome = path.join(root, 'dsh-test')
     const storagesDir = path.join(dshHome, 'storages')
     await fsp.mkdir(storagesDir, { recursive: true })
     const { mainRepo, worktrees } = makeGitWorktreeFixture(root, 'muweave-frame-studio', ['feat-v12'])
     const wtPath = worktrees['feat-v12']
-    const migratedSid = bindingSessionId('herdr', 'w4X:p1')
+    const migratedSid = bindingSessionId('acp', 'acp-v12-1')
     await fsp.writeFile(path.join(storagesDir, 'workspace.json'), JSON.stringify({
       tables: {
         workspaces: {
@@ -635,7 +588,6 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
 
     const host = createStrictHost({
       preseededWorkspaces: [
-        // Simulate DSH's filtered `ws.sessionIds` getter hiding `migratedSid` while raw workspace.json still lists it!
         { id: 'ws-wt-old', path: wtPath, title: 'feat-v12', sessionIds: [] },
         { id: 'ws-main-repo', path: mainRepo, title: 'muweave-frame-studio', sessionIds: [] },
       ],
@@ -655,7 +607,7 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
     }
 
     const res = await reconcileHerdrToDshWorkspaces({
-      panes: [makePane('w4X:p1', wtPath, { workspaceLabel: 'feat-v12' })],
+      acpSessions: [makePane('acp-v12-1', wtPath, { workspaceLabel: 'feat-v12' })],
       prefs: DEFAULT_SYNC_PREFS,
       workspaceRegistry: host.workspaceRegistry,
       sessions: host.sessions,
@@ -671,27 +623,32 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
     ])
   })
 
-  it('attachDshWorkspaceSync automatically runs cleanupStaleWorkspaces once on initial reconcile after hostAttached', async (t) => {
+  it('attachDshWorkspaceSync does not auto-delete workspaces on reconcile; manual cleanupStaleWorkspaces cleans managed empty ones on demand', async (t) => {
     const root = await makeTempRoot('v16-attach-cleanup-')
     const project = path.join(root, 'live-repo')
+    const emptyManaged = path.join(root, 'empty-managed-repo')
     const fakeHome = path.join(root, 'fake-home')
     await fsp.mkdir(project, { recursive: true })
+    await fsp.mkdir(emptyManaged, { recursive: true })
     await fsp.mkdir(fakeHome, { recursive: true })
     t.after(() => fsp.rm(root, { recursive: true, force: true }))
 
+    const bindingStore = createBindingStore({ bindingsPath: path.join(root, 'bindings.json') })
+    await bindingStore.trackManagedWorkspace({ id: 'ws-empty-managed', path: emptyManaged })
+
     const host = createStrictHost({
       preseededWorkspaces: [
-        { id: 'ws-users', path: '/Users', title: 'Users', sessionIds: [] },
+        { id: 'ws-empty-managed', path: emptyManaged, title: 'empty-managed-repo', sessionIds: [] },
       ],
     })
     const sync = attachDshWorkspaceSync(null, {
-      panes: () => [makePane('p1', project)],
-      acpSessions: () => [],
+      acpSessions: () => [makePane('acp-p1', project)],
       prefs: () => DEFAULT_SYNC_PREFS,
-      bindingStore: createBindingStore({ bindingsPath: path.join(root, 'bindings.json') }),
+      bindingStore,
       workspaceRegistry: host.workspaceRegistry,
       sessions: host.sessions,
       home: fakeHome,
+      migrationJournalPath: path.join(root, 'migration.json'),
       now: () => 1_760_000_000_000,
       autoStart: false,
     })
@@ -699,18 +656,14 @@ describe('V16 Workspace Hygiene: automatic empty workspace deletion & cleanupSta
     try {
       const r1 = await sync.reconcile()
       assert.equal(r1.ok, true)
-      assert.equal(r1.cleanup.removedCount, 1)
-      assert.deepEqual(host.deleteCalls, ['ws-users'])
+      assert.equal(r1.cleanup, undefined)
+      assert.deepEqual(host.deleteCalls, [])
 
-      // Re-inject a stale workspace and run force reconcile -> initial auto-cleanup runs only once unless hiddenCount > 0 or manual cleanup
-      await host.workspaceRegistry.create('/Users', 'Users')
-      const r2 = await sync.reconcile({ force: true })
-      assert.equal(r2.cleanup, undefined)
-
-      // Manual controller.cleanupStaleWorkspaces cleans it up on demand
+      // Manual controller.cleanupStaleWorkspaces cleans managed empty workspace on demand
       const manual = await sync.cleanupStaleWorkspaces()
       assert.equal(manual.ok, true)
       assert.equal(manual.removedCount, 1)
+      assert.deepEqual(host.deleteCalls, ['ws-empty-managed'])
     } finally {
       sync.dispose()
     }

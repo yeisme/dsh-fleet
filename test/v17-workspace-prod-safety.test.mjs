@@ -241,23 +241,34 @@ describe('V17 Pillar 2: ACP double-prefix ID fix & compose normalization', () =>
       workspacePath: project,
       agentKind: 'agy',
       prompt: 'check repo',
-      herdr: {
+      workspaceRegistry: host.workspaceRegistry,
+      sessions: host.sessions,
+      bindingStore,
+    })
+
+    assert.equal(res.ok, false)
+    assert.equal(res.reason, 'herdr-zero-write')
+
+    const acpRes = await createBridgedSession({
+      engine: 'acp',
+      workspacePath: project,
+      agentKind: 'codex',
+      prompt: 'check repo',
+      acp: {
         async start(opts) {
           receivedOpts = opts
-          return { ok: true, pane: 'w2:p5', kind: 'agy', cwd: opts.cwd }
+          return { ok: true, id: 'acp-codex-5', kind: 'codex', cwd: opts.cwd }
         },
       },
       workspaceRegistry: host.workspaceRegistry,
       sessions: host.sessions,
       bindingStore,
     })
-
-    assert.equal(res.ok, true)
-    assert.equal(receivedOpts.agentKind, 'agy')
-    assert.equal(res.paneId, 'w2:p5')
-    assert.equal(res.sessionId, bindingSessionId('herdr', 'w2:p5'))
-    assert.equal(res.binding.agentKind, 'agy')
-    assert.equal(res.binding.running, true)
+    assert.equal(acpRes.ok, true)
+    assert.equal(receivedOpts.kind, 'codex')
+    assert.equal(acpRes.sessionId, bindingSessionId('acp', 'acp-codex-5'))
+    assert.equal(acpRes.binding.agentKind, 'codex')
+    assert.equal(acpRes.binding.running, true)
   })
 })
 
@@ -343,7 +354,7 @@ describe('V17 Pillar 2: Stopped persisted ACP lifecycle & legacy ID cleanup', ()
     })
 
     assert.equal(res.ok, true)
-    assert.equal(res.syncedSessions, 2, 'live + recent stopped ACP should be synced; dormant (>24h) should be excluded')
+    assert.equal(res.syncedSessions, 3, 'V25 R1: ACP reconcile is additive-only; dormant >24h stopped ACP stays visible and is never archived')
 
     const liveSid = bindingSessionId('acp', 'acp:opencode-live')
     const recentSid = bindingSessionId('acp', 'acp:opencode-recent')
@@ -363,12 +374,12 @@ describe('V17 Pillar 2: Stopped persisted ACP lifecycle & legacy ID cleanup', ()
     assert.equal(recentBinding.lastActivityAt, nowMs - 3 * hour)
 
     const dormantBinding = await bindingStore.get(dormantSid)
-    assert.equal(dormantBinding.hidden, true, 'dormant >24h stopped ACP must be hidden')
-    assert.ok(host.archivedSet.has(dormantSid), 'dormant >24h stopped ACP must be archived')
+    assert.equal(dormantBinding.hidden, false, 'V25 R1: dormant >24h stopped ACP must NOT be hidden')
+    assert.equal(host.archivedSet.has(dormantSid), false, 'V25 R1: dormant >24h stopped ACP must NOT be archived')
 
     const legacyBinding = await bindingStore.get(legacyDoublePrefixSid)
-    assert.equal(legacyBinding.hidden, true, 'legacy fleet-acp-acp-* binding must be archived with no duplicates')
-    assert.ok(host.archivedSet.has(legacyDoublePrefixSid))
+    assert.equal(legacyBinding.hidden, false, 'V25 R1: reconcile is additive-only and does not auto-archive ACP bindings')
+    assert.equal(host.archivedSet.has(legacyDoublePrefixSid), false)
   })
 })
 

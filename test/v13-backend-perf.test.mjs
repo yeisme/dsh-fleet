@@ -326,11 +326,10 @@ describe('V13 Workspace Sync O(1) short-circuit', () => {
     const spyRealpath = (p) => { realpathCalls += 1; return fs.realpathSync(p) }
     const spyStat = (p) => { statCalls += 1; return fs.statSync(p) }
 
-    let currentPanes = [
+    let currentAcp = [
       {
-        id: 'p1',
-        paneId: 'p1',
-        revision: 1,
+        id: 'acp-1',
+        paneId: 'acp-1',
         status: 'working',
         cwd: project,
         workspaceLabel: 'Project',
@@ -342,8 +341,7 @@ describe('V13 Workspace Sync O(1) short-circuit', () => {
     const cacheHub = new CacheHub()
 
     const sync = attachDshWorkspaceSync(null, {
-      panes: () => currentPanes,
-      acpSessions: () => [],
+      acpSessions: () => currentAcp,
       prefs: () => currentPrefs,
       bindingStore: createBindingStore({ bindingsPath }),
       now: () => 1_760_000_000_000,
@@ -379,9 +377,9 @@ describe('V13 Workspace Sync O(1) short-circuit', () => {
       assert.ok(realpathCalls > rpBefore)
       assert.ok(statCalls > stBefore)
 
-      // Pane revision change invalidates signature automatically
+      // ACP status change invalidates signature automatically
       const rpBeforeChange = realpathCalls
-      currentPanes = [{ ...currentPanes[0], revision: 2, status: 'done' }]
+      currentAcp = [{ ...currentAcp[0], status: 'done' }]
       const r4 = await sync.reconcile()
       assert.equal(r4.ok, true)
       assert.equal(r4.skipped, false)

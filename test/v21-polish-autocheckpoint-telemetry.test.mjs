@@ -107,7 +107,7 @@ describe('V21 Deduplicated Auto Pre-Turn Git Checkpoints & Policy Guard', () => 
   it('triggers non-blocking onBeforeTurn auto-checkpoint when FleetBridgedAgent dispatches a prompt', async () => {
     const captured = []
     const session = {
-      id: 'fleet-herdr-v21-cp',
+      id: 'fleet-acp-v21-cp',
       header: { cwd: '/srv/workspace/demo' },
       append: async () => ({ seq: 1 }),
       snapshotEvents: () => [],
@@ -116,12 +116,14 @@ describe('V21 Deduplicated Auto Pre-Turn Git Checkpoints & Policy Guard', () => 
     const agent = new FleetBridgedAgent({
       session,
       binding: {
-        sessionId: 'fleet-herdr-v21-cp',
-        paneId: 'w1:p9',
-        runtime: 'herdr',
+        sessionId: 'fleet-acp-v21-cp',
+        paneId: 'acp:v21-cp',
+        runtime: 'acp',
+        running: true,
         cwd: '/srv/workspace/demo',
       },
-      fleetService: {
+      acp: {
+        list: () => [{ id: 'acp:v21-cp', running: true, status: 'idle' }],
         act: async (req) => { dispatched.push(req); return { ok: true } },
       },
       onBeforeTurn: async (info) => {
@@ -138,8 +140,8 @@ describe('V21 Deduplicated Auto Pre-Turn Git Checkpoints & Policy Guard', () => 
 
     assert.equal(dispatched.length, 1)
     assert.equal(captured.length, 1)
-    assert.equal(captured[0].sessionId, 'fleet-herdr-v21-cp')
-    assert.equal(captured[0].paneId, 'w1:p9')
+    assert.equal(captured[0].sessionId, 'fleet-acp-v21-cp')
+    assert.equal(captured[0].paneId, 'acp:v21-cp')
     assert.equal(captured[0].cwd, '/srv/workspace/demo')
     assert.equal(captured[0].turn, 1)
   })

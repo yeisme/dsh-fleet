@@ -56,18 +56,17 @@ function createSimpleSession(id, ctx) {
 }
 
 describe('V18 Mode Bridge Pure Contracts', () => {
-  it('resolves provider routes and default models accurately across Claude, Codex, OpenCode, DSH ACP, custom ACP, and Herdr', () => {
-    assert.deepEqual(FLEET_LLM_PROVIDERS, ['acp-claude', 'acp-codex', 'acp-opencode', 'acp-dsh', 'acp-custom', 'fleet-herdr'])
+  it('resolves provider routes and default models accurately across Claude, Codex, OpenCode, and custom ACP (zero dsh-acp / fleet-herdr)', () => {
+    assert.deepEqual(FLEET_LLM_PROVIDERS, ['acp-claude', 'acp-codex', 'acp-opencode', 'acp-custom'])
     assert.equal(resolveFleetProviderRoute({ runtime: 'acp', presetId: 'claude-acp' }), 'acp-claude')
     assert.equal(resolveFleetProviderRoute({ runtime: 'acp', presetId: 'codex-acp' }), 'acp-codex')
     assert.equal(resolveFleetProviderRoute({ runtime: 'acp', presetId: 'opencode-acp' }), 'acp-opencode')
-    assert.equal(resolveFleetProviderRoute({ runtime: 'acp', command: '/usr/local/bin/dsh' }), 'acp-dsh')
     assert.equal(resolveFleetProviderRoute({ runtime: 'acp', presetId: 'cursor-acp', agentKind: 'cursor' }), 'acp-custom')
-    assert.equal(resolveFleetProviderRoute({ runtime: 'herdr', agentKind: 'codex' }), 'fleet-herdr')
+    assert.equal(resolveFleetProviderRoute({ runtime: 'acp', agentKind: 'unknown' }), 'acp-custom')
 
     assert.deepEqual(
-      resolveDefaultModelForBinding({ runtime: 'herdr', agentKind: 'agy' }),
-      { provider: 'fleet-herdr', model: 'herdr/agy' },
+      resolveDefaultModelForBinding({ runtime: 'acp', agentKind: 'claude' }),
+      { provider: 'acp-claude', model: 'claude/default' },
     )
     assert.deepEqual(
       resolveDefaultModelForBinding(
@@ -135,7 +134,7 @@ describe('V18 FleetBridgeLlmAdapter', () => {
 
     // 2. Partial registration skips pre-existing routes without throwing DUPLICATE_ADAPTER
     const ctx = createEventCtx()
-    const registered = new Map([['acp-dsh', { id: 'acp-dsh', name: 'Existing DSH' }]])
+    const registered = new Map([['acp-claude', { id: 'acp-claude', name: 'Existing Claude' }]])
     const mockLlm = {
       listProviders: () => [...registered.values()],
       registerAdapter(providers, adapter) {
@@ -150,7 +149,7 @@ describe('V18 FleetBridgeLlmAdapter', () => {
     }
 
     const reg = registerFleetBridgeLlmAdapter(ctx, { llm: mockLlm })
-    assert.deepEqual(reg.registeredProviders, ['acp-claude', 'acp-codex', 'acp-opencode', 'acp-custom', 'fleet-herdr'])
+    assert.deepEqual(reg.registeredProviders, ['acp-codex', 'acp-opencode', 'acp-custom'])
     const adapter = reg.adapter
 
     // 3. Feed 86 discovered OpenCode models -> global listModels stays concise (<= 6), emits llm/models-updated
@@ -190,7 +189,7 @@ describe('V18 FleetBridgeLlmAdapter', () => {
     }, /FleetBridgedAgent/)
 
     reg.dispose()
-    assert.deepEqual([...registered.keys()], ['acp-dsh'])
+    assert.deepEqual([...registered.keys()], ['acp-claude'])
   })
 })
 

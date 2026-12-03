@@ -150,8 +150,9 @@ rl.on('line', (line) => {
 describe('V20 ACP Adapters Registry, npx Fallback & Aliases', () => {
   it('removes gemini-acp, promotes claude-acp & codex-acp to builtins, includes 6 templates, and resolves aliases + npx fallback', () => {
     assert.equal(BUILTIN_PRESETS.find((p) => p.id === 'gemini-acp'), undefined)
+    assert.equal(BUILTIN_PRESETS.find((p) => p.id === 'dsh-acp'), undefined)
     const builtins = BUILTIN_PRESETS.filter((p) => p.source === 'builtin').map((p) => p.id)
-    assert.deepEqual(builtins, ['claude-acp', 'codex-acp', 'opencode-acp', 'dsh-acp'])
+    assert.deepEqual(builtins, ['claude-acp', 'codex-acp', 'opencode-acp'])
 
     const templates = BUILTIN_PRESETS.filter((p) => p.source === 'template').map((p) => p.id)
     assert.deepEqual(templates, ['cursor-acp', 'pi-acp', 'goose-acp', 'qwen-acp', 'kimi-acp', 'copilot-acp'])

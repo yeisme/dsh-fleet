@@ -92,7 +92,7 @@ function makeFakeHost() {
 }
 
 describe('V24 On-Demand Auto-Bridge (bridgePane + Route + SDK)', () => {
-  it('bridgePane force-bridges an unbridged Herdr AGY pane, backfills transcript, and refreshes on subsequent call', async (t) => {
+  it('bridgePane rejects Herdr panes with herdr-zero-write and bridges ACP panes cleanly', async (t) => {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'v24-bridge-pane-'))
     t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }))
     const repoDir = path.join(tmpDir, 'muweave-dsh')
@@ -101,7 +101,7 @@ describe('V24 On-Demand Auto-Bridge (bridgePane + Route + SDK)', () => {
 
     const host = makeFakeHost()
     const bindingStore = createBindingStore({ bindingsPath: path.join(tmpDir, 'bindings.json') })
-    const livePane = {
+    const liveHerdrPane = {
       id: 'w9:p42',
       workspaceId: 'w9',
       tabId: 'w9:t1',
@@ -112,35 +112,18 @@ describe('V24 On-Demand Auto-Bridge (bridgePane + Route + SDK)', () => {
       revision: 12,
       agent: { kind: 'agy', name: 'agy-main', display: 'agy · muweave-dsh', session: null },
     }
-    const fleetService = {
-      state: () => ({ panes: [livePane] }),
+    const liveAcpPane = {
+      id: 'acp:claude-99',
+      paneId: 'acp:claude-99',
+      runtime: 'acp',
+      cwd: realRepoDir,
+      title: 'Claude ACP Session',
+      agentKind: 'claude',
+      status: 'idle',
+      running: true,
     }
-
-    let readCount = 0
-    const fakeTranscripts = {
-      supportsKind: () => true,
-      async readFrames() {
-        readCount += 1
-        if (readCount === 1) {
-          return {
-            status: 'ok',
-            frames: [
-              { id: 'agy-1', kind: 'text', role: 'user', text: '分析 AGY 渲染链路', at: 1000 },
-              { id: 'agy-2', kind: 'reasoning', text: '先检查 locate.js 和 mirror', at: 1100 },
-              { id: 'agy-3', kind: 'final', text: '已完成初步分析。', reason: 'completed', at: 1500 },
-            ],
-            cursor: { start: 'o:0', end: 'o:500' },
-          }
-        }
-        return {
-          status: 'ok',
-          frames: [
-            { id: 'agy-4', kind: 'text', role: 'user', text: '补充单测', at: 2000 },
-            { id: 'agy-5', kind: 'final', text: '已补充。', reason: 'completed', at: 2400 },
-          ],
-          cursor: { start: 'o:500', end: 'o:900' },
-        }
-      },
+    const fleetService = {
+      state: () => ({ panes: [liveHerdrPane] }),
     }
 
     const sync = attachDshWorkspaceSync(null, {
@@ -149,9 +132,8 @@ describe('V24 On-Demand Auto-Bridge (bridgePane + Route + SDK)', () => {
       agents: host.agents,
       bindingStore,
       fleetService,
-      transcripts: fakeTranscripts,
+      acpSessions: () => [liveAcpPane],
       autoStart: false,
-      panes: () => [],
     })
     t.after(() => sync.dispose())
 
@@ -160,26 +142,25 @@ describe('V24 On-Demand Auto-Bridge (bridgePane + Route + SDK)', () => {
     assert.equal(missing.ok, false)
     assert.equal(missing.reason, 'pane-not-found')
 
-    // First call: force-bridges the unbridged pane & backfills transcript immediately
-    const created = await sync.bridgePane('w9:p42')
+    // V25 dual-track: Herdr pane is rejected with herdr-zero-write and zero DSH sessions created
+    const herdrBlocked = await sync.bridgePane('w9:p42')
+    assert.equal(herdrBlocked.ok, false)
+    assert.equal(herdrBlocked.reason, 'herdr-zero-write')
+    assert.equal(host.sessions.get('fleet-herdr-w9-p42'), null)
+
+    // ACP pane bridges cleanly and idempotently
+    const created = await sync.bridgePane('acp:claude-99')
     assert.equal(created.ok, true)
     assert.equal(created.alreadyBridged, false)
-    assert.equal(created.sessionId, 'fleet-herdr-w9-p42')
-    assert.equal(created.binding.paneId, 'w9:p42')
-    assert.equal(created.binding.agentKind, 'agy')
+    assert.equal(created.sessionId, 'fleet-acp-claude-99')
+    assert.equal(created.binding.agentKind, 'claude')
+    assert.ok(host.sessions.get('fleet-acp-claude-99'), 'DSH ACP session should be created')
+    assert.ok(host.registeredAgents.has('fleet-acp-claude-99'), 'FleetBridgedAgent should be attached')
 
-    const session = host.sessions.get('fleet-herdr-w9-p42')
-    assert.ok(session, 'DSH session should be created')
-    assert.equal(session.snapshotEvents().filter((e) => e.type === 'user/message').length, 1)
-    assert.equal(session.snapshotEvents().filter((e) => e.type === 'assistant/message').length, 1)
-    assert.ok(host.registeredAgents.has('fleet-herdr-w9-p42'), 'FleetBridgedAgent should be attached')
-
-    // Second call: already bridged -> refreshes transcript incrementally
-    const refreshed = await sync.bridgePane('w9:p42')
+    const refreshed = await sync.bridgePane('acp:claude-99')
     assert.equal(refreshed.ok, true)
     assert.equal(refreshed.alreadyBridged, true)
-    assert.equal(refreshed.sessionId, 'fleet-herdr-w9-p42')
-    assert.equal(session.snapshotEvents().filter((e) => e.type === 'user/message').length, 2)
+    assert.equal(refreshed.sessionId, 'fleet-acp-claude-99')
   })
 
   it('POST /plugin/fleet/workspace-sync/bridge-pane route & SDK bridgePaneToNative work end-to-end', async () => {
@@ -321,12 +302,12 @@ describe('V24 SessionEventMirror AGY Rich Frame Mirroring', () => {
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'v24-agy-mirror-'))
     t.after(() => fsp.rm(tmpDir, { recursive: true, force: true }))
 
-    const session = makeFakeSession('fleet-herdr-agy-1')
+    const session = makeFakeSession('fleet-acp-agy-1')
     const bindingStore = createBindingStore({ bindingsPath: path.join(tmpDir, 'bindings.json') })
     const binding = await bindingStore.set({
       sessionId: session.id,
-      runtime: 'herdr',
-      paneId: 'w1:agy1',
+      runtime: 'acp',
+      paneId: 'acp:agy1',
       agentKind: 'agy',
       cwd: tmpDir,
       workspacePath: tmpDir,
@@ -344,64 +325,59 @@ describe('V24 SessionEventMirror AGY Rich Frame Mirroring', () => {
       '+const x = 2',
     ].join('\n')
 
-    const fakeTranscripts = {
-      supportsKind: () => true,
-      async readFrames() {
-        return {
-          status: 'ok',
-          frames: [
-            { id: 'f1', kind: 'text', role: 'user', text: '修复 src/app.js 并跑测试', at: 1000 },
-            { id: 'f2', kind: 'reasoning', text: '先编辑 src/app.js，再运行测试检查错误。', at: 1100 },
-            {
-              id: 'f3',
-              kind: 'work',
-              summary: 'edit_file · run_command',
-              rows: [
-                {
-                  verb: 'edit_file',
-                  object: 'src/app.js',
-                  path: 'src/app.js',
-                  outcome: 'ok',
-                  ms: 42,
-                  detail: 'Updated constant x to 2',
-                  diff: sampleDiff,
-                },
-                {
-                  verb: 'run_command',
-                  object: 'npm test',
-                  outcome: 'error',
-                  ms: 310,
-                },
-              ],
-              at: 1200,
-            },
-            {
-              id: 'f4',
-              kind: 'text',
-              role: 'system',
-              text: '[[compaction|title=上下文已压缩|in=24000|out=1200]]\n保留了核心编辑上下文。',
-              at: 1300,
-            },
-            {
-              id: 'f5',
-              kind: 'compaction',
-              text: '已归档早期工具输出',
-              at: 1350,
-            },
-            { id: 'f6', kind: 'final', text: '已完成修改并定位测试失败原因。', reason: 'completed', at: 1500 },
-          ],
-          cursor: { start: 'o:0', end: 'o:1200' },
-        }
+    const frames = [
+      { id: 'f1', kind: 'text', role: 'user', text: '修复 src/app.js 并跑测试', at: 1000 },
+      { id: 'f2', kind: 'reasoning', text: '先编辑 src/app.js，再运行测试检查错误。', at: 1100 },
+      {
+        id: 'f3',
+        kind: 'work',
+        summary: 'edit_file · run_command',
+        rows: [
+          {
+            verb: 'edit_file',
+            object: 'src/app.js',
+            path: 'src/app.js',
+            outcome: 'ok',
+            ms: 42,
+            detail: 'Updated constant x to 2',
+            diff: sampleDiff,
+          },
+          {
+            verb: 'run_command',
+            object: 'npm test',
+            outcome: 'error',
+            ms: 310,
+          },
+        ],
+        at: 1200,
       },
-    }
+      {
+        id: 'f4',
+        kind: 'text',
+        role: 'system',
+        text: '[[compaction|title=上下文已压缩|in=24000|out=1200]]\n保留了核心编辑上下文。',
+        at: 1300,
+      },
+      {
+        id: 'f5',
+        kind: 'compaction',
+        text: '已归档早期工具输出',
+        at: 1350,
+      },
+      { id: 'f6', kind: 'final', text: '已完成修改并定位测试失败原因。', reason: 'completed', at: 1500 },
+    ]
 
     const mirror = new SessionEventMirror({
       bindingStore,
-      transcripts: fakeTranscripts,
     })
     t.after(() => mirror.dispose())
 
-    await mirror.ensureSessionMirrored({ session, binding, title: 'AGY Native Session' })
+    const imported = await mirror.importTranscriptFrames(session.id, frames, {
+      session,
+      binding,
+      cursorEnd: 'o:1200',
+    })
+    assert.ok(imported.mirroredCount > 0)
 
     const events = session.snapshotEvents()
     const userEvents = events.filter((e) => e.type === 'user/message')
