@@ -39,9 +39,11 @@ test('connections hub and css satisfy v12 product surface and budget', async () 
   const view = await fs.readFile(new URL('../src/features/connections/connections-view.jsx', import.meta.url), 'utf8')
   const css = await fs.readFile(new URL('../src/ui/styles/13-connections.css', import.meta.url), 'utf8')
   assert.doesNotMatch(view, /SSH 集群|SshSection/)
-  assert.match(view, /工作区与标签管理/)
+  assert.match(view, /工作区与标签/)
   assert.match(view, /ACP Agent 引擎/)
-  assert.ok(Buffer.byteLength(css) <= 7000)
+  // V26 Nodes rewrite: ~80 inline style blocks moved into the stylesheet, so the per-file cap rose from 7,000 B.
+  // The repo-wide cap in css-budget.test.mjs is the binding limit; this one only stops the file from growing unnoticed.
+  assert.ok(Buffer.byteLength(css) <= 13_000, `13-connections.css is ${Buffer.byteLength(css)} B (cap 13,000 B)`)
   const files = await fs.readdir(new URL('../src/ui/styles/', import.meta.url))
   const sizes = await Promise.all(files.filter((name) => name.endsWith('.css')).map(async (name) => (await fs.stat(new URL('../src/ui/styles/' + name, import.meta.url))).size))
   assert.ok(sizes.reduce((sum, size) => sum + size, 0) <= 215 * 1024)

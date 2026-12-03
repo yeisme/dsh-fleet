@@ -781,7 +781,15 @@ describe('V16 Main Navigation, Native Takeover & Connections UI', { skip: !hasBu
     assert.ok(cleanupBtn, 'cleanup button must render')
     assert.ok(extractText(cleanupBtn).includes('清理空工作区与僵尸会话'))
 
+    // V26: the first click only opens an inline preview; nothing is cleaned until the explicit confirm step.
     cleanupBtn.props.onClick()
+    await flushMicrotasks()
+    const treePreview = harness.render(WorkspaceSyncSection, props)
+    assert.equal(cleaned, 0, 'opening the preview must not run the cleanup')
+    assert.ok(collectNodes(treePreview, (n) => n.props?.['data-workspace-sync-cleanup-preview'] !== undefined)[0], 'preview card must render')
+    const confirmBtn = collectNodes(treePreview, (n) => n.type === 'button' && n.props?.['data-workspace-sync-cleanup-confirm'] === 'true')[0]
+    assert.ok(confirmBtn, 'explicit confirm button must render in the preview')
+    confirmBtn.props.onClick()
     await flushMicrotasks()
 
     const tree2 = harness.render(WorkspaceSyncSection, props)
@@ -789,6 +797,7 @@ describe('V16 Main Navigation, Native Takeover & Connections UI', { skip: !hasBu
     const resultEl = collectNodes(tree2, (n) => n.props?.['data-workspace-sync-cleanup-result'] === 'true')[0]
     assert.ok(resultEl, 'cleanup feedback banner must render')
     assert.ok(extractText(resultEl).includes('已清理 5 个空工作区，归档 9 个失效会话'))
+    assert.equal(collectNodes(tree2, (n) => n.props?.['data-workspace-sync-cleanup-preview'] !== undefined).length, 0, 'preview closes after the cleanup ran')
 
     // Graceful fallback when neither onCleanup nor api.workspaceSync.cleanupWorkspaces exists
     const noApiHarness = createHookHarness()

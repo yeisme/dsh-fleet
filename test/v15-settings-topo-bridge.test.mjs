@@ -26,7 +26,7 @@ const CONNECTION_FILES = [
   'src/features/connections/model.js',
   'src/features/connections/sections/acp/index.jsx',
   'src/features/teams/bots-section.jsx',
-  'src/features/connections/sections/herdr/index.jsx',
+  'src/features/connections/sections/nodes/index.jsx',
   'src/features/connections/sections/toolchain/index.jsx',
   'src/features/connections/sections/workspace-sync/index.jsx',
 ]
@@ -58,10 +58,12 @@ describe('V15 Settings, Topology & Native Bridge Polish', () => {
 
     assert.match(connectionsView, /节点与引擎/)
     assert.match(acpSection, /ACP 引擎/)
-    assert.match(readSource('src/features/connections/sections/workspace-sync/index.jsx'), /工作区与标签管理/)
-    assert.match(readSource('src/features/connections/sections/herdr/index.jsx'), /Herdr 守护进程/)
+    assert.match(readSource('src/features/connections/sections/workspace-sync/index.jsx'), /工作区与标签/)
+    // V26: the Herdr daemon section became a compact status card at the top of the 「节点」 section.
+    assert.match(readSource('src/features/connections/sections/nodes/index.jsx'), /本机 Herdr/)
+    assert.equal(fs.existsSync(path.join(ROOT, 'src/features/connections/sections/herdr/index.jsx')), false, 'the old Herdr daemon section is retired')
     assert.match(readSource('src/features/teams/bots-section.jsx'), /外部 Bot 与通知/)
-    assert.match(readSource('src/features/connections/sections/toolchain/index.jsx'), /工具链与编队蓝图/)
+    assert.match(readSource('src/features/connections/sections/toolchain/index.jsx'), /工具链与蓝图/)
   })
 
   it('uses macOS Settings grouped hairline .connections-group list instead of floating boxes', () => {
