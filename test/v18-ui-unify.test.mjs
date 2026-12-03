@@ -435,22 +435,25 @@ describe('V18 Unified Native Chat UI & Default Lexical Composer Reuse', { skip: 
       },
     }), null)
 
-    // 3. Offline ACP session -> minimal inline bar with 重新连接 + inline error on reconnect fail
+    // 3. Offline ACP session: quiet while it is merely idle; with a recorded failed send -> minimal inline bar with
+    // 重连 + inline error on reconnect fail
     const reconnected = []
+    const idleMatched = {
+      sessionId: 'fleet-acp-gemini-2',
+      paneId: 'acp:gemini-2',
+      engine: 'acp',
+      agentKind: 'gemini',
+      bridgeState: 'offline',
+    }
+    assert.equal(harness.render(AcpInlineAlert, { sessionId: 'fleet-acp-gemini-2', matched: idleMatched }), null)
     const offlineProps = {
       sessionId: 'fleet-acp-gemini-2',
-      matched: {
-        sessionId: 'fleet-acp-gemini-2',
-        paneId: 'acp:gemini-2',
-        engine: 'acp',
-        agentKind: 'gemini',
-        bridgeState: 'offline',
-      },
+      matched: { ...idleMatched, disconnect: { kind: 'send-failed', at: 1 } },
       onReconnect: async (sid) => { reconnected.push(sid); return { ok: false, message: 'ACP 进程启动超时' } },
     }
     const offTree1 = harness.render(AcpInlineAlert, offlineProps)
     assert.equal(offTree1.props['data-fleet-inline-alert'], 'disconnected')
-    assert.ok(extractText(offTree1).includes('ACP 进程已断开'))
+    assert.ok(extractText(offTree1).includes('已断开'))
     const reconnectBtn = collectNodes(offTree1, (n) => n.props?.['data-fleet-inline-reconnect'] === 'true')[0]
     assert.ok(reconnectBtn)
 

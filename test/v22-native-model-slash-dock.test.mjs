@@ -606,8 +606,9 @@ describe('V22 FleetModelEngineOptions (Zero-Clip <= 2 Rows)', { skip: !hasBun },
     assert.ok(itemIds.includes('dsh'))
     assert.ok(itemIds.includes('acp:claude'))
     assert.ok(itemIds.includes('acp:codex'))
+    // V26: this is a Codex session, so only the OTHER engines are switch targets (it can still be started anew).
     assert.ok(itemIds.includes('handoff:claude'))
-    assert.ok(itemIds.includes('handoff:codex'))
+    assert.equal(itemIds.includes('handoff:codex'), false, 'the current engine is not a switch target')
     assert.equal(itemIds.some((id) => id.startsWith('herdr:')), false)
   })
 })

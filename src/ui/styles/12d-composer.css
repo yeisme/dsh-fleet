@@ -1,1 +1,13 @@
 .dsh-fleet-menu-surface,.dsh-fleet-mention-menu{position:absolute;bottom:calc(100% + 8px);left:0;right:0;width:100%;max-width:none!important;padding:0;overflow:hidden;z-index:48;background:var(--fl-bg-popover-solid);border:1px solid var(--fl-edge-strong);border-radius:12px;box-shadow:0 14px 36px #0002}.dsh-fleet-dock{height:34px;overflow:hidden;container-type:inline-size;gap:10px}.dsh-fleet-dock,.dsh-fleet-dock-left,.dsh-fleet-dock-right{flex-wrap:nowrap;white-space:nowrap}.dsh-fleet-dock-left{flex:1 1 0;min-width:0;overflow:hidden;display:flex;align-items:center;gap:6px}.dsh-fleet-dock-right{flex:0 0 auto;max-width:46%;min-width:0;display:flex;align-items:center}.fl-inline-alert{min-height:30px;padding:4px 10px;gap:8px}.fl-hist-picker-row:hover{background:var(--fleet-bg-hover)}.fl-hist-picker-btn:hover:not(:disabled){background:var(--fleet-bg-subtle)}
+.fl-bd-progress{display:flex;align-items:center;gap:8px;min-width:0}
+.fl-hist-bar{position:relative;display:block;flex:0 0 96px;height:4px;overflow:hidden;border-radius:2px;background:var(--fl-edge)}
+.fl-hist-bar--wide{flex:none;width:100%}
+.fl-hist-bar-fill{display:block;width:0;height:100%;border-radius:inherit;background:var(--fl-accent);transition:width .22s ease}
+.fl-hist-bar.is-indet .fl-hist-bar-fill{width:38%;animation:fl-hist-slide 1.1s ease-in-out infinite}
+@keyframes fl-hist-slide{from{transform:translateX(-110%)}to{transform:translateX(280%)}}
+.fl-hist-skel{height:50px;border-radius:8px;background:linear-gradient(90deg,var(--fl-bg-sheet) 30%,var(--fl-edge) 50%,var(--fl-bg-sheet) 70%) 0 0/220% 100%;animation:fl-hist-shimmer 1.3s linear infinite}
+@keyframes fl-hist-shimmer{to{background-position:-220% 0}}
+.fl-hist-picker-row:focus-visible{outline-offset:-2px}
+.fl-hist-hint{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:var(--fl-text-2)}
+.fl-hist-kbd{font:inherit;font-size:10.5px;line-height:16px;padding:0 5px;border:1px solid var(--fl-edge);border-bottom-width:2px;border-radius:4px;background:var(--fl-bg-sheet);color:var(--fl-text-2)}
+.fl-hist-md>:first-child{margin-top:0}.fl-hist-md>:last-child{margin-bottom:0}.fl-hist-md pre{max-width:100%;overflow:auto}

@@ -648,20 +648,23 @@ describe('V16 Main Navigation, Native Takeover & Connections UI', { skip: !hasBu
     // Hydrating state (before serverBindings loaded) -> null (zero flash in V25)
     assert.equal(harness.render(FleetBridgeInputDock, { sessionId: 'fleet-acp-hydrating-1' }), null)
 
-    // Offline state via matched descriptor -> V25 minimal AcpInlineAlert disconnected bar
+    // Offline state via matched descriptor. V26 quiet idle: merely not running renders nothing...
     const offlineHarness = createHookHarness()
     const { plugin: offlinePlugin } = loadBundle(bridgeBundleCode, offlineHarness.seeds, {
       fileName: 'native-chat-bridge-offline.js',
       document: fakeDoc,
     })
+    const idleDescriptor = { sessionId: 'custom-offline-session', paneId: 'acp:s1', engine: 'acp', title: 'OpenCode', bridgeState: 'offline' }
+    assert.equal(offlineHarness.render(offlinePlugin.FleetBridgeInputDock, { sessionId: 'custom-offline-session', matched: idleDescriptor }), null)
+    // ...and a recorded failure (the last send failed / the process died mid-turn) earns the minimal disconnected bar.
     const offlineDock = offlineHarness.render(offlinePlugin.FleetBridgeInputDock, {
       sessionId: 'custom-offline-session',
-      matched: { sessionId: 'custom-offline-session', paneId: 'acp:s1', engine: 'acp', title: 'OpenCode', bridgeState: 'offline' },
+      matched: { ...idleDescriptor, disconnect: { kind: 'send-failed', at: 1 } },
     })
     assert.equal(offlineDock.props['data-fleet-inline-alert'], 'disconnected')
     const dockText = extractText(offlineDock)
-    assert.ok(dockText.includes('ACP 进程已断开'))
-    assert.ok(dockText.includes('重新连接'))
+    assert.ok(dockText.includes('已断开'))
+    assert.ok(dockText.includes('重连'))
     assert.equal(dockText.includes('正在加载模型'), false)
 
     harness.unmount()

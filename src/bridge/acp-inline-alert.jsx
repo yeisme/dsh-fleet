@@ -1,22 +1,27 @@
 /**
- * V25 Minimal Inline Alert for `conversation.input.dock`.
+ * Minimal Inline Alert for `conversation.input.dock`.
  *
  * Zero-chrome philosophy:
  *  - Healthy live ACP sessions & DSH native sessions return `null` (0 DOM nodes).
+ *  - A session that is merely NOT RUNNING is healthy too: sending restarts it, so it says nothing.
  *  - Renders a slim single-line inline bar ONLY for actionable states:
- *    1. `readonly` (`mode === 'archive'`): 「只读历史副本」 + 「续聊」 & 「Fork 到 DSH 原生」
- *    2. `disconnected` / `offline`: 「ACP 进程已断开」 + 「重新连接」
+ *    1. `readonly` (`mode === 'archive'`): 「只读历史副本」 + 「续聊」 (a background upgrade with visible progress)
+ *       & 「Fork 到 DSH 原生」 (a new native chat pre-filled with the copy's summary)
+ *    2. `disconnected`: 「已断开 · 重连」, ONLY when the last send failed or the process died under a running turn
  *    3. `needs-auth`: 「需要登录认证」 + auth action button(s)
  *    4. `userQuestions` fallback: ONLY when host lacks `userQuestions` service and an active
  *       structured question (`pendingElicitation`) is pending.
+ *    5. `degraded` (摘要续聊 L3) and `partial` (older history folded): one dismissible line each; a dismissal
+ *       is remembered per session for the page lifetime.
  */
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import {
   IconAlert,
   IconCheck,
   IconClose,
   IconGitBranch,
+  IconHistory,
   IconLock,
   IconMessage,
   IconRefresh,
@@ -26,15 +31,23 @@ import {
 import { createFleetApiClient } from '../sdk/fleet-api-client.js'
 import { ensureFleetStyles } from '../ui/styles/index.js'
 import {
+  authenticateBridgedAcp,
+  describeImportJob,
+  dismissBridgeNotice,
   extractRuntimeOptions,
   fetchBridgedAcpRuntime,
   getBridgeTransport,
+  hasBridgeDisconnect,
   isAcpBridgeSession,
   isFleetBridgeSessionId,
+  isReadonlyBinding,
+  patchBridgeBinding,
   refreshBridgeBindings,
   requestBridgeOpenSession,
   requestBridgeStartNativeDsh,
   resumeBridgedSession,
+  runBridgedHistoryImport,
+  useBridgeNoticeDismissed,
   useBridgePane,
   useBridgeSessionDescriptor,
   useFleetBinding,
@@ -249,13 +262,6 @@ function useEffectiveBridgeState(sessionId, bridgeState) {
   return bridgeState
 }
 
-function isDisconnectedState(effectiveState, status) {
-  const eff = String(effectiveState ?? '').trim().toLowerCase()
-  if (eff === 'offline' || eff === 'disconnected') return true
-  const st = String(status ?? '').trim().toLowerCase()
-  return st === 'offline' || st === 'disconnected' || st === 'stopped'
-}
-
 export function resolveHistoryKey(active) {
   if (!active || typeof active !== 'object') return ''
   const direct = String(active.historyKey ?? active.importKey ?? active.sourceKey ?? '').trim()
@@ -264,6 +270,35 @@ export function resolveHistoryKey(active) {
   const nativeId = String(active.nativeSessionId ?? '').trim()
   if (family && nativeId) return `${family}:${nativeId}`
   return ''
+}
+
+/** Prefer the live ACP handoff summary an engine switch left behind; a read-only copy carries its own `forkContext`. */
+export function resolveForkContextText(active) {
+  if (!active || typeof active !== 'object') return ''
+  for (const candidate of [active.forkContext, active.pendingHandoffContext]) {
+    if (typeof candidate === 'string' && candidate.trim() !== '') return candidate
+  }
+  return ''
+}
+
+function ImportProgress({ job }) {
+  const { label, ratio } = describeImportJob(job)
+  if (!label) return null
+  const pct = ratio === null ? null : Math.round(ratio * 100)
+  return (
+    <span className="fl-bd-progress" data-fleet-inline-progress="true" role="status">
+      <span className="fl-bd-note">{label}</span>
+      <span
+        className={'fl-hist-bar' + (pct === null ? ' is-indet' : '')}
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct === null ? undefined : pct}
+      >
+        <span className="fl-hist-bar-fill" style={pct === null ? undefined : { width: `${pct}%` }} />
+      </span>
+    </span>
+  )
 }
 
 export function AcpInlineAlert({
@@ -280,25 +315,30 @@ export function AcpInlineAlert({
   const visibleBinding = useFleetBinding(sessionId)
   const descriptor = useBridgeSessionDescriptor(sessionId)
   const livePane = useBridgePane(sessionId)
+  const degradedDismissed = useBridgeNoticeDismissed(sessionId, 'degraded')
+  const partialDismissed = useBridgeNoticeDismissed(sessionId, 'partial')
   const active = matched ?? visibleBinding ?? descriptor
   const isBridged = Boolean(sessionId && (active || isFleetBridgeSessionId(sessionId)))
 
   const [busyAction, setBusyAction] = useState('')
   const [actionError, setActionError] = useState('')
   const [authDone, setAuthDone] = useState(false)
-  const [dismissedDegraded, setDismissedDegraded] = useState(false)
+  const [progress, setProgress] = useState(null)
   const [dismissedElicitId, setDismissedElicitId] = useState('')
   const [elicitValues, setElicitValues] = useState({})
+  const mountedRef = useRef(true)
 
   useEffect(() => {
     ensureFleetStyles()
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
   }, [])
 
   useEffect(() => {
     setBusyAction('')
     setActionError('')
     setAuthDone(false)
-    setDismissedDegraded(false)
+    setProgress(null)
     setDismissedElicitId('')
     setElicitValues({})
   }, [sessionId])
@@ -347,24 +387,26 @@ export function AcpInlineAlert({
 
   if (!isBridged || !active || !isAcp) return null
 
-  const isReadonly = Boolean(
-    active.mode === 'archive'
-    || active.readonly === true
-    || active.importMode === 'readonly'
-    || active.recovery?.level === 'readonly',
-  )
-  const disconnected = !isReadonly && isDisconnectedState(effectiveState, active.status ?? pane?.status)
+  const isReadonly = isReadonlyBinding(active)
+  // Quiet idle: a session whose process is merely not running restarts on the next send, so it says nothing. Only a
+  // recorded failure (the last send failed / the process died under a running turn) earns 已断开.
+  const disconnected = !isReadonly && hasBridgeDisconnect(active)
   const needsAuth = !isReadonly && !disconnected && Boolean(acpState?.authRequired && !authDone)
   const showUserQuestions = !isReadonly && !disconnected && !needsAuth && Boolean(activeElicitation)
-  const isDegradedL3 = !isReadonly && !disconnected && !needsAuth && !showUserQuestions && !dismissedDegraded && Boolean(
+  const isDegradedL3 = !isReadonly && !disconnected && !needsAuth && !showUserQuestions && !degradedDismissed && Boolean(
     active.state === 'degraded'
     || active.recovery?.level === 'L3'
     || active.recovery?.resumedVia === 'summary'
     || active.resumedVia === 'summary',
   )
+  const isPartial = !isReadonly && !disconnected && !needsAuth && !showUserQuestions && !isDegradedL3
+    && !partialDismissed && active.historyState === 'partial'
+  const partialNote = Number(active.truncatedTurns) > 0
+    ? `较早的 ${Number(active.truncatedTurns)} 轮已折叠，仅回填最近的对话`
+    : '较早的历史已折叠，仅回填最近的对话'
 
   // Healthy live ACP session MUST return null (0 DOM nodes)
-  if (!isReadonly && !disconnected && !needsAuth && !showUserQuestions && !isDegradedL3) {
+  if (!isReadonly && !disconnected && !needsAuth && !showUserQuestions && !isDegradedL3 && !isPartial) {
     return null
   }
 
@@ -395,15 +437,17 @@ export function AcpInlineAlert({
         }
       }
       if (!res || res.ok === false) {
-        setActionError(String(res?.message || res?.reason || '重新连接失败，请重试'))
+        setActionError(String(res?.message || res?.reason || '重连失败，请重试'))
         return
       }
+      // The process is back: drop the failure marker now rather than when the cached bindings read expires.
+      patchBridgeBinding(sessionId, { disconnect: null })
       void refreshBridgeBindings({ reconcile: false })
       if (res.sessionId && res.sessionId !== sessionId) {
         requestBridgeOpenSession(res.sessionId)
       }
     } catch (error) {
-      setActionError(String(error?.message || error || '重新连接失败'))
+      setActionError(String(error?.message || error || '重连失败'))
     } finally {
       setBusyAction('')
     }
@@ -414,20 +458,7 @@ export function AcpInlineAlert({
     setBusyAction(`auth:${methodId || 'default'}`)
     setActionError('')
     try {
-      let res
-      if (typeof onAuthenticate === 'function') {
-        res = await onAuthenticate(rawId, { ...(methodId ? { methodId } : {}) })
-      } else {
-        const client = createFleetApiClient()
-        const fn = resolvedTransport?.authenticateAcpSession ?? client?.acp?.authenticateAcpSession
-        res = typeof fn === 'function'
-          ? await fn.call(
-              resolvedTransport?.authenticateAcpSession ? resolvedTransport : client.acp,
-              rawId,
-              { ...(methodId ? { methodId } : {}) },
-            )
-          : { ok: false, message: '当前后端暂不支持 ACP 认证接口' }
-      }
+      const res = await authenticateBridgedAcp(rawId, { methodId, client: resolvedClient, transport: resolvedTransport, onAuthenticate })
       if (!res || res.ok === false) {
         setActionError(String(res?.message || res?.hint || res?.reason || 'ACP 认证失败'))
         return
@@ -440,29 +471,37 @@ export function AcpInlineAlert({
     }
   }
 
+  // 续聊: upgrade this very copy to a live session. Background job, with the progress shown in the bar.
   const handleContinue = async () => {
     if (busyAction) return
     setBusyAction('continue')
     setActionError('')
+    setProgress(null)
     try {
       let res
       if (typeof onContinueSession === 'function') {
         res = await onContinueSession(sessionId, active)
       } else {
         const historyKey = resolveHistoryKey(active)
-        const importFn = resolvedClient?.acp?.importHistory ?? resolvedTransport?.importHistory
-        if (historyKey && typeof importFn === 'function') {
-          const ctx = resolvedClient?.acp?.importHistory ? resolvedClient.acp : resolvedTransport
-          res = await importFn.call(ctx, {
+        const acpApi = typeof resolvedClient?.acp?.importHistory === 'function'
+          ? resolvedClient.acp
+          : (typeof resolvedTransport?.importHistory === 'function' ? resolvedTransport : null)
+        if (historyKey && acpApi) {
+          res = await runBridgedHistoryImport({
             key: historyKey,
             mode: 'continue',
             ...(active.cwd || active.workspacePath ? { workspacePath: active.cwd || active.workspacePath } : {}),
             ...(active.presetId ? { presetId: active.presetId } : {}),
+          }, {
+            acp: acpApi,
+            onProgress: (job) => { if (mountedRef.current) setProgress(job) },
+            isCancelled: () => !mountedRef.current,
           })
         } else {
           res = await resumeBridgedSession(sessionId, { descriptor: active })
         }
       }
+      if (!mountedRef.current) return
       if (!res || res.ok === false) {
         setActionError(String(res?.message || res?.reason || '续聊恢复失败'))
         return
@@ -472,17 +511,21 @@ export function AcpInlineAlert({
         requestBridgeOpenSession(res.sessionId)
       }
     } catch (error) {
-      setActionError(String(error?.message || error || '续聊恢复失败'))
+      if (mountedRef.current) setActionError(String(error?.message || error || '续聊恢复失败'))
     } finally {
-      setBusyAction('')
+      if (mountedRef.current) {
+        setBusyAction('')
+        setProgress(null)
+      }
     }
   }
 
+  // Fork: a NEW native chat that carries the copy's summary as its draft; the user reviews it and sends.
   const handleFork = () => {
     if (busyAction) return
     const cwd = active.cwd || active.workspacePath || pane?.cwd || ''
     if (typeof onForkToNative === 'function') {
-      onForkToNative(sessionId, active)
+      onForkToNative({ sessionId, contextText: resolveForkContextText(active), cwd, title: String(active.title ?? '') })
       return
     }
     requestBridgeStartNativeDsh(cwd)
@@ -521,19 +564,25 @@ export function AcpInlineAlert({
   }
 
   if (isReadonly) {
+    const continuing = busyAction === 'continue'
     return (
       <div
         className="dsh-fleet-root fl-bd fl-inline-alert fl-inline-alert--readonly"
         data-fleet-bridge-dock="true"
         data-fleet-inline-alert="readonly"
         data-fleet-engine="acp"
+        aria-busy={continuing ? 'true' : undefined}
         role="status"
       >
         <div className="fl-bd-left">
           <IconMessage size={12} />
-          <span className="fl-bd-note" role={actionError ? 'alert' : undefined}>
-            {actionError || '只读历史副本'}
-          </span>
+          {continuing && progress
+            ? <ImportProgress job={progress} />
+            : (
+              <span className="fl-bd-note" role={actionError ? 'alert' : undefined}>
+                {actionError || (active.historyState === 'partial' ? '只读历史副本 · 较早的历史已折叠' : '只读历史副本')}
+              </span>
+            )}
         </div>
         <div className="fl-bd-actions">
           <button
@@ -543,10 +592,10 @@ export function AcpInlineAlert({
             disabled={Boolean(busyAction)}
             onClick={() => void handleContinue()}
           >
-            {busyAction === 'continue'
+            {continuing
               ? <IconSpinner size={11} className="dsh-fleet-spin" />
               : <IconRefresh size={11} />}
-            <span>{busyAction === 'continue' ? '恢复中…' : '续聊'}</span>
+            <span>{continuing ? '恢复中…' : '续聊'}</span>
           </button>
           <button
             type="button"
@@ -564,6 +613,7 @@ export function AcpInlineAlert({
   }
 
   if (disconnected) {
+    const detail = String(active.disconnect?.message ?? '').trim()
     return (
       <div
         className="dsh-fleet-root fl-bd fl-bd--offline fl-inline-alert fl-inline-alert--disconnected"
@@ -575,8 +625,8 @@ export function AcpInlineAlert({
       >
         <div className="fl-bd-left">
           <IconWifiOff size={12} />
-          <span className="fl-bd-note" role={actionError ? 'alert' : undefined}>
-            {actionError || 'ACP 进程已断开'}
+          <span className="fl-bd-note" role={actionError ? 'alert' : undefined} title={detail || undefined}>
+            {actionError || '已断开'}
           </span>
         </div>
         <div className="fl-bd-actions">
@@ -590,7 +640,7 @@ export function AcpInlineAlert({
             {busyAction === 'reconnect'
               ? <IconSpinner size={11} className="dsh-fleet-spin" />
               : <IconRefresh size={11} />}
-            <span>{busyAction === 'reconnect' ? '重连中…' : '重新连接'}</span>
+            <span>{busyAction === 'reconnect' ? '重连中…' : '重连'}</span>
           </button>
         </div>
       </div>
@@ -659,7 +709,35 @@ export function AcpInlineAlert({
             className="fl-bd-icon-btn"
             aria-label="收起提示"
             data-fleet-inline-degraded-dismiss="true"
-            onClick={() => setDismissedDegraded(true)}
+            onClick={() => dismissBridgeNotice(sessionId, 'degraded')}
+          >
+            <IconClose size={11} />
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (isPartial) {
+    return (
+      <div
+        className="dsh-fleet-root fl-bd fl-inline-alert fl-inline-alert--partial"
+        data-fleet-bridge-dock="true"
+        data-fleet-inline-alert="partial"
+        data-fleet-engine="acp"
+        role="status"
+      >
+        <div className="fl-bd-left">
+          <IconHistory size={12} />
+          <span className="fl-bd-note">{partialNote}</span>
+        </div>
+        <div className="fl-bd-actions">
+          <button
+            type="button"
+            className="fl-bd-icon-btn"
+            aria-label="收起提示"
+            data-fleet-inline-partial-dismiss="true"
+            onClick={() => dismissBridgeNotice(sessionId, 'partial')}
           >
             <IconClose size={11} />
           </button>

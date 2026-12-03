@@ -233,16 +233,23 @@ describe('V25 Phase 1B — Global UI Subtraction, AcpInlineAlert & Capability Co
     assert.equal(harness.render(AcpInlineAlert, { sessionId: 'fleet-acp-claude-1', matched: healthy }), null)
     assert.equal(harness.render(AcpInlineAlert, { sessionId: 'native-dsh-1', matched: null }), null)
 
-    // 2. Disconnected / offline -> 「ACP 进程已断开」 + 「重新连接」
+    // 2. V26 quiet idle: a process that is merely not running says nothing; only a recorded failure (the last send
+    // failed, or the process died under a running turn) earns 「已断开」 + 「重连」.
     const reconnectCalls = []
+    const idleOffline = { ...healthy, sessionId: 'fleet-acp-claude-2', bridgeState: 'offline', status: 'disconnected' }
+    assert.equal(
+      harness.render(AcpInlineAlert, { sessionId: 'fleet-acp-claude-2', matched: idleOffline }),
+      null,
+      'not running is not an error: quiet idle renders nothing',
+    )
     const offlineTree = harness.render(AcpInlineAlert, {
       sessionId: 'fleet-acp-claude-2',
-      matched: { ...healthy, sessionId: 'fleet-acp-claude-2', bridgeState: 'offline', status: 'disconnected' },
+      matched: { ...idleOffline, disconnect: { kind: 'send-failed', at: 1, message: 'process gone' } },
       onReconnect: async (sid) => { reconnectCalls.push(sid); return { ok: true } },
     })
     assert.equal(offlineTree.props['data-fleet-inline-alert'], 'disconnected')
-    assert.ok(extractText(offlineTree).includes('ACP 进程已断开'))
-    assert.ok(extractText(offlineTree).includes('重新连接'))
+    assert.ok(extractText(offlineTree).includes('已断开'))
+    assert.ok(extractText(offlineTree).includes('重连'))
     const reconnectBtn = collectNodes(offlineTree, (n) => n.props?.['data-fleet-inline-reconnect'] === 'true')[0]
     assert.ok(reconnectBtn)
     await reconnectBtn.props.onClick()
@@ -281,7 +288,7 @@ describe('V25 Phase 1B — Global UI Subtraction, AcpInlineAlert & Capability Co
       sessionId: 'fleet-acp-archive-4',
       matched: { ...healthy, sessionId: 'fleet-acp-archive-4', mode: 'archive' },
       onContinueSession: async (sid) => { continueCalls.push(sid); return { ok: true } },
-      onForkToNative: (sid) => { forkCalls.push(sid) },
+      onForkToNative: (payload) => { forkCalls.push(payload) },
     })
     assert.equal(readonlyTree.props['data-fleet-inline-alert'], 'readonly')
     const roText = extractText(readonlyTree)
@@ -292,7 +299,9 @@ describe('V25 Phase 1B — Global UI Subtraction, AcpInlineAlert & Capability Co
     collectNodes(readonlyTree, (n) => n.props?.['data-fleet-inline-fork'] === 'true')[0].props.onClick()
     await flushMicrotasks()
     assert.deepEqual(continueCalls, ['fleet-acp-archive-4'])
-    assert.deepEqual(forkCalls, ['fleet-acp-archive-4'])
+    assert.equal(forkCalls.length, 1)
+    assert.equal(forkCalls[0].sessionId, 'fleet-acp-archive-4', 'fork hands the session id over inside a payload')
+    assert.equal(typeof forkCalls[0].contextText, 'string')
 
     // 5. userQuestions fallback: null when host has userQuestions; renders inline form when host lacks it
     const withQuestion = {
@@ -324,11 +333,11 @@ describe('V25 Phase 1B — Global UI Subtraction, AcpInlineAlert & Capability Co
     harness.unmount()
   })
 
-  it('model-engine-options.jsx has zero Herdr group or dsh-acp references and includes 续接当前上下文 handoff group', async () => {
+  it('model-engine-options.jsx has zero Herdr group or dsh-acp references and includes the 当前对话改用…（续接上下文） handoff group', async () => {
     const src = readSource('src/bridge/model-engine-options.jsx')
     assert.equal(src.includes('Herdr 终端'), false, 'model-engine-options.jsx must not contain Herdr 终端 group')
     assert.equal(src.includes('dsh-acp'), false, 'model-engine-options.jsx must not contain dsh-acp references')
-    assert.ok(src.includes('续接当前上下文'), 'model-engine-options.jsx must include 续接当前上下文 group')
+    assert.ok(src.includes('当前对话改用…（续接上下文）'), 'model-engine-options.jsx must include the handoff group label')
 
     const harness = createHookHarness()
     const { plugin } = simulateLoader(modelSlotBundleCode, harness.seeds, {
@@ -366,9 +375,13 @@ describe('V25 Phase 1B — Global UI Subtraction, AcpInlineAlert & Capability Co
     const ids = menuItems.map((n) => n.props['data-fleet-menu-item'])
 
     assert.equal(ids.some((id) => id.startsWith('herdr:')), false, 'must have zero herdr:* submenu items')
-    assert.ok(ids.includes('handoff:claude'))
+    // V26: this conversation already runs on Claude Code, so only the OTHER engines are switch targets.
+    assert.equal(ids.includes('handoff:claude'), false, 'the current engine is not offered as a switch target')
+    assert.ok(ids.includes('acp:claude'), 'but it can still be started as a new conversation')
     assert.ok(ids.includes('handoff:codex'))
-    assert.ok(extractText(openTree).includes('续接当前上下文'))
+    assert.ok(extractText(openTree).includes('当前对话改用…（续接上下文）'))
+    assert.ok(extractText(openTree).includes('新开会话'))
+    assert.equal(extractText(openTree).includes('已安装'), false, 'the 已安装 tag is gone')
 
     const handoffCodex = menuItems.find((n) => n.props['data-fleet-menu-item'] === 'handoff:codex')
     handoffCodex.props.onClick()

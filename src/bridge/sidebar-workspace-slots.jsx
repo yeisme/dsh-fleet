@@ -22,6 +22,7 @@ import {
   getRawBindingForSession,
   hideBridgedSession,
   hideBridgedWorkspace,
+  isReadonlyBinding,
   isSessionPinned,
   requestBridgeOpenInFleet,
   setBridgeFilterState,
@@ -62,6 +63,13 @@ function isStoppedDescriptor(desc) {
   if (desc.bridgeState === 'offline') return true
   const st = String(desc.status ?? '').trim().toLowerCase()
   return st === 'stopped' || st === 'offline' || st === 'disconnected'
+}
+
+/** The value the sidebar filter CSS matches on `[data-fl-status]` (working | blocked | idle | ...). */
+function rowStatusOf(desc) {
+  const st = String(desc?.status ?? 'idle').trim().toLowerCase()
+  if (st === 'running') return 'working'
+  return st || 'idle'
 }
 
 function formatShortTime(ts) {
@@ -119,17 +127,20 @@ export function FleetSidebarSessionLeading({ sessionId }) {
   const pinned = descriptor ? isSessionPinned(descriptor.sessionId) : false
   const stopped = isStoppedDescriptor(descriptor)
   const match = descriptor ? doesSessionMatchFilters(descriptor.sessionId, filters) : null
+  const rowStatus = rowStatusOf(descriptor)
 
+  // The sidebar filter CSS selects `[data-fl-status]` (the status itself) and `[data-fl-tag-match]`; the host row is
+  // the element that carries them, so the filters hide whole rows.
   useEffect(() => {
     const el = spanRef.current
     if (!el || !descriptor) return
     const row = typeof el.closest === 'function' ? el.closest('[data-row-key]') : null
     if (!row || typeof row.setAttribute !== 'function') return
-    row.setAttribute('data-fl-match-status', match?.matchStatus === false ? 'false' : 'true')
-    row.setAttribute('data-fl-match-tags', match?.matchTags === false ? 'false' : 'true')
+    row.setAttribute('data-fl-status', rowStatus)
+    row.setAttribute('data-fl-tag-match', match?.matchTags === false ? 'false' : 'true')
     row.setAttribute('data-fl-pinned', pinned ? 'true' : 'false')
     row.setAttribute('data-fl-engine', descriptor.engine || '')
-  }, [descriptor, match?.matchStatus, match?.matchTags, pinned, tags, prefs])
+  }, [descriptor, rowStatus, match?.matchTags, pinned, tags, prefs])
 
   if (!descriptor) return null
 
@@ -180,17 +191,20 @@ export function FleetSidebarSessionTrailing({ sessionId }) {
   if (!descriptor) return null
 
   const engineLabel = 'ACP'
-  const isReadonly = Boolean(
-    descriptor.mode === 'archive'
-    || descriptor.readonly === true
-    || descriptor.importMode === 'readonly'
-    || descriptor.recovery?.level === 'readonly',
-  )
+  const isReadonly = isReadonlyBinding(descriptor)
   const isSummaryResume = !isReadonly && Boolean(
     descriptor.recovery?.level === 'L3'
     || descriptor.recovery?.resumedVia === 'summary'
     || descriptor.resumedVia === 'summary'
     || descriptor.state === 'degraded',
+  )
+  // L1: the original engine session was resumed (`session/resume`) or loaded (`session/load`), so the context is real.
+  const resumedVia = descriptor.recovery?.resumedVia ?? descriptor.resumedVia
+  const isResumed = !isReadonly && !isSummaryResume && Boolean(
+    descriptor.recovery?.level === 'L1a'
+    || descriptor.recovery?.level === 'L1b'
+    || resumedVia === 'session/resume'
+    || resumedVia === 'session/load',
   )
   const visibleTags = tags.slice(0, 2)
   const overflowCount = Math.max(0, tags.length - visibleTags.length)
@@ -252,14 +266,39 @@ export function FleetSidebarSessionTrailing({ sessionId }) {
             lineHeight: '16px',
             borderRadius: 4,
             padding: '0 4px',
-            background: 'color-mix(in srgb, var(--fl-tone-warn, #d97706) 14%, transparent)',
-            color: 'var(--fl-tone-warn, #b45309)',
+            background: 'color-mix(in srgb, var(--fl-tone-stalled) 14%, transparent)',
+            color: 'color-mix(in srgb, var(--fl-tone-stalled) 72%, var(--fl-text-1))',
             fontSize: 10,
             fontWeight: 540,
             verticalAlign: 'middle',
           }}
         >
           摘要续聊
+        </span>
+      )}
+      {isResumed && (
+        <span
+          className="fl-sb-tag"
+          data-fl-semantic-badge="l1"
+          title={resumedVia === 'session/load' ? '已通过 session/load 续接原会话' : '已通过 session/resume 续接原会话'}
+          style={{
+            display: 'inline-block',
+            maxWidth: 48,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            height: 16,
+            lineHeight: '16px',
+            borderRadius: 4,
+            padding: '0 4px',
+            background: 'color-mix(in srgb, var(--fl-tone-done) 14%, transparent)',
+            color: 'color-mix(in srgb, var(--fl-tone-done) 60%, var(--fl-text-1))',
+            fontSize: 10,
+            fontWeight: 540,
+            verticalAlign: 'middle',
+          }}
+        >
+          已续接
         </span>
       )}
       <span
