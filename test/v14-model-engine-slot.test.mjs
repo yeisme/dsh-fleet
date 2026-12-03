@@ -299,10 +299,10 @@ describe('V14 model selector engine slot (manifest & runtime behavior)', { skip:
     engineTrigger.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
     const openTree2 = harness.render(FleetModelEngineOptions, baseProps)
     const acpButtons = collectNodes(openTree2, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('acp:'))
-    assert.equal(acpButtons.length, 3, 'only available=true ACP presets should render')
+    assert.equal(acpButtons.length, 2, 'only available=true non-DSH ACP presets should render (dsh-acp filtered out)')
     assert.deepEqual(
       acpButtons.map((b) => b.props['data-fleet-menu-item']),
-      ['acp:opencode-acp', 'acp:gemini-acp', 'acp:dsh-acp'],
+      ['acp:opencode-acp', 'acp:gemini-acp'],
     )
 
     // Click OpenCode (ACP)
