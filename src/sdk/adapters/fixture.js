@@ -4005,6 +4005,36 @@ export class FixtureTransport {
     return { ok: true, prefs: structuredClone(this._workspaceSyncPrefs) }
   }
 
+  async bridgePaneToNative(paneId) {
+    const cleanId = isPlainObject(paneId) ? String(paneId.paneId ?? paneId.id ?? '').trim() : String(paneId ?? '').trim()
+    if (!cleanId) {
+      return { ok: false, reason: 'invalid-pane-id', message: 'paneId 不能为空' }
+    }
+    const panes = Array.isArray(this._state?.panes) ? this._state.panes : []
+    const pane = panes.find((p) => String(p?.id ?? '') === cleanId || String(p?.paneId ?? '') === cleanId || String(p?.sessionId ?? '') === cleanId)
+    if (!pane) {
+      return { ok: false, reason: 'pane-not-found', message: '未找到对应运行中的会话面板' }
+    }
+    const runtime = pane.runtime === 'acp' || String(pane.id ?? '').startsWith('acp:') ? 'acp' : 'herdr'
+    const rawId = runtime === 'acp' ? String(pane.sessionId ?? pane.id).replace(/^acp:/i, '') : String(pane.id)
+    const safeRaw = rawId.replace(/[^A-Za-z0-9_-]/g, '-').replace(/^-+|-+$/g, '') || 'item'
+    const sessionId = `${runtime === 'acp' ? 'fleet-acp-' : 'fleet-herdr-'}${safeRaw}`
+    const binding = {
+      sessionId,
+      runtime,
+      paneId: String(pane.id),
+      workspacePath: pane.cwd ?? '~/demo/work/dsh-fleet',
+      cwd: pane.cwd ?? '~/demo/work/dsh-fleet',
+      agentKind: pane.agent?.kind ?? runtime,
+      title: pane.title ?? pane.agent?.display ?? sessionId,
+      status: pane.status ?? 'idle',
+      running: true,
+      hidden: false,
+      updatedAt: this._now(),
+    }
+    return { ok: true, sessionId, binding, alreadyBridged: false }
+  }
+
   /* ---- V23: Unified Inbox, Guard Policy & Atomic Handoff Edges ---- */
 
   async getUnifiedInbox() {
