@@ -320,7 +320,10 @@ function PortaledSubmenu({ open, items, selectedId, disabled, onSelect, onClose,
   useEffect(() => {
     const el = portalRef.current
     if (!el || !open) return undefined
-    const stop = (ev) => { ev.stopPropagation() }
+    const stop = (ev) => {
+      ev.preventDefault?.()
+      ev.stopPropagation?.()
+    }
     el.addEventListener('mousedown', stop)
     return () => el.removeEventListener('mousedown', stop)
   }, [open, portalRef])
@@ -384,7 +387,10 @@ function PortaledSubmenu({ open, items, selectedId, disabled, onSelect, onClose,
       data-fleet-submenu-portal={menuTestAttr}
       data-fleet-submenu={menuTestAttr}
       style={containerStyle}
-      onMouseDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => {
+        e.preventDefault?.()
+        e.stopPropagation?.()
+      }}
     >
       {items.map((entry) => {
         if (entry.type === 'separator') {
@@ -419,7 +425,10 @@ function PortaledSubmenu({ open, items, selectedId, disabled, onSelect, onClose,
             data-fleet-menu-item={entry.id}
             onMouseEnter={() => { if (!itemDisabled) setHoveredId(entry.id) }}
             onMouseLeave={() => setHoveredId((cur) => (cur === entry.id ? null : cur))}
-            onMouseDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => {
+        e.preventDefault?.()
+        e.stopPropagation?.()
+      }}
             onClick={() => onSelect?.(entry.id)}
             style={{
               ...ROW_STYLE,
