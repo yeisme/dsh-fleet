@@ -503,5 +503,62 @@ describe('V25 Phase 0: Safety Net & Characterization', () => {
     assert.equal(remoteList.nextCursor, '1')
   })
 
-  it.todo('T5 (Phase 2): session/load reconnect with replayMode:"suppress" must not duplicate historical frames in JSONL or live stream')
+  it('T5 (Phase 2): session/load reconnect with replayMode:"suppress" must not duplicate historical frames in JSONL or live stream', async () => {
+    const root = makeTempDir('dsh-v25-t5-')
+    const historyDir = path.join(root, 'acp-sessions')
+    fs.mkdirSync(historyDir, { recursive: true })
+    const spec = createCompliantAcpMockSpec({
+      loadSession: true,
+      supportsList: true,
+      supportsResume: false,
+    })
+
+    const provider = new AcpProvider({ historyDir })
+    activeProviders.push(provider)
+
+    const liveDeltas = []
+    provider.onStreamEvent((ev) => {
+      if (ev?.type === 'text-delta' || ev?.type === 'reasoning-delta' || ev?.type === 'user-message') {
+        liveDeltas.push(ev)
+      }
+    })
+
+    // Initial connect via session/load with replayMode: 'capture'
+    const pane1 = await provider.connectSession({
+      id: 't5-load-1',
+      command: spec.command,
+      args: spec.args,
+      env: spec.env,
+      cwd: root,
+      resumeSessionId: 'remote-sess-1',
+      replayMode: 'capture',
+    })
+    assert.equal(pane1.resumedVia, 'session/load')
+    assert.equal(liveDeltas.length, 0, 'capture mode must not emit live text-delta/user-message during replay')
+
+    const jsonlFiles = fs.readdirSync(historyDir).filter((f) => f.endsWith('.jsonl'))
+    assert.equal(jsonlFiles.length, 1)
+    const jsonlPath = path.join(historyDir, jsonlFiles[0])
+    const linesAfterInitial = fs.readFileSync(jsonlPath, 'utf8').trim().split('\n').filter(Boolean)
+    assert.equal(linesAfterInitial.length, 3, 'initial capture must persist 3 replayed frames once')
+
+    // Disconnect and reconnect with replayMode: 'suppress'
+    await provider.disconnectSession(pane1.id)
+    liveDeltas.length = 0
+
+    const pane2 = await provider.connectSession({
+      id: 't5-load-1',
+      command: spec.command,
+      args: spec.args,
+      env: spec.env,
+      cwd: root,
+      resumeSessionId: 'remote-sess-1',
+      replayMode: 'suppress',
+    })
+    assert.equal(pane2.resumedVia, 'session/load')
+    assert.equal(liveDeltas.length, 0, 'suppress mode must emit 0 live stream events during replay')
+
+    const linesAfterReconnect = fs.readFileSync(jsonlPath, 'utf8').trim().split('\n').filter(Boolean)
+    assert.equal(linesAfterReconnect.length, linesAfterInitial.length, 'reconnect with replayMode:"suppress" must add 0 JSONL lines')
+  })
 })

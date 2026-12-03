@@ -1213,6 +1213,64 @@ export class HttpAdapter {
     }
     return res
   }
+  async listHistory(params = {}) {
+    const qs = new URLSearchParams()
+    if (isPlainObject(params)) {
+      if (params.workspacePath) qs.set('workspacePath', String(params.workspacePath))
+      if (params.engine) qs.set('engine', String(params.engine))
+      if (params.q) qs.set('q', String(params.q))
+      if (params.cursor) qs.set('cursor', String(params.cursor))
+      if (Number.isInteger(params.limit) && params.limit > 0) qs.set('limit', String(params.limit))
+      if (params.refresh === true || params.refresh === 1 || params.refresh === '1') qs.set('refresh', '1')
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return await this._json(`${this.baseUrl}/acp/history${suffix}`)
+  }
+  async previewHistory(key, opts = {}) {
+    const turns = Number.isInteger(opts?.turns) && opts.turns > 0 ? opts.turns : 1
+    return await this._json(`${this.baseUrl}/acp/history/${encodeURIComponent(String(key ?? ''))}/preview?turns=${turns}`)
+  }
+  async importHistory(body = {}) {
+    const payload = isPlainObject(body) ? body : {}
+    const res = await this._json(`${this.baseUrl}/acp/history/import`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    if (res?.ok === true) {
+      this.cache.invalidate({ tag: 'workspace-sync:bindings' })
+      this.cache.invalidate({ ns: 'frames' })
+    }
+    return res
+  }
+  async getImport(importId) {
+    return await this._json(`${this.baseUrl}/acp/history/imports/${encodeURIComponent(String(importId ?? ''))}`)
+  }
+  async reconnectSession(sessionId, opts = {}) {
+    const payload = isPlainObject(opts) ? opts : {}
+    const res = await this._json(`${this.baseUrl}/acp/sessions/${encodeURIComponent(String(sessionId ?? ''))}/reconnect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    if (res?.ok === true) {
+      this.cache.invalidate({ tag: 'workspace-sync:bindings' })
+      this.cache.invalidate({ ns: 'frames' })
+    }
+    return res
+  }
+  async probePreset(presetId, opts = {}) {
+    const payload = isPlainObject(opts) ? opts : {}
+    const res = await this._json(`${this.baseUrl}/acp/presets/${encodeURIComponent(String(presetId ?? ''))}/probe`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    if (res?.ok === true) {
+      this.cache.invalidate({ tag: 'acp:catalog' })
+    }
+    return res
+  }
   async getWorkspaceSyncPrefs() { return await this._json(this.baseUrl + '/workspace-sync/prefs') }
   async saveWorkspaceSyncPrefs(body = {}) {
     const res = await this._json(this.baseUrl + '/workspace-sync/prefs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })

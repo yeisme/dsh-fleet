@@ -14,5 +14,11 @@ export function createAcpDomain(adapter) {
     'respondAcpPermission',
     'setAcpConfig',
     'resumeAcpSession',
+    'listHistory',
+    'previewHistory',
+    'importHistory',
+    'getImport',
+    'reconnectSession',
+    'probePreset',
   ])
 }

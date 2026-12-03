@@ -4079,6 +4079,86 @@ export class FixtureTransport {
     return { ok: true, edges: [] }
   }
 
+  /* ---- V25 Phase 2: Native ACP History Import ---- */
+
+  async listHistory(params = {}) {
+    const items = Array.isArray(this._acpHistoryItems) ? this._acpHistoryItems : []
+    const engine = params?.engine && params.engine !== 'all' ? String(params.engine).toLowerCase() : null
+    const q = typeof params?.q === 'string' ? params.q.trim().toLowerCase() : ''
+    const filtered = items.filter((item) => {
+      if (engine && item.engine !== engine) return false
+      if (q && !String(item.title || '').toLowerCase().includes(q) && !String(item.lastUser || '').toLowerCase().includes(q)) return false
+      return true
+    })
+    return { ok: true, items: filtered, nextCursor: null, total: filtered.length, storageMode: 'memory' }
+  }
+
+  async previewHistory(key, opts = {}) {
+    return {
+      ok: true,
+      key: String(key ?? ''),
+      turns: Number.isInteger(opts?.turns) ? opts.turns : 1,
+      frames: [],
+      hasEarlier: false,
+      lastUser: '',
+      lastAssistant: '',
+    }
+  }
+
+  async importHistory(body = {}) {
+    const key = String(body?.key ?? 'claude:demo')
+    const [family = 'claude', nativeId = 'demo'] = key.split(':')
+    const sessionId = `fleet-acp-${family}-${nativeId}`
+    const mode = body?.mode === 'readonly' ? 'readonly' : 'continue'
+    return {
+      ok: true,
+      importId: `imp-fixture-${nativeId}`,
+      sessionId,
+      reused: false,
+      state: mode === 'readonly' ? 'imported' : 'live',
+      mode,
+      historyState: 'full',
+      recovery: { level: mode === 'readonly' ? 'readonly' : 'L1a', resumedVia: mode === 'readonly' ? 'readonly' : 'session/resume', at: Date.now() },
+      pendingHandoffContext: null,
+    }
+  }
+
+  async getImport(importId) {
+    return {
+      ok: true,
+      importId: String(importId ?? ''),
+      sessionId: 'fleet-acp-claude-demo',
+      state: 'live',
+      mode: 'continue',
+      historyState: 'full',
+      recovery: { level: 'L1a', resumedVia: 'session/resume', at: Date.now() },
+    }
+  }
+
+  async reconnectSession(sessionId) {
+    return {
+      ok: true,
+      sessionId: String(sessionId ?? ''),
+      state: 'live',
+      level: 'L1a',
+      resumedVia: 'session/resume',
+      recovery: { level: 'L1a', resumedVia: 'session/resume', at: Date.now() },
+      pendingHandoffContext: null,
+    }
+  }
+
+  async probePreset(presetId) {
+    return {
+      ok: true,
+      cached: false,
+      presetId: String(presetId ?? ''),
+      key: `fixture|0|[]`,
+      capabilities: { loadSession: true, list: true, resume: true, resumeStrategy: 'acp-resume' },
+      agentInfo: { name: String(presetId ?? 'fixture'), version: '1.0.0' },
+      cachedAt: Date.now(),
+    }
+  }
+
   close() {
     this._listeners.clear()
   }

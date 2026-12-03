@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "dsh-fleet/history/v1",
+  "$defs": {
+    "HistoryCapabilities": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["resume"],
+      "properties": {
+        "resume": {
+          "type": "string",
+          "enum": ["acp-resume", "acp-load", "adapter-hook", "summary", "none"]
+        },
+        "loadSession": { "type": "boolean" },
+        "list": { "type": "boolean" }
+      }
+    },
+    "HistoryItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "engine", "nativeSessionId", "title", "sources", "capabilities"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "engine": { "type": "string", "minLength": 1 },
+        "presetId": { "type": ["string", "null"] },
+        "nativeSessionId": { "type": "string", "minLength": 1 },
+        "cwd": { "type": ["string", "null"] },
+        "projectRoot": { "type": ["string", "null"] },
+        "title": { "type": "string" },
+        "createdAt": { "type": ["integer", "null"] },
+        "updatedAt": { "type": ["integer", "null"] },
+        "messageCount": { "type": "integer", "minimum": 0 },
+        "lastUser": { "type": "string" },
+        "lastAssistant": { "type": "string" },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["acp-list", "transcript", "fleet-history"]
+          }
+        },
+        "capabilities": { "$ref": "#/$defs/HistoryCapabilities" },
+        "transcriptPath": { "type": ["string", "null"] },
+        "fileSig": { "type": ["string", "null"] },
+        "fingerprint": { "type": ["string", "null"] },
+        "importedSessionId": { "type": ["string", "null"] },
+        "importMode": { "type": ["string", "null"], "enum": ["continue", "readonly", null] }
+      }
+    },
+    "HistoryListResponse": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["ok", "items"],
+      "properties": {
+        "ok": { "const": true },
+        "items": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/HistoryItem" }
+        },
+        "nextCursor": { "type": ["string", "null"] },
+        "total": { "type": ["integer", "null"] },
+        "storageMode": { "type": "string", "enum": ["sqlite", "memory"] }
+      }
+    },
+    "HistoryPreviewResponse": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["ok", "key", "turns", "frames"],
+      "properties": {
+        "ok": { "const": true },
+        "key": { "type": "string" },
+        "turns": { "type": "integer", "minimum": 1 },
+        "frames": { "type": "array", "items": { "type": "object" } },
+        "hasEarlier": { "type": "boolean" },
+        "lastUser": { "type": "string" },
+        "lastAssistant": { "type": "string" }
+      }
+    },
+    "HistoryImportRequest": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["key"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "mode": { "type": "string", "enum": ["continue", "readonly"] },
+        "workspacePath": { "type": ["string", "null"] },
+        "presetId": { "type": ["string", "null"] },
+        "strategy": { "type": ["string", "null"], "enum": ["resume", "load", "adapter-hook", "summary", null] },
+        "historyTurns": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "idempotencyKey": { "type": ["string", "null"] }
+      }
+    },
+    "RecoveryInfo": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["level", "resumedVia", "at"],
+      "properties": {
+        "level": { "type": "string", "enum": ["L1a", "L1b", "L2", "L3", "readonly"] },
+        "resumedVia": { "type": "string", "enum": ["session/resume", "session/load", "adapter-hook", "summary", "new", "readonly"] },
+        "at": { "type": "integer" }
+      }
+    },
+    "HistoryImportResponse": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["ok", "importId", "sessionId", "state"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "importId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "reused": { "type": "boolean" },
+        "state": {
+          "type": "string",
+          "enum": ["discovered", "importing", "resolving", "live", "degraded", "imported", "needs-auth", "failed"]
+        },
+        "mode": { "type": "string", "enum": ["continue", "readonly"] },
+        "historyState": { "type": "string", "enum": ["full", "partial"] },
+        "recovery": { "oneOf": [{ "$ref": "#/$defs/RecoveryInfo" }, { "type": "null" }] },
+        "pendingHandoffContext": { "type": ["string", "null"] }
+      }
+    },
+    "ProbeResponse": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["ok", "key", "capabilities"],
+      "properties": {
+        "ok": { "const": true },
+        "cached": { "type": "boolean" },
+        "presetId": { "type": ["string", "null"] },
+        "key": { "type": "string" },
+        "capabilities": { "type": "object" },
+        "agentInfo": { "type": ["object", "null"] },
+        "cachedAt": { "type": "integer" }
+      }
+    }
+  }
+}
