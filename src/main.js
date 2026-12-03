@@ -33,6 +33,7 @@ import { resolveNativeSessionIdForPane } from './fleet/pane-helpers.js'
 import { getSharedFleetStore } from './fleet/store-client.js'
 import { createFleetApiClient } from './sdk/fleet-api-client.js'
 import { AcpInlineAlert } from './bridge/acp-inline-alert.jsx'
+import { AcpHistoryPicker, openAcpHistoryPicker } from './bridge/acp-history-picker.jsx'
 import { FleetModelEngineOptions } from './bridge/model-engine-options.jsx'
 import { installModelDirectoryBridge } from './bridge/model-directory-bridge.js'
 import { registerAcpSlashTrigger } from './bridge/acp-slash-trigger.js'
@@ -671,7 +672,10 @@ function registerFleet(ctx) {
     }))
     bridgeEffect('fleet: register view options integrator overlay', 'shell.overlay', {
       name: 'shell.overlay', id: 'fleet-view-options-integrator', order: 20,
-    }, () => React.createElement(FleetViewOptionsIntegrator, { onOpenSyncHub: openSyncHub }))
+    }, () => React.createElement(React.Fragment, null,
+      React.createElement(FleetViewOptionsIntegrator, { onOpenSyncHub: openSyncHub }),
+      React.createElement(AcpHistoryPicker, null),
+    ))
     bridgeEffect('fleet: register acp inline alert dock', 'conversation.input.dock', {
       name: 'conversation.input.dock', id: 'fleet-bridge-dock', order: 10,
       inject: (sessionId) => ({ sessionId }),
@@ -725,6 +729,11 @@ function registerFleet(ctx) {
         target: 'workspace',
         order: 20,
         resolve: ({ path }) => [
+          {
+            id: 'fleet-bridge-import-acp-history',
+            label: '导入历史对话…',
+            run: () => openAcpHistoryPicker({ workspacePath: path || '' }),
+          },
           {
             id: 'fleet-bridge-locate-workspace',
             label: '在 Agent 舰队中定位',

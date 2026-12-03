@@ -16,6 +16,7 @@ import {
 } from '../../../../ui/primitives/icons.jsx'
 import { AgentGlyph } from '../../../../fleet/icons.jsx'
 import { getBridgeActivePanes, spawnBridgedSession } from '../../../../bridge/fleet-bridge-store.js'
+import { openAcpHistoryPicker } from '../../../../bridge/acp-history-picker.jsx'
 import { connectionClient } from '../../api.js'
 
 const RUNNING_STATUSES = new Set(['idle', 'working', 'blocked', 'done'])
@@ -379,10 +380,21 @@ export function AcpSection({
             <p className="connections-muted">ACP 默认启用，自动探测本机 CLI。命令以宿主用户权限启动。</p>
           </div>
         </div>
-        <label className="connections-toggle">
-          <input type="checkbox" checked={Boolean(enabled)} onChange={(event) => onToggle?.(event.target.checked)} />
-          <span>启用 ACP</span>
-        </label>
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+          <button
+            type="button"
+            className="connections-link"
+            data-acp-open-history-picker="true"
+            onClick={() => openAcpHistoryPicker({ workspacePath: cwd.trim() || defaultCwd || '' })}
+          >
+            <IconHistory size={13} />
+            <span>导入历史对话…</span>
+          </button>
+          <label className="connections-toggle">
+            <input type="checkbox" checked={Boolean(enabled)} onChange={(event) => onToggle?.(event.target.checked)} />
+            <span>启用 ACP</span>
+          </label>
+        </div>
       </header>
       {!enabled ? (
         <div className="connections-callout">
