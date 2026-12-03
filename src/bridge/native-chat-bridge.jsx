@@ -50,7 +50,7 @@ import {
   useBridgeSessionDescriptor,
   useFleetBinding,
 } from './fleet-bridge-store.js'
-import { extractSpeedOptions } from './model-engine-options.jsx'
+import { extractSpeedOptions, isRedundantDshAcpPreset } from './model-engine-options.jsx'
 
 export { extractRuntimeOptions }
 
@@ -328,7 +328,7 @@ export function FleetBridgeInputDock({
       Promise.resolve(client.acp.listAcp()).then((res) => {
         if (cancelled) return
         const list = Array.isArray(res?.presets) ? res.presets : (Array.isArray(res?.catalog) ? res.catalog : [])
-        setSwitchPresets(list.filter((p) => p && p.available !== false))
+        setSwitchPresets(list.filter((p) => p && p.available !== false && !isRedundantDshAcpPreset(p)))
       }).catch(() => {})
     }
     return () => { cancelled = true }
