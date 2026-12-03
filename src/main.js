@@ -26,6 +26,7 @@ import {
   FleetPaneView,
   fleetPaneAddress,
   parseFleetPaneAddress,
+  releaseViewportLeaseForPane,
 } from './fleet/pane-view.jsx'
 import { FleetPluginBadge, FleetPluginConfig } from './fleet/plugin-config.jsx'
 import { resolveNativeSessionIdForPane } from './fleet/pane-helpers.js'
@@ -54,9 +55,20 @@ const legacy = createLegacyPlugin()
 export const inject = legacy.inject
 
 const FLEET_PANEL_KEY = 'fleet'
-const FLEET_VIEW_NAMES = new Set(['monitor', 'topology', 'teams', 'connections'])
+const FLEET_VIEW_NAMES = new Set(['live', 'teams', 'nodes'])
+const FLEET_VIEW_ALIASES = Object.freeze({
+  monitor: 'live',
+  topology: 'live',
+  connections: 'nodes',
+})
 const FLEET_PANE_TAB_ID = '@local/dsh-threads/fleet-pane'
 const LEGACY_HERDR_AGENT_STORAGE_KEY = 'dsh-fleet:herdr-agent-kind'
+
+function normalizeFleetViewName(value) {
+  const key = String(value ?? '').trim().toLowerCase()
+  const mapped = FLEET_VIEW_ALIASES[key] ?? key
+  return FLEET_VIEW_NAMES.has(mapped) ? mapped : null
+}
 
 function createSignalBus() {
   let seq = 0
@@ -96,7 +108,7 @@ function registerFleet(ctx) {
   const jumpBus = createSignalBus()
   const viewBus = createSignalBus()
   let pendingSelectedPaneId = null
-  let pendingView = 'monitor'
+  let pendingView = 'live'
   let openNativeSessionRef = null
   let layoutService = null
   let sidebarRightService = null
@@ -137,13 +149,15 @@ function registerFleet(ctx) {
 
   const openMainFleet = (scope, paneIdOrView = null) => {
     let paneId = null
-    if (typeof paneIdOrView === 'string' && FLEET_VIEW_NAMES.has(paneIdOrView)) {
-      pendingView = paneIdOrView
-      viewBus.trigger(paneIdOrView)
+    if (typeof paneIdOrView === 'string' && normalizeFleetViewName(paneIdOrView)) {
+      const normalized = normalizeFleetViewName(paneIdOrView)
+      pendingView = normalized
+      viewBus.trigger(paneIdOrView === 'topology' ? 'topology' : normalized)
     } else if (paneIdOrView && typeof paneIdOrView === 'object') {
-      if (typeof paneIdOrView.view === 'string' && FLEET_VIEW_NAMES.has(paneIdOrView.view)) {
-        pendingView = paneIdOrView.view
-        viewBus.trigger(paneIdOrView.view)
+      if (typeof paneIdOrView.view === 'string' && normalizeFleetViewName(paneIdOrView.view)) {
+        const normalized = normalizeFleetViewName(paneIdOrView.view)
+        pendingView = normalized
+        viewBus.trigger(paneIdOrView.view === 'topology' ? 'topology' : normalized)
       }
       if (paneIdOrView.paneId) paneId = paneIdOrView.paneId
     } else if (paneIdOrView) {
@@ -308,16 +322,15 @@ function registerFleet(ctx) {
     function FleetMainPanel() {
       const [jump, setJump] = useState(() => jumpBus.current())
       const [viewJump, setViewJump] = useState(() => viewBus.current())
-      const [demoMode, setDemoMode] = useState(false)
       useEffect(() => jumpBus.subscribe(setJump), [])
       useEffect(() => viewBus.subscribe(setViewJump), [])
       const initialSelectedId = jump.payload || pendingSelectedPaneId
-      const requestedView = viewJump.payload || pendingView || 'monitor'
+      const requestedView = viewJump.payload || pendingView || 'live'
       return React.createElement(
         FleetErrorBoundary,
-        { onFallbackDemo: () => setDemoMode(true) },
+        null,
         React.createElement(FleetShell, {
-          initialMode: demoMode ? 'busy' : 'live',
+          initialMode: 'live',
           initialView: requestedView,
           requestedView,
           initialSelectedId,
@@ -786,7 +799,11 @@ function registerFleet(ctx) {
           return
         }
         yield { ok: true, value: { paneId } }
-        await waitForAbort(signal)
+        try {
+          await waitForAbort(signal)
+        } finally {
+          void releaseViewportLeaseForPane(paneId)
+        }
       },
     }), 'fleet: register fleet resource protocol')
   })

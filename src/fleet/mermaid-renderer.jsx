@@ -9,7 +9,6 @@
  * - Light & Quartz Dark native (uses `--fleet-*` CSS custom properties exclusively).
  */
 import { useId, useMemo, useState } from 'react'
-import { EChartsMermaidChart } from './echarts-suite.jsx'
 import {
   IconBarChart,
   IconCheck,
@@ -1034,11 +1033,7 @@ export function MermaidBlock({ code, onCopy = null }) {
   function renderDiagramBody(isModal = false) {
     if (!spec) return <MermaidSourceCode code={code} />
     if (isEChartsDiagram) {
-      return (
-        <div className="dsh-fleet-mermaid-echarts">
-          <EChartsMermaidChart spec={spec} height={isModal ? 380 : 250} />
-        </div>
-      )
+      return <MermaidSourceCode code={code} />
     }
     if (spec.type === 'flowchart') return <FlowchartSvg spec={spec} markerId={`${markerId}${isModal ? '-lg' : ''}`} />
     if (spec.type === 'sequence') return <SequenceSvg spec={spec} markerId={`${markerId}${isModal ? '-lg' : ''}`} />

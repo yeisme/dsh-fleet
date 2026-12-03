@@ -682,9 +682,9 @@ describe('V22 Lane 3: Sidebar Slots, ViewOptionsIntegrator & WorkspaceManager UI
     const tree2 = harness.render(WorkspaceSyncSection, { prefs: null, api: mockApi })
     const text = extractText(tree2)
 
-    assert.ok(text.includes('工作区同步与管理'))
+    assert.ok(text.includes('工作区与标签管理'))
     assert.ok(text.includes('同步 ACP 工作区'))
-    assert.ok(text.includes('同步 Herdr 工作区'))
+    assert.equal(text.includes('同步 Herdr 工作区'), false)
     assert.ok(text.includes('舰队主仓'))
     assert.ok(text.includes('ACP · 2'))
     assert.ok(text.includes('Herdr · 1'))

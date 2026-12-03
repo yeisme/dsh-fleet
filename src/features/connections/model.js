@@ -1,8 +1,7 @@
 export const CONNECTION_SECTIONS = Object.freeze([
-  { id: 'workspace-sync', label: '工作区同步与隐藏', shortLabel: '工作区同步' },
+  { id: 'workspace-sync', label: '工作区与标签管理', shortLabel: '工作区管理' },
   { id: 'acp', label: 'ACP 引擎', shortLabel: 'ACP 引擎' },
-  { id: 'herdr', label: 'Herdr 守护进程', shortLabel: 'Herdr' },
-  { id: 'bots', label: '外部 Bot 与通知', shortLabel: 'Bots / 通知' },
+  { id: 'herdr', label: 'Herdr 守护进程', shortLabel: 'Herdr 节点' },
   { id: 'toolchain', label: '工具链与编队蓝图', shortLabel: '工具链 / 蓝图' },
 ])
 

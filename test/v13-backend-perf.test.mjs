@@ -27,16 +27,6 @@ import { createV2Endpoints, V2_PATHS } from '../lib/fleet/v2-http.js'
 import { createApiRouter } from '../lib/api/router.js'
 import { collectApiRoutes } from '../lib/api/routes/index.js'
 import { composeFleet } from '../lib/app/compose.js'
-import {
-  buildBulkheadSaturationOption,
-  buildCacheEfficiencyOption,
-  buildCodeChurnOption,
-  buildCostWaterfallOption,
-  buildPercentileBandOption,
-  buildProviderBenchmarkOption,
-  buildReliabilityFunnelOption,
-  normalizeTraceWaterfall,
-} from '../src/fleet/chart-options.js'
 
 const temps = []
 function makeTempDir(prefix) {
@@ -520,35 +510,10 @@ describe('V13 Telemetry V7, Section Filtering, ETag/304 & Diagnostics API', () =
       assert.equal(full.costWaterfall.outputTokens, 150_000)
       assert.ok(full.costWaterfall.cacheSavingsUsd > 0)
       assert.ok(full.costWaterfall.netEffectiveUsd > 0)
-
-      for (const isDark of [false, true]) {
-        const optCache = buildCacheEfficiencyOption(full.cacheStats, isDark)
-        const optBulkhead = buildBulkheadSaturationOption(full.schedulerStats, isDark)
-        const optLatency = buildPercentileBandOption(full.latencySeries, isDark)
-        const optCost = buildCostWaterfallOption(full.costWaterfall, isDark)
-        const optProvider = buildProviderBenchmarkOption(full.providerBenchmark, isDark)
-        const optChurn = buildCodeChurnOption(full.codeChurn, isDark)
-        const optFunnel = buildReliabilityFunnelOption(full.reliabilityFunnel, isDark)
-        const traceNorm = normalizeTraceWaterfall(full.traceSpans)
-
-        assert.ok(optCache, 'cacheStats must render buildCacheEfficiencyOption')
-        assert.ok(optBulkhead, 'schedulerStats must render buildBulkheadSaturationOption')
-        assert.ok(optLatency, 'latencySeries must render buildPercentileBandOption')
-        assert.ok(optCost, 'costWaterfall must render buildCostWaterfallOption')
-        assert.ok(optProvider, 'providerBenchmark must render buildProviderBenchmarkOption')
-        assert.ok(optChurn, 'codeChurn must render buildCodeChurnOption')
-        assert.ok(optFunnel, 'reliabilityFunnel must render buildReliabilityFunnelOption')
-        assert.equal(traceNorm.empty, false, 'traceSpans must normalize non-empty')
-
-        assertNoNaN(optCache, 'cacheEfficiency')
-        assertNoNaN(optBulkhead, 'bulkhead')
-        assertNoNaN(optLatency, 'percentileBand')
-        assertNoNaN(optCost, 'costWaterfall')
-        assertNoNaN(optProvider, 'providerBenchmark')
-        assertNoNaN(optChurn, 'codeChurn')
-        assertNoNaN(optFunnel, 'reliabilityFunnel')
-        assertNoNaN(traceNorm, 'traceWaterfall')
-      }
+      assert.ok(full.cacheStats && full.schedulerStats && full.latencySeries)
+      assert.ok(full.providerBenchmark && full.codeChurn && full.reliabilityFunnel)
+      assert.ok(Array.isArray(full.traceSpans) && full.traceSpans.length > 0)
+      assertNoNaN(full, 'fullTelemetrySnapshot')
 
       // 2. HTTP GET /plugin/fleet/telemetry?section=perf + ETag / If-None-Match -> 304
       const v2 = createV2Endpoints({

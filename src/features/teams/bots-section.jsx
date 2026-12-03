@@ -14,11 +14,27 @@ import {
   IconSlidersHorizontal,
   IconTile,
   IconZap,
-} from '../../../../ui/primitives/icons.jsx'
-import { AppleSelect } from '../../../../ui/primitives/apple-select.jsx'
-import { ImMentionComposer, ImMessageFeed } from '../../../../ui/im/index.js'
-import { connectionClient } from '../../api.js'
-import { NOTIFY_CHANNELS, NOTIFY_EVENTS, privacyPreviewJson } from '../../model.js'
+} from '../../ui/primitives/icons.jsx'
+import { AppleSelect } from '../../ui/primitives/apple-select.jsx'
+import { ImMentionComposer, ImMessageFeed } from '../../ui/im/index.js'
+import { createFleetApiClient, HttpAdapter } from '../../sdk/fleet-api-client.js'
+
+const NOTIFY_EVENTS = Object.freeze(['blocked', 'stalled', 'done', 'conflict', 'offline', 'budget', 'handoff'])
+const NOTIFY_CHANNELS = Object.freeze(['macos', 'herdr', 'feishu', 'webhook'])
+const PRIVACY_FIELDS = Object.freeze(['event', 'project', 'agent', 'kind', 'status', 'title'])
+
+function privacyPreviewJson(input = {}) {
+  const preview = {}
+  for (const key of PRIVACY_FIELDS) {
+    if (input[key] !== undefined && input[key] !== null) preview[key] = String(input[key])
+  }
+  return JSON.stringify(preview, null, 2)
+}
+
+function connectionClient({ transport = null, baseUrl = '' } = {}) {
+  if (transport && typeof transport === 'object') return createFleetApiClient({ adapter: transport })
+  return createFleetApiClient({ adapter: new HttpAdapter({ baseUrl }) })
+}
 
 export const DEFAULT_BOT_COMMANDS = Object.freeze([
   Object.freeze({ name: '/ping', description: '检查 Bot 连通性与延迟' }),

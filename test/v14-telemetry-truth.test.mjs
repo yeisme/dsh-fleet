@@ -12,23 +12,6 @@ import { clearCachedGitChurn } from '../lib/fleet/git-inspector.js'
 import { PaneMetricsEngine, computeMetricsFromRecords } from '../lib/fleet/pane-metrics.js'
 import { SessionBriefEngine, parseGitShortstat } from '../lib/fleet/session-brief.js'
 import { FleetTelemetry } from '../lib/fleet/telemetry.js'
-import {
-  buildActivityAreaOption,
-  buildBulkheadSaturationOption,
-  buildCacheEfficiencyOption,
-  buildCodeChurnOption,
-  buildContextScatterOption,
-  buildCostWaterfallOption,
-  buildInlineTableChartOption,
-  buildLatencyHistogramOption,
-  buildMermaidXyOrPieOption,
-  buildPercentileBandOption,
-  buildProviderBenchmarkOption,
-  buildReliabilityFunnelOption,
-  buildSparklineOption,
-  buildTokenCacheBarOption,
-  normalizeTraceWaterfall,
-} from '../src/fleet/chart-options.js'
 import { build, hasBun, ROOT } from './helpers/bun-build.mjs'
 import { permissiveReact, simulateLoader } from './helpers/loader-sim.mjs'
 
@@ -207,7 +190,7 @@ describe('V14 Fix 1: Consistent Active/Working Count across Telemetry & MonitorV
     assert.ok(stripTexts.includes('5'), `TelemetryStrip working count must be 5, got: ${stripTexts.join(' | ')}`)
     assert.ok(stripTexts.some((t) => t.includes('停滞 5')), `stalled badge must be surfaced, got: ${stripTexts.join(' | ')}`)
 
-    const kpiCards = treeA.props.filter((n) => typeof n.props?.className === 'string' && n.props.className.includes('dsh-fleet-kpi-card '))
+    const kpiCards = treeA.props.filter((n) => typeof n.props?.className === 'string' && n.props.className.includes('dsh-fleet-kpi-card'))
     const activeKpiTexts = collectTree(kpiCards[0].props.children).texts
     assert.ok(activeKpiTexts.includes('活跃 Agent'))
     assert.ok(activeKpiTexts.includes('5'), `Active Agent KPI must be 5, got: ${activeKpiTexts.join(' | ')}`)
@@ -235,7 +218,7 @@ describe('V14 Fix 1: Consistent Active/Working Count across Telemetry & MonitorV
     const stripB = collectTree(treeB.props.find((n) => n.props?.['data-telemetry-key'] === 'working').props.children).texts
     assert.ok(stripB.includes('12'), `Reconciled TelemetryStrip must display 12 working panes, got: ${stripB.join(' | ')}`)
     const kpiB = collectTree(
-      treeB.props.filter((n) => typeof n.props?.className === 'string' && n.props.className.includes('dsh-fleet-kpi-card '))[0].props.children,
+      treeB.props.filter((n) => typeof n.props?.className === 'string' && n.props.className.includes('dsh-fleet-kpi-card'))[0].props.children,
     ).texts
     assert.ok(kpiB.includes('12'), `Reconciled Active Agent KPI must display 12, got: ${kpiB.join(' | ')}`)
     assert.ok(kpiB.some((t) => t.includes('本机 5 · 远程 7')), `Must show local/remote split, got: ${kpiB.join(' | ')}`)
@@ -343,11 +326,6 @@ describe('V14 Fix 2: Real Worktree Code Churn from SessionBriefEngine -> Telemet
       assert.equal(snap.codeChurn[0].additions, 4)
       assert.equal(snap.codeChurn[0].deletions, 2)
       assert.equal(snap.codeChurn[0].filesChanged, 1)
-
-      const opt = buildCodeChurnOption(snap.codeChurn, false)
-      assert.ok(opt)
-      assert.equal(opt.series[0].data[0].value, 4)
-      assert.equal(opt.series[1].data[0].value, -2)
     } finally {
       telemetry.stop()
     }
@@ -514,14 +492,13 @@ describe('V14 Fix 3: Real Multi-Segment Agent Turn Trace Spans', () => {
     })
     try {
       const snap = telemetry.snapshot('delivery')
-      const wf = normalizeTraceWaterfall(snap.traceSpans)
-      assert.equal(wf.empty, false)
-      assert.ok(wf.spanCount >= 5, `expected multi-segment spans, got ${wf.spanCount}`)
-      assert.ok(wf.byKind.llm.percent < 100, `LLM must not be monolithic 100%, got ${wf.byKind.llm.percent}%`)
-      assert.ok(wf.byKind.read.count >= 1)
-      assert.ok(wf.byKind.edit.count >= 1)
-      assert.ok(wf.byKind.bash.count >= 1)
-      assert.ok(wf.byKind.mcp.count >= 1)
+      const spans = Array.isArray(snap.traceSpans) ? snap.traceSpans : []
+      assert.ok(spans.length >= 5, `expected multi-segment spans, got ${spans.length}`)
+      const kinds = new Set(spans.map((s) => s.kind))
+      assert.ok(kinds.has('read'))
+      assert.ok(kinds.has('edit'))
+      assert.ok(kinds.has('bash'))
+      assert.ok(kinds.has('mcp'))
     } finally {
       telemetry.stop()
     }
@@ -591,30 +568,6 @@ describe('V14 Fix 4: Strict Monotone Reliability Funnel', () => {
       assert.equal(rf.toolSuccessRate, 99.5)
       assert.ok(rf.errorCount >= 2)
       assert.equal(rf.interruptedCount, 0)
-
-      // ECharts funnel builder preserves strict monotone <= 100% conversion rates
-      for (const isDark of [false, true]) {
-        const opt = buildReliabilityFunnelOption(rf, isDark)
-        assert.ok(opt)
-        const data = opt.series[0].data
-        assert.equal(data.length, 4)
-        for (let i = 0; i < data.length; i += 1) {
-          assert.ok(data[i].overallPct <= 100, `overallPct must be <= 100, got ${data[i].overallPct}`)
-          assert.ok(data[i].stepPct <= 100, `stepPct must be <= 100, got ${data[i].stepPct}`)
-          if (i > 0) assert.ok(data[i].value <= data[i - 1].value)
-        }
-      }
-
-      // Even legacy flat funnel input with raw toolCalls > dispatched must not produce >100%
-      const clampedLegacy = buildReliabilityFunnelOption({
-        dispatched: 294,
-        toolCalls: 10_382,
-        approvals: 12,
-        completed: 180,
-        errors: 4,
-        interrupted: 1,
-      }, false)
-      assert.ok(clampedLegacy.series[0].data.every((d) => d.overallPct <= 100))
     } finally {
       telemetry.stop()
     }
@@ -625,51 +578,9 @@ describe('V14 Fix 4: Strict Monotone Reliability Funnel', () => {
  * 5. Zero ECharts `alignTicks` Console Warning Audit
  * ============================================================================ */
 
-describe('V14 Fix 5: Zero ECharts alignTicks conflicts across all chart-options builders', () => {
-  function assertNoAlignTicksConflict(option, label) {
-    assert.ok(option, `${label} must produce a non-null option`)
-    for (const axisKey of ['xAxis', 'yAxis']) {
-      const raw = option[axisKey]
-      if (!raw) continue
-      const axes = Array.isArray(raw) ? raw : [raw]
-      axes.forEach((ax, idx) => {
-        if (!ax || typeof ax !== 'object') return
-        assert.notEqual(ax.alignTicks, true, `${label}.${axisKey}[${idx}] must never set alignTicks: true`)
-        const hasExplicitBound = ax.min !== undefined || ax.max !== undefined
-        if (ax.type === 'value' || hasExplicitBound) {
-          assert.equal(
-            ax.alignTicks,
-            false,
-            `${label}.${axisKey}[${idx}] (type=${ax.type}, min=${ax.min}, max=${ax.max}) must explicitly set alignTicks: false`,
-          )
-        }
-      })
-    }
-  }
-
-  it('sets alignTicks: false on every value axis and every axis with explicit min/max in Light & Dark', () => {
-    const now = Date.UTC(2026, 11, 1, 1, 30, 0)
-    const cases = [
-      ['buildSparklineOption', (d) => buildSparklineOption([1, 4, 2, 5], 'blue', d)],
-      ['buildActivityAreaOption', (d) => buildActivityAreaOption([{ at: now - 60_000, working: 3, blocked: 1, done: 2 }, { at: now, working: 5, blocked: 0, done: 4 }], d)],
-      ['buildTokenCacheBarOption', (d) => buildTokenCacheBarOption([{ paneId: 'p1', label: 'A', cacheReadTokens: 8000, uncachedInputTokens: 2000, outputTokens: 1000 }], d)],
-      ['buildContextScatterOption', (d) => buildContextScatterOption([{ paneId: 'p1', label: 'A', turns: 8, contextPercent: 52, totalTokens: 60_000, cacheHitPercent: 80 }], d)],
-      ['buildLatencyHistogramOption', (d) => buildLatencyHistogramOption({ p50Ms: 420, p90Ms: 900, p99Ms: 1400, buckets: [{ label: '<500ms', minMs: 0, maxMs: 500, count: 6 }, { label: '0.5-1s', minMs: 500, maxMs: 1000, count: 4 }] }, d)],
-      ['buildInlineTableChartOption(bar)', (d) => buildInlineTableChartOption({ headers: ['Agent', 'Tokens', 'Cache'], rows: [['Claude', '120K', '85%'], ['Codex', '90K', '72%']], chartType: 'bar', isDark: d })],
-      ['buildInlineTableChartOption(line)', (d) => buildInlineTableChartOption({ headers: ['Step', 'Latency'], rows: [['T1', '420ms'], ['T2', '380ms']], chartType: 'line', isDark: d })],
-      ['buildMermaidXyOrPieOption', (d) => buildMermaidXyOrPieOption({ type: 'xychart-beta', title: 'Perf', xAxis: ['A', 'B'], yAxis: { min: 0, max: 100 }, series: [{ type: 'bar', data: [40, 80] }] }, d)],
-      ['buildCacheEfficiencyOption', (d) => buildCacheEfficiencyOption({ byNs: { 'git:status': { hits: 20, staleHits: 4, coalesced: 6, misses: 2 } } }, d)],
-      ['buildPercentileBandOption', (d) => buildPercentileBandOption({ sloMs: 2000, points: [{ at: now - 60_000, p50Ms: 300, p90Ms: 800, p99Ms: 1400, concurrency: 4 }, { at: now, p50Ms: 350, p90Ms: 950, p99Ms: 1800, concurrency: 6 }] }, d)],
-      ['buildBulkheadSaturationOption', (d) => buildBulkheadSaturationOption({ lanes: { 'git-read': { active: 2, queued: 1, maxConcurrency: 4, completed: 10 } } }, d)],
-      ['buildCostWaterfallOption', (d) => buildCostWaterfallOption({ grossInputTokens: 500_000, cacheReadTokens: 400_000, outputTokens: 50_000 }, d)],
-      ['buildProviderBenchmarkOption', (d) => buildProviderBenchmarkOption([{ provider: 'claude', decodeTokPerSec: 72, cacheHitPercent: 85, avgTurnLatencyMs: 1800, samples: 10 }], d)],
-      ['buildCodeChurnOption', (d) => buildCodeChurnOption([{ paneId: 'p1', worktree: 'feat/v14', additions: 120, deletions: 45, filesChanged: 5 }], d)],
-    ]
-
-    for (const [name, fn] of cases) {
-      for (const isDark of [false, true]) {
-        assertNoAlignTicksConflict(fn(isDark), `${name}(${isDark ? 'dark' : 'light'})`)
-      }
-    }
+describe('V25 Phase 3B: ECharts & chart-options.js removed', () => {
+  it('verifies chart-options.js and echarts-suite.jsx no longer exist', () => {
+    assert.equal(fs.existsSync(path.join(ROOT, 'src/fleet/chart-options.js')), false)
+    assert.equal(fs.existsSync(path.join(ROOT, 'src/fleet/echarts-suite.jsx')), false)
   })
 })

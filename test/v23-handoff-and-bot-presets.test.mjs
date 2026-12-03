@@ -540,7 +540,7 @@ describe('V23 BotConnectSheet Presets & Curl UI', { skip: !hasBun && 'bun is not
   let botsCode
 
   before(() => {
-    const built = build(['--entry', path.join(ROOT, 'src/features/connections/sections/bots/index.jsx'), '--no-legacy'])
+    const built = build(['--entry', path.join(ROOT, 'src/features/teams/bots-section.jsx'), '--no-legacy'])
     assert.equal(built.status, 0, `bots/index.jsx bundle failed:\n${built.stderr}`)
     botsCode = built.code
   })
@@ -623,7 +623,7 @@ describe('V23 BotConnectSheet Presets & Curl UI', { skip: !hasBun && 'bun is not
   })
 
   it('enforces hard rules on bots/index.jsx (zero raw fetch, /plugin/fleet/, native select, backdrop-filter, --dsw-*)', () => {
-    const src = readFileSync(path.join(ROOT, 'src/features/connections/sections/bots/index.jsx'), 'utf8')
+    const src = readFileSync(path.join(ROOT, 'src/features/teams/bots-section.jsx'), 'utf8')
     assert.equal(/\bfetch\s*\(/.test(src), false, 'must not contain raw fetch()')
     assert.equal(src.includes('/plugin/fleet/'), false, 'must not contain raw /plugin/fleet/ literal')
     assert.equal(/<select[\s>]/.test(src), false, 'must not contain native <select>')

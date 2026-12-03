@@ -58,18 +58,6 @@ export class FleetErrorBoundary extends BaseComponent {
           >
             重新渲染
           </button>
-          {typeof this.props.onFallbackDemo === 'function' && (
-            <button
-              type="button"
-              className="dsh-fleet-btn"
-              onClick={() => {
-                this.setState({ error: null })
-                this.props.onFallbackDemo()
-              }}
-            >
-              切换到演示数据
-            </button>
-          )}
         </div>
       </div>
     )

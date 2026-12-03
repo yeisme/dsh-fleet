@@ -26,7 +26,6 @@ const SYNC_MODES = [
 const ENGINE_FILTERS = [
   { value: 'all', label: '全部引擎' },
   { value: 'dsh', label: 'DSH' },
-  { value: 'herdr', label: 'Herdr' },
   { value: 'acp', label: 'ACP' },
 ]
 
@@ -38,7 +37,6 @@ const EMPTY = {
   engineFilter: 'all',
   activeOnly: false,
   syncAcp: true,
-  syncHerdr: true,
   hiddenWorkspaces: [],
   hiddenSessions: [],
   includedWorkspaces: [],
@@ -290,7 +288,7 @@ export function WorkspaceSyncSection({
   return (
     <section className="connections-section" aria-labelledby="connections-workspace-sync-title">
       <header className="connections-section-head">
-        <div className="connections-head-copy"><IconTile icon={IconEye} tone="blue" size={32} /><div><h2 id="connections-workspace-sync-title">工作区同步与管理</h2><p className="connections-muted">聚合管理 ACP 与 Herdr 工作区、标签库及工作区同步与隐藏策略。隐藏仅影响 DSH 左侧栏展示，不会终止后台进程。</p></div></div>
+        <div className="connections-head-copy"><IconTile icon={IconEye} tone="blue" size={32} /><div><h2 id="connections-workspace-sync-title">工作区与标签管理</h2><p className="connections-muted">聚合管理 ACP 工作区、标签库与隐藏策略。Herdr 保持零写入独立视口，不再同步至 DSH 左侧栏。</p></div></div>
         <div className="connections-actions">
           <button type="button" className="connections-link" data-workspace-sync-cleanup="true" onClick={() => void handleCleanup()} disabled={cleanupBusy}>
             {cleanupBusy ? <IconSpinner size={12} className="dsh-fleet-spin" /> : <IconTrash size={12} />}
@@ -322,15 +320,6 @@ export function WorkspaceSyncSection({
           onChange={(next) => {
             patch({ syncAcp: next })
             setEngineSyncToggle('acp', next, { persist: false })
-          }}
-        />
-        <SyncEngineSwitch
-          label="同步 Herdr 工作区"
-          testId="sync-herdr"
-          checked={draft.syncHerdr !== false}
-          onChange={(next) => {
-            patch({ syncHerdr: next })
-            setEngineSyncToggle('herdr', next, { persist: false })
           }}
         />
         <label className="connections-checkbox"><input type="checkbox" checked={draft.hideShells !== false} onChange={(event) => patch({ hideShells: event.target.checked })} />默认隐藏纯 Shell</label>
