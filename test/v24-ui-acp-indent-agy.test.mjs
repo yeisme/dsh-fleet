@@ -373,44 +373,10 @@ describe('V24 FleetModelEngineOptions: Remove DSH (ACP) & Fix Portal Click Unmou
   })
 })
 
-describe('V24 FleetBridgeStore: bridgePaneToNativeSession', { skip: !hasBun }, () => {
-  it('calls client.workspaceSync.bridgePaneToNative and registers binding into store', async () => {
-    const harness = createHookHarness()
-    const store = await bundleComponentModule('src/bridge/fleet-bridge-store.js', harness.seeds)
-    store.resetBridgeStoreForTest()
-
-    const called = []
-    const client = {
-      workspaceSync: {
-        bridgePaneToNative: async (paneId) => {
-          called.push(paneId)
-          return {
-            ok: true,
-            sessionId: 'fleet-herdr-agy-9',
-            binding: {
-              sessionId: 'fleet-herdr-agy-9',
-              paneId: 'herdr-pane-9',
-              engine: 'herdr',
-              agentKind: 'agy',
-              title: 'AGY Native Session',
-              cwd: '/tmp/muweave',
-              status: 'working',
-            },
-          }
-        },
-      },
-    }
-
-    const res = await store.bridgePaneToNativeSession('herdr-pane-9', { client })
-    assert.deepEqual(called, ['herdr-pane-9'])
-    assert.equal(res.ok, true)
-    assert.equal(res.sessionId, 'fleet-herdr-agy-9')
-    assert.equal(res.binding.paneId, 'herdr-pane-9')
-
-    const registered = store.getBindingForSession('fleet-herdr-agy-9')
-    assert.ok(registered, 'binding must be immediately registered in store')
-    assert.equal(registered.paneId, 'herdr-pane-9')
-    assert.equal(store.findBridgeSessionIdByPaneId('herdr-pane-9'), 'fleet-herdr-agy-9')
+describe('V26 FleetBridgeStore: Herdr zero-write', () => {
+  it('no longer exports the Herdr -> DSH native bridge entry point', () => {
+    const src = readFileSync(new URL('../src/bridge/fleet-bridge-store.js', import.meta.url), 'utf8')
+    assert.equal(src.includes('bridgePaneToNativeSession'), false)
   })
 })
 

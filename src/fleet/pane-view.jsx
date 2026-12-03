@@ -36,23 +36,21 @@ import { SessionSurface } from './session-surface.jsx'
 import { useFleetStore } from './store-client.js'
 import { ensureFleetStyles } from './styles.js'
 import { createFleetApiClient } from '../sdk/fleet-api-client.js'
+import { getLeaseRegistry } from '../ui/viewport/lease-registry.js'
+import { useViewportLease } from '../ui/viewport/use-viewport-lease.js'
 
-const ACTIVE_VIEWPORT_LEASES = new Map()
+/** The API client the right pane last used; leases live in its registry (one multiplexed stream per page). */
+let rightPaneClient = null
+export const RIGHT_PANE_LEASE_OWNER = 'right-pane'
 
+/**
+ * Release the right pane's viewport lease for a pane (resource `signal` abort / tab close). The hook's own unmount
+ * cleanup releases it too; this is the belt-and-braces path for hosts that abort before React unmounts.
+ */
 export async function releaseViewportLeaseForPane(paneId) {
-  if (!paneId) return false
-  const entry = ACTIVE_VIEWPORT_LEASES.get(paneId)
-  if (!entry) return false
-  ACTIVE_VIEWPORT_LEASES.delete(paneId)
-  try { entry.dispose?.() } catch { /* ignore */ }
-  try {
-    if (entry.viewportId && typeof entry.close === 'function') {
-      await entry.close(entry.viewportId)
-    }
-    return true
-  } catch {
-    return false
-  }
+  if (!paneId || !rightPaneClient) return false
+  const registry = getLeaseRegistry(rightPaneClient)
+  return Boolean(registry && registry.releaseOwner(RIGHT_PANE_LEASE_OWNER, paneId) > 0)
 }
 
 export const FLEET_PANE_PREFIX = 'dsh-resource://fleet/pane/'
@@ -229,6 +227,29 @@ export function FleetPaneView({
     }
   }, [pane?.id, paneIsAcp, transport])
 
+  // V26: one viewport lease per shown pane (opened once; revisions never re-open it). Events arrive through the
+  // shared lease registry's multiplexed stream. Without a lease (fixtures, ACP, unsupported agent, open failure)
+  // the one-shot `getFrames` path below keeps working exactly as before.
+  const apiClient = useMemo(() => (transport ? createFleetApiClient({ adapter: transport }) : null), [transport])
+  useEffect(() => { if (apiClient) rightPaneClient = apiClient }, [apiClient])
+  const leaseEnabled = Boolean(pane && !paneIsAcp && pane.agent !== null && pane.status !== 'offline')
+  const lease = useViewportLease({
+    client: apiClient,
+    paneId: leaseEnabled ? pane.id : null,
+    machine: pane ? (paneMachineKey(pane) || 'local') : 'local',
+    kind: pane?.agent?.kind ?? null,
+    cwd: pane?.cwd ?? null,
+    enabled: leaseEnabled,
+    owner: RIGHT_PANE_LEASE_OWNER,
+  })
+  const leaseLive = lease.phase === 'live' || lease.phase === 'opening'
+
+  useEffect(() => {
+    if (lease.phase === 'live' && lease.frames.length > 0) {
+      setFramesData({ ok: true, frames: lease.frames, cursor: null, source: 'viewport' })
+    }
+  }, [lease.phase, lease.frames])
+
   useEffect(() => {
     if (!pane) {
       setFramesData(null)
@@ -236,125 +257,16 @@ export function FleetPaneView({
       return undefined
     }
     let cancelled = false
-    let leaseViewportId = null
-    let unsubscribeStream = null
-    let heartbeatTimer = null
-
-    const loadFallback = () => {
-      if (typeof transport?.getFrames === 'function' && pane.agent !== null) {
-        transport.getFrames(pane.id, { limit: 40 })
-          .then((res) => { if (!cancelled && res?.ok) setFramesData(res) })
-          .catch(() => {})
-      }
-      if (!paneIsAcp && pane.status !== 'offline') {
-        void refreshScreen()
-      }
+    if (!leaseLive && typeof transport?.getFrames === 'function' && pane.agent !== null) {
+      transport.getFrames(pane.id, { limit: 40 })
+        .then((res) => { if (!cancelled && res?.ok) setFramesData(res) })
+        .catch(() => {})
     }
-
-    const client = transport ? createFleetApiClient({ adapter: transport }) : null
-    const canUseViewport = Boolean(
-      !paneIsAcp
-      && pane.agent !== null
-      && pane.status !== 'offline'
-      && typeof client?.viewports?.open === 'function',
-    )
-
-    if (!canUseViewport) {
-      loadFallback()
-      return () => { cancelled = true }
+    if (!paneIsAcp && pane.status !== 'offline') {
+      void refreshScreen()
     }
-
-    const cleanupLease = () => {
-      if (heartbeatTimer) {
-        clearInterval(heartbeatTimer)
-        heartbeatTimer = null
-      }
-      if (typeof unsubscribeStream === 'function') {
-        try { unsubscribeStream() } catch { /* ignore */ }
-        unsubscribeStream = null
-      }
-    }
-
-    client.viewports.open({
-      paneId: pane.id,
-      machine: paneMachineKey(pane) || 'local',
-      channels: ['transcript', 'screen', 'diff', 'status'],
-    }).then((res) => {
-      if (cancelled) {
-        const vid = res?.viewportId || res?.id
-        if (res?.ok && vid) void client.viewports.close(vid).catch(() => {})
-        return
-      }
-      const vid = res?.viewportId || res?.id
-      if (!res?.ok || !vid) {
-        loadFallback()
-        return
-      }
-      leaseViewportId = vid
-      if (Array.isArray(res.frames)) {
-        setFramesData({ ok: true, frames: res.frames, cursor: res.cursor ?? null })
-      } else {
-        loadFallback()
-      }
-      if (res.screen) setScreenData(res.screen)
-
-      ACTIVE_VIEWPORT_LEASES.set(pane.id, {
-        viewportId: vid,
-        dispose: cleanupLease,
-        close: (id) => client.viewports.close(id),
-      })
-
-      if (typeof client.viewports.stream === 'function') {
-        const sub = client.viewports.stream(vid, {
-          onEvent(ev) {
-            if (cancelled || !ev) return
-            const type = ev.type || ev.event || ''
-            if (type === 'reset' || type === 'snapshot') {
-              if (Array.isArray(ev.frames)) {
-                setFramesData({ ok: true, frames: ev.frames, cursor: ev.cursor ?? null })
-              }
-            } else if (type === 'frames' || type === 'transcript') {
-              const incoming = Array.isArray(ev.frames) ? ev.frames : (ev.frame ? [ev.frame] : [])
-              if (incoming.length > 0) {
-                setFramesData((prev) => ({
-                  ...(prev || { ok: true }),
-                  ok: true,
-                  frames: [...(Array.isArray(prev?.frames) ? prev.frames : []), ...incoming].slice(-200),
-                  cursor: ev.cursor ?? prev?.cursor ?? null,
-                }))
-              }
-            } else if (type === 'screen' && ev.screen) {
-              setScreenData(ev.screen)
-            }
-          },
-        })
-        if (typeof sub === 'function') unsubscribeStream = sub
-        else if (typeof sub?.close === 'function') unsubscribeStream = () => sub.close()
-      }
-
-      if (typeof client.viewports.heartbeat === 'function') {
-        heartbeatTimer = setInterval(() => {
-          if (!cancelled && leaseViewportId) {
-            void client.viewports.heartbeat(leaseViewportId).catch(() => {})
-          }
-        }, 10_000)
-      }
-    }).catch(() => {
-      if (!cancelled) loadFallback()
-    })
-
-    return () => {
-      cancelled = true
-      cleanupLease()
-      if (leaseViewportId) {
-        const current = ACTIVE_VIEWPORT_LEASES.get(pane.id)
-        if (current?.viewportId === leaseViewportId) {
-          ACTIVE_VIEWPORT_LEASES.delete(pane.id)
-        }
-        void client?.viewports?.close?.(leaseViewportId).catch(() => {})
-      }
-    }
-  }, [pane?.id, pane?.revision, pane?.status, paneIsAcp, transport, refreshScreen])
+    return () => { cancelled = true }
+  }, [pane?.id, pane?.revision, pane?.status, paneIsAcp, transport, refreshScreen, leaseLive])
 
   const handleAct = useCallback(async (request) => {
     const res = await transport.act(request)
@@ -831,87 +743,6 @@ export function FleetPaneView({
           onClose={() => setPreviewOpen(false)}
         />
       )}
-    </div>
-  )
-}
-
-export function FleetGuideCard({ onOpenMain, onOpenPane }) {
-  useEffect(() => { ensureFleetStyles() }, [])
-  const { state, seen, summary } = useFleetStore()
-  const now = Date.now()
-
-  const topAgents = useMemo(() => {
-    const agents = (state?.panes ?? []).filter((p) => p?.agent !== null)
-    if (agents.length === 0) return []
-    return sortByAttention(agents, { now, seen }).slice(0, 3)
-  }, [state, seen])
-
-  const topAgent = topAgents[0] ?? null
-
-  return (
-    <div className="dsh-fleet-guide-card">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <IconTile icon={IconActivity} tone={summary.blocked > 0 ? 'amber' : 'blue'} size={32} />
-        <div style={{ minWidth: 0, flex: '1 1 auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <strong style={{ fontSize: 13.5, fontWeight: 640 }}>Agent 舰队</strong>
-          <span className="dsh-fleet-ins-hint">在右侧实时监控终端与 Diff，或一键切入原生对话</span>
-        </div>
-      </div>
-
-      <div className="dsh-fleet-guide-stats dsh-fleet-num">
-        <div className="dsh-fleet-guide-stat">
-          <span className="dsh-fleet-ins-stat-k">待审批</span>
-          <strong className="dsh-fleet-ins-stat-v" style={{ color: summary.blocked > 0 ? 'var(--fleet-c-blocked)' : undefined }}>
-            {summary.blocked}
-          </strong>
-        </div>
-        <div className="dsh-fleet-guide-stat">
-          <span className="dsh-fleet-ins-stat-k">运行中</span>
-          <strong className="dsh-fleet-ins-stat-v" style={{ color: summary.working > 0 ? 'var(--fleet-c-working)' : undefined }}>
-            {summary.working}
-          </strong>
-        </div>
-        <div className="dsh-fleet-guide-stat">
-          <span className="dsh-fleet-ins-stat-k">在线</span>
-          <strong className="dsh-fleet-ins-stat-v">{summary.agents}</strong>
-        </div>
-      </div>
-
-      {topAgents.length > 0 && typeof onOpenPane === 'function' && (
-        <div className="dsh-fleet-guide-list">
-          <span className="dsh-fleet-section-title">快速钉选最需关注 Agent</span>
-          {topAgents.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className="dsh-fleet-guide-row"
-              onClick={() => onOpenPane(item.id)}
-            >
-              <span className={`dsh-fleet-dot ${statusDotClass(item, seen, now)}`} />
-              <AgentGlyph kind={item.agent?.kind} isBot={isBotPane(item)} isRemote={Boolean(item.isRemote || paneMachineKey(item) !== 'local')} size={14} />
-              <span className="dsh-fleet-pane-switcher-title">{paneDisplayTitle(item)}</span>
-              <span className="dsh-fleet-pane-menu-sub dsh-fleet-num">
-                {formatElapsed(Math.max(0, now - item.stateSince))}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      <div style={{ display: 'flex', gap: 6 }}>
-        <button type="button" className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm" style={{ flex: 1 }} onClick={() => onOpenMain?.()}>
-          打开 Agent 舰队
-        </button>
-        {topAgent && typeof onOpenPane === 'function' && (
-          <button
-            type="button"
-            className="dsh-fleet-btn dsh-fleet-btn--sm"
-            onClick={() => onOpenPane(topAgent.id)}
-          >
-            钉选首位
-          </button>
-        )}
-      </div>
     </div>
   )
 }

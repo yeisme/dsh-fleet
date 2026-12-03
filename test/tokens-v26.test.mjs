@@ -67,8 +67,9 @@ test('there is a single accent blue: --fl-accent follows --fleet-accent in light
     assert.ok(aliased || fl === fleet, `${scope.selector.slice(0, 60)}: --fl-accent (${fl}) and --fleet-accent (${fleet}) must be one color`)
   }
   const base = scopes.find((s) => s.selector === '.dsh-fleet-root,[data-fl-portal]')
-  assert.match(base.decls['--fl-accent'], /^var\(--fleet-accent,#[0-9a-f]{3,8}\)$/i, 'base --fl-accent resolves through --fleet-accent (host alias) with a literal fallback')
-  assert.match(base.decls['--fleet-accent'], /var\(--dsw-alias-state-business-primary/, '--fleet-accent is the host-aliased accent')
+  assert.match(base.decls['--fl-accent'], /^var\(--fleet-accent,#[0-9a-f]{3,8}\)$/i, 'base --fl-accent resolves through --fleet-accent with a literal fallback')
+  // V26: the owner's visual baseline is Apple system blue (#007AFF light / #0A84FF dark), not the host's #3964fe.
+  assert.equal(base.decls['--fleet-accent'], '#007aff', '--fleet-accent is Apple system blue in light')
 })
 
 test('the type scale is defined once in the base root scope', () => {

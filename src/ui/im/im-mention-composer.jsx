@@ -431,6 +431,9 @@ export function ImMentionComposer({
   ])
 
   const handleKeyDown = useCallback((e) => {
+    // An IME (pinyin etc.) uses Enter / arrows to pick a candidate: while composing, every key belongs to the IME.
+    // V25 sent half-typed Chinese messages on the candidate-confirming Enter.
+    if (e.isComposing || e.nativeEvent?.isComposing || e.keyCode === 229) return
     if (popupOpen) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()

@@ -1619,6 +1619,112 @@ export class HttpAdapter {
     return await this._json(`${this.baseUrl}/handoffs${qs ? `?${qs}` : ''}`)
   }
 
+  // ------------------------------------------------------------------------------------------------ Viewports (V26)
+  // Herdr zero-write viewport leases. Writes never go through here (they use `act`); these are read-only streams.
+
+  async openViewport(input = {}) {
+    const body = isPlainObject(input) ? input : {}
+    const res = await this._json(`${this.baseUrl}/viewports`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    // The server names it `leaseId`; older UI code read `viewportId`. Expose both so neither silently gets nothing.
+    if (res?.ok === true && typeof res.leaseId === 'string') return { ...res, viewportId: res.leaseId }
+    return res
+  }
+
+  async heartbeatViewport(leaseId) {
+    if (!leaseId) return { ok: false, status: 400, reason: 'invalid-request', message: 'leaseId is required' }
+    return await this._json(`${this.baseUrl}/viewports/${encodeURIComponent(String(leaseId))}/heartbeat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    })
+  }
+
+  /** `keepalive` so a release sent from `pagehide` still reaches the server after the page is gone. */
+  async closeViewport(leaseId) {
+    if (!leaseId) return { ok: false, status: 400, reason: 'invalid-request', message: 'leaseId is required' }
+    return await this._json(`${this.baseUrl}/viewports/${encodeURIComponent(String(leaseId))}`, {
+      method: 'DELETE',
+      keepalive: true,
+    })
+  }
+
+  async refreshViewportDiff(leaseId, { file = null, force = true } = {}) {
+    if (!leaseId) return { ok: false, status: 400, reason: 'invalid-request', message: 'leaseId is required' }
+    return await this._json(`${this.baseUrl}/viewports/${encodeURIComponent(String(leaseId))}/diff`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...(file ? { file: String(file) } : {}), force: force !== false }),
+    })
+  }
+
+  async viewportAction(leaseId, payload = {}) {
+    if (!leaseId) return { ok: false, status: 400, reason: 'invalid-request', message: 'leaseId is required' }
+    return await this._json(`${this.baseUrl}/viewports/${encodeURIComponent(String(leaseId))}/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(isPlainObject(payload) ? payload : {}),
+    })
+  }
+
+  /** One lease, one EventSource. Prefer `streamViewports` when a page holds more than one lease. */
+  streamViewport(leaseId, handlers = {}) {
+    if (!leaseId) return () => {}
+    return this._openViewportEventSource(
+      `${this.baseUrl}/viewports/${encodeURIComponent(String(leaseId))}/stream`,
+      handlers,
+      String(leaseId),
+    )
+  }
+
+  /** Many leases multiplexed over one EventSource (`/viewports/stream?ids=`); every event carries its `leaseId`. */
+  streamViewports(leaseIds, handlers = {}) {
+    const ids = [...new Set((Array.isArray(leaseIds) ? leaseIds : []).map((id) => String(id ?? '').trim()).filter(Boolean))]
+    if (ids.length === 0) return () => {}
+    return this._openViewportEventSource(
+      `${this.baseUrl}/viewports/stream?ids=${ids.map((id) => encodeURIComponent(id)).join(',')}`,
+      handlers,
+      null,
+    )
+  }
+
+  _openViewportEventSource(url, handlers, defaultLeaseId) {
+    const onEvent = typeof handlers === 'function' ? handlers : handlers?.onEvent
+    const onError = typeof handlers === 'object' ? handlers?.onError : null
+    const onOpen = typeof handlers === 'object' ? handlers?.onOpen : null
+    if (typeof this._EventSource !== 'function') {
+      onError?.(undefined, { readyState: 2, unsupported: true })
+      return () => {}
+    }
+    let closed = false
+    let es
+    try {
+      es = new this._EventSource(url)
+    } catch {
+      onError?.(undefined, { readyState: 2 })
+      return () => {}
+    }
+    const dispatch = (eventType) => (event) => {
+      if (closed || !event?.data) return
+      let parsed = null
+      try { parsed = JSON.parse(event.data) } catch { parsed = null }
+      if (!parsed || typeof parsed !== 'object') return
+      const leaseId = typeof parsed.leaseId === 'string' ? parsed.leaseId : defaultLeaseId
+      try { onEvent?.({ ...parsed, type: parsed.type ?? eventType, leaseId }) } catch { /* a broken consumer must not kill the stream */ }
+    }
+    es.onopen = () => { if (!closed) onOpen?.() }
+    es.onmessage = dispatch('message')
+    for (const type of ['status', 'transcript', 'diff', 'gone']) es.addEventListener?.(type, dispatch(type))
+    es.onerror = (err) => { if (!closed) onError?.(err, { readyState: es.readyState }) }
+    return () => {
+      closed = true
+      try { es.close() } catch { /* ignore */ }
+    }
+  }
+
   close() {
     this._listeners.clear()
     this._clearReconnectTimer()

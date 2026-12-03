@@ -1,14 +1,19 @@
 /**
- * Herdr zero-write remote/local viewport domain facade.
- * Delegates all transport logic to the injected adapter (`open`, `stream`, `heartbeat`, `close`, `action`).
+ * Herdr zero-write viewport domain facade.
+ *
+ * Only the canonical adapter method names are accepted. V25 also fell back to generic names (`open`, `stream`,
+ * `heartbeat`, `close`, `action`), and `close` resolved to `HttpAdapter.close()` — which tears down the shared fleet
+ * SSE stream — so releasing one viewport could silently kill every live update on the page. Never again.
  */
-function pickAdapterMethod(adapter, candidates) {
-  if (!adapter || typeof adapter !== 'object') return null
-  for (const name of candidates) {
-    if (typeof adapter[name] === 'function') return adapter[name]
-  }
-  return null
-}
+const METHODS = Object.freeze({
+  open: 'openViewport',
+  stream: 'streamViewport',
+  streamMany: 'streamViewports',
+  heartbeat: 'heartbeatViewport',
+  close: 'closeViewport',
+  refreshDiff: 'refreshViewportDiff',
+  action: 'viewportAction',
+})
 
 function unsupported(name) {
   return Promise.resolve({
@@ -19,27 +24,41 @@ function unsupported(name) {
   })
 }
 
+function method(adapter, name) {
+  return adapter && typeof adapter === 'object' && typeof adapter[name] === 'function' ? adapter[name] : null
+}
+
 export function createViewportsDomain(adapter) {
+  const call = (key, args, fallback) => {
+    const fn = method(adapter, METHODS[key])
+    return fn ? fn.apply(adapter, args) : fallback()
+  }
+  const noop = () => () => {}
   return {
+    /** True when the adapter can hold real leases (the live HTTP adapter); fixtures and tests may not. */
+    get supported() {
+      return Boolean(method(adapter, METHODS.open) && (method(adapter, METHODS.streamMany) || method(adapter, METHODS.stream)))
+    },
     open(input) {
-      const fn = pickAdapterMethod(adapter, ['openViewport', 'viewportOpen', 'open'])
-      return fn ? fn.call(adapter, input) : unsupported('viewports.open')
+      return call('open', [input], () => unsupported('viewports.open'))
     },
     stream(id, handlers) {
-      const fn = pickAdapterMethod(adapter, ['streamViewport', 'subscribeViewport', 'viewportStream', 'stream'])
-      return fn ? fn.call(adapter, id, handlers) : unsupported('viewports.stream')
+      return call('stream', [id, handlers], noop)
+    },
+    streamMany(ids, handlers) {
+      return call('streamMany', [ids, handlers], noop)
     },
     heartbeat(id) {
-      const fn = pickAdapterMethod(adapter, ['heartbeatViewport', 'viewportHeartbeat', 'heartbeat'])
-      return fn ? fn.call(adapter, id) : unsupported('viewports.heartbeat')
+      return call('heartbeat', [id], () => unsupported('viewports.heartbeat'))
     },
     close(id) {
-      const fn = pickAdapterMethod(adapter, ['closeViewport', 'releaseViewport', 'viewportClose', 'close'])
-      return fn ? fn.call(adapter, id) : unsupported('viewports.close')
+      return call('close', [id], () => unsupported('viewports.close'))
+    },
+    refreshDiff(id, options) {
+      return call('refreshDiff', [id, options], () => unsupported('viewports.refreshDiff'))
     },
     action(id, payload) {
-      const fn = pickAdapterMethod(adapter, ['viewportAction', 'actionViewport', 'action'])
-      return fn ? fn.call(adapter, id, payload) : unsupported('viewports.action')
+      return call('action', [id, payload], () => unsupported('viewports.action'))
     },
   }
 }

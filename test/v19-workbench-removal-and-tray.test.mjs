@@ -431,7 +431,7 @@ describe('V19 Component Rendering & Shell Contracts', { skip: !hasBun && 'bun is
   })
 
   it('FleetPaneView preserves right-pane pin exports and renders 打开原生对话', () => {
-    for (const exp of ['FleetPaneView', 'FleetPaneTitle', 'FleetGuideCard', 'fleetPaneAddress', 'parseFleetPaneAddress', 'FLEET_PANE_PREFIX']) {
+    for (const exp of ['FleetPaneView', 'FleetPaneTitle', 'fleetPaneAddress', 'parseFleetPaneAddress', 'FLEET_PANE_PREFIX']) {
       assert.ok(exp in paneViewMod, `pane-view.jsx must export ${exp}`)
     }
     const addr = paneViewMod.fleetPaneAddress('w1:p1')

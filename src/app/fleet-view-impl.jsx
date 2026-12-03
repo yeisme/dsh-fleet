@@ -6,11 +6,11 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ATTENTION_GROUPS,
-  attentionGroup,
   formatElapsed,
   sortByAttention,
+  summarizeAttention,
 } from '../../shared/fleet/attention.js'
+import { useSeenMap } from '../fleet/store-client.js'
 import {
   findBridgeSessionIdByPaneId,
   requestBridgeOpenSession,
@@ -19,7 +19,6 @@ import {
   IconBarChart,
   IconCpu,
   IconGitConflict,
-  IconMessage,
   IconMore,
   IconNetwork,
   IconPanelRight,
@@ -36,7 +35,6 @@ import { paneDisplayTitle } from '../ui/primitives/hover-card.jsx'
 import { MonitorView } from '../features/monitor/index.js'
 import {
   POLICY_OPTIONS,
-  engineMetaFor,
   isHerdrPane,
   resolveNativeSessionIdForPane,
 } from '../fleet/pane-helpers.js'
@@ -62,7 +60,6 @@ const VIEW_ALIASES = Object.freeze({
   connections: 'nodes',
 })
 const POLICY_LABEL_MAP = Object.fromEntries(POLICY_OPTIONS.map((o) => [o.value, o.label]))
-const SEEN_STORAGE_KEY = 'dsh-fleet:seen-completions'
 const DEV_MODE_STORAGE_KEY = 'dsh-fleet:dev-mode'
 
 const SPAWN_UI_KINDS = [
@@ -89,17 +86,6 @@ function isDevModeEnabled(propDevMode) {
     return globalThis.localStorage?.getItem?.(DEV_MODE_STORAGE_KEY) === '1'
   } catch {
     return false
-  }
-}
-
-function loadSeenMap() {
-  try {
-    const raw = globalThis.localStorage?.getItem(SEEN_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
   }
 }
 
@@ -257,79 +243,6 @@ function SpawnAgentDrawer({ defaultCwd, machines = [], onClose, onSpawn }) {
   )
 }
 
-function BuiltinTeamsFallback({ panes = [], onOpenNativeChat, onNavigateView, onOpenSpawn }) {
-  const grouped = useMemo(() => {
-    const map = new Map()
-    for (const p of (Array.isArray(panes) ? panes : [])) {
-      if (!p || p.agent === null) continue
-      const key = p.teamId || p.rootSessionId || p.parentSessionId || null
-      if (!key) continue
-      if (!map.has(key)) map.set(key, [])
-      map.get(key).push(p)
-    }
-    return [...map.entries()]
-  }, [panes])
-
-  return (
-    <section
-      className="dsh-fleet-monitor-scroll"
-      data-fleet-view="teams"
-      aria-label="编队管理"
-    >
-      <div className="dsh-fleet-monitor-card">
-        <div className="dsh-fleet-monitor-card-head">
-          <div className="dsh-fleet-monitor-card-title-group">
-            <strong className="dsh-fleet-monitor-card-title">编队管理</strong>
-            <span className="dsh-fleet-monitor-card-meta dsh-fleet-num">
-              {grouped.length > 0 ? `${grouped.length} 个活跃编队` : '按团队聚合 DSH 原生、ACP 与 Herdr Agent'}
-            </span>
-          </div>
-          <div className="dsh-fleet-monitor-card-actions" style={{ display: 'inline-flex', gap: 6 }}>
-            <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={() => onNavigateView?.('topology')}>
-              <IconNetwork size={12} />
-              <span>查看编队拓扑</span>
-            </button>
-            <button type="button" className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm" onClick={onOpenSpawn}>
-              <IconPlus size={12} />
-              <span>新建 Agent</span>
-            </button>
-          </div>
-        </div>
-        {grouped.length === 0 ? (
-          <div className="dsh-fleet-session-empty">
-            当前暂无检测到编队成员；可前往拓扑结构查看子代理关系，或新建 Agent 开始协作。
-          </div>
-        ) : (
-          <div className="dsh-fleet-session-table">
-            {grouped.map(([teamKey, members]) => (
-              <div key={teamKey} style={{ padding: '8px 0', borderBottom: '1px solid var(--fl-edge)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                  <strong style={{ fontSize: 12.5 }}>编队 · {teamKey}</strong>
-                  <span className="dsh-fleet-pill dsh-fleet-num">{members.length} 成员</span>
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {members.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      className="dsh-fleet-btn dsh-fleet-btn--sm"
-                      onClick={() => onOpenNativeChat?.(m)}
-                    >
-                      <IconMessage size={11} />
-                      <span>{paneDisplayTitle(m)}</span>
-                      <span className="dsh-fleet-pill">{engineMetaFor(m).shortLabel}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </section>
-  )
-}
-
 export function FleetView({
   transport: externalTransport,
   initialMode = 'live',
@@ -358,7 +271,9 @@ export function FleetView({
   const [diagnostics, setDiagnostics] = useState(null)
   const [state, setState] = useState(null)
   const [selectedId, setSelectedId] = useState(initialSelectedId)
-  const [seen] = useState(loadSeenMap)
+  // V26: one seen map for the whole plugin (nav badge, right pane, Fleet page); V25 kept a private read-only copy
+  // here, so a finished agent stayed "unread" forever and kept feeding 下一个待处理.
+  const { seen, markSeen } = useSeenMap()
   const [clockTick, setClockTick] = useState(() => Date.now())
   const [spawnDrawerOpen, setSpawnDrawerOpen] = useState(false)
   const [topbarMoreOpen, setTopbarMoreOpen] = useState(false)
@@ -484,6 +399,10 @@ export function FleetView({
       ? (paneById.get(paneOrSessionId) ?? null)
       : paneOrSessionId
     if (resolvedPane?.id) setSelectedId(resolvedPane.id)
+    // Opening a finished agent is reading its result: clear its unread mark everywhere (nav badge, roster, inbox).
+    if (resolvedPane?.status === 'done' && Number.isFinite(resolvedPane.completionSeq) && resolvedPane.completionSeq > 0) {
+      markSeen(resolvedPane.id, resolvedPane.completionSeq)
+    }
     if (typeof onOpenNativeChat === 'function') {
       onOpenNativeChat(resolvedPane || paneOrSessionId)
       return true
@@ -502,13 +421,11 @@ export function FleetView({
     }
     showToast({ kind: 'info', text: '当前会话尚未绑定到 DSH 侧栏对话，可在「连接管理」同步工作区。' })
     return false
-  }, [paneById, onOpenNativeChat, onPinToRightPane, showToast])
+  }, [paneById, onOpenNativeChat, onPinToRightPane, showToast, markSeen])
 
   const effectiveConflicts = externalConflicts ?? conflictsData
-  const blockedCount = useMemo(
-    () => allPanes.filter((p) => p && p.agent !== null && (p.status === 'blocked' || (Array.isArray(p.pendingApprovals) && p.pendingApprovals.length > 0))).length,
-    [allPanes],
-  )
+  const attention = useMemo(() => summarizeAttention({ panes: allPanes, seen, now }), [allPanes, seen, now])
+  const blockedCount = attention.needsYou
   const conflictCount = useMemo(() => {
     if (Array.isArray(effectiveConflicts)) return effectiveConflicts.length
     if (effectiveConflicts && typeof effectiveConflicts === 'object') {
@@ -519,18 +436,27 @@ export function FleetView({
   }, [effectiveConflicts])
 
   const jumpNextAttention = useCallback(() => {
-    const candidates = orderedPanes.filter((p) => attentionGroup(p, { now, seen }) <= ATTENTION_GROUPS.stalled)
-    if (candidates.length === 0) return false
-    const idx = candidates.findIndex((p) => p.id === selectedId)
-    const next = candidates[(idx + 1) % candidates.length]
+    const ids = attention.nextIds
+    if (ids.length === 0) return false
+    const idx = ids.indexOf(selectedId)
+    const next = paneById.get(ids[(idx + 1) % ids.length])
+    if (!next) return false
     setSelectedId(next.id)
     handleOpenNativeChat(next)
     return true
-  }, [orderedPanes, now, seen, selectedId, handleOpenNativeChat])
+  }, [attention.nextIds, paneById, selectedId, handleOpenNativeChat])
 
+  // An external jump (shortcut) is consumed exactly once per sequence number. V25 re-ran this effect whenever
+  // `jumpNextAttention` changed identity (every 5 s clock tick), so one ⌘⌥A kept bouncing the Fleet page away.
+  // The seq already pending at mount is not replayed: `initialSelectedId` carries that target.
+  const handledJumpRef = useRef(jumpSignal)
+  const jumpNextAttentionRef = useRef(jumpNextAttention)
+  jumpNextAttentionRef.current = jumpNextAttention
   useEffect(() => {
-    if (jumpSignal > 0) jumpNextAttention()
-  }, [jumpSignal, jumpNextAttention])
+    if (!(jumpSignal > handledJumpRef.current)) return
+    handledJumpRef.current = jumpSignal
+    jumpNextAttentionRef.current()
+  }, [jumpSignal])
 
   const refreshConflicts = useCallback(async (opts = undefined) => {
     if (externalConflicts !== null && externalConflicts !== undefined) return externalConflicts
@@ -1127,7 +1053,7 @@ export function FleetView({
       )}
 
       {/* Main Content — Strictly 3 Views (`live` | `teams` | `nodes`) */}
-      {isOfflineNeverConnected && pageView !== 'nodes' ? (
+      {isOfflineNeverConnected && pageView === 'live' ? (
         <div className="dsh-fleet-empty">
           <strong>herdr 未连接</strong>
           <span>{health?.error || '未能连接到 herdr socket，请先启动 herdr 或前往节点与引擎查看状态。'}</span>
@@ -1227,25 +1153,15 @@ export function FleetView({
         <div className="dsh-fleet-page-scroll">
           {(() => {
             const ResolvedTeamsView = TeamsViewComponent || DEFAULT_TEAMS_VIEW
-            if (ResolvedTeamsView) {
-              return (
-                <ResolvedTeamsView
-                  transport={transport}
-                  panes={allPanes}
-                  bindings={[]}
-                  onOpenNativeChat={handleOpenNativeChat}
-                  onPinRight={onPinToRightPane}
-                  onAct={handleAct}
-                  onNavigateView={navigateView}
-                />
-              )
-            }
             return (
-              <BuiltinTeamsFallback
+              <ResolvedTeamsView
+                transport={transport}
                 panes={allPanes}
+                bindings={[]}
                 onOpenNativeChat={handleOpenNativeChat}
+                onPinRight={onPinToRightPane}
+                onAct={handleAct}
                 onNavigateView={navigateView}
-                onOpenSpawn={() => setSpawnDrawerOpen(true)}
               />
             )
           })()}
