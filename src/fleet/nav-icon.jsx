@@ -1,51 +1,45 @@
 /**
  * Left Navigation Panel Icon (`sidebar.panellist` id='fleet', label='Agent 舰队').
  * Derived directly from the geometric constellation emblem in `icon.svg`.
- * Subscribes to the shared Fleet SSE store to show live attention badges:
- *  - Amber count pill when any agent is `blocked` (waiting for approval)
+ * Subscribes to the shared Fleet SSE store and shows its attention summary (shared/fleet/attention.js summarizeAttention,
+ * the same numbers as every other badge), never a count of its own:
+ *  - Amber count pill when someone needs you: `summary.needsYou` (blocked agents, or an agent carrying a pending approval)
  *  - Green dot (`--dsw-alias-state-success-primary`) when unread `done` agents exist
- *  - Blue dot when agents are actively `working`
+ *  - Blue dot when agents are still running (working, stalled ones included)
  */
 import { useEffect } from 'react'
 import { useFleetStore } from './store-client.js'
+import { selectNavBadge } from '../state/selectors.js'
 import { ensureFleetStyles } from './styles.js'
 
 export function FleetNavIcon({ size = 16, active = false }) {
   useEffect(() => { ensureFleetStyles() }, [])
-  const { state, summary } = useFleetStore()
-  const { blocked, unread, working } = summary
-  const panes = Array.isArray(state?.panes) ? state.panes : []
-  const attentionPanes = panes.filter((p) => (
-    p && p.agent !== null && (
-      p.status === 'blocked'
-      || Boolean(p.pendingElicitation || p.runtime?.pendingElicitation)
-    )
-  )).length
-  const pendingAlerts = Math.max(blocked || 0, attentionPanes)
+  const { summary } = useFleetStore()
+  const { kind, count, allBlocked } = selectNavBadge(summary)
 
   let badge = null
-  if (pendingAlerts > 0) {
+  if (kind === 'alert') {
     badge = (
       <span
         className="dsh-fleet-nav-badge dsh-fleet-nav-badge--blocked dsh-fleet-num"
-        data-fleet-nav-alert-count={pendingAlerts}
-        aria-label={blocked > 0 && pendingAlerts === blocked ? `${blocked} 个等待审批` : `${pendingAlerts} 个待处理`}
+        data-fleet-nav-alert-count={count}
+        aria-label={allBlocked ? `${count} 个等待审批` : `${count} 个待处理`}
       >
-        {pendingAlerts > 9 ? '9+' : pendingAlerts}
+        {count > 9 ? '9+' : count}
       </span>
     )
-  } else if (unread > 0) {
+  } else if (kind === 'unread') {
     badge = (
       <span
         className="dsh-fleet-nav-dot dsh-fleet-nav-dot--success"
-        aria-label={`${unread} 个已完成未读`}
+        aria-label={`${count} 个已完成未读`}
       />
     )
-  } else if (working > 0) {
+  } else if (kind === 'working') {
     badge = (
       <span
         className="dsh-fleet-nav-dot dsh-fleet-nav-dot--working"
-        aria-label={`${working} 个运行中`}
+        aria-label={`${count} 个运行中`}
       />
     )
   }
