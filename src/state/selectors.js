@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
+import { summarizeAttention } from '../../shared/fleet/attention.js'
 
 export const selectPane = (id) => (state) => state?.panes?.get?.(String(id)) ?? null
 export const selectPaneIds = (filter = null) => (state) => {
@@ -22,6 +23,7 @@ export const selectWorkspace = (id) => (state) => {
 }
 
 const EMPTY_IDS = Object.freeze([])
+// The first eight are the original fields of this summary; the rest come from summarizeAttention (shared/fleet/attention.js).
 const EMPTY_ATTENTION = Object.freeze({
   total: 0,
   agents: 0,
@@ -31,6 +33,11 @@ const EMPTY_ATTENTION = Object.freeze({
   done: 0,
   idle: 0,
   attentionCount: 0,
+  needsYou: 0,
+  unread: 0,
+  unknown: 0,
+  shells: 0,
+  nextIds: EMPTY_IDS,
 })
 
 function resolveStore(store) {
@@ -46,49 +53,39 @@ function arraysShallowEqual(a, b) {
   return true
 }
 
-function computeAttentionSummary(state) {
+/**
+ * Fleet-wide attention counts of an EntityStore snapshot. The numbers come from summarizeAttention (the one shared
+ * definition, shared/fleet/attention.js): `seen` is the read cursor (`{ [paneId]: last read completionSeq }`) and decides what
+ * is unread, `now` what is stalled. `total` and `attentionCount` (needs you + stalled) are this summary's own. A snapshot that
+ * only has `counts` has no panes to apply `seen` to: its `done` is every finished agent and `unread` is 0.
+ */
+export function computeAttentionSummary(state, { seen = {}, now = Date.now() } = {}) {
   if (!state) return EMPTY_ATTENTION
-  const counts = state.counts && typeof state.counts === 'object' ? state.counts : null
-  const panesMap = state.panes instanceof Map ? state.panes : null
-  let total = 0
-  let agents = 0
-  let blocked = 0
-  let working = 0
-  let stalled = 0
-  let done = 0
-  let idle = 0
-
-  if (panesMap && panesMap.size > 0) {
-    total = panesMap.size
-    for (const pane of panesMap.values()) {
-      if (!pane || pane.agent === null || pane.agent === undefined) continue
-      agents += 1
-      if (pane.status === 'blocked') blocked += 1
-      else if (pane.status === 'working') {
-        if (pane.stalled === true) stalled += 1
-        else working += 1
-      } else if (pane.status === 'done') done += 1
-      else idle += 1
-    }
-  } else if (counts) {
-    agents = Number(counts.agents) || 0
-    blocked = Number(counts.blocked) || 0
-    working = Number(counts.working) || 0
-    stalled = Number(counts.stalled) || 0
-    done = Number(counts.done) || 0
-    idle = Number(counts.idle) || 0
-    total = Number(counts.total) || (agents + (Number(counts.shells) || 0))
+  const panes = state.panes instanceof Map ? [...state.panes.values()] : (Array.isArray(state.panes) ? state.panes : [])
+  if (panes.length > 0) {
+    const summary = summarizeAttention({ panes, seen, now })
+    return { ...summary, total: panes.length, attentionCount: summary.needsYou + summary.stalled }
   }
-
+  const counts = state.counts && typeof state.counts === 'object' ? state.counts : null
+  if (!counts) return EMPTY_ATTENTION
+  const agents = Number(counts.agents) || 0
+  const shells = Number(counts.shells) || 0
+  const blocked = Number(counts.blocked) || 0
+  const stalled = Number(counts.stalled) || 0
   return {
-    total,
+    total: Number(counts.total) || (agents + shells),
     agents,
     blocked,
-    working,
+    working: Number(counts.working) || 0,
     stalled,
-    done,
-    idle,
+    done: Number(counts.done) || 0,
+    idle: Number(counts.idle) || 0,
     attentionCount: blocked + stalled,
+    needsYou: blocked,
+    unread: 0,
+    unknown: Number(counts.unknown) || 0,
+    shells,
+    nextIds: EMPTY_IDS,
   }
 }
 
@@ -104,7 +101,28 @@ function attentionSummaryEqual(a, b) {
     && a.done === b.done
     && a.idle === b.idle
     && a.attentionCount === b.attentionCount
+    && a.needsYou === b.needsYou
+    && a.unread === b.unread
+    && a.unknown === b.unknown
+    && a.shells === b.shells
+    && arraysShallowEqual(a.nextIds, b.nextIds)
   )
+}
+
+/**
+ * What the Fleet nav icon shows for an attention summary: the count when someone needs you, else a dot for unread
+ * results, else a dot for anything still running (a stalled agent is still running). Data only; the labels are the icon's.
+ * `allBlocked`: every one of the people-needed agents is plainly blocked (the label then says "waiting for approval").
+ */
+export function selectNavBadge(summary) {
+  const count = (value) => (Number.isFinite(value) && value > 0 ? value : 0)
+  const needsYou = count(summary?.needsYou)
+  if (needsYou > 0) return { kind: 'alert', count: needsYou, allBlocked: needsYou === count(summary?.blocked) }
+  const unread = count(summary?.unread)
+  if (unread > 0) return { kind: 'unread', count: unread, allBlocked: false }
+  const running = count(summary?.working) + count(summary?.stalled)
+  if (running > 0) return { kind: 'working', count: running, allBlocked: false }
+  return { kind: 'none', count: 0, allBlocked: false }
 }
 
 const noopSubscribe = () => () => {}
@@ -165,12 +183,13 @@ export function usePaneIds(filter = null, store = undefined) {
 }
 
 /**
- * Fine-grained React hook for fleet-wide attention counts backed by EntityStore.
+ * Fine-grained React hook for fleet-wide attention counts backed by EntityStore. Pass the read cursor as `{ seen }` (from
+ * useSeenMap in fleet/store-client.js) so `unread` and `done` reflect what the user has already looked at.
  * Only triggers re-render when at least one summary counter actually changes.
  */
-export function useAttentionSummary(store = undefined) {
+export function useAttentionSummary(store = undefined, { seen = undefined } = {}) {
   const source = resolveStore(store)
-  const cacheRef = useRef({ snapshot: null, summary: EMPTY_ATTENTION })
+  const cacheRef = useRef({ snapshot: null, seen: undefined, summary: EMPTY_ATTENTION })
 
   const subscribe = useCallback((listener) => {
     if (!source || typeof source.subscribe !== 'function') return () => {}
@@ -180,14 +199,15 @@ export function useAttentionSummary(store = undefined) {
   const getSnapshot = useCallback(() => {
     if (!source || typeof source.getSnapshot !== 'function') return EMPTY_ATTENTION
     const snapshot = source.getSnapshot()
-    if (cacheRef.current.snapshot === snapshot) return cacheRef.current.summary
-    const nextSummary = computeAttentionSummary(snapshot)
+    if (cacheRef.current.snapshot === snapshot && cacheRef.current.seen === seen) return cacheRef.current.summary
+    const nextSummary = computeAttentionSummary(snapshot, { seen })
     if (!attentionSummaryEqual(cacheRef.current.summary, nextSummary)) {
       cacheRef.current.summary = nextSummary
     }
     cacheRef.current.snapshot = snapshot
+    cacheRef.current.seen = seen
     return cacheRef.current.summary
-  }, [source])
+  }, [source, seen])
 
   return useSyncExternalStore(source ? subscribe : noopSubscribe, getSnapshot, getSnapshot)
 }
