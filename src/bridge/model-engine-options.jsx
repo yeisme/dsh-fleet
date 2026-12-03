@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { createFleetApiClient } from '../sdk/fleet-api-client.js'
-import { DshMenu, DshSwitch } from '../ui/dsh-bridge.jsx'
+import { DshSwitch } from '../ui/dsh-bridge.jsx'
 import { AgentGlyph, IconCheck, IconChevronRight, IconSpinner } from '../ui/primitives/icons.jsx'
 import { ensureFleetStyles } from '../ui/styles/index.js'
 import { setBridgedAcpConfig } from './fleet-bridge-store.js'
@@ -223,6 +224,15 @@ export function resolvePresetGlyphKind(preset) {
   return 'acp'
 }
 
+export function isRedundantDshAcpPreset(entry) {
+  if (!entry || typeof entry !== 'object') return false
+  const id = String(entry.id ?? '').trim().toLowerCase()
+  const kind = String(entry.kind ?? '').trim().toLowerCase()
+  const binary = String(entry.binary ?? '').trim().toLowerCase()
+  if (id === 'dsh-acp' || id === 'dsh' || kind === 'dsh' || binary === 'dsh') return true
+  return resolvePresetGlyphKind(entry) === 'dsh'
+}
+
 export function normalizeInstalledAcpPresets(payload) {
   const rawPresets = Array.isArray(payload?.presets)
     ? payload.presets
@@ -236,6 +246,7 @@ export function normalizeInstalledAcpPresets(payload) {
   for (const entry of rawPresets) {
     if (!entry || typeof entry !== 'object') continue
     if (entry.available !== true && entry.installed !== true) continue
+    if (isRedundantDshAcpPreset(entry)) continue
     const id = String(entry.id ?? entry.binary ?? entry.name ?? '').trim()
     if (!id || seen.has(id)) continue
     seen.add(id)
@@ -281,12 +292,98 @@ function resolveBinarySpeedPair(speedOptions) {
   return { fastOpt, standardOpt }
 }
 
-function FallbackSubmenuList({ items, selectedId, disabled, onSelect, menuTestAttr }) {
-  return (
+function computeSubmenuPosition(anchorEl, itemCount) {
+  const win = globalThis.window
+  const vw = typeof win?.innerWidth === 'number' && win.innerWidth > 0 ? win.innerWidth : 1280
+  const vh = typeof win?.innerHeight === 'number' && win.innerHeight > 0 ? win.innerHeight : 800
+  const menuWidth = 236
+  const estHeight = Math.min(420, Math.max(96, itemCount * 32 + 16))
+  const rect = typeof anchorEl?.getBoundingClientRect === 'function' ? anchorEl.getBoundingClientRect() : null
+  if (!rect || (rect.width === 0 && rect.height === 0 && rect.top === 0 && rect.left === 0)) {
+    return null
+  }
+  let left = rect.right + 6
+  if (left + menuWidth > vw - 8) {
+    left = Math.max(8, rect.left - menuWidth - 6)
+  }
+  let top = rect.bottom - estHeight
+  if (top < 8) top = Math.max(8, rect.top)
+  if (top + estHeight > vh - 8) {
+    top = Math.max(8, vh - estHeight - 8)
+  }
+  return { position: 'fixed', top: Math.round(top), left: Math.round(left), zIndex: 10000 }
+}
+
+function PortaledSubmenu({ open, items, selectedId, disabled, onSelect, onClose, anchorRef, portalRef, menuTestAttr }) {
+  const [hoveredId, setHoveredId] = useState(null)
+
+  useEffect(() => {
+    const el = portalRef.current
+    if (!el || !open) return undefined
+    const stop = (ev) => { ev.stopPropagation() }
+    el.addEventListener('mousedown', stop)
+    return () => el.removeEventListener('mousedown', stop)
+  }, [open, portalRef])
+
+  useEffect(() => {
+    if (!open) return undefined
+    const doc = globalThis.document
+    if (!doc || typeof doc.addEventListener !== 'function') return undefined
+    const onKeyDown = (ev) => {
+      if (ev.key === 'Escape') {
+        ev.stopPropagation()
+        onClose?.()
+      }
+    }
+    const onDocMouseDown = (ev) => {
+      const target = ev.target
+      if (portalRef.current?.contains?.(target) || anchorRef?.current?.contains?.(target)) return
+      onClose?.()
+    }
+    doc.addEventListener('keydown', onKeyDown)
+    doc.addEventListener('mousedown', onDocMouseDown)
+    return () => {
+      doc.removeEventListener('keydown', onKeyDown)
+      doc.removeEventListener('mousedown', onDocMouseDown)
+    }
+  }, [open, onClose, anchorRef, portalRef])
+
+  if (!open) return null
+
+  const doc = globalThis.document
+  const canPortal = Boolean(doc && doc.body && typeof createPortal === 'function')
+  const fixedPos = canPortal ? computeSubmenuPosition(anchorRef?.current, items.length) : null
+  const containerStyle = canPortal
+    ? {
+        position: 'fixed',
+        top: fixedPos?.top ?? 8,
+        left: fixedPos?.left ?? 8,
+        zIndex: 10000,
+        minWidth: 224,
+        maxWidth: 280,
+        maxHeight: 'min(420px, calc(100vh - 16px))',
+        overflowY: 'auto',
+        padding: 4,
+        borderRadius: 10,
+        border: '1px solid var(--fleet-border)',
+        background: 'var(--fl-bg-popover-solid, var(--fleet-bg))',
+        color: 'var(--fleet-text)',
+        boxShadow: '0 10px 28px rgba(0, 0, 0, 0.18)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 1,
+        pointerEvents: 'auto',
+      }
+    : FALLBACK_MENU_STYLE
+
+  const menuNode = (
     <div
+      ref={portalRef}
       role="menu"
+      data-fl-portal="true"
+      data-fleet-submenu-portal={menuTestAttr}
       data-fleet-submenu={menuTestAttr}
-      style={FALLBACK_MENU_STYLE}
+      style={containerStyle}
       onMouseDown={(e) => e.stopPropagation()}
     >
       {items.map((entry) => {
@@ -310,21 +407,27 @@ function FallbackSubmenuList({ items, selectedId, disabled, onSelect, menuTestAt
           )
         }
         const checked = selectedId === entry.id
+        const itemDisabled = Boolean(disabled || entry.disabled)
+        const isHovered = !itemDisabled && hoveredId === entry.id
         return (
           <button
             key={entry.id}
             type="button"
             role="menuitemradio"
             aria-checked={checked}
-            disabled={disabled || entry.disabled}
+            disabled={itemDisabled}
             data-fleet-menu-item={entry.id}
+            onMouseEnter={() => { if (!itemDisabled) setHoveredId(entry.id) }}
+            onMouseLeave={() => setHoveredId((cur) => (cur === entry.id ? null : cur))}
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={() => onSelect?.(entry.id)}
             style={{
               ...ROW_STYLE,
               height: 30,
               minHeight: 30,
-              cursor: disabled || entry.disabled ? 'default' : 'pointer',
-              opacity: disabled || entry.disabled ? 0.52 : 1,
+              background: isHovered ? 'var(--fleet-bg-hover)' : 'transparent',
+              cursor: itemDisabled ? 'default' : 'pointer',
+              opacity: itemDisabled ? 0.52 : 1,
             }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
@@ -343,6 +446,8 @@ function FallbackSubmenuList({ items, selectedId, disabled, onSelect, menuTestAt
       })}
     </div>
   )
+
+  return canPortal ? createPortal(menuNode, doc.body) : menuNode
 }
 
 export function FleetModelEngineOptions({
@@ -385,6 +490,10 @@ export function FleetModelEngineOptions({
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false)
   const [hoveredRow, setHoveredRow] = useState(null)
   const mountedRef = useRef(true)
+  const engineAnchorRef = useRef(null)
+  const enginePortalRef = useRef(null)
+  const speedAnchorRef = useRef(null)
+  const speedPortalRef = useRef(null)
 
   useEffect(() => {
     ensureFleetStyles()
@@ -528,6 +637,7 @@ export function FleetModelEngineOptions({
       { type: 'label', id: 'lbl-acp', text: 'ACP 智能体' },
     ]
     for (const preset of acpPresets) {
+      if (isRedundantDshAcpPreset(preset)) continue
       items.push({
         id: `acp:${preset.id}`,
         label: preset.isFallback ? preset.name : (
@@ -635,6 +745,7 @@ export function FleetModelEngineOptions({
 
     const speedAnchor = (
       <button
+        ref={speedAnchorRef}
         type="button"
         role="menuitem"
         aria-haspopup="menu"
@@ -672,37 +783,26 @@ export function FleetModelEngineOptions({
     )
 
     return (
-      <DshMenu
-        open={speedMenuOpen}
-        items={speedMenuItems}
-        selectedId={speedInfo.currentSpeed}
-        onSelect={(val) => void handleSpeedChange(val)}
-        onClose={() => setSpeedMenuOpen(false)}
-        side="right"
-        align="end"
-        dense
-        portal
-        anchor={speedAnchor}
-        fallback={(
-          <div>
-            {speedAnchor}
-            {speedMenuOpen && (
-              <FallbackSubmenuList
-                items={speedMenuItems}
-                selectedId={speedInfo.currentSpeed}
-                disabled={disabled}
-                onSelect={(val) => void handleSpeedChange(val)}
-                menuTestAttr="speed"
-              />
-            )}
-          </div>
-        )}
-      />
+      <div>
+        {speedAnchor}
+        <PortaledSubmenu
+          open={speedMenuOpen}
+          items={speedMenuItems}
+          selectedId={speedInfo.currentSpeed}
+          disabled={disabled}
+          onSelect={(val) => void handleSpeedChange(val)}
+          onClose={() => setSpeedMenuOpen(false)}
+          anchorRef={speedAnchorRef}
+          portalRef={speedPortalRef}
+          menuTestAttr="speed"
+        />
+      </div>
     )
   }
 
   const engineAnchor = (
     <button
+      ref={engineAnchorRef}
       type="button"
       role="menuitem"
       aria-haspopup="menu"
@@ -747,32 +847,20 @@ export function FleetModelEngineOptions({
     >
       <div role="separator" style={DIVIDER_STYLE} />
       {renderSpeedRow()}
-      <DshMenu
-        open={engineMenuOpen}
-        items={engineMenuItems}
-        selectedId={activeEngineItemId}
-        onSelect={handleEngineMenuSelect}
-        onClose={() => setEngineMenuOpen(false)}
-        side="right"
-        align="end"
-        dense
-        portal
-        anchor={engineAnchor}
-        fallback={(
-          <div>
-            {engineAnchor}
-            {engineMenuOpen && (
-              <FallbackSubmenuList
-                items={engineMenuItems}
-                selectedId={activeEngineItemId}
-                disabled={disabled}
-                onSelect={handleEngineMenuSelect}
-                menuTestAttr="engine"
-              />
-            )}
-          </div>
-        )}
-      />
+      <div>
+        {engineAnchor}
+        <PortaledSubmenu
+          open={engineMenuOpen}
+          items={engineMenuItems}
+          selectedId={activeEngineItemId}
+          disabled={disabled}
+          onSelect={handleEngineMenuSelect}
+          onClose={() => setEngineMenuOpen(false)}
+          anchorRef={engineAnchorRef}
+          portalRef={enginePortalRef}
+          menuTestAttr="engine"
+        />
+      </div>
       {(configError || launchError) && (
         <div
           role="alert"

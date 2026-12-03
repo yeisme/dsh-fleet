@@ -2163,6 +2163,54 @@ export function getBridgeDiff(sessionId, options) {
   return typeof method === 'function' ? method(binding.paneId, options) : Promise.resolve({ ok: false, reason: 'unsupported' })
 }
 
+export async function bridgePaneToNativeSession(paneId, { client = api } = {}) {
+  const id = String(paneId ?? '').trim()
+  if (!id) return { ok: false, reason: 'invalid-pane-id', message: '缺少面板 ID' }
+  const bridgeFn = client?.workspaceSync?.bridgePaneToNative
+  if (typeof bridgeFn !== 'function') {
+    return { ok: false, reason: 'bridge-unavailable', message: '当前后端暂不支持按需自动桥接' }
+  }
+  try {
+    const res = await bridgeFn.call(client.workspaceSync, id)
+    if (!res || res.ok === false) {
+      return {
+        ...(res && typeof res === 'object' ? res : {}),
+        ok: false,
+        reason: res?.reason || 'bridge-failed',
+        message: String(res?.message || res?.error || res?.reason || '自动桥接原生对话失败'),
+      }
+    }
+    const rawBinding = res.binding && typeof res.binding === 'object' ? res.binding : null
+    const sessionId = String(res.sessionId || rawBinding?.sessionId || '').trim()
+    if (rawBinding && sessionId) {
+      const normalized = normalizeServerBinding({ ...rawBinding, sessionId })
+      if (normalized) {
+        const liveBinding = { ...normalized, bridgeState: 'live' }
+        serverBindings.set(sessionId, { ...rawBinding, sessionId })
+        archivedBindings.delete(sessionId)
+        hiddenSessions.delete(sessionId)
+        bindings.set(sessionId, liveBinding)
+        knownBindings.set(sessionId, liveBinding)
+        markFreshSpawn(sessionId, liveBinding.paneId, liveBinding.pane)
+        rebuildActivePanesSnapshot()
+        invalidateDerivedCaches()
+        emit()
+        return { ok: true, sessionId, binding: liveBinding }
+      }
+    }
+    if (sessionId) {
+      return { ok: true, sessionId, binding: rawBinding }
+    }
+    return { ok: false, reason: 'missing-session-id', message: '桥接未返回有效的会话 ID' }
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error?.reason || error?.code || 'bridge-error',
+      message: String(error?.message || error || '自动桥接原生对话失败'),
+    }
+  }
+}
+
 export function getBridgeTransport() {
   try { return getSharedFleetStore().transport ?? api.adapter ?? null } catch { return api.adapter ?? null }
 }

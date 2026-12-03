@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatElapsed, isStalled, isUnread, sortByAttention } from '../../shared/fleet/attention.js'
 import {
+  bridgePaneToNativeSession,
   findBridgeSessionIdByPaneId,
   requestBridgeOpenSession,
 } from '../bridge/fleet-bridge-store.js'
@@ -27,6 +28,7 @@ import {
   IconGitBranch,
   IconLayers,
   IconMessage,
+  IconSpinner,
   IconStop,
   IconTerminal,
   IconTile,
@@ -126,15 +128,19 @@ export function FleetPaneView({
   onRenamePane = null,
   onOpenOfficialTerminal = null,
   onOpenDshFile = null,
+  bridgePane = bridgePaneToNativeSession,
+  fleetStore = undefined,
 }) {
   useEffect(() => { ensureFleetStyles() }, [])
-  const { state, seen, store } = useFleetStore()
+  const { state, seen, store } = useFleetStore(fleetStore)
   const transport = store.transport
 
   const [activePaneId, setActivePaneId] = useState(paneId)
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [assetsDrawerOpen, setAssetsDrawerOpen] = useState(false)
-  const [surfaceMode, setSurfaceMode] = useState('terminal') // 'terminal' | 'diff'
+  const [surfaceMode, setSurfaceMode] = useState('terminal') // 'transcript' | 'terminal' | 'diff'
+  const [userSurfaceModeByPane, setUserSurfaceModeByPane] = useState({})
+  const [bridgingNative, setBridgingNative] = useState(false)
   const [framesData, setFramesData] = useState(null)
   const [screenData, setScreenData] = useState(null)
   const [toast, setToast] = useState(null)
@@ -182,7 +188,24 @@ export function FleetPaneView({
   )
 
   const paneIsAcp = isAcpPane(pane)
-  const effectiveSurfaceMode = paneIsAcp && surfaceMode === 'terminal' ? 'diff' : surfaceMode
+  const hasStructuredFrames = Boolean(
+    pane && pane.agent !== null && Array.isArray(framesData?.frames) && framesData.frames.length > 0,
+  )
+  const setSurfaceModeForPane = useCallback((next) => {
+    const normalized = next === 'diff' ? 'diff' : (next === 'transcript' ? 'transcript' : 'terminal')
+    setSurfaceMode(normalized)
+    if (pane?.id) {
+      setUserSurfaceModeByPane((prev) => ({ ...prev, [pane.id]: normalized }))
+    }
+  }, [pane?.id])
+  const explicitSurfaceMode = pane?.id ? userSurfaceModeByPane[pane.id] : undefined
+  const defaultSurfaceMode = hasStructuredFrames
+    ? 'transcript'
+    : (paneIsAcp ? 'diff' : 'terminal')
+  const candidateSurfaceMode = explicitSurfaceMode ?? defaultSurfaceMode
+  const effectiveSurfaceMode = paneIsAcp && candidateSurfaceMode === 'terminal'
+    ? (hasStructuredFrames ? 'transcript' : 'diff')
+    : candidateSurfaceMode
 
   useEffect(() => {
     if (pane?.status === 'done' && pane.completionSeq > 0) {
@@ -218,16 +241,35 @@ export function FleetPaneView({
     return () => { cancelled = true }
   }, [pane?.id, pane?.revision, pane?.status, paneIsAcp, transport, refreshScreen])
 
-  const handleOpenNative = useCallback((targetPane = pane) => {
-    if (!targetPane) return
+  const handleOpenNative = useCallback(async (targetPane = pane) => {
+    if (!targetPane || bridgingNative) return
     if (typeof onOpenNativeChat === 'function') {
       onOpenNativeChat(targetPane)
       return
     }
     const sid = resolveNativeSessionIdForPane(targetPane, findBridgeSessionIdByPaneId)
     if (sid && requestBridgeOpenSession(sid)) return
-    setToast({ kind: 'info', text: '当前会话尚未桥接到 DSH 原生侧栏对话，可在「连接管理」同步。' })
-  }, [pane, onOpenNativeChat])
+    setBridgingNative(true)
+    try {
+      const res = await bridgePane(targetPane.id)
+      if (res?.ok && res.sessionId) {
+        if (requestBridgeOpenSession(res.sessionId)) return
+        setToast({ kind: 'success', text: '已桥接到 DSH 原生侧栏对话，请在左侧会话列表打开。' })
+        return
+      }
+      setToast({
+        kind: 'error',
+        text: res?.message || '自动桥接原生对话失败，请稍后重试。',
+      })
+    } catch (err) {
+      setToast({
+        kind: 'error',
+        text: String(err?.message || err || '自动桥接原生对话失败'),
+      })
+    } finally {
+      setBridgingNative(false)
+    }
+  }, [pane, bridgingNative, onOpenNativeChat, bridgePane])
 
   const handleAct = useCallback(async (request) => {
     const res = await transport.act(request)
@@ -252,6 +294,7 @@ export function FleetPaneView({
     setSwitcherOpen(false)
     setAssetsDrawerOpen(false)
     setPreviewOpen(false)
+    setFramesData(null)
     setActivePaneId(nextId)
     if (typeof onOpenPane === 'function') onOpenPane(nextId)
   }, [onOpenPane])
@@ -268,7 +311,7 @@ export function FleetPaneView({
     const trigger = typeof req === 'object' && req ? req : { target: rawTarget, source: 'chat-link' }
     if (typeof transport?.resolveFile !== 'function' || typeof transport?.getFilePreview !== 'function') {
       setDiffFocusFile(rawTarget)
-      setSurfaceMode('diff')
+      setSurfaceModeForPane('diff')
       return
     }
     const tempId = `compact:${rawTarget}`
@@ -410,33 +453,55 @@ export function FleetPaneView({
             type="button"
             className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm"
             data-pane-action="open-native-chat"
-            onClick={() => handleOpenNative(pane)}
+            disabled={bridgingNative}
+            onClick={() => void handleOpenNative(pane)}
             title="在 DSH 原生对话标签页中打开"
             style={{ padding: '2px 8px', fontSize: 11 }}
           >
-            <IconMessage size={11} />
-            <span>打开原生对话</span>
+            {bridgingNative
+              ? <IconSpinner size={11} className="dsh-fleet-spin" />
+              : <IconMessage size={11} />}
+            <span>{bridgingNative ? '桥接中…' : '打开原生对话'}</span>
           </button>
-          {!paneIsAcp && (
+          <div className="fl-udiff-seg" role="tablist" aria-label="视图模式" data-pane-surface-toggle="true">
+            {pane.agent !== null && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveSurfaceMode === 'transcript'}
+                data-pane-surface-mode="transcript"
+                className={`fl-udiff-seg-btn${effectiveSurfaceMode === 'transcript' ? ' is-active' : ''}`}
+                onClick={() => setSurfaceModeForPane('transcript')}
+                title="切换结构化对话流"
+              >
+                对话流
+              </button>
+            )}
+            {!paneIsAcp && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveSurfaceMode === 'terminal'}
+                data-pane-surface-mode="terminal"
+                className={`fl-udiff-seg-btn${effectiveSurfaceMode === 'terminal' ? ' is-active' : ''}`}
+                onClick={() => setSurfaceModeForPane('terminal')}
+                title="切换真终端"
+              >
+                终端
+              </button>
+            )}
             <button
               type="button"
-              className={`dsh-fleet-ghost-btn ${effectiveSurfaceMode === 'terminal' ? 'dsh-fleet-ghost-btn--active' : ''}`}
-              onClick={() => setSurfaceMode('terminal')}
-              title="切换真终端"
-              aria-label="切换真终端"
+              role="tab"
+              aria-selected={effectiveSurfaceMode === 'diff'}
+              data-pane-surface-mode="diff"
+              className={`fl-udiff-seg-btn${effectiveSurfaceMode === 'diff' ? ' is-active' : ''}`}
+              onClick={() => setSurfaceModeForPane('diff')}
+              title="切换代码 Diff"
             >
-              <IconTerminal size={12} />
+              Diff
             </button>
-          )}
-          <button
-            type="button"
-            className={`dsh-fleet-ghost-btn ${effectiveSurfaceMode === 'diff' ? 'dsh-fleet-ghost-btn--active' : ''}`}
-            onClick={() => setSurfaceMode('diff')}
-            title="切换代码 Diff"
-            aria-label="切换代码 Diff"
-          >
-            <IconDiff size={12} />
-          </button>
+          </div>
           <button
             type="button"
             className={`dsh-fleet-ghost-btn ${assetsDrawerOpen ? 'dsh-fleet-ghost-btn--active' : ''}`}
@@ -624,7 +689,7 @@ export function FleetPaneView({
         </div>
       )}
 
-      {/* Slim SessionSurface: terminal / diff only */}
+      {/* Slim SessionSurface: transcript / terminal / diff */}
       <SessionSurface
         pane={pane}
         frames={framesData?.frames ?? []}
@@ -632,7 +697,7 @@ export function FleetPaneView({
         transport={transport}
         baseUrl={originBase}
         activeTab={effectiveSurfaceMode}
-        onTabChange={(next) => setSurfaceMode(next === 'diff' ? 'diff' : 'terminal')}
+        onTabChange={(next) => setSurfaceModeForPane(next)}
         hostMode="right-pane"
         hideTopBar={true}
         onAnswer={(approval, decision) => handleAct({
@@ -686,7 +751,7 @@ export function FleetPaneView({
           onOpenInDiff={(file) => {
             setPreviewOpen(false)
             setDiffFocusFile(file)
-            setSurfaceMode('diff')
+            setSurfaceModeForPane('diff')
           }}
           onOpenDshFile={onOpenDshFile}
           onOpenNativeChat={handleOpenNative}
