@@ -13,6 +13,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import {
+  IconAlert,
   IconCheck,
   IconClose,
   IconGitBranch,
@@ -255,10 +256,21 @@ function isDisconnectedState(effectiveState, status) {
   return st === 'offline' || st === 'disconnected' || st === 'stopped'
 }
 
+export function resolveHistoryKey(active) {
+  if (!active || typeof active !== 'object') return ''
+  const direct = String(active.historyKey ?? active.importKey ?? active.sourceKey ?? '').trim()
+  if (direct) return direct
+  const family = String(active.family ?? active.agentKind ?? '').trim().toLowerCase()
+  const nativeId = String(active.nativeSessionId ?? '').trim()
+  if (family && nativeId) return `${family}:${nativeId}`
+  return ''
+}
+
 export function AcpInlineAlert({
   sessionId = '',
   matched = null,
   transport = null,
+  apiClient = null,
   hasHostUserQuestions = false,
   onReconnect = null,
   onAuthenticate = null,
@@ -274,6 +286,7 @@ export function AcpInlineAlert({
   const [busyAction, setBusyAction] = useState('')
   const [actionError, setActionError] = useState('')
   const [authDone, setAuthDone] = useState(false)
+  const [dismissedDegraded, setDismissedDegraded] = useState(false)
   const [dismissedElicitId, setDismissedElicitId] = useState('')
   const [elicitValues, setElicitValues] = useState({})
 
@@ -285,6 +298,7 @@ export function AcpInlineAlert({
     setBusyAction('')
     setActionError('')
     setAuthDone(false)
+    setDismissedDegraded(false)
     setDismissedElicitId('')
     setElicitValues({})
   }, [sessionId])
@@ -336,18 +350,26 @@ export function AcpInlineAlert({
   const isReadonly = Boolean(
     active.mode === 'archive'
     || active.readonly === true
-    || active.importMode === 'readonly',
+    || active.importMode === 'readonly'
+    || active.recovery?.level === 'readonly',
   )
   const disconnected = !isReadonly && isDisconnectedState(effectiveState, active.status ?? pane?.status)
   const needsAuth = !isReadonly && !disconnected && Boolean(acpState?.authRequired && !authDone)
   const showUserQuestions = !isReadonly && !disconnected && !needsAuth && Boolean(activeElicitation)
+  const isDegradedL3 = !isReadonly && !disconnected && !needsAuth && !showUserQuestions && !dismissedDegraded && Boolean(
+    active.state === 'degraded'
+    || active.recovery?.level === 'L3'
+    || active.recovery?.resumedVia === 'summary'
+    || active.resumedVia === 'summary',
+  )
 
   // Healthy live ACP session MUST return null (0 DOM nodes)
-  if (!isReadonly && !disconnected && !needsAuth && !showUserQuestions) {
+  if (!isReadonly && !disconnected && !needsAuth && !showUserQuestions && !isDegradedL3) {
     return null
   }
 
   const resolvedTransport = transport ?? getBridgeTransport()
+  const resolvedClient = apiClient ?? (resolvedTransport ? createFleetApiClient({ adapter: resolvedTransport }) : createFleetApiClient())
   const rawId = active.paneId || pane?.id || sessionId
   const authMethods = acpState?.authMethods ?? []
 
@@ -356,13 +378,27 @@ export function AcpInlineAlert({
     setBusyAction('reconnect')
     setActionError('')
     try {
-      const res = typeof onReconnect === 'function'
-        ? await onReconnect(sessionId, active)
-        : await resumeBridgedSession(sessionId, { descriptor: active })
+      let res
+      if (typeof onReconnect === 'function') {
+        res = await onReconnect(sessionId, active)
+      } else {
+        const reconnectFn = resolvedClient?.acp?.reconnectSession ?? resolvedTransport?.reconnectSession
+        if (typeof reconnectFn === 'function') {
+          const ctx = resolvedClient?.acp?.reconnectSession ? resolvedClient.acp : resolvedTransport
+          res = await reconnectFn.call(ctx, sessionId, {
+            ...(active.cwd || active.workspacePath ? { cwd: active.cwd || active.workspacePath } : {}),
+            ...(active.presetId ? { presetId: active.presetId } : {}),
+            ...(active.nativeSessionId ? { nativeSessionId: active.nativeSessionId } : {}),
+          })
+        } else {
+          res = await resumeBridgedSession(sessionId, { descriptor: active })
+        }
+      }
       if (!res || res.ok === false) {
         setActionError(String(res?.message || res?.reason || '重新连接失败，请重试'))
         return
       }
+      void refreshBridgeBindings({ reconcile: false })
       if (res.sessionId && res.sessionId !== sessionId) {
         requestBridgeOpenSession(res.sessionId)
       }
@@ -409,13 +445,29 @@ export function AcpInlineAlert({
     setBusyAction('continue')
     setActionError('')
     try {
-      const res = typeof onContinueSession === 'function'
-        ? await onContinueSession(sessionId, active)
-        : await resumeBridgedSession(sessionId, { descriptor: active })
+      let res
+      if (typeof onContinueSession === 'function') {
+        res = await onContinueSession(sessionId, active)
+      } else {
+        const historyKey = resolveHistoryKey(active)
+        const importFn = resolvedClient?.acp?.importHistory ?? resolvedTransport?.importHistory
+        if (historyKey && typeof importFn === 'function') {
+          const ctx = resolvedClient?.acp?.importHistory ? resolvedClient.acp : resolvedTransport
+          res = await importFn.call(ctx, {
+            key: historyKey,
+            mode: 'continue',
+            ...(active.cwd || active.workspacePath ? { workspacePath: active.cwd || active.workspacePath } : {}),
+            ...(active.presetId ? { presetId: active.presetId } : {}),
+          })
+        } else {
+          res = await resumeBridgedSession(sessionId, { descriptor: active })
+        }
+      }
       if (!res || res.ok === false) {
         setActionError(String(res?.message || res?.reason || '续聊恢复失败'))
         return
       }
+      void refreshBridgeBindings({ reconcile: false })
       if (res.sessionId && res.sessionId !== sessionId) {
         requestBridgeOpenSession(res.sessionId)
       }
@@ -581,6 +633,36 @@ export function AcpInlineAlert({
               </button>
             )
           })}
+        </div>
+      </div>
+    )
+  }
+
+  if (isDegradedL3) {
+    return (
+      <div
+        className="dsh-fleet-root fl-bd fl-inline-alert fl-inline-alert--degraded"
+        data-fleet-bridge-dock="true"
+        data-fleet-inline-alert="degraded"
+        data-fleet-engine="acp"
+        role="status"
+      >
+        <div className="fl-bd-left">
+          <IconAlert size={12} />
+          <span className="fl-bd-note" role={actionError ? 'alert' : undefined}>
+            {actionError || '摘要续聊 (L3) · 首条消息将自动注入历史上下文摘要'}
+          </span>
+        </div>
+        <div className="fl-bd-actions">
+          <button
+            type="button"
+            className="fl-bd-icon-btn"
+            aria-label="收起提示"
+            data-fleet-inline-degraded-dismiss="true"
+            onClick={() => setDismissedDegraded(true)}
+          >
+            <IconClose size={11} />
+          </button>
         </div>
       </div>
     )

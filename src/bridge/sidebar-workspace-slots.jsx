@@ -7,12 +7,14 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconEye,
+  IconHistory,
   IconPin,
   IconPlus,
   IconSliders,
   IconTerminal,
 } from '../fleet/icons.jsx'
 import { ensureFleetStyles } from '../ui/styles/index.js'
+import { openAcpHistoryPicker } from './acp-history-picker.jsx'
 import {
   TAG_COLORS,
   createSyncTag,
@@ -178,6 +180,18 @@ export function FleetSidebarSessionTrailing({ sessionId }) {
   if (!descriptor) return null
 
   const engineLabel = 'ACP'
+  const isReadonly = Boolean(
+    descriptor.mode === 'archive'
+    || descriptor.readonly === true
+    || descriptor.importMode === 'readonly'
+    || descriptor.recovery?.level === 'readonly',
+  )
+  const isSummaryResume = !isReadonly && Boolean(
+    descriptor.recovery?.level === 'L3'
+    || descriptor.recovery?.resumedVia === 'summary'
+    || descriptor.resumedVia === 'summary'
+    || descriptor.state === 'degraded',
+  )
   const visibleTags = tags.slice(0, 2)
   const overflowCount = Math.max(0, tags.length - visibleTags.length)
 
@@ -197,6 +211,57 @@ export function FleetSidebarSessionTrailing({ sessionId }) {
         background: 'transparent',
       }}
     >
+      {isReadonly && (
+        <span
+          className="fl-sb-tag"
+          data-fl-semantic-badge="readonly"
+          title="只读历史副本"
+          style={{
+            display: 'inline-block',
+            maxWidth: 44,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            height: 16,
+            lineHeight: '16px',
+            borderRadius: 4,
+            padding: '0 4px',
+            background: 'var(--fleet-bg-subtle)',
+            border: '1px solid var(--fleet-border)',
+            color: TEXT_SECONDARY,
+            fontSize: 10,
+            fontWeight: 520,
+            verticalAlign: 'middle',
+          }}
+        >
+          只读
+        </span>
+      )}
+      {isSummaryResume && (
+        <span
+          className="fl-sb-tag"
+          data-fl-semantic-badge="l3"
+          title="已降级为摘要续聊 (L3)"
+          style={{
+            display: 'inline-block',
+            maxWidth: 56,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            height: 16,
+            lineHeight: '16px',
+            borderRadius: 4,
+            padding: '0 4px',
+            background: 'color-mix(in srgb, var(--fl-tone-warn, #d97706) 14%, transparent)',
+            color: 'var(--fl-tone-warn, #b45309)',
+            fontSize: 10,
+            fontWeight: 540,
+            verticalAlign: 'middle',
+          }}
+        >
+          摘要续聊
+        </span>
+      )}
       <span
         className="fl-sb-tag"
         data-fl-engine-badge={descriptor.engine}
@@ -624,6 +689,19 @@ export function FleetSidebarSessionMenuItem({ sessionId, onOpenInFleet, onOpenTe
           >
             <IconPlus size={13} />
             <span>在此工作区新开 Codex ACP</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-fl-menu-import-history="true"
+            onClick={(e) => {
+              stop(e)
+              openAcpHistoryPicker({ workspacePath: wsPath })
+            }}
+            style={menuButtonStyle()}
+          >
+            <IconHistory size={13} />
+            <span>导入历史对话…</span>
           </button>
         </>
       )}

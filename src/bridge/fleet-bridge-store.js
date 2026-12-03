@@ -881,6 +881,8 @@ export function requestBridgeOpenSession(sessionId) {
   }
 }
 
+export const openBridgedSession = requestBridgeOpenSession
+
 export function registerBridgeNativeDshStarter(starterFn) {
   bridgeNativeDshStarter = typeof starterFn === 'function' ? starterFn : null
   return () => {

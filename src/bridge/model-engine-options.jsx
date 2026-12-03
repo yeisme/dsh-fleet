@@ -2,8 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createFleetApiClient } from '../sdk/fleet-api-client.js'
 import { DshSwitch } from '../ui/dsh-bridge.jsx'
-import { AgentGlyph, IconCheck, IconChevronRight, IconSpinner } from '../ui/primitives/icons.jsx'
+import { AgentGlyph, IconCheck, IconChevronRight, IconHistory, IconSpinner } from '../ui/primitives/icons.jsx'
 import { ensureFleetStyles } from '../ui/styles/index.js'
+import { openAcpHistoryPicker } from './acp-history-picker.jsx'
 import { setBridgedAcpConfig } from './fleet-bridge-store.js'
 import {
   extractRuntimeOptions,
@@ -690,11 +691,23 @@ export function FleetModelEngineOptions({
         })
       }
     }
+    items.push({ type: 'separator', id: 'sep-history' })
+    items.push({
+      id: 'import-history',
+      label: '导入历史对话…',
+      icon: <IconHistory size={14} />,
+    })
     return items
   }, [acpPresets])
 
   const handleEngineMenuSelect = (id) => {
     if (disabled || !id) return
+    if (id === 'import-history') {
+      setEngineMenuOpen(false)
+      dismiss?.()
+      openAcpHistoryPicker({ workspacePath: cwd })
+      return
+    }
     if (id === 'dsh') {
       handleSelectDsh()
       return
