@@ -559,10 +559,10 @@ describe('V22 Lane 3: Sidebar Slots, ViewOptionsIntegrator & WorkspaceManager UI
     // Deprecated filter button returns null
     assert.equal(FleetWorkspaceFilterAction(), null)
 
-    const tree = harness.render(FleetSidebarSessionTrailing, { sessionId: 'fleet-herdr-longtab-1' })
+    const tree = harness.render(FleetSidebarSessionTrailing, { sessionId: 'fleet-acp-longtab-1' })
     assert.ok(tree)
     const text = extractText(tree)
-    assert.equal(text.includes('Herdr'), true)
+    assert.equal(text.includes('ACP'), true)
     assert.equal(text.includes('Herdr ·'), false, 'must NOT render verbose Herdr · tabLabel')
 
     const badge = collectNodes(tree, (n) => n.props?.className === 'fl-sb-tag')[0]
@@ -594,7 +594,7 @@ describe('V22 Lane 3: Sidebar Slots, ViewOptionsIntegrator & WorkspaceManager UI
     assert.ok(panelText.includes('全部来源'))
     assert.ok(panelText.includes('仅 DSH 原生'))
     assert.ok(panelText.includes('仅 ACP'))
-    assert.ok(panelText.includes('仅 Herdr'))
+    assert.equal(panelText.includes('仅 Herdr'), false, 'V25 removes Herdr filter option')
     assert.ok(panelText.includes('状态筛选'))
     assert.ok(panelText.includes('运行中'))
     assert.ok(panelText.includes('待审批'))
@@ -603,7 +603,7 @@ describe('V22 Lane 3: Sidebar Slots, ViewOptionsIntegrator & WorkspaceManager UI
     assert.ok(panelText.includes('主力开发'))
     assert.ok(panelText.includes('同步开关'))
     assert.ok(panelText.includes('同步 ACP'))
-    assert.ok(panelText.includes('同步 Herdr'))
+    assert.equal(panelText.includes('同步 Herdr'), false, 'V25 removes Herdr sync toggle')
     assert.ok(panelText.includes('已隐藏项 (0)'))
     assert.ok(panelText.includes('工作区同步与管理…'))
 

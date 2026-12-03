@@ -41,7 +41,8 @@ test('session surface and right-pane view expose hot keep-alive, Ovis approval U
   assert.match(surface, /真终端/)
   assert.match(surface, /Diff/)
   assert.match(paneView, /<SessionSurface/)
-  assert.match(paneView, /打开原生对话/)
+  assert.doesNotMatch(paneView, /打开原生对话/)
+  assert.match(paneView, /onHandoffContinue/)
 })
 
 test('fleet session surface keeps forbidden UI and network patterns out of touched files', () => {

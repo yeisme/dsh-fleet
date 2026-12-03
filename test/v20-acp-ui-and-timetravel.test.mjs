@@ -239,23 +239,21 @@ describe('V20 ACP v2 Dock, ModelSelect Speed, ACP Auth, TrajectoryCompare & Moni
     monitorCode = compile('src/fleet/monitor-view.jsx')
   })
 
-  it('FleetBridgeInputDock supports speed pill, / commands popover, plan checklist, elicitation Q&A, auth login & quick checkpoint', async () => {
+  it('AcpInlineAlert handles auth login and fallback elicitation Q&A while returning null for healthy live sessions', async () => {
     const harness = createHookHarness()
     const { plugin } = loadBundle(bridgeCode, harness.seeds, { fileName: 'v20-dock.js' })
-    const { FleetBridgeInputDock } = plugin
+    const { AcpInlineAlert } = plugin
 
-    const calls = { speed: [], elicit: [], auth: [], checkpoint: [], inserted: [] }
+    const calls = { elicit: [], auth: [] }
     const mockTransport = {
-      setAcpSessionConfig: async (id, opts) => { calls.speed.push({ id, opts }); return { ok: true } },
       respondAcpElicitation: async (id, body) => { calls.elicit.push({ id, body }); return { ok: true } },
       authenticateAcpSession: async (id, body) => { calls.auth.push({ id, body }); return { ok: true, authenticated: true } },
-      createCheckpoint: async (body) => { calls.checkpoint.push(body); return { ok: true, checkpoint: { id: 'cp-1' } } },
     }
 
     const baseProps = {
       sessionId: 'fleet-acp-codex-v20',
       transport: mockTransport,
-      inputActions: { insertText: (txt) => calls.inserted.push(txt) },
+      hasHostUserQuestions: false,
       matched: {
         sessionId: 'fleet-acp-codex-v20',
         paneId: 'acp:codex-v20',
@@ -271,17 +269,6 @@ describe('V20 ACP v2 Dock, ModelSelect Speed, ACP Auth, TrajectoryCompare & Moni
           cwd: '/repo/demo',
           authRequired: true,
           authMethods: [{ id: 'chatgpt', name: 'ChatGPT Login' }],
-          availableCommands: [
-            { name: 'review', description: '代码审校当前变更' },
-            { name: 'compact', description: '压缩会话上下文' },
-          ],
-          plan: {
-            entries: [
-              { id: 'p1', title: '梳理 ACP v2 协议字段', status: 'completed' },
-              { id: 'p2', title: '实现交互 Dock 控件', status: 'in_progress' },
-              { id: 'p3', title: '运行完整验证测试', status: 'pending' },
-            ],
-          },
           pendingElicitation: {
             requestId: 'el-42',
             title: '确认部署目标环境',
@@ -295,50 +282,27 @@ describe('V20 ACP v2 Dock, ModelSelect Speed, ACP Auth, TrajectoryCompare & Moni
               required: ['env'],
             },
           },
-          runtime: {
-            speed: 'standard',
-            speedOptions: [
-              { value: 'fast', label: 'fast' },
-              { value: 'standard', label: 'standard' },
-              { value: 'thorough', label: 'thorough' },
-            ],
-            currentModeId: 'build',
-            modeOptions: [{ value: 'build', label: 'Build' }, { value: 'plan', label: 'Plan' }],
-          },
         },
       },
     }
 
-    const tree1 = harness.render(FleetBridgeInputDock, baseProps)
-    assert.equal(tree1.props['data-fleet-bridge-dock'], 'true')
-    assert.equal(tree1.props['data-fleet-bridge-state'], 'live')
-    const txt1 = extractText(tree1)
-    // V22 Option A slim dock delegates speed & slash commands to official ModelSelect & ctx.inputTriggers,
-    // while keeping plan checklist, auth CTA, elicitation Q&A, and quick checkpoint.
-    assert.equal(collectNodes(tree1, (n) => n.props?.['data-fleet-dock-speed'] === 'true').length, 0)
-    assert.equal(collectNodes(tree1, (n) => n.props?.['data-fleet-dock-commands'] === 'true').length, 0)
-    assert.ok(txt1.includes('计划 1/3'), 'should render live plan checklist counter')
-    assert.ok(txt1.includes('需认证 · 一键登录'), 'should render one-click auth CTA')
-    assert.ok(txt1.includes('确认部署目标环境'), 'should render elicitation title')
-    assert.ok(txt1.includes('提交回答') && txt1.includes('跳过'), 'should render elicitation submit/skip actions')
-
-    // 1. Plan checklist expands right above dock
-    const planToggle = collectNodes(tree1, (n) => n.props?.['data-fleet-dock-plan-toggle'] === 'true')[0]
-    planToggle.props.onClick()
-    const treePlanOpen = harness.render(FleetBridgeInputDock, baseProps)
-    const planCard = collectNodes(treePlanOpen, (n) => n.props?.['data-fleet-dock-plan-card'] === 'true')[0]
-    assert.ok(planCard)
-    const planItems = collectNodes(planCard, (n) => Boolean(n.props?.['data-plan-status']))
-    assert.deepEqual(plain(planItems.map((i) => i.props['data-plan-status'])), ['completed', 'in_progress', 'pending'])
-
-    // 2. Auth login click calls transport.authenticateAcpSession
-    const authBtn = collectNodes(treePlanOpen, (n) => n.props?.['data-fleet-dock-auth'] === 'true')[0]
+    // 1. needs-auth takes priority over elicitation; clicking auth button calls authenticateAcpSession
+    const tree1 = harness.render(AcpInlineAlert, baseProps)
+    assert.equal(tree1.props['data-fleet-inline-alert'], 'needs-auth')
+    assert.ok(extractText(tree1).includes('需要登录认证'))
+    const authBtn = collectNodes(tree1, (n) => n.props?.['data-fleet-inline-auth'] === 'chatgpt')[0]
+    assert.ok(authBtn)
     await authBtn.props.onClick()
     await flushMicrotasks()
     assert.deepEqual(plain(calls.auth), [{ id: 'acp:codex-v20', body: { methodId: 'chatgpt' } }])
 
-    // 3. Elicitation submit calls transport.respondAcpElicitation with structured content
-    const submitBtn = collectNodes(treePlanOpen, (n) => n.props?.['data-fleet-elicitation-submit'] === 'true')[0]
+    // 2. After auth completes, fallback userQuestions form renders and submits structured answers
+    const tree2 = harness.render(AcpInlineAlert, baseProps)
+    assert.equal(tree2.props['data-fleet-inline-alert'], 'user-questions')
+    const txt2 = extractText(tree2)
+    assert.ok(txt2.includes('确认部署目标环境'))
+    assert.ok(txt2.includes('提交回答') && txt2.includes('跳过'))
+    const submitBtn = collectNodes(tree2, (n) => n.props?.['data-fleet-inline-elicit-accept'] === 'true')[0]
     await submitBtn.props.onClick()
     await flushMicrotasks()
     assert.equal(calls.elicit.length, 1)
@@ -348,13 +312,8 @@ describe('V20 ACP v2 Dock, ModelSelect Speed, ACP Auth, TrajectoryCompare & Moni
     assert.equal(calls.elicit[0].body.content.env, 'staging')
     assert.equal(calls.elicit[0].body.content.dryRun, true)
 
-    // 4. Quick checkpoint pill creates checkpoint and displays 已打快照
-    const cpBtn = collectNodes(treePlanOpen, (n) => n.props?.['data-fleet-dock-checkpoint'] === 'true')[0]
-    await cpBtn.props.onClick()
-    await flushMicrotasks()
-    assert.deepEqual(plain(calls.checkpoint), [{ sessionId: 'fleet-acp-codex-v20', paneId: 'acp:codex-v20', cwd: '/repo/demo' }])
-    const treeAfterCp = harness.render(FleetBridgeInputDock, baseProps)
-    assert.ok(extractText(treeAfterCp).includes('已打快照'))
+    // 3. After both auth & elicitation resolve, healthy live ACP returns null (0 DOM nodes)
+    assert.equal(harness.render(AcpInlineAlert, baseProps), null)
 
     harness.unmount()
   })

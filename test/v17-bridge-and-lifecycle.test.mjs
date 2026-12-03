@@ -627,22 +627,14 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
     harness.unmount()
   })
 
-  it('FleetModelEngineOptions supports Herdr Claude/Codex/AGY inside engine submenu and DSH 原生 switching', async () => {
-    const storeMap = new Map()
-    const mockLocalStorage = {
-      getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
-      setItem: (k, v) => storeMap.set(k, String(v)),
-      removeItem: (k) => storeMap.delete(k),
-    }
-
+  it('FleetModelEngineOptions removes Herdr group, supports handoff context switching and DSH 原生 switching', async () => {
     const harness1 = createHookHarness()
     const { plugin: mod1 } = loadBundle(modelSlotBundleCode, harness1.seeds, {
       fileName: 'v17-model-chips-1.js',
       document: createFakeDoc(),
-      extraSandbox: { localStorage: mockLocalStorage },
     })
 
-    const spawns = []
+    const switches = []
     const nativeStarts = []
     const props1 = {
       sessionId: 'fleet-acp-demo-1',
@@ -651,25 +643,37 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
       reportFailure: () => {},
       onOpenedSession: () => {},
       onSelectNativeDsh: (cwd) => nativeStarts.push(cwd),
-      apiClient: { acp: { listAcp: async () => ({ ok: true, presets: [] }) } },
-      spawnSession: async (payload) => {
-        spawns.push(payload)
-        return { ok: true, sessionId: 'fleet-herdr-1' }
+      apiClient: {
+        acp: {
+          listAcp: async () => ({
+            ok: true,
+            presets: [{ id: 'claude-acp', name: 'Claude Code (ACP)', kind: 'claude', available: true }],
+          }),
+        },
+      },
+      spawnSession: async () => ({ ok: true, sessionId: 'fleet-acp-new-1' }),
+      switchEngine: async (payload) => {
+        switches.push(payload)
+        return { ok: true, sessionId: 'fleet-acp-handoff-1' }
       },
     }
 
+    harness1.render(mod1.FleetModelEngineOptions, props1)
+    await flushMicrotasks()
     const tree1 = harness1.render(mod1.FleetModelEngineOptions, props1)
     const trigger1 = collectNodes(tree1, (n) => n.type === 'button' && n.props?.['data-fleet-engine-trigger'] === 'true')[0]
     trigger1.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
     const openTree1 = harness1.render(mod1.FleetModelEngineOptions, props1)
-    const chips = collectNodes(openTree1, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('herdr:'))
-    assert.deepEqual(chips.map((c) => c.props['data-fleet-menu-item']), ['herdr:claude', 'herdr:codex', 'herdr:agy'])
+    const herdrItems = collectNodes(openTree1, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('herdr:'))
+    assert.equal(herdrItems.length, 0, 'V25 removes Herdr 终端 items from engine submenu')
 
-    // Click Herdr Claude item -> persists localStorage, immediately spawns with agentKind: 'claude'
-    chips[0].props.onClick({ stopPropagation() {}, preventDefault() {} })
+    const handoffItems = collectNodes(openTree1, (n) => n.type === 'button' && String(n.props?.['data-fleet-menu-item'] || '').startsWith('handoff:'))
+    assert.equal(handoffItems.length, 1)
+    handoffItems[0].props.onClick({ stopPropagation() {}, preventDefault() {} })
     await flushMicrotasks()
-    assert.equal(storeMap.get('dsh-fleet:herdr-agent-kind'), 'claude')
-    assert.deepEqual(plain(spawns[0]), { engine: 'herdr', agentKind: 'claude', cwd: '/workspace/alpha' })
+    assert.equal(switches[0].engine, 'acp')
+    assert.equal(switches[0].mode, 'handoff')
+    assert.equal(switches[0].cwd, '/workspace/alpha')
 
     // Re-open menu and click DSH 原生 on a bridged session -> calls onSelectNativeDsh(cwd)
     trigger1.props.onClick?.({ stopPropagation() {}, preventDefault() {} })
@@ -678,23 +682,6 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
     dshBtn.props.onClick()
     assert.deepEqual(plain(nativeStarts), ['/workspace/alpha'])
     harness1.unmount()
-
-    // Fresh mount restores 'claude' from localStorage -> clicking Herdr Claude in submenu launches with agentKind: 'claude'
-    const harness2 = createHookHarness()
-    const { plugin: mod2 } = loadBundle(modelSlotBundleCode, harness2.seeds, {
-      fileName: 'v17-model-chips-2.js',
-      document: createFakeDoc(),
-      extraSandbox: { localStorage: mockLocalStorage },
-    })
-    const props2 = { ...props1, sessionId: 'dsh-native-1' }
-    const tree2 = harness2.render(mod2.FleetModelEngineOptions, props2)
-    collectNodes(tree2, (n) => n.type === 'button' && n.props?.['data-fleet-engine-trigger'] === 'true')[0].props.onClick?.({ stopPropagation() {}, preventDefault() {} })
-    const openTree2b = harness2.render(mod2.FleetModelEngineOptions, props2)
-    const herdrRow = collectNodes(openTree2b, (n) => n.type === 'button' && n.props?.['data-fleet-menu-item'] === 'herdr:claude')[0]
-    herdrRow.props.onClick()
-    await flushMicrotasks()
-    assert.deepEqual(plain(spawns[1]), { engine: 'herdr', agentKind: 'claude', cwd: '/workspace/alpha' })
-    harness2.unmount()
   })
 
   it('SessionSurface hides invalid 真终端 tab for ACP sessions, normalizes terminal -> transcript, and renders runtime badge', () => {
@@ -1001,9 +988,9 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
 
   it('enforces zero bridge polling, CSS 13-file <= 198,000 B budget, and all hard rules', () => {
     const bridgeSrc = readSource('src/bridge/native-chat-bridge.jsx')
-    assert.doesNotMatch(bridgeSrc, /useBridgeData|FleetNativeComposer|setInterval/u, 'V18 native-chat-bridge must have zero polling and zero duplicate composer')
-    assert.match(bridgeSrc, /FleetBridgeInputDock/u)
-    assert.match(bridgeSrc, /FleetHerdrTerminalView/u)
+    assert.doesNotMatch(bridgeSrc, /useBridgeData|FleetNativeComposer|setInterval/u, 'V25 native-chat-bridge must have zero polling and zero duplicate composer')
+    assert.match(bridgeSrc, /AcpInlineAlert/u)
+    assert.doesNotMatch(bridgeSrc, /FleetHerdrTerminalView/u)
 
     const stylesDir = path.join(ROOT, 'src/ui/styles')
     const cssFiles = readdirSync(stylesDir).filter((f) => f.endsWith('.css')).sort()

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   AgentGlyph,
+  IconBookmark,
   IconCheck,
   IconChevronDown,
   IconChevronRight,
@@ -176,7 +177,7 @@ export function FleetSidebarSessionTrailing({ sessionId }) {
   const tags = useSessionTags(sessionId)
   if (!descriptor) return null
 
-  const engineLabel = descriptor.engine === 'acp' ? 'ACP' : 'Herdr'
+  const engineLabel = 'ACP'
   const visibleTags = tags.slice(0, 2)
   const overflowCount = Math.max(0, tags.length - visibleTags.length)
 
@@ -380,7 +381,7 @@ export function FleetSidebarSessionHover({ sessionId }) {
   )
 }
 
-export function FleetSidebarSessionMenuItem({ sessionId, onOpenInFleet, onOpenTerminal }) {
+export function FleetSidebarSessionMenuItem({ sessionId, onOpenInFleet, onOpenTerminal, onCreateCheckpoint }) {
   const descriptor = useBridgeSessionDescriptor(sessionId)
   const prefs = useWorkspaceSyncPrefs()
   const effectiveTags = useSessionTags(sessionId)
@@ -627,6 +628,19 @@ export function FleetSidebarSessionMenuItem({ sessionId, onOpenInFleet, onOpenTe
         </>
       )}
 
+      {typeof onCreateCheckpoint === 'function' && (
+        <button
+          type="button"
+          role="menuitem"
+          data-fl-menu-checkpoint="true"
+          onClick={(e) => { stop(e); void onCreateCheckpoint(descriptor) }}
+          style={menuButtonStyle()}
+        >
+          <IconBookmark size={13} />
+          <span>Git 快照</span>
+        </button>
+      )}
+
       {typeof onOpenTerminal === 'function' && (
         <button
           type="button"
@@ -673,7 +687,6 @@ export function FleetViewOptionsPanel({ onOpenSyncHub, onRequestClose }) {
     { value: 'all', label: '全部来源' },
     { value: 'dsh', label: '仅 DSH 原生' },
     { value: 'acp', label: `仅 ACP (${counts.acp})` },
-    { value: 'herdr', label: `仅 Herdr (${counts.herdr})` },
   ]
 
   const statusItems = [
@@ -785,17 +798,6 @@ export function FleetViewOptionsPanel({ onOpenSyncHub, onRequestClose }) {
       >
         <span>同步 ACP</span>
         {filters.syncAcp !== false && <IconCheck size={12} />}
-      </button>
-      <button
-        type="button"
-        role="menuitemcheckbox"
-        aria-checked={filters.syncHerdr !== false}
-        className="fl-vo-item"
-        data-active={filters.syncHerdr !== false ? 'true' : 'false'}
-        onClick={() => setEngineSyncToggle('herdr', filters.syncHerdr === false, { persist: true })}
-      >
-        <span>同步 Herdr</span>
-        {filters.syncHerdr !== false && <IconCheck size={12} />}
       </button>
 
       <button

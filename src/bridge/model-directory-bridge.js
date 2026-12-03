@@ -1,5 +1,5 @@
 /**
- * V22 Native DSH ModelDirectory Bridge.
+ * V25 Native DSH ModelDirectory Bridge.
  *
  * Wraps `ctx.modelDirectories.directoryFor(sessionId)` so both official DSH
  * `ModelSelect` and `/model` popup share a strictly isolated per-session model
@@ -10,11 +10,8 @@
  *    `thoughtLevelOptions`. Intercepts `select()` to call `setBridgedAcpConfig`
  *    directly and NEVER calls `baseDirectory.select()` / `remote.session.selectModel`
  *    (which would pollute global `agentDefaultModel`).
- *  - Herdr bridged sessions: expose ONLY the `fleet-herdr` provider group; hide
- *    all native DSH and `acp-*` providers.
  *  - DSH native sessions: filter out all virtual Fleet providers (`acp-*`,
- *    `fleet-herdr` / `FLEET_LLM_PROVIDERS`) so native `模型 >` & `/model` stay
- *    100% pure.
+ *    `FLEET_LLM_PROVIDERS`) so native `模型 >` & `/model` stay 100% pure.
  */
 import {
   FLEET_LLM_PROVIDERS,
@@ -30,7 +27,6 @@ import {
   getBridgeSessionDescriptor,
   getRawBindingForSession,
   isAcpBridgeSession,
-  isHerdrBridgeSession,
   setBridgedAcpConfig,
 } from './fleet-bridge-store.js'
 
@@ -45,7 +41,6 @@ function isVirtualFleetProviderId(providerId) {
 function resolveSessionKind(sessionId, binding) {
   const engine = String(binding?.engine ?? binding?.engineType ?? '').trim().toLowerCase()
   if (engine === 'acp' || isAcpBridgeSession(sessionId)) return 'acp'
-  if (engine === 'herdr' || isHerdrBridgeSession(sessionId)) return 'herdr'
   return 'dsh'
 }
 
@@ -114,37 +109,6 @@ export function deriveSessionModelDirectoryState(baseState, {
       routable,
       groups,
       failures,
-    }
-  }
-
-  if (kind === 'herdr') {
-    const providerInfo = fleetProviderDisplayInfo('fleet-herdr')
-    const existingGroup = baseGroups.find((group) => group && group.id === 'fleet-herdr') || null
-    const fallbackDef = resolveDefaultModelForBinding({ ...(binding || {}), runtime: 'herdr', engine: 'herdr', sessionId })
-    const fallbackModelId = (base.current?.provider === 'fleet-herdr' && base.current.model)
-      ? base.current.model
-      : fallbackDef.model
-    const models = existingGroup && Array.isArray(existingGroup.models) && existingGroup.models.length > 0
-      ? existingGroup.models
-      : [{ id: fallbackModelId, name: binding?.title || fallbackModelId }]
-    const groups = [{
-      id: providerInfo.id,
-      name: existingGroup?.name || providerInfo.name,
-      models,
-    }]
-    const failures = baseFailures.filter((failure) => failure && failure.id === 'fleet-herdr')
-    const currentModelId = (base.current?.provider === 'fleet-herdr' && base.current.model)
-      ? base.current.model
-      : models[0].id
-    const current = { provider: providerInfo.id, model: currentModelId }
-    const routable = models.some((m) => m.id === current.model)
-    return {
-      ...base,
-      current,
-      routable,
-      groups,
-      failures,
-      status: base.status === 'idle' ? 'ready' : base.status,
     }
   }
 

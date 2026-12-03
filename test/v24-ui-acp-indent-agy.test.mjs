@@ -486,11 +486,11 @@ describe('V24 FleetPaneView: AGY Default Transcript Mode & Auto-Bridge', { skip:
     const terminalTabAfter = harness.findAll(tree, (n) => n.props?.['data-pane-surface-mode'] === 'terminal')[0]
     assert.equal(terminalTabAfter.props['aria-selected'], true, 'explicit terminal selection must be honored')
 
-    // Click 打开原生对话 when not yet bridged -> auto-bridges via bridgePane!
+    // V25 removes 打开原生对话 Herdr-bridging CTA while keeping 对话流 / 终端 / Diff toggle and 接入主对话
     const openNativeBtn = harness.findAll(tree, (n) => n.props?.['data-pane-action'] === 'open-native-chat')[0]
-    assert.ok(openNativeBtn, '打开原生对话 button must render')
-    openNativeBtn.props.onClick()
-    await flushMicrotasks()
-    assert.deepEqual(bridgedCalls, ['herdr-agy-1'], 'clicking 打开原生对话 must auto-bridge unbridged pane')
+    assert.equal(openNativeBtn, undefined, 'V25 removes 打开原生对话 Herdr-bridging button')
+    const handoffBtn = harness.findAll(tree, (n) => n.type === 'button' && n.props?.['aria-label'] === '接入主对话')[0]
+    assert.ok(handoffBtn, '接入主对话 button must remain available')
+    assert.deepEqual(bridgedCalls, [], 'must never call bridgePane')
   })
 })

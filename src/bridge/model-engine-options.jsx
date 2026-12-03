@@ -10,6 +10,7 @@ import {
   fetchBridgedAcpRuntime,
   getBindingForSession,
   spawnBridgedSession,
+  switchBridgedSessionEngine,
   useBridgePane,
   useBridgeSessionDescriptor,
   useFleetBinding,
@@ -94,22 +95,6 @@ const FALLBACK_ACP_PRESET = Object.freeze({
   argv: undefined,
   isFallback: true,
 })
-
-export const HERDR_AGENT_STORAGE_KEY = 'dsh-fleet:herdr-agent-kind'
-export const HERDR_QUICK_AGENTS = Object.freeze([
-  Object.freeze({ kind: 'claude', label: 'Claude' }),
-  Object.freeze({ kind: 'codex', label: 'Codex' }),
-  Object.freeze({ kind: 'agy', label: 'AGY' }),
-])
-const VALID_HERDR_AGENTS = new Set(['claude', 'codex', 'agy'])
-
-function writeStoredHerdrAgent(kind) {
-  try {
-    if (VALID_HERDR_AGENTS.has(kind)) {
-      globalThis.localStorage?.setItem?.(HERDR_AGENT_STORAGE_KEY, kind)
-    }
-  } catch { /* localStorage is optional */ }
-}
 
 const ROOT_STYLE = {
   height: 'auto',
@@ -229,7 +214,7 @@ export function isRedundantDshAcpPreset(entry) {
   const id = String(entry.id ?? '').trim().toLowerCase()
   const kind = String(entry.kind ?? '').trim().toLowerCase()
   const binary = String(entry.binary ?? '').trim().toLowerCase()
-  if (id === 'dsh-acp' || id === 'dsh' || kind === 'dsh' || binary === 'dsh') return true
+  if (id === 'dsh' || id.startsWith('dsh-') || kind === 'dsh' || binary === 'dsh') return true
   return resolvePresetGlyphKind(entry) === 'dsh'
 }
 
@@ -267,20 +252,14 @@ export function normalizeInstalledAcpPresets(payload) {
 
 function formatCurrentEngineLabel({ isNativeDsh, activeBinding }) {
   if (isNativeDsh || !activeBinding) return 'DSH 原生'
-  const engine = String(activeBinding.engine || activeBinding.engineType || '').toLowerCase()
   const kind = resolvePresetGlyphKind({
     kind: activeBinding.agentKind || activeBinding.pane?.agent?.kind,
     id: activeBinding.presetId || activeBinding.sessionId,
     name: activeBinding.title,
   })
-  if (engine === 'herdr') {
-    const matched = HERDR_QUICK_AGENTS.find((a) => a.kind === kind)
-    return matched ? `Herdr · ${matched.label}` : 'Herdr 终端'
-  }
   if (kind === 'claude') return 'Claude Code (ACP)'
   if (kind === 'codex') return 'Codex (ACP)'
   if (kind === 'opencode') return 'OpenCode (ACP)'
-  if (kind === 'dsh') return 'DSH (ACP)'
   return activeBinding.title ? `${activeBinding.title} (ACP)` : 'ACP 智能体'
 }
 
@@ -472,6 +451,7 @@ export function FleetModelEngineOptions({
   onSetAcpConfig,
   apiClient,
   spawnSession = spawnBridgedSession,
+  switchEngine = switchBridgedSessionEngine,
 }) {
   const visibleBinding = useFleetBinding(sessionId)
   const bridgePane = useBridgePane(sessionId)
@@ -551,13 +531,11 @@ export function FleetModelEngineOptions({
   const currentEngineLabel = formatCurrentEngineLabel({ isNativeDsh, activeBinding })
   const activeEngineItemId = useMemo(() => {
     if (isNativeDsh || !activeBinding) return 'dsh'
-    const engine = String(activeBinding.engine || '').toLowerCase()
     const kind = resolvePresetGlyphKind({
       kind: activeBinding.agentKind || activeBinding.pane?.agent?.kind,
       id: activeBinding.presetId || activeBinding.sessionId,
       name: activeBinding.title,
     })
-    if (engine === 'herdr') return VALID_HERDR_AGENTS.has(kind) ? `herdr:${kind}` : 'herdr:claude'
     const hit = acpPresets.find((p) => p.id === activeBinding.presetId || p.kind === kind)
     return hit ? `acp:${hit.id}` : ''
   }, [isNativeDsh, activeBinding, acpPresets])
@@ -635,6 +613,49 @@ export function FleetModelEngineOptions({
     }
   }
 
+  const handleHandoff = async (rowKey, preset) => {
+    if (disabled || !preset) return
+    setBusyKey(rowKey)
+    setLaunchError('')
+    setEngineMenuOpen(false)
+    try {
+      const payload = {
+        sessionId,
+        engine: 'acp',
+        ...(preset.isFallback ? {} : { presetId: preset.id }),
+        agentKind: preset.kind,
+        ...(Array.isArray(preset.argv) && preset.argv.length > 0 ? { argv: preset.argv } : {}),
+        cwd,
+        mode: 'handoff',
+      }
+      const result = await switchEngine(payload)
+      if (!result || result.ok === false) {
+        const message = String(
+          result?.message
+          || result?.error?.message
+          || result?.error
+          || result?.reason
+          || '续接上下文切换引擎失败',
+        )
+        if (mountedRef.current) setLaunchError(message)
+        reportFailure?.(message)
+        return
+      }
+      dismiss?.()
+      if (result.sessionId) {
+        void onOpenedSession?.(result.sessionId, result)
+      }
+    } catch (error) {
+      const message = error && typeof error.message === 'string' && error.message
+        ? error.message
+        : String(error || '续接上下文切换引擎失败')
+      if (mountedRef.current) setLaunchError(message)
+      reportFailure?.(message)
+    } finally {
+      if (mountedRef.current) setBusyKey(null)
+    }
+  }
+
   const engineMenuItems = useMemo(() => {
     const items = [
       {
@@ -645,8 +666,8 @@ export function FleetModelEngineOptions({
       { type: 'separator', id: 'sep-acp' },
       { type: 'label', id: 'lbl-acp', text: 'ACP 智能体' },
     ]
-    for (const preset of acpPresets) {
-      if (isRedundantDshAcpPreset(preset)) continue
+    const visiblePresets = acpPresets.filter((preset) => preset && !isRedundantDshAcpPreset(preset))
+    for (const preset of visiblePresets) {
       items.push({
         id: `acp:${preset.id}`,
         label: preset.isFallback ? preset.name : (
@@ -658,14 +679,16 @@ export function FleetModelEngineOptions({
         icon: <AgentGlyph kind={preset.kind || 'acp'} size={14} />,
       })
     }
-    items.push({ type: 'separator', id: 'sep-herdr' })
-    items.push({ type: 'label', id: 'lbl-herdr', text: 'Herdr 终端' })
-    for (const agent of HERDR_QUICK_AGENTS) {
-      items.push({
-        id: `herdr:${agent.kind}`,
-        label: `Herdr · ${agent.label}`,
-        icon: <AgentGlyph kind={agent.kind} size={14} />,
-      })
+    if (visiblePresets.length > 0) {
+      items.push({ type: 'separator', id: 'sep-handoff' })
+      items.push({ type: 'label', id: 'lbl-handoff', text: '续接当前上下文' })
+      for (const preset of visiblePresets) {
+        items.push({
+          id: `handoff:${preset.id}`,
+          label: preset.name,
+          icon: <AgentGlyph kind={preset.kind || 'acp'} size={14} />,
+        })
+      }
     }
     return items
   }, [acpPresets])
@@ -688,11 +711,11 @@ export function FleetModelEngineOptions({
       })
       return
     }
-    if (id.startsWith('herdr:')) {
-      const kind = id.slice(6)
-      if (!VALID_HERDR_AGENTS.has(kind)) return
-      writeStoredHerdrAgent(kind)
-      void handleSpawn(id, { engine: 'herdr', agentKind: kind, cwd })
+    if (id.startsWith('handoff:')) {
+      const presetId = id.slice(8)
+      const preset = acpPresets.find((p) => p.id === presetId)
+      if (!preset) return
+      void handleHandoff(id, preset)
     }
   }
 
