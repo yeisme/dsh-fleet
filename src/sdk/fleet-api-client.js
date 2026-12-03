@@ -27,6 +27,7 @@ import {
   createTeamsDomain,
   createTelemetryDomain,
   createTimeTravelDomain,
+  createViewportsDomain,
   createWorkspaceSyncDomain,
   createWorktreesDomain,
 } from './domains/index.js'
@@ -50,6 +51,7 @@ export function createFleetApiClient({ adapter = new HttpAdapter() } = {}) {
     workspaceSync: createWorkspaceSyncDomain(adapter), conflicts: createConflictsDomain(adapter),
     teams: createTeamsDomain(adapter),
     timetravel: createTimeTravelDomain(adapter),
+    viewports: createViewportsDomain(adapter),
   }
 }
 
