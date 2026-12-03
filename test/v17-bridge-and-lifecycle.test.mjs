@@ -890,7 +890,11 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
       }),
     }
     const tree1 = harness.render(WorkspaceSyncSection, props)
+    // V26: click opens the dry-run preview, the explicit confirm button performs the cleanup.
     collectNodes(tree1, (n) => n.type === 'button' && n.props?.['data-workspace-sync-cleanup'] === 'true')[0].props.onClick()
+    await flushMicrotasks()
+    const treePreview = harness.render(WorkspaceSyncSection, props)
+    collectNodes(treePreview, (n) => n.type === 'button' && n.props?.['data-workspace-sync-cleanup-confirm'] === 'true')[0].props.onClick()
     await flushMicrotasks()
     const tree2 = harness.render(WorkspaceSyncSection, props)
     const resultNode = collectNodes(tree2, (n) => n.props?.['data-workspace-sync-cleanup-result'] === 'true')[0]
@@ -899,7 +903,7 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
     harness.unmount()
   })
 
-  it('AcpSection renders 查看会话 + 停止 (not 恢复会话) for running ACP, 恢复会话 for stopped ACP, and runtime chips', async () => {
+  it('AcpSection lists only running ACP sessions (查看会话 + 停止, no 恢复会话 wall) with runtime chips; history lives in one card', async () => {
     const harness = createHookHarness()
     const { plugin } = loadBundle(acpBundleCode, harness.seeds, {
       fileName: 'v17-acp-stop-ui.js',
@@ -950,21 +954,29 @@ describe('V17 Native Bridge UI, Runtime Switcher, SessionSurface & Connections',
     const runningRow = collectNodes(tree1, (n) => n.props?.['data-acp-session-id'] === 'acp:live-opencode')[0]
     const stoppedRow = collectNodes(tree1, (n) => n.props?.['data-acp-session-id'] === 'acp:stopped-gemini')[0]
     assert.ok(runningRow)
-    assert.ok(stoppedRow)
+    // V26: stopped sessions are history, not a wall of 恢复会话 buttons: they are reachable from the shared import picker.
+    assert.equal(stoppedRow, undefined, 'stopped ACP sessions must not render as resume rows')
+    assert.equal(extractText(tree1).includes('恢复会话'), false)
+    assert.equal(collectNodes(tree1, (n) => Boolean(n.props?.['data-acp-resume-btn'])).length, 0)
+    const historyCard = collectNodes(tree1, (n) => n.props?.['data-acp-history-card'] === 'true')[0]
+    assert.ok(historyCard, 'one compact 历史对话 card replaces the duplicate list')
+    assert.ok(extractText(historyCard).includes('历史对话'))
+    const pickerBtns = collectNodes(tree1, (n) => n.type === 'button' && n.props?.['data-acp-open-history-picker'] === 'true')
+    assert.equal(pickerBtns.length, 1, 'exactly one entry to the shared picker')
+    assert.equal(pickerBtns[0].props.className, 'connections-primary', 'the picker entry is the one primary button')
+    assert.ok(extractText(pickerBtns[0]).includes('导入历史对话…'))
+    assert.equal(collectNodes(tree1, (n) => n.type === 'button' && n.props?.className === 'connections-primary').length, 1, 'at most one primary button in the section')
+    assert.equal(extractText(tree1).includes('confirm: true'), false, 'internal protocol flags must not be user-facing copy')
 
     // Running row: 查看会话 + 停止 + runtime chip, NO 恢复会话!
     const runningText = extractText(runningRow)
     assert.ok(runningText.includes('查看会话'))
     assert.ok(runningText.includes('停止'))
     assert.equal(runningText.includes('恢复会话'), false, 'running ACP session must NOT show 恢复会话')
+    assert.equal(runningText.includes('帧'), false, 'internal frame counts are not user-facing')
     const runtimeChip = collectNodes(runningRow, (n) => n.props?.['data-acp-runtime-chip'] === 'true')[0]
     assert.ok(runtimeChip)
     assert.equal(extractText(runtimeChip), 'GPT-5 Codex · Build')
-
-    // Stopped row: 恢复会话, NO 停止!
-    const stoppedText = extractText(stoppedRow)
-    assert.ok(stoppedText.includes('恢复会话'))
-    assert.equal(collectNodes(stoppedRow, (n) => Boolean(n.props?.['data-acp-stop-btn'])).length, 0)
 
     // Click 停止 -> calls disconnectAcp + onRefresh
     const stopBtn = collectNodes(runningRow, (n) => n.type === 'button' && n.props?.['data-acp-stop-btn'] === 'acp:live-opencode')[0]

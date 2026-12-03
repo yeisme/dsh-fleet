@@ -499,7 +499,7 @@ describe('V14 ACP Live & Resumable Session Engine', () => {
     assert.ok(resumed.frames.some((f) => f.text.includes('Decision=reject-once')))
   })
 
-  it('AcpSection wires 1-click resume UI, AgentGlyph V2, opaque surfaces, and zero bare fetch/select/emoji', () => {
+  it('AcpSection wires the history card (no resume wall), AgentGlyph V2, opaque surfaces, and zero bare fetch/select/emoji', () => {
     const acpUiSrc = readFileSync(new URL('../src/features/connections/sections/acp/index.jsx', import.meta.url), 'utf8')
     const acpDomainSrc = readFileSync(new URL('../src/sdk/domains/acp.js', import.meta.url), 'utf8')
     const httpAdapterSrc = readFileSync(new URL('../src/sdk/adapters/http.js', import.meta.url), 'utf8')
@@ -514,10 +514,12 @@ describe('V14 ACP Live & Resumable Session Engine', () => {
 
     // AcpSection UI wiring checks
     assert.match(acpUiSrc, /AgentGlyph/)
-    assert.match(acpUiSrc, /历史会话/)
-    assert.match(acpUiSrc, /恢复会话/)
+    // V26: the duplicate 「历史会话」 list and its wall of 恢复会话 buttons are replaced by one 「历史对话」 card
+    // whose single primary button opens the shared import picker; resuming happens from that picker.
+    assert.match(acpUiSrc, /历史对话/)
+    assert.doesNotMatch(acpUiSrc, /历史会话|恢复会话|data-acp-resume-btn/)
     assert.match(acpUiSrc, /查看会话/)
-    assert.match(acpUiSrc, /resumeAcpSession/)
+    assert.match(acpUiSrc, /openAcpHistoryPicker/)
     assert.match(acpUiSrc, /onSelectPane/)
     assert.match(acpUiSrc, /onOpenSession/)
     assert.match(acpUiSrc, /role="alert"/)

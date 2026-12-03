@@ -400,10 +400,19 @@ describe('V13 Monitor 4-Views & Sync Diagnostics Runtime Rendering', { skip: !ha
     assert.equal(sum.activeSlots, 3)
     assert.equal(sum.capacitySlots, 15)
 
+    // V26: the card is a developer diagnostic, so it only renders in devMode (prop, global flag, or the localStorage switch).
+    const hiddenByDefault = collectTree(WorkspaceSyncSection({ prefs: null, diagnostics: sampleDiagnostics, api: {} }))
+    assert.equal(hiddenByDefault.texts.join(' ').includes('运行时自观测与缓存诊断'), false, 'diagnostics card must be hidden outside devMode')
+    assert.equal(
+      collectTree(WorkspaceSyncSection({ prefs: null, diagnostics: sampleDiagnostics, api: {}, devMode: false })).texts.join(' ').includes('运行时自观测与缓存诊断'),
+      false,
+    )
+
     // With diagnostics provided
     const elWithDiag = WorkspaceSyncSection({
       prefs: null,
       diagnostics: sampleDiagnostics,
+      devMode: true,
       api: {}, // no diagnostics domain -> must fall back gracefully without throwing
     })
     const withDiag = collectTree(elWithDiag)
@@ -416,7 +425,7 @@ describe('V13 Monitor 4-Views & Sync Diagnostics Runtime Rendering', { skip: !ha
     assert.equal(withDiag.tags.includes('select'), false)
 
     // Without diagnostics and without api.diagnostics -> graceful empty state
-    const elFallback = WorkspaceSyncSection({ prefs: null, api: {} })
+    const elFallback = WorkspaceSyncSection({ prefs: null, api: {}, devMode: true })
     const fallbackTree = collectTree(elFallback)
     assert.ok(fallbackTree.texts.join(' ').includes('运行时自观测与缓存诊断'))
     assert.ok(fallbackTree.texts.includes('—'))

@@ -682,15 +682,23 @@ describe('V22 Lane 3: Sidebar Slots, ViewOptionsIntegrator & WorkspaceManager UI
     const tree2 = harness.render(WorkspaceSyncSection, { prefs: null, api: mockApi })
     const text = extractText(tree2)
 
-    assert.ok(text.includes('工作区与标签管理'))
+    assert.ok(text.includes('工作区与标签'))
+    const heading = collectNodes(tree2, (n) => n.type === 'h2')[0]
+    assert.equal(extractText(heading), '工作区与标签', 'V26 renamed the section from 工作区与标签管理')
     assert.ok(text.includes('同步 ACP 工作区'))
     assert.equal(text.includes('同步 Herdr 工作区'), false)
+    // V26: leftover Herdr sync options are gone from the form
+    for (const retired of ['同步策略', '默认隐藏纯 Shell', '仅展示活跃面板', '闲置阈值']) {
+      assert.equal(text.includes(retired), false, `${retired} must be removed (Herdr is zero-write)`)
+    }
     assert.ok(text.includes('舰队主仓'))
     assert.ok(text.includes('ACP · 2'))
     assert.ok(text.includes('Herdr · 1'))
-    assert.ok(text.includes('待审批 · 1'))
+    assert.ok(text.includes('需要你 · 1'))
     assert.ok(text.includes('标签库管理'))
-    assert.ok(text.includes('运行时自观测与缓存诊断'))
+    // V26: the developer diagnostics card ships only in devMode
+    assert.equal(text.includes('运行时自观测与缓存诊断'), false, 'diagnostics card must be hidden outside devMode')
+    assert.ok(extractText(harness.render(WorkspaceSyncSection, { prefs: null, api: mockApi, devMode: true })).includes('运行时自观测与缓存诊断'))
 
     // Zero native <select> elements
     const selects = collectNodes(tree2, (n) => n.type === 'select')
