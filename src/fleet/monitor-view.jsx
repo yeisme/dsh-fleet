@@ -1291,7 +1291,7 @@ function AttentionQueue({
               <span className="dsh-fleet-attention-wait dsh-fleet-num">等待 {waited}</span>
               <div className="dsh-fleet-attention-actions">
                 <button type="button" className="dsh-fleet-queue-action" onClick={() => onView?.(pane.id)}>查看</button>
-                <button type="button" className="dsh-fleet-queue-action" onClick={() => onTakeOver?.(pane)}>打开原生对话</button>
+                <button type="button" className="dsh-fleet-queue-action" onClick={() => onTakeOver?.(pane)}>在对话旁打开</button>
                 <button type="button" className="dsh-fleet-queue-action dsh-fleet-queue-action--primary" onClick={() => onApprove?.(pane)}>批准</button>
                 {onDeny && <button type="button" className="dsh-fleet-queue-action" onClick={() => onDeny(pane)}>拒绝</button>}
                 {onInterrupt && <button type="button" className="dsh-fleet-queue-action" onClick={() => onInterrupt(pane)}>中断</button>}
@@ -1323,7 +1323,7 @@ function AttentionQueue({
             <span className="dsh-fleet-attention-wait">冲突</span>
             <div className="dsh-fleet-attention-actions">
               {item.paneId && (
-                <button type="button" className="dsh-fleet-queue-action" onClick={() => onTakeOver?.(item.paneId)}>打开原生对话</button>
+                <button type="button" className="dsh-fleet-queue-action" onClick={() => onTakeOver?.(item.paneId)}>查看</button>
               )}
             </div>
           </div>
@@ -1380,7 +1380,7 @@ function BuiltinMultiAgentWaterfall({
               title={a.detail || a.title}
             >
               <span>{ANOMALY_LABELS[a.kind] || a.title || a.kind}</span>
-              {a.paneId && <span> · 打开原生对话</span>}
+              {a.paneId && <span> · 查看</span>}
             </button>
           ))}
         </div>

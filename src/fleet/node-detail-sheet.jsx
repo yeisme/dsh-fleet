@@ -722,7 +722,7 @@ export function NodeDetailSheet({
             任务摘要
           </div>
           <div className="dsh-fleet-node-sheet-brief" style={{ fontSize: 12.5, lineHeight: 1.56, color: brief ? 'var(--fleet-text)' : 'var(--fleet-text-3)', wordBreak: 'break-word' }}>
-            <DetailRichText text={brief} onOpenFile={openDetailFile} resolveRawUrl={resolveRawUrl} fallbackText={isShell ? '交互式终端 Shell 面板，随时可切入终端执行命令。' : '当前会话暂无详细工作摘要，可点击下方按钮打开原生对话。'} />
+            <DetailRichText text={brief} onOpenFile={openDetailFile} resolveRawUrl={resolveRawUrl} fallbackText={isShell ? '交互式终端 Shell 面板，随时可切入终端执行命令。' : '当前会话暂无详细工作摘要，可点击下方按钮查看详情。'} />
           </div>
         </section>
 
@@ -1196,7 +1196,7 @@ export function NodeDetailSheet({
           }}
         >
           <IconMessage size={13} />
-          <span>打开原生对话</span>
+          <span>查看</span>
         </button>
 
         <div

@@ -123,6 +123,18 @@ export function TakeoverComposer({ pane, transport, onSent, onNeedsRefresh, plac
     ? blockReason
     : (placeholder || (blocked ? `回答 ${title} 的问题…` : `给 ${title} 发指令…`))
 
+  const showCompactStatus = !compact || tooLong || phase === 'failed' || phase === 'sent'
+  const statusText = tooLong ? `太长了：${length} / ${limit} 字` : (message || (blocked ? 'Agent 在等你回答' : 'Enter 发送 · Shift+Enter 换行'))
+  const sendButton = (
+    <button
+      type="submit"
+      className="fl-takeover-send"
+      disabled={Boolean(blockReason) || phase === 'sending' || draft.trim() === '' || tooLong}
+    >
+      {phase === 'sending' ? '发送中' : (blocked ? '回答' : '发送')}
+    </button>
+  )
+
   return (
     <form
       className={`fl-takeover${compact ? ' fl-takeover--compact' : ''}`}
@@ -131,29 +143,28 @@ export function TakeoverComposer({ pane, transport, onSent, onNeedsRefresh, plac
       data-takeover-phase={phase}
       onSubmit={(event) => { event.preventDefault(); void send() }}
     >
-      <textarea
-        ref={inputRef}
-        className="fl-takeover-input"
-        rows={compact ? 1 : 2}
-        value={draft}
-        disabled={Boolean(blockReason) || phase === 'sending'}
-        placeholder={hint}
-        aria-label={blocked ? '回答 Agent' : '给 Agent 发指令'}
-        onChange={(event) => updateDraft(event.target.value)}
-        onKeyDown={onKeyDown}
-      />
-      <div className="fl-takeover-bar">
-        <span className="fl-takeover-status" role="status" data-tone={phase === 'failed' || tooLong ? 'error' : (phase === 'sent' ? 'ok' : 'muted')}>
-          {tooLong ? `太长了：${length} / ${limit} 字` : (message || (blocked ? 'Agent 在等你回答' : 'Enter 发送 · Shift+Enter 换行'))}
-        </span>
-        <button
-          type="submit"
-          className="fl-takeover-send"
-          disabled={Boolean(blockReason) || phase === 'sending' || draft.trim() === '' || tooLong}
-        >
-          {phase === 'sending' ? '发送中' : (blocked ? '回答' : '发送')}
-        </button>
+      <div className={compact ? 'fl-takeover-row' : undefined}>
+        <textarea
+          ref={inputRef}
+          className="fl-takeover-input"
+          rows={compact ? 1 : 2}
+          value={draft}
+          disabled={Boolean(blockReason) || phase === 'sending'}
+          placeholder={hint}
+          aria-label={blocked ? '回答 Agent' : '给 Agent 发指令'}
+          onChange={(event) => updateDraft(event.target.value)}
+          onKeyDown={onKeyDown}
+        />
+        {compact && sendButton}
       </div>
+      {showCompactStatus && (
+        <div className="fl-takeover-bar">
+          <span className="fl-takeover-status" role="status" data-tone={phase === 'failed' || tooLong ? 'error' : (phase === 'sent' ? 'ok' : 'muted')}>
+            {statusText}
+          </span>
+          {!compact && sendButton}
+        </div>
+      )}
     </form>
   )
 }

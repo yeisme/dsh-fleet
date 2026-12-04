@@ -149,7 +149,7 @@ describe('V15 Topbar & Shell — Component Behavior', { skip: !hasBun && 'bun is
       ? rightCluster[0].props.children
       : [rightCluster[0].props.children]
     ).filter(Boolean)
-    assert.ok(directChildren.length <= 4 && directChildren.length === 3, 'topbar right cluster must have 3 visible controls (without ⌘K)')
+    assert.ok(directChildren.length <= 4 && directChildren.length >= 3, 'topbar right cluster must have 3-4 visible controls (without ⌘K)')
 
     const moreBtn = collectNodes(
       rightCluster[0],

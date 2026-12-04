@@ -363,7 +363,7 @@ describe('ApprovalInboxModal, Roster Batch Control & FleetView Wiring', { skip: 
       'conflicts: externalConflicts',
       'onOpenApprovalInbox',
       'data-fleet-approval-inbox-trigger',
-      '⌘⇧A',
+      'shortcutKeys',
       'e.shiftKey',
       'onOpenDiff=',
     ]) {

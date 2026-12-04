@@ -1034,6 +1034,7 @@ export async function runLiveTasteGate({
 
   const viewTabMatchers = {
     live: ['实时运行', '监控大盘', 'Live'],
+    wall: ['监看墙', 'Watch Wall'],
     teams: ['团队协作', '编队管理', 'Agent Teams', 'Teams'],
     nodes: ['节点与引擎', '连接管理', 'Nodes', 'Connections'],
     monitor: ['实时运行', '监控大盘', 'Monitor'],

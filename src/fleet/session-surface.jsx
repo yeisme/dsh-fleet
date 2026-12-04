@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AgentTranscript } from './agent-transcript.jsx'
 import { InteractiveTui } from './interactive-tui.jsx'
+import { RichMarkdown } from './rich-render.jsx'
+import { DshMarkdown } from '../ui/dsh-bridge.jsx'
 
 export function normalizeSurfaceTab(tab) {
   const value = String(tab ?? '').trim().toLowerCase()
@@ -394,6 +396,13 @@ export function SessionSurface({
                   status={pane?.status}
                   workingSince={pane?.stateSince ?? null}
                   onOpenFile={onOpenFile}
+                  renderMarkdown={(text) => (
+                    <DshMarkdown
+                      text={text}
+                      openFile={onOpenFile}
+                      fallback={<RichMarkdown text={text} onOpenFile={onOpenFile} />}
+                    />
+                  )}
                 />
               ))}
           </div>
@@ -413,6 +422,7 @@ export function SessionSurface({
               machines={machines}
               initialMode={initialMode}
               sshMachine={sshMachine}
+              compact={hostMode === 'compact'}
               onOpenOfficialTerminal={onOpenOfficialTerminal}
               onOpenFile={onOpenFile}
               onSourceChange={onSourceChange}

@@ -578,7 +578,7 @@ export function AgentTranscript({
             )
           }
           return (
-            <div key={block.id} ref={bindRef} className="fl-at-assistant-row" style={{ color: 'var(--fl-text-1)', fontSize: 13.5, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
+            <div key={block.id} ref={bindRef} className="fl-at-assistant-row" style={{ color: 'var(--fl-text-1)', fontSize: 13.5, lineHeight: 1.6, whiteSpace: typeof renderMarkdown === 'function' ? 'normal' : 'pre-wrap' }}>
               {typeof renderMarkdown === 'function' ? renderMarkdown(block.text) : block.text}
             </div>
           )

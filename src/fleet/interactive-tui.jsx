@@ -323,6 +323,7 @@ export function InteractiveTui({
   keysOpen = false,
   onToggleKeys = null,
   initialMode = null,
+  compact = false,
   onOpenOfficialTerminal = null,
 }) {
   const paneId = pane?.id ?? ''
@@ -714,25 +715,26 @@ export function InteractiveTui({
       ? 'dsh-fleet-dot dsh-fleet-dot--blocked'
       : 'dsh-fleet-dot dsh-fleet-dot--idle'
 
+  const isFixtureSource = Boolean(isFixture || transport?.kind === 'fixture')
   const modeLabel = isPtyTab
     ? (ptyState.phase === 'connected'
       ? (termMode === 'herdr-attach'
-        ? 'Agent PTY'
-        : 'PTY live')
+        ? 'Agent 终端'
+        : '终端实时')
       : ptyState.phase === 'connecting'
-        ? 'connecting'
+        ? '连接中'
         : ptyState.phase === 'exited'
-          ? 'exited'
+          ? '已退出'
           : ptyState.phase === 'readonly'
             ? '只读'
             : ptyState.phase === 'fixture'
-              ? 'fixture'
-              : 'disconnected')
+              ? (isFixtureSource ? '演示' : '轮询')
+              : '已断开')
     : (streamMode === 'live'
-      ? 'live'
+      ? '实时'
       : streamMode === 'reconnecting'
-        ? 'reconnecting'
-        : 'fixture')
+        ? '重连中'
+        : (isFixtureSource ? '演示' : '轮询'))
 
   const isStandaloneKeys = typeof onToggleKeys !== 'function'
   const effectiveKeysOpen = isStandaloneKeys ? localKeysOpen : keysOpen
@@ -812,20 +814,22 @@ export function InteractiveTui({
           </div>
 
           {/* Compact Reflow text-wrap fallback toggle */}
-          <button
-            type="button"
-            className={`dsh-fleet-ghost-btn dsh-fleet-tui-reflow-btn ${termMode === 'reflow' ? 'dsh-fleet-ghost-btn--active' : ''}`}
-            aria-pressed={termMode === 'reflow'}
-            onClick={handleToggleReflow}
-            title="重排：切换无硬折行自动换行阅读模式"
-            aria-label="切换重排阅读模式"
-          >
-            <IconWrap size={12} />
-            <span>重排</span>
-          </button>
+          {!compact && (
+            <button
+              type="button"
+              className={`dsh-fleet-ghost-btn dsh-fleet-tui-reflow-btn ${termMode === 'reflow' ? 'dsh-fleet-ghost-btn--active' : ''}`}
+              aria-pressed={termMode === 'reflow'}
+              onClick={handleToggleReflow}
+              title="重排：切换无硬折行自动换行阅读模式"
+              aria-label="切换重排阅读模式"
+            >
+              <IconWrap size={12} />
+              <span>重排</span>
+            </button>
+          )}
 
           {/* Subtle Cursor Style Toggle in PTY mode (`bar` | `block` | `underline`) */}
-          {isPtyTab && (
+          {!compact && isPtyTab && (
             <button
               type="button"
               className="dsh-fleet-ghost-btn dsh-fleet-tui-cursor-btn"
@@ -837,7 +841,7 @@ export function InteractiveTui({
             </button>
           )}
 
-          {typeof onOpenOfficialTerminal === 'function' && (
+          {!compact && typeof onOpenOfficialTerminal === 'function' && (
             <button
               type="button"
               className="dsh-fleet-ghost-btn dsh-fleet-tui-official-btn"
@@ -894,17 +898,19 @@ export function InteractiveTui({
         </div>
       </div>
 
-      <div className="dsh-fleet-ovis-tabs" role="tablist" aria-label="终端标签" style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
-        {[mainTab, ...shellTabs].map((tab) => (
-          <button key={tab.id} type="button" role="tab" aria-selected={activeTabId === tab.id}
-            className={`dsh-fleet-ovis-tab ${activeTabId === tab.id ? 'dsh-fleet-ovis-tab--active' : ''}`}
-            onClick={() => setActiveTabId(tab.id)} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-            <span>{tab.title}</span>
-            {tab.id !== 'main' && <span aria-label={`关闭 ${tab.title}`} onClick={(event) => { event.stopPropagation(); closeShellTab(tab.id) }}>×</span>}
-          </button>
-        ))}
-        <button type="button" className="dsh-fleet-ovis-add-shell" onClick={addShellTab} disabled={shellTabs.length >= 5}>+ 新 Shell</button>
-      </div>
+      {(!compact || shellTabs.length > 0) && (
+        <div className="dsh-fleet-ovis-tabs" role="tablist" aria-label="终端标签" style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
+          {[mainTab, ...shellTabs].map((tab) => (
+            <button key={tab.id} type="button" role="tab" aria-selected={activeTabId === tab.id}
+              className={`dsh-fleet-ovis-tab ${activeTabId === tab.id ? 'dsh-fleet-ovis-tab--active' : ''}`}
+              onClick={() => setActiveTabId(tab.id)} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span>{tab.title}</span>
+              {tab.id !== 'main' && <span aria-label={`关闭 ${tab.title}`} onClick={(event) => { event.stopPropagation(); closeShellTab(tab.id) }}>×</span>}
+            </button>
+          ))}
+          <button type="button" className="dsh-fleet-ovis-add-shell" onClick={addShellTab} disabled={shellTabs.length >= 5}>+ 新 Shell</button>
+        </div>
+      )}
 
       {/* Primary Terminal Viewport */}
       <div className="dsh-fleet-tui-viewport">

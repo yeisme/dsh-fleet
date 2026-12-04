@@ -102,7 +102,7 @@ export function AgentRoster({
         <div className="fl-roster-filters" role="tablist" aria-label="筛选">
           {[
             ['needs', `需要你 ${counts.needs + counts.unread}`],
-            ['working', `运行中 ${counts.working}`],
+            ['working', `运行中 ${counts.working + counts.stalled}`],
             ['all', `全部 ${counts.all}`],
           ].map(([key, label]) => (
             <button key={key} type="button" role="tab" aria-selected={filter === key} data-roster-filter={key} onClick={() => onFilter(key)}>{label}</button>

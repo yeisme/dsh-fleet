@@ -882,7 +882,7 @@ export function FilePreviewWorkbench({
               {typeof onOpenNativeChat === 'function' && (
                 <button type="button" className="dsh-fleet-btn dsh-fleet-btn--primary dsh-fleet-btn--sm" onClick={() => onOpenNativeChat(pane)}>
                   <IconMessage size={11} />
-                  <span>打开原生对话</span>
+                  <span>查看</span>
                 </button>
               )}
             </section>

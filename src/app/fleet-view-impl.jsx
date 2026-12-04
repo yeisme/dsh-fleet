@@ -38,6 +38,7 @@ import {
   resolveNativeSessionIdForPane,
 } from '../fleet/pane-helpers.js'
 import { ensureFleetStyles } from '../fleet/styles.js'
+import { formatShortcutLabel } from '../fleet/shortcuts.js'
 import { TopologyView } from '../fleet/topology-view.jsx'
 import { AppleSelect } from '../ui/primitives/apple-select.jsx'
 import { createEntityStore } from '../state/entity-store.js'
@@ -256,6 +257,7 @@ export function FleetView({
   onOpenDshFile = null,
   onHandoffContinue = null,
   jumpSignal = 0,
+  shortcutKeys = [],
   conflicts: externalConflicts = null,
   onOpenApprovalInbox = null,
   TeamsViewComponent = DEFAULT_TEAMS_VIEW,
@@ -888,7 +890,7 @@ export function FleetView({
             onClick={() => openApprovalInbox()}
             aria-expanded={approvalInboxOpen}
             aria-label="打开全局审批队列与冲突雷达"
-            title="全局审批队列与写冲突雷达 (⌘⇧A / Ctrl+Shift+A)"
+            title="全局审批队列与写冲突雷达 (i)"
             data-fleet-approval-inbox-trigger=""
           >
             {conflictCount > 0 && blockedCount === 0 ? (
@@ -913,10 +915,20 @@ export function FleetView({
             type="button"
             className={`dsh-fleet-btn dsh-fleet-btn--sm${blockedCount > 0 ? ' dsh-fleet-btn--primary' : ''}`}
             onClick={jumpNextAttention}
-            title="跳到下一个待处理的 Agent (⌘⌥A)"
+            title={`跳到下一个待处理的 Agent${formatShortcutLabel(shortcutKeys) ? ` (${formatShortcutLabel(shortcutKeys)})` : ''}`}
           >
             <IconZap size={12} />
             <span>下一个待处理</span>
+          </button>
+          <button
+            type="button"
+            className={`dsh-fleet-btn dsh-fleet-btn--sm${spawnDrawerOpen ? ' dsh-fleet-btn--active' : ''}`}
+            onClick={() => setSpawnDrawerOpen((v) => !v)}
+            data-fleet-spawn-trigger=""
+            title="在当前或指定工作区新建 Agent"
+          >
+            <IconPlus size={12} />
+            <span>新建 Agent</span>
           </button>
           <div className="dsh-fleet-topbar-more-wrap" ref={topbarMoreRef}>
             <button
@@ -1209,7 +1221,15 @@ export function FleetView({
 
       {/* Compact bottom keyboard hint strip */}
       <footer className="dsh-fleet-hintbar dsh-fleet-num" aria-label="快捷键提示">
-        <span>⌘⇧A 审批/冲突 · ⌘⌥A 跳待处理 · Esc 关闭</span>
+        <span>
+          {[
+            formatShortcutLabel(shortcutKeys) ? `${formatShortcutLabel(shortcutKeys)} 跳待处理` : null,
+            'j/k 切换',
+            'Enter 回复',
+            'i 收件箱',
+            'Esc 返回',
+          ].filter(Boolean).join(' · ')}
+        </span>
       </footer>
     </div>
   )

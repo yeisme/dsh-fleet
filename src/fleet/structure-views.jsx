@@ -2545,7 +2545,7 @@ function TeamMemberTreeNode({
             }}
           >
             <IconMessage size={10} />
-            <span>打开原生对话</span>
+            <span>查看</span>
           </button>
         </div>
 

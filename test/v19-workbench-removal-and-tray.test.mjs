@@ -359,7 +359,7 @@ describe('V19 Component Rendering & Shell Contracts', { skip: !hasBun && 'bun is
     })
     const openBtn = collectNodes(tree, (n) => n.props?.['data-node-sheet-action'] === 'open-native-chat')
     assert.equal(openBtn.length, 1)
-    assert.match(textOf(openBtn[0]), /打开原生对话/)
+    assert.match(textOf(openBtn[0]), /查看/)
 
     const fullText = textOf(tree)
     assert.match(fullText, /批准/)
@@ -407,7 +407,8 @@ describe('V19 Component Rendering & Shell Contracts', { skip: !hasBun && 'bun is
     assert.equal(triage.length, 1)
     assert.match(textOf(triage[0]), /批准/)
     assert.match(textOf(triage[0]), /拒绝/)
-    assert.match(textOf(triage[0]), /打开原生对话/)
+    assert.match(textOf(triage[0]), /查看/)
+    assert.match(textOf(triage[0]), /在对话旁打开/)
 
     const waterfallSection = collectNodes(overviewTree, (n) => n.props?.['data-monitor-waterfall'] === 'section')
     assert.equal(waterfallSection.length, 1)
