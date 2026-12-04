@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createFleetApiClient } from '../sdk/fleet-api-client.js'
 import { DshSwitch } from '../ui/dsh-bridge.jsx'
-import { AgentGlyph, IconCheck, IconChevronRight, IconHistory, IconSpinner } from '../ui/primitives/icons.jsx'
+import { AgentGlyph, IconCheck, IconChevronRight, IconHistory, IconRefresh, IconSpinner } from '../ui/primitives/icons.jsx'
 import { ensureFleetStyles } from '../ui/styles/index.js'
 import { openAcpHistoryPicker } from './acp-history-picker.jsx'
 import { setBridgedAcpConfig } from './fleet-bridge-store.js'
@@ -148,21 +148,6 @@ const ROW_VALUE_STYLE = {
   flexShrink: 0,
 }
 
-const TAG_STYLE = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  padding: '1px 5px',
-  borderRadius: 4,
-  border: '1px solid var(--fleet-border)',
-  background: 'var(--fleet-bg-subtle)',
-  color: 'var(--fleet-text-2)',
-  fontSize: 10,
-  fontWeight: 500,
-  lineHeight: '14px',
-  whiteSpace: 'nowrap',
-  flexShrink: 0,
-}
-
 const ERROR_BOX_STYLE = {
   margin: '4px 6px 2px',
   padding: '6px 8px',
@@ -294,8 +279,81 @@ function computeSubmenuPosition(anchorEl, itemCount) {
   return { position: 'fixed', top: Math.round(top), left: Math.round(left), zIndex: 10000 }
 }
 
+/** Labels of the engine menu's groups. */
+export const ENGINE_MENU_LABELS = Object.freeze({
+  fresh: '新开会话',
+  switch: '当前对话改用…（续接上下文）',
+  history: '导入历史对话…',
+  loadFailed: '无法加载引擎列表 · 重试',
+})
+const SKELETON_ROWS = 3
+
+/** The engine's name as people say it: the catalog's trailing 「(ACP)」 is a protocol detail, not part of the name. */
+export function engineDisplayName(preset) {
+  const name = String(preset?.name ?? '').replace(/\s*\(ACP\)\s*$/i, '').trim()
+  return name || String(preset?.id ?? '').trim() || 'ACP Agent'
+}
+
+/**
+ * The engine menu, as data. Three groups: start a NEW conversation (DSH 原生 and the ACP agents), switch THIS
+ * conversation to another engine and carry its context over, and import a conversation from an engine's own history.
+ * Each installed engine appears once per group, the new-conversation rows labelled 「新开 … 会话」.
+ * `status` is the state of the engine list: while it loads the agent rows are a skeleton, and when it could not be
+ * loaded the fallback agent stays usable next to a retry row. The switch group exists only when there is a current
+ * session, and the engine that session already runs on is not offered as a switch target.
+ */
+export function buildEngineMenuItems({ presets = [], status = 'ready', currentPresetId = '', hasSession = true } = {}) {
+  const items = [
+    { type: 'label', id: 'lbl-new', text: ENGINE_MENU_LABELS.fresh },
+    { id: 'dsh', label: 'DSH 原生', icon: <AgentGlyph kind="dsh" size={14} /> },
+  ]
+  const visiblePresets = presets.filter((preset) => preset && !isRedundantDshAcpPreset(preset))
+  if (status === 'loading') {
+    items.push({ type: 'skeleton', id: 'skel-new', rows: SKELETON_ROWS })
+  } else {
+    for (const preset of visiblePresets) {
+      // These rows start a NEW conversation; the label says so.
+      items.push({ id: `acp:${preset.id}`, label: `新开 ${engineDisplayName(preset)} 会话`, icon: <AgentGlyph kind={preset.kind || 'acp'} size={14} /> })
+    }
+    if (status === 'error') {
+      items.push({ id: 'retry-list', action: true, label: ENGINE_MENU_LABELS.loadFailed, icon: <IconRefresh size={14} /> })
+    }
+    const switchable = hasSession ? visiblePresets.filter((preset) => preset.id !== currentPresetId) : []
+    if (switchable.length > 0) {
+      items.push({ type: 'separator', id: 'sep-handoff' })
+      items.push({ type: 'label', id: 'lbl-handoff', text: ENGINE_MENU_LABELS.switch })
+      for (const preset of switchable) {
+        items.push({ id: `handoff:${preset.id}`, label: engineDisplayName(preset), icon: <AgentGlyph kind={preset.kind || 'acp'} size={14} /> })
+      }
+    }
+  }
+  items.push({ type: 'separator', id: 'sep-history' })
+  items.push({ id: 'import-history', label: ENGINE_MENU_LABELS.history, icon: <IconHistory size={14} /> })
+  return items
+}
+
+const isSelectableEntry = (entry, disabled) => !entry.type && !disabled && !entry.disabled
+
+/** Where the arrows and Home/End take the active row; the list wraps around. Nothing active yet: Down starts at the top, Up at the end. */
+export function nextEngineMenuActiveId(ids, current, key) {
+  if (!Array.isArray(ids) || ids.length === 0) return null
+  const at = ids.indexOf(current)
+  if (key === 'Home') return ids[0]
+  if (key === 'End') return ids[ids.length - 1]
+  if (key === 'ArrowDown') return at < 0 ? ids[0] : ids[(at + 1) % ids.length]
+  if (key === 'ArrowUp') return at < 0 ? ids[ids.length - 1] : ids[(at - 1 + ids.length) % ids.length]
+  return at < 0 ? null : current
+}
+
 function PortaledSubmenu({ open, items, selectedId, disabled, onSelect, onClose, anchorRef, portalRef, menuTestAttr }) {
-  const [hoveredId, setHoveredId] = useState(null)
+  // Hover and the keyboard share one active row. Nothing is active until one of them says so.
+  const [activeId, setActiveId] = useState(null)
+  const selectableIds = items.filter((entry) => isSelectableEntry(entry, disabled)).map((entry) => entry.id)
+  const currentActiveId = selectableIds.includes(activeId) ? activeId : null
+
+  useEffect(() => {
+    if (!open) setActiveId(null)
+  }, [open])
 
   useEffect(() => {
     const el = portalRef.current
@@ -312,10 +370,28 @@ function PortaledSubmenu({ open, items, selectedId, disabled, onSelect, onClose,
     if (!open) return undefined
     const doc = globalThis.document
     if (!doc || typeof doc.addEventListener !== 'function') return undefined
+    // Capture phase: while the menu is open it owns Esc, the arrows and Enter, so the popover that hosts it does not
+    // also close or move on the same key.
     const onKeyDown = (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return
+      const own = () => {
+        ev.preventDefault?.()
+        ev.stopPropagation?.()
+      }
       if (ev.key === 'Escape') {
-        ev.stopPropagation()
+        own()
         onClose?.()
+        return
+      }
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Home' || ev.key === 'End') {
+        if (selectableIds.length === 0) return
+        own()
+        setActiveId(nextEngineMenuActiveId(selectableIds, currentActiveId, ev.key))
+        return
+      }
+      if (ev.key === 'Enter' && currentActiveId) {
+        own()
+        onSelect?.(currentActiveId)
       }
     }
     const onDocMouseDown = (ev) => {
@@ -323,19 +399,26 @@ function PortaledSubmenu({ open, items, selectedId, disabled, onSelect, onClose,
       if (portalRef.current?.contains?.(target) || anchorRef?.current?.contains?.(target)) return
       onClose?.()
     }
-    doc.addEventListener('keydown', onKeyDown)
+    doc.addEventListener('keydown', onKeyDown, true)
     doc.addEventListener('mousedown', onDocMouseDown)
     return () => {
-      doc.removeEventListener('keydown', onKeyDown)
+      doc.removeEventListener('keydown', onKeyDown, true)
       doc.removeEventListener('mousedown', onDocMouseDown)
     }
-  }, [open, onClose, anchorRef, portalRef])
+  }, [open, onClose, onSelect, anchorRef, portalRef, selectableIds.join('|'), currentActiveId])
+
+  useEffect(() => {
+    if (!open || !currentActiveId) return
+    const row = portalRef.current?.querySelector?.('[data-fl-active="true"]')
+    if (row && typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'nearest' })
+  }, [open, currentActiveId, portalRef])
 
   if (!open) return null
 
   const doc = globalThis.document
   const canPortal = Boolean(doc && doc.body && typeof createPortal === 'function')
-  const fixedPos = canPortal ? computeSubmenuPosition(anchorRef?.current, items.length) : null
+  const itemCount = items.reduce((sum, entry) => sum + (entry.type === 'skeleton' ? entry.rows : 1), 0)
+  const fixedPos = canPortal ? computeSubmenuPosition(anchorRef?.current, itemCount) : null
   const containerStyle = canPortal
     ? {
         position: 'fixed',
@@ -380,6 +463,7 @@ function PortaledSubmenu({ open, items, selectedId, disabled, onSelect, onClose,
           return (
             <div
               key={entry.id}
+              role="presentation"
               style={{
                 padding: '4px 8px 2px',
                 fontSize: 11,
@@ -392,29 +476,38 @@ function PortaledSubmenu({ open, items, selectedId, disabled, onSelect, onClose,
             </div>
           )
         }
+        if (entry.type === 'skeleton') {
+          const rows = []
+          for (let i = 0; i < entry.rows; i += 1) {
+            rows.push(<div key={i} className="fl-hist-skel" data-fleet-engine-skeleton="true" style={{ height: 24, margin: '3px 8px' }} />)
+          }
+          return <div key={entry.id} aria-hidden="true" aria-busy="true">{rows}</div>
+        }
         const checked = selectedId === entry.id
         const itemDisabled = Boolean(disabled || entry.disabled)
-        const isHovered = !itemDisabled && hoveredId === entry.id
+        const isActive = !itemDisabled && currentActiveId === entry.id
         return (
           <button
             key={entry.id}
             type="button"
-            role="menuitemradio"
-            aria-checked={checked}
+            role={entry.action ? 'menuitem' : 'menuitemradio'}
+            aria-checked={entry.action ? undefined : checked}
             disabled={itemDisabled}
             data-fleet-menu-item={entry.id}
-            onMouseEnter={() => { if (!itemDisabled) setHoveredId(entry.id) }}
-            onMouseLeave={() => setHoveredId((cur) => (cur === entry.id ? null : cur))}
+            data-fl-active={isActive ? 'true' : undefined}
+            onMouseEnter={() => { if (!itemDisabled) setActiveId(entry.id) }}
+            onMouseLeave={() => setActiveId((cur) => (cur === entry.id ? null : cur))}
             onMouseDown={(e) => {
-        e.preventDefault?.()
-        e.stopPropagation?.()
-      }}
+              e.preventDefault?.()
+              e.stopPropagation?.()
+            }}
             onClick={() => onSelect?.(entry.id)}
             style={{
               ...ROW_STYLE,
               height: 30,
               minHeight: 30,
-              background: isHovered ? 'var(--fleet-bg-hover)' : 'transparent',
+              background: isActive ? 'var(--fleet-bg-hover)' : 'transparent',
+              color: entry.action ? 'var(--fl-tone-blocked, var(--fleet-text))' : 'var(--fleet-text)',
               cursor: itemDisabled ? 'default' : 'pointer',
               opacity: itemDisabled ? 0.52 : 1,
             }}
@@ -429,7 +522,7 @@ function PortaledSubmenu({ open, items, selectedId, disabled, onSelect, onClose,
                 {entry.label}
               </span>
             </span>
-            {checked && <IconCheck size={13} style={{ color: 'var(--fleet-accent)', flexShrink: 0 }} />}
+            {checked && !entry.action && <IconCheck size={13} style={{ color: 'var(--fleet-accent)', flexShrink: 0 }} />}
           </button>
         )
       })}
@@ -472,6 +565,9 @@ export function FleetModelEngineOptions({
   const showSpeedRow = Boolean(isActiveAcp && speedInfo.speedOptions.length > 0)
 
   const [acpPresets, setAcpPresets] = useState([FALLBACK_ACP_PRESET])
+  // 'loading' (skeleton rows), 'ready', or 'error' (fallback agent plus a retry row). `presetsAttempt` re-runs the load.
+  const [presetsStatus, setPresetsStatus] = useState('loading')
+  const [presetsAttempt, setPresetsAttempt] = useState(0)
   const [busyKey, setBusyKey] = useState(null)
   const [launchError, setLaunchError] = useState('')
   const [configBusyKey, setConfigBusyKey] = useState('')
@@ -492,30 +588,37 @@ export function FleetModelEngineOptions({
     const client = apiClient ?? createFleetApiClient()
     const listAcp = client?.acp?.listAcp
     if (typeof listAcp !== 'function') {
+      // A host without the listing call has nothing to retry: the one generic agent is all there is.
       setAcpPresets([FALLBACK_ACP_PRESET])
+      setPresetsStatus('ready')
       return () => {
         cancelled = true
         mountedRef.current = false
       }
     }
+    setPresetsStatus('loading')
     Promise.resolve()
       .then(() => listAcp())
       .then((res) => {
         if (cancelled) return
         if (res && res.ok === false) {
           setAcpPresets([FALLBACK_ACP_PRESET])
+          setPresetsStatus('error')
           return
         }
         setAcpPresets(normalizeInstalledAcpPresets(res))
+        setPresetsStatus('ready')
       })
       .catch(() => {
-        if (!cancelled) setAcpPresets([FALLBACK_ACP_PRESET])
+        if (cancelled) return
+        setAcpPresets([FALLBACK_ACP_PRESET])
+        setPresetsStatus('error')
       })
     return () => {
       cancelled = true
       mountedRef.current = false
     }
-  }, [apiClient])
+  }, [apiClient, presetsAttempt])
 
   useEffect(() => {
     setConfigError('')
@@ -657,48 +760,12 @@ export function FleetModelEngineOptions({
     }
   }
 
-  const engineMenuItems = useMemo(() => {
-    const items = [
-      {
-        id: 'dsh',
-        label: 'DSH 原生',
-        icon: <AgentGlyph kind="dsh" size={14} />,
-      },
-      { type: 'separator', id: 'sep-acp' },
-      { type: 'label', id: 'lbl-acp', text: 'ACP 智能体' },
-    ]
-    const visiblePresets = acpPresets.filter((preset) => preset && !isRedundantDshAcpPreset(preset))
-    for (const preset of visiblePresets) {
-      items.push({
-        id: `acp:${preset.id}`,
-        label: preset.isFallback ? preset.name : (
-          <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, width: '100%' }}>
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{preset.name}</span>
-            <span style={TAG_STYLE}>已安装</span>
-          </span>
-        ),
-        icon: <AgentGlyph kind={preset.kind || 'acp'} size={14} />,
-      })
-    }
-    if (visiblePresets.length > 0) {
-      items.push({ type: 'separator', id: 'sep-handoff' })
-      items.push({ type: 'label', id: 'lbl-handoff', text: '续接当前上下文' })
-      for (const preset of visiblePresets) {
-        items.push({
-          id: `handoff:${preset.id}`,
-          label: preset.name,
-          icon: <AgentGlyph kind={preset.kind || 'acp'} size={14} />,
-        })
-      }
-    }
-    items.push({ type: 'separator', id: 'sep-history' })
-    items.push({
-      id: 'import-history',
-      label: '导入历史对话…',
-      icon: <IconHistory size={14} />,
-    })
-    return items
-  }, [acpPresets])
+  // The engine this conversation already runs on is not a switch target.
+  const currentPresetId = activeEngineItemId.startsWith('acp:') ? activeEngineItemId.slice(4) : ''
+  const engineMenuItems = useMemo(
+    () => buildEngineMenuItems({ presets: acpPresets, status: presetsStatus, currentPresetId, hasSession: Boolean(sessionId) }),
+    [acpPresets, presetsStatus, currentPresetId, sessionId],
+  )
 
   const handleEngineMenuSelect = (id) => {
     if (disabled || !id) return
@@ -706,6 +773,10 @@ export function FleetModelEngineOptions({
       setEngineMenuOpen(false)
       dismiss?.()
       openAcpHistoryPicker({ workspacePath: cwd })
+      return
+    }
+    if (id === 'retry-list') {
+      setPresetsAttempt((n) => n + 1)
       return
     }
     if (id === 'dsh') {

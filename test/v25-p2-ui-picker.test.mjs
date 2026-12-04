@@ -401,7 +401,7 @@ describe('V25 Phase 2C — Shared ACP History Picker UI, ModelSelect Entry & L1/
     harness.unmount()
   })
 
-  it('AcpInlineAlert wires 重新连接 to acp.reconnectSession, 续聊 to acp.importHistory, and renders degraded L3 state', async () => {
+  it('AcpInlineAlert wires 重连 to acp.reconnectSession, 续聊 to acp.importHistory, and renders degraded L3 state', async () => {
     const harness = createHookHarness()
     const { plugin } = simulateLoader(alertBundleCode, harness.seeds, { fileName: 'v25-alert-wiring.js' })
     const { AcpInlineAlert } = plugin
@@ -434,7 +434,7 @@ describe('V25 Phase 2C — Shared ACP History Picker UI, ModelSelect Entry & L1/
     }
     assert.equal(harness.render(AcpInlineAlert, { sessionId: 'fleet-acp-l1', matched: healthyL1, apiClient: mockApiClient }), null)
 
-    // 2. Disconnected -> calls acp.reconnectSession(sessionId)
+    // 2. Disconnected (V26: a recorded failed send / crash mid-turn, not mere idleness) -> calls acp.reconnectSession(sessionId)
     const offlineTree = harness.render(AcpInlineAlert, {
       sessionId: 'fleet-acp-offline-1',
       matched: {
@@ -445,6 +445,7 @@ describe('V25 Phase 2C — Shared ACP History Picker UI, ModelSelect Entry & L1/
         nativeSessionId: 'native-1',
         bridgeState: 'offline',
         status: 'disconnected',
+        disconnect: { kind: 'exited-while-running', at: 1 },
       },
       apiClient: mockApiClient,
     })

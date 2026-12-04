@@ -39,6 +39,7 @@ const sessionTabs = new Map()
 const sessionRefreshSeqs = new Map()
 const sessionHandlers = new Map()
 const listeners = new Set()
+const dismissedNotices = new Set()
 let activePanesSnapshot = Object.freeze([])
 let workspaceCatalogSnapshot = Object.freeze([])
 let sidebarCountsSnapshot = Object.freeze({
@@ -999,6 +1000,80 @@ export function requestBridgeOpenInFleet(sessionId) {
   return false
 }
 
+/**
+ * A read-only copy is an imported transcript with no engine behind it (`mode: 'archive'`). It must not be written to:
+ * the composer is blocked and the inline bar offers 续聊 / Fork instead.
+ */
+export function isReadonlyBinding(binding) {
+  if (!binding || typeof binding !== 'object') return false
+  return binding.mode === 'archive'
+    || binding.readonly === true
+    || binding.importMode === 'readonly'
+    || binding.recovery?.level === 'readonly'
+}
+
+/**
+ * Quiet idle: an ACP session whose process is simply not running is NOT disconnected, because sending restarts it.
+ * Only a recorded failure counts: the last send failed, or the process exited while a turn was running.
+ */
+export function hasBridgeDisconnect(binding) {
+  return Boolean(binding && typeof binding === 'object' && binding.disconnect && typeof binding.disconnect === 'object')
+}
+
+/** Non-React subscription to the bridge store (e.g. the composer-block helper). Returns the unsubscribe function. */
+export function subscribeBridgeStore(listener) {
+  if (typeof listener !== 'function') return () => {}
+  return subscribe(listener)
+}
+
+/** Every bridged session the server currently knows (live and archived/offline), hidden ones included and flagged. */
+export function listBridgeBindings() {
+  ensureSharedSubscription()
+  return [...bindings.values(), ...archivedBindings.values()]
+}
+
+const noticeKey = (sessionId, kind) => `${String(sessionId ?? '').trim()}\u0000${String(kind ?? '')}`
+
+/** A dismissed inline notice stays dismissed for the page lifetime, across session switches. */
+export function dismissBridgeNotice(sessionId, kind) {
+  const key = noticeKey(sessionId, kind)
+  if (!String(sessionId ?? '').trim() || dismissedNotices.has(key)) return false
+  dismissedNotices.add(key)
+  emit()
+  return true
+}
+
+export function isBridgeNoticeDismissed(sessionId, kind) {
+  return dismissedNotices.has(noticeKey(sessionId, kind))
+}
+
+export function useBridgeNoticeDismissed(sessionId, kind) {
+  return useSyncExternalStore(
+    subscribe,
+    () => isBridgeNoticeDismissed(sessionId, kind),
+    () => isBridgeNoticeDismissed(sessionId, kind),
+  )
+}
+
+/**
+ * Merge a server-side binding patch into the local view at once. The bindings read is cached by the SDK (a few
+ * seconds fresh, tens of seconds stale-while-revalidate), so after an import or a reconnect the store seeds itself with
+ * what the server just told us instead of waiting for that cache to expire.
+ */
+export function patchBridgeBinding(sessionId, patch = {}) {
+  const id = String(sessionId ?? '').trim()
+  if (!id || !patch || typeof patch !== 'object') return false
+  const prev = serverBindings.get(id) ?? {}
+  serverBindings.set(id, {
+    ...prev,
+    ...patch,
+    sessionId: id,
+    hidden: patch.hidden === undefined ? prev.hidden === true : patch.hidden === true,
+  })
+  rebuildBindings()
+  return true
+}
+
 export function useFleetBinding(sessionId) {
   return useSyncExternalStore(subscribe, () => getVisibleBindingForSession(sessionId), () => getVisibleBindingForSession(sessionId))
 }
@@ -1735,6 +1810,7 @@ export async function resumeBridgedSession(sessionId, { descriptor = null, clien
         status: res.session?.status || 'idle',
         running: true,
         hidden: false,
+        disconnect: null,
         ...(livePane?.runtime ? { runtimeMeta: livePane.runtime } : {}),
       })
       rebuildBindings()
@@ -1949,21 +2025,147 @@ export function sendBridgedPrompt(sessionId, text, { client = api } = {}) {
   return Promise.resolve(client.panes.act({ pane: binding.paneId, verb: 'prompt', text: String(text) }))
     .then((res) => {
       if (res && res.ok === false) {
-        return {
+        const failure = {
           ...res,
           ok: false,
           reason: res.reason || 'send-failed',
           message: res.message || res.error?.message || (typeof res.error === 'string' ? res.error : '') || res.reason || '发送失败，请重试',
         }
+        noteBridgeSendOutcome(sessionId, failure)
+        return failure
       }
+      noteBridgeSendOutcome(sessionId, null)
       notifyBridgeSessionUpdated(sessionId)
       return res ?? { ok: true }
     })
-    .catch((err) => ({
+    .catch((err) => {
+      const failure = {
+        ok: false,
+        reason: err?.reason || err?.code || 'bridge-unavailable',
+        message: String(err?.message || err || '发送失败，请重试'),
+      }
+      noteBridgeSendOutcome(sessionId, failure)
+      return failure
+    })
+}
+
+const UNREACHABLE_SEND_REASONS = new Set(['herdr-offline', 'session-offline', 'unknown-pane', 'bridge-unavailable', 'acp-disabled'])
+
+/**
+ * The last send failing because the agent is unreachable is one of the two things that earns the 已断开 bar (the other,
+ * a crash mid-turn, is recorded by the host). Refusals (policy, a pending permission) are not disconnects. A send that
+ * went through clears it.
+ */
+function noteBridgeSendOutcome(sessionId, failure) {
+  const id = String(sessionId ?? '').trim()
+  const current = serverBindings.get(id)
+  if (!id || !current) return
+  if (!failure) {
+    if (current.disconnect) patchBridgeBinding(id, { disconnect: null })
+    return
+  }
+  if (!UNREACHABLE_SEND_REASONS.has(String(failure.reason))) return
+  patchBridgeBinding(id, { disconnect: { kind: 'send-failed', at: Date.now(), message: String(failure.message ?? '') } })
+}
+
+/**
+ * The words and the bar for an import job, shared by the picker and the inline 续聊 button: "回填 120 / 200 轮" while the
+ * transcript is mirrored (determinate), then an indeterminate "正在恢复 ACP 会话…" while the engine is brought back.
+ */
+export function describeImportJob(job) {
+  if (!job || typeof job !== 'object') return { label: '', ratio: null }
+  const total = Number(job.total) > 0 ? Number(job.total) : 0
+  const done = Math.max(0, Math.min(Number(job.done) || 0, total || Number.MAX_SAFE_INTEGER))
+  if (job.phase === 'resolving') return { label: '正在恢复 ACP 会话…', ratio: null }
+  if (job.phase === 'done') return { label: total > 0 ? `回填 ${total} / ${total} 轮` : '已完成', ratio: 1 }
+  if (total > 0) return { label: `回填 ${done} / ${total} 轮`, ratio: done / total }
+  return { label: '正在回填历史…', ratio: null }
+}
+
+const RUNNING_IMPORT_STATES = new Set(['discovered', 'importing', 'resolving'])
+const isImportRunning = (job) => Boolean(job) && (job.status === 'running' || (job.status === undefined && RUNNING_IMPORT_STATES.has(job.state)))
+const defaultSleep = (ms) => new Promise((resolve) => {
+  if (typeof setTimeout === 'function') setTimeout(resolve, ms)
+  else resolve()
+})
+
+/**
+ * Import (or upgrade) a history entry and follow it to the end. Asks for a background job (`async: true`), polls it
+ * (250 ms, backing off to 1 s), reports every poll through `onProgress(job)`, and settles to the final job: `ok: true`,
+ * or `ok: false` with `state: 'needs-auth'` / `'failed'`. A server that answers synchronously (an older backend, the
+ * fixture adapter, or a plain reuse) is handled the same way: its answer is simply already final.
+ * The binding the server returns is merged into the local store so the UI does not wait for the cached bindings read.
+ */
+export async function runBridgedHistoryImport(body, {
+  client = api,
+  acp = null,
+  onProgress = null,
+  isCancelled = null,
+  intervalMs = 250,
+  maxIntervalMs = 1000,
+  maxWaitMs = 120_000,
+  maxPolls = 600,
+  sleep = defaultSleep,
+} = {}) {
+  const acpApi = acp ?? client?.acp ?? null
+  if (typeof acpApi?.importHistory !== 'function') {
+    return { ok: false, reason: 'unsupported', message: '当前后端暂不支持 ACP 历史导入接口' }
+  }
+  let job = await acpApi.importHistory({ ...(body ?? {}), async: true })
+  if (!job || (job.ok === false && job.state !== 'needs-auth')) {
+    return { ...(job ?? {}), ok: false, reason: job?.reason || 'import-failed', message: job?.message || job?.error?.message || '导入历史对话失败' }
+  }
+  if (isImportRunning(job) && job.importId && typeof acpApi.getImport === 'function') {
+    onProgress?.(job)
+    const startedAt = Date.now()
+    let delay = intervalMs
+    let failedPolls = 0
+    for (let poll = 0; isImportRunning(job) && poll < maxPolls; poll += 1) {
+      if (isCancelled?.()) return { ...job, ok: false, cancelled: true }
+      if (Date.now() - startedAt > maxWaitMs) return { ...job, ok: false, timedOut: true, reason: 'timeout', message: '导入仍在后台进行，稍后可在侧栏查看' }
+      await sleep(delay)
+      delay = Math.min(maxIntervalMs, Math.round(delay * 1.5))
+      if (isCancelled?.()) return { ...job, ok: false, cancelled: true }
+      let next = null
+      try { next = await acpApi.getImport(job.importId) } catch { next = null }
+      if (!next || next.ok === false) {
+        failedPolls += 1
+        if (failedPolls >= 3) return { ...job, ok: false, reason: 'poll-failed', message: next?.message || '无法获取导入进度' }
+        continue
+      }
+      failedPolls = 0
+      job = { ...job, ...next }
+      onProgress?.(job)
+    }
+  }
+  const failed = job.status === 'failed' || job.state === 'failed' || job.state === 'needs-auth'
+  if (job.binding && job.sessionId) patchBridgeBinding(job.sessionId, job.binding)
+  void refreshBridgeBindings({ reconcile: false })
+  if (failed) {
+    return {
+      ...job,
       ok: false,
-      reason: err?.reason || err?.code || 'bridge-unavailable',
-      message: String(err?.message || err || '发送失败，请重试'),
-    }))
+      reason: job.error?.reason || job.reason || job.state || 'import-failed',
+      message: job.error?.message || job.message || '导入历史对话失败',
+    }
+  }
+  return { ...job, ok: true }
+}
+
+/**
+ * The ACP `authenticate` call, shared by the inline 认证 button and the picker's 去认证. An injected `onAuthenticate`
+ * wins, then the client the caller handed in, then the bridge transport, then a default SDK client. (In the product the
+ * client and the transport sit on the same adapter; the order only matters to whoever injects one.)
+ */
+export async function authenticateBridgedAcp(rawId, { methodId = '', client = null, transport = null, onAuthenticate = null } = {}) {
+  const payload = methodId ? { methodId } : {}
+  if (typeof onAuthenticate === 'function') return await onAuthenticate(rawId, payload)
+  if (typeof client?.acp?.authenticateAcpSession === 'function') return await client.acp.authenticateAcpSession(rawId, payload)
+  const tx = transport ?? getBridgeTransport()
+  if (typeof tx?.authenticateAcpSession === 'function') return await tx.authenticateAcpSession(rawId, payload)
+  const fallbackApi = client ? null : createFleetApiClient()?.acp
+  if (typeof fallbackApi?.authenticateAcpSession === 'function') return await fallbackApi.authenticateAcpSession(rawId, payload)
+  return { ok: false, message: '当前后端暂不支持 ACP 认证接口' }
 }
 
 export function interruptBridgedSession(sessionId) {
@@ -2176,6 +2378,7 @@ export function resetBridgeStoreForTest() {
   sessionTabs.clear()
   sessionRefreshSeqs.clear()
   sessionHandlers.clear()
+  dismissedNotices.clear()
   filterState = { ...DEFAULT_FILTER, tagFilter: [] }
   workspaceSyncPrefs = createDefaultWorkspaceSyncPrefs()
   workspaceCatalogSnapshot = Object.freeze([])
