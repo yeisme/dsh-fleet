@@ -56,18 +56,30 @@ export async function releaseViewportLeaseForPane(paneId) {
 
 export const FLEET_PANE_PREFIX = 'dsh-resource://fleet/pane/'
 
-export function fleetPaneAddress(paneId) {
-  return `${FLEET_PANE_PREFIX}${encodeURIComponent(paneId)}`
+const PANE_TABS = new Set(['transcript', 'terminal', 'diff'])
+
+/** `dsh-resource://fleet/pane/<id>` (+ `?tab=transcript|terminal|diff` since V26, so 变更 Diff lands on Diff). */
+export function fleetPaneAddress(paneId, options = undefined) {
+  const tab = typeof options?.tab === 'string' && PANE_TABS.has(options.tab) ? options.tab : null
+  return `${FLEET_PANE_PREFIX}${encodeURIComponent(paneId)}${tab ? `?tab=${tab}` : ''}`
 }
 
 export function parseFleetPaneAddress(address) {
   if (typeof address !== 'string' || !address.startsWith(FLEET_PANE_PREFIX)) return undefined
   try {
-    const raw = decodeURIComponent(address.slice(FLEET_PANE_PREFIX.length))
+    const raw = decodeURIComponent(address.slice(FLEET_PANE_PREFIX.length).split('?')[0])
     return raw.length > 0 ? raw : undefined
   } catch {
     return undefined
   }
+}
+
+/** The tab an address asks for, or null. */
+export function parseFleetPaneTab(address) {
+  if (typeof address !== 'string' || !address.startsWith(FLEET_PANE_PREFIX)) return null
+  const query = address.split('?')[1] ?? ''
+  const match = /(?:^|&)tab=([a-z]+)/.exec(query)
+  return match && PANE_TABS.has(match[1]) ? match[1] : null
 }
 
 function clipTitle(text, max = 18) {
@@ -129,6 +141,7 @@ export function FleetPaneTitle({ paneId }) {
 
 export function FleetPaneView({
   paneId,
+  initialTab = null,
   onOpenMain,
   onOpenPane,
   onHandoffContinue,
@@ -206,7 +219,7 @@ export function FleetPaneView({
       setUserSurfaceModeByPane((prev) => ({ ...prev, [pane.id]: normalized }))
     }
   }, [pane?.id])
-  const explicitSurfaceMode = pane?.id ? userSurfaceModeByPane[pane.id] : undefined
+  const explicitSurfaceMode = pane?.id ? (userSurfaceModeByPane[pane.id] ?? (initialTab || undefined)) : undefined
   const defaultSurfaceMode = hasStructuredFrames
     ? 'transcript'
     : (paneIsAcp ? 'diff' : 'terminal')

@@ -205,10 +205,10 @@ describe('V25 Phase 1B — Global UI Subtraction, AcpInlineAlert & Capability Co
       'fleet resource protocol must remain registered for Herdr viewport',
     )
 
-    // Startup cleanup of legacy localStorage key & Git checkpoint context menu action
+    // Startup cleanup of legacy localStorage key & deduplicated Git checkpoint action (via FleetSidebarSessionMenuItem + ACP header)
     assert.match(mainSrc, /dsh-fleet:herdr-agent-kind/)
     assert.match(mainSrc, /removeItem/)
-    assert.match(mainSrc, /fleet-bridge-session-checkpoint/)
+    assert.match(mainSrc, /onCreateCheckpoint:\s*createSessionCheckpoint/)
     assert.match(mainSrc, /Git 快照/)
   })
 

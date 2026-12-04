@@ -26,27 +26,33 @@ import {
   FleetPaneView,
   fleetPaneAddress,
   parseFleetPaneAddress,
+  parseFleetPaneTab,
   releaseViewportLeaseForPane,
 } from './fleet/pane-view.jsx'
 import { FleetPluginBadge, FleetPluginConfig } from './fleet/plugin-config.jsx'
+import { FLEET_INBOX_KIND, FleetInboxPane, FleetInboxTitle, FleetNeedsYouChip } from './fleet/inbox-pane.jsx'
+import { pickFreeBinding } from './fleet/shortcuts.js'
+import { IconBot } from './ui/primitives/icons.jsx'
 import { resolveNativeSessionIdForPane } from './fleet/pane-helpers.js'
 import { getSharedFleetStore } from './fleet/store-client.js'
 import { createFleetApiClient } from './sdk/fleet-api-client.js'
 import { AcpInlineAlert } from './bridge/acp-inline-alert.jsx'
+import { AcpSessionHeaderBadge } from './bridge/acp-header-badge.jsx'
 import { AcpHistoryPicker, openAcpHistoryPicker } from './bridge/acp-history-picker.jsx'
 import { FleetModelEngineOptions } from './bridge/model-engine-options.jsx'
 import { installModelDirectoryBridge } from './bridge/model-directory-bridge.js'
 import { registerAcpSlashTrigger } from './bridge/acp-slash-trigger.js'
+import { startAcpComposerBlocks } from './bridge/acp-composer-block.js'
 import { FleetSidebarSessionLeading, FleetSidebarSessionMenuItem, FleetSidebarSessionTrailing, FleetViewOptionsIntegrator } from './bridge/sidebar-workspace-slots.jsx'
 import {
   findBridgeSessionIdByPaneId,
-  getBindingForSession,
-  getBridgeSessionDescriptor,
   hideBridgedSession,
   hideBridgedWorkspace,
-  isFleetBridgeSessionId,
+  isReadonlyBinding,
+  listBridgeBindings,
   registerBridgeNativeDshStarter,
   registerBridgeNavigator,
+  subscribeBridgeStore,
 } from './bridge/fleet-bridge-store.js'
 
 /* global createLegacyPlugin -- defined by the classic prelude that scripts/build.mjs inlines
@@ -63,6 +69,7 @@ const FLEET_VIEW_ALIASES = Object.freeze({
   connections: 'nodes',
 })
 const FLEET_PANE_TAB_ID = '@local/dsh-threads/fleet-pane'
+const FLEET_INBOX_TAB_ID = '@local/dsh-threads/fleet-inbox'
 const LEGACY_HERDR_AGENT_STORAGE_KEY = 'dsh-fleet:herdr-agent-kind'
 
 function normalizeFleetViewName(value) {
@@ -115,6 +122,12 @@ function registerFleet(ctx) {
   let sidebarRightService = null
   let sessionsService = null
   let conversationService = null
+  /** V26: the host-backed "new native session with a prefilled draft" starter (set by the bridge block below). */
+  let nativeStarterRef = null
+  /** V26: the host's context-menu service, also used for out-of-surface feedback (`notify`). */
+  let contextMenusService = null
+  /** V26: the attention shortcut actually bound on this device, shown in the Fleet page hint line. */
+  let attentionShortcutKeys = []
 
   ctx.inject(['layout'], (scope) => {
     layoutService = scope.layout
@@ -142,6 +155,19 @@ function registerFleet(ctx) {
     scope.effect(() => () => {
       if (conversationService === scope.conversation) conversationService = null
     }, 'fleet: bind conversation service')
+    // V26: a read-only ACP copy really is read-only — the host composer is locked with the reason, and the inline
+    // bar above it offers 续聊 / Fork. Hosts without `conversation.blocks` keep the V25 behavior.
+    try {
+      const blocks = scope.conversation?.blocks
+      if (typeof blocks?.set === 'function') {
+        scope.effect(() => startAcpComposerBlocks({
+          blocks,
+          store: { subscribeBridgeStore, listBridgeBindings, isReadonlyBinding },
+        }), 'fleet: read-only ACP composer blocks')
+      }
+    } catch (error) {
+      console.warn('[dsh-fleet] optional composer blocks unavailable:', error)
+    }
   })
 
   const safeProp = (obj, prop) => {
@@ -191,9 +217,9 @@ function registerFleet(ctx) {
     }
   }
 
-  const openRightPane = (scope, paneId) => {
+  const openRightPane = (scope, paneId, options = undefined) => {
     if (!paneId) return
-    const addr = fleetPaneAddress(paneId)
+    const addr = fleetPaneAddress(paneId, options)
     const sr = sidebarRightService ?? safeProp(scope, 'sidebarRight')
     if (typeof sr?.openResource !== 'function') return
     const layout = layoutService ?? safeProp(scope, 'layout')
@@ -209,6 +235,28 @@ function registerFleet(ctx) {
         return
       }
       sr.openResource(addr, { revealIfOpened: true })
+    } catch {
+      try {
+        layout?.selectPanel?.(null)
+        setTimeout(tryOpen, 80)
+      } catch { /* ignore if sidebarRight unavailable */ }
+    }
+  }
+
+  const openInboxPane = (scope) => {
+    const sr = sidebarRightService ?? safeProp(scope, 'sidebarRight')
+    if (typeof sr?.openTab !== 'function') return
+    const layout = layoutService ?? safeProp(scope, 'layout')
+    const tryOpen = () => {
+      try { sr.openTab(FLEET_INBOX_KIND) } catch { /* no mounted session to host a right sidebar */ }
+    }
+    try {
+      if (typeof layout?.getSelectedPanel === 'function' && layout.getSelectedPanel() === FLEET_PANEL_KEY) {
+        layout.selectPanel?.(null)
+        setTimeout(tryOpen, 80)
+        return
+      }
+      sr.openTab(FLEET_INBOX_KIND)
     } catch {
       try {
         layout?.selectPanel?.(null)
@@ -283,6 +331,13 @@ function registerFleet(ctx) {
   }
 
   const handoffContinue = (scope) => async (pane, contextText) => {
+    // V26: 带上下文开新对话 = a NEW ordinary DSH session in the main area with the context as its draft; the person
+    // reads it and sends it. Zero-write for Herdr: nothing is created until they act.
+    if (typeof nativeStarterRef === 'function') {
+      try {
+        if (nativeStarterRef(pane?.cwd || '', { prompt: contextText }) === true) return true
+      } catch { /* fall back below */ }
+    }
     try {
       const sessions = sessionsService ?? safeProp(scope, 'sessions')
       const conversation = conversationService ?? safeProp(scope, 'conversation')
@@ -336,6 +391,7 @@ function registerFleet(ctx) {
           requestedView,
           initialSelectedId,
           jumpSignal: jump.seq,
+          shortcutKeys: attentionShortcutKeys,
           onOpenNativeChat: openNativeChat,
           onHandoffContinue: handoffContinue(scope),
           onPinToRightPane: (paneId) => openRightPane(scope, paneId),
@@ -435,17 +491,24 @@ function registerFleet(ctx) {
     const openBridgeInFleet = (binding) => openMainFleet(scope, binding?.paneId || binding?.sessionId)
     const openBridgeTerminal = (binding) => openOfficialTerminal(scope, binding)
     const createSessionCheckpoint = async (binding) => {
+      let res
       try {
         const client = createFleetApiClient()
-        if (typeof client?.timetravel?.createCheckpoint !== 'function') return { ok: false }
-        return await client.timetravel.createCheckpoint({
-          sessionId: binding?.sessionId || '',
-          paneId: binding?.paneId || binding?.sessionId || '',
-          cwd: binding?.cwd || binding?.workspacePath || '',
-        })
-      } catch {
-        return { ok: false }
+        res = typeof client?.timetravel?.createCheckpoint === 'function'
+          ? await client.timetravel.createCheckpoint({
+            sessionId: binding?.sessionId || '',
+            paneId: binding?.paneId || binding?.sessionId || '',
+            cwd: binding?.cwd || binding?.workspacePath || '',
+          })
+          : { ok: false, message: '当前后端不支持 Git 快照' }
+      } catch (error) {
+        res = { ok: false, message: String(error?.message || '创建 Git 快照失败') }
       }
+      // V26: say what happened (V25 gave no feedback at all).
+      try {
+        contextMenusService?.notify?.(res?.ok === true ? '已创建 Git 快照' : (res?.message || '创建 Git 快照失败'), res?.ok === true)
+      } catch { /* feedback is best-effort */ }
+      return res
     }
     const openSyncHub = () => openMainFleet(scope)
     const clearLegacyFleetViewPreference = (sessionId) => {
@@ -495,7 +558,9 @@ function registerFleet(ctx) {
       }
     }
     openNativeSessionRef = openBridgedSession
-    const startNativeDshSession = (cwd = '') => {
+    const startNativeDshSession = (cwd = '', options = undefined) => {
+      const prompt = typeof options?.prompt === 'string' && options.prompt.trim() !== '' ? options.prompt : null
+      const startOptions = prompt === null ? undefined : { prompt, whenDraftExists: 'replace' }
       try {
         const layout = layoutService ?? safeProp(scope, 'layout')
         if (typeof layout?.selectPanel === 'function') {
@@ -506,7 +571,7 @@ function registerFleet(ctx) {
       } catch { /* dismissing global panel is optional */ }
       try {
         const uiWs = uiWorkspaceService ?? safeProp(scope, 'uiWorkspace') ?? safeProp(ctx, 'uiWorkspace')
-        if (typeof uiWs?.startSession !== 'function') return
+        if (typeof uiWs?.startSession !== 'function') return false
         const target = typeof cwd === 'string' ? cwd.trim().replace(/\/+$/, '') : ''
         const wsSvc = workspacesService ?? safeProp(scope, 'workspaces') ?? safeProp(ctx, 'workspaces')
         const wsItems = Array.isArray(wsSvc?.list?.getSnapshot?.()?.items) ? wsSvc.list.getSnapshot().items : []
@@ -527,10 +592,13 @@ function registerFleet(ctx) {
             }
           }
         }
-        if (matchedWs?.id) uiWs.startSession(matchedWs.id)
-        else uiWs.startSession()
+        if (matchedWs?.id) uiWs.startSession(matchedWs.id, startOptions)
+        else uiWs.startSession(undefined, startOptions)
+        return true
       } catch { /* host uiWorkspace.startSession is optional */ }
+      return false
     }
+    nativeStarterRef = startNativeDshSession
     try {
       scope.effect?.(() => registerBridgeNavigator(openBridgedSession), 'fleet: register bridge navigator')
       scope.effect?.(() => registerBridgeNativeDshStarter(startNativeDshSession), 'fleet: register bridge native dsh starter')
@@ -682,7 +750,20 @@ function registerFleet(ctx) {
     }, (props) => React.createElement(AcpInlineAlert, {
       ...props,
       hasHostUserQuestions,
+      onForkToNative: ({ contextText, cwd }) => startNativeDshSession(cwd || '', { prompt: contextText }),
     }))
+    // V26 §3.3: ACP session header capsule (引擎 · 续聊等级 + 重连/导入历史/Git 快照; 0 DOM on non-ACP sessions).
+    bridgeEffect('fleet: register acp session header badge', 'conversation.session.header.actions', {
+      name: 'conversation.session.header.actions', id: 'fleet-acp-header', order: 85, label: () => 'ACP 引擎状态',
+      inject: (sessionId) => ({ sessionId }),
+    }, (props) => React.createElement(AcpSessionHeaderBadge, {
+      ...props,
+      onCreateCheckpoint: createSessionCheckpoint,
+    }))
+    // V26: a glance from any conversation — rendered only while some agent needs you (0 DOM otherwise).
+    bridgeEffect('fleet: register needs-you header chip', 'conversation.session.header.actions', {
+      name: 'conversation.session.header.actions', id: 'fleet-needs-you', order: 90, label: () => 'Agent 需要你',
+    }, () => React.createElement(FleetNeedsYouChip, { onOpenInbox: () => openInboxPane(scope) }))
     bridgeEffect('fleet: register model selector engine options', 'conversation.input.model.options', {
       name: 'conversation.input.model.options', id: 'fleet-model-engine-options', order: 40,
       inject: (sessionId) => ({ sessionId, cwd: resolveSessionCwd(sessionId) }),
@@ -723,6 +804,10 @@ function registerFleet(ctx) {
   }
 
   const registerWorkspaceContextMenu = (contextMenus, scope) => {
+    contextMenusService = contextMenus ?? null
+    scope.effect?.(() => () => {
+      if (contextMenusService === contextMenus) contextMenusService = null
+    }, 'fleet: bind context menu service')
     try {
       const disposeWs = contextMenus?.register?.({
         id: 'fleet-bridge-workspace-menu',
@@ -747,42 +832,8 @@ function registerFleet(ctx) {
         ],
       })
       if (typeof disposeWs === 'function') scope.effect?.(() => disposeWs, 'fleet: workspace context menu')
-      const disposeSess = contextMenus?.register?.({
-        id: 'fleet-bridge-session-menu',
-        target: 'session',
-        order: 20,
-        resolve: ({ sessionId }) => {
-          const binding = getBindingForSession(sessionId) ?? (isFleetBridgeSessionId(sessionId) ? getBridgeSessionDescriptor(sessionId) : null)
-          if (!binding) return []
-          return [
-            {
-              id: 'fleet-bridge-session-checkpoint',
-              label: 'Git 快照',
-              run: () => createFleetApiClient().timetravel?.createCheckpoint?.({
-                sessionId,
-                paneId: binding.paneId || sessionId,
-                cwd: binding.cwd || binding.workspacePath || '',
-              }),
-            },
-            {
-              id: 'fleet-bridge-session-terminal',
-              label: '打开真终端',
-              run: () => openOfficialTerminal(scope, binding),
-            },
-            {
-              id: 'fleet-bridge-session-hide',
-              label: '在工作区中隐藏（不杀进程）',
-              run: () => hideBridgedSession(sessionId),
-            },
-            {
-              id: 'fleet-bridge-session-locate',
-              label: '在 Agent 舰队中定位',
-              run: () => openMainFleet(scope, binding.paneId || binding.sessionId),
-            },
-          ]
-        },
-      })
-      if (typeof disposeSess === 'function') scope.effect?.(() => disposeSess, 'fleet: session context menu')
+      // V26: no `session` contribution — the session menu slot below already renders Git 快照 / 打开真终端 / 隐藏 /
+      // 在舰队中查看 into the same popup, and registering both showed every entry twice.
     } catch (error) {
       console.warn('[dsh-fleet] optional workspace context menu unavailable:', error)
     }
@@ -836,11 +887,13 @@ function registerFleet(ctx) {
     function RightPaneBody({ useTabInfo }) {
       const info = useTabInfo ? useTabInfo() : null
       const paneId = parseFleetPaneAddress(info?.tab?.contentId)
+      const initialTab = parseFleetPaneTab(info?.tab?.contentId)
       return React.createElement(
         FleetErrorBoundary,
         null,
         React.createElement(FleetPaneView, {
           paneId: paneId ?? '',
+          initialTab,
           onOpenMain: (id) => openMainFleet(scope, id),
           onOpenPane: (id) => openRightPane(scope, id),
           onHandoffContinue: handoffContinue(scope),
@@ -865,6 +918,57 @@ function registerFleet(ctx) {
       name: 'sidebar.right.pane.tab.title',
       key: FLEET_PANE_TAB_ID,
     }, RightPaneTitle)), 'fleet: register right pane title')
+
+    /* V26: 「Agent 收件箱」— a right-sidebar page type offered on the guide page, kept mounted so its stream and
+       screens survive tab switches. Older hosts without guide / keepMounted still get the plain page type. */
+    const inboxDefinition = {
+      id: FLEET_INBOX_TAB_ID,
+      kind: FLEET_INBOX_KIND,
+      priority: 'extension',
+      keepMounted: true,
+      title: () => 'Agent 收件箱',
+      guide: [{
+        id: 'fleet-inbox',
+        order: 40,
+        title: () => 'Agent 收件箱',
+        description: () => '需要你审批或刚完成的 Agent，在这里就地处理',
+        icon: IconBot,
+      }],
+    }
+    scope.effect(() => {
+      try {
+        return scope.sidebarRightTabs.register(inboxDefinition)
+      } catch (error) {
+        const { guide: _guide, keepMounted: _keepMounted, ...plain } = inboxDefinition
+        try {
+          return scope.sidebarRightTabs.register(plain)
+        } catch (fallbackError) {
+          console.warn('[dsh-fleet] optional inbox page type unavailable:', fallbackError ?? error)
+          return () => {}
+        }
+      }
+    }, 'fleet: register inbox page type')
+
+    function InboxBody() {
+      return React.createElement(
+        FleetErrorBoundary,
+        null,
+        React.createElement(FleetInboxPane, {
+          onViewPane: (id) => openRightPane(scope, id),
+          onOpenFleet: () => openMainFleet(scope),
+        }),
+      )
+    }
+
+    scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
+      name: 'sidebar.right.pane.tab',
+      key: FLEET_INBOX_TAB_ID,
+    }, InboxBody)), 'fleet: register inbox body')
+
+    scope.effect(() => scope.slots.inject('sidebar.right.pane.tab.title', () => scope.slots.register({
+      name: 'sidebar.right.pane.tab.title',
+      key: FLEET_INBOX_TAB_ID,
+    }, FleetInboxTitle)), 'fleet: register inbox title')
   })
 
   /* 5. `/fleet` Command & `⌘⌥A` Global Attention Jump Shortcut */
@@ -884,9 +988,12 @@ function registerFleet(ctx) {
   ctx.inject(['shortcuts', 'sidebarRight'], (scope) => {
     scope.effect(() => {
       const shortcuts = scope.shortcuts
-      const binding = { code: 'KeyA', modifiers: ['primary', 'alt'] }
-      const { issue, conflicts } = shortcuts.describeBinding?.(binding) ?? { issue: null, conflicts: [] }
-      if (issue !== null || (Array.isArray(conflicts) && conflicts.length > 0)) return undefined
+      // V26: V25 bound ⌘⌥A, which the host's own 「归档会话」 uses on web (⌘⇧A on desktop): it silently never
+      // registered. Try candidates on this device and bind the first one the host accepts with no overlap.
+      const picked = pickFreeBinding(shortcuts)
+      if (picked === null) return undefined
+      attentionShortcutKeys = picked.keys
+      const binding = picked.binding
       const defaults = {
         'desktop:macos': binding,
         'desktop:windows': binding,
@@ -894,22 +1001,30 @@ function registerFleet(ctx) {
         'web:macos': binding,
         'web:windows': binding,
       }
-      return shortcuts.register({
+      const dispose = shortcuts.register({
         id: 'fleet.attention',
-        label: () => 'Agent 舰队：跳到下一个待处理 Agent',
-        aliases: ['fleet attention', 'next blocked agent'],
+        label: () => 'Agent 舰队：下一个需要你处理的 Agent',
+        aliases: ['fleet attention', 'next blocked agent', 'agent inbox'],
         defaults,
         regions: ['page', 'editable', 'terminal'],
         modals: [],
         resolve: () => ({
           status: 'handled',
           run: () => {
-            openMainFleet(scope)
-            jumpBus.trigger()
+            // On the Fleet page: select the next agent on the desk. Anywhere else: open the inbox beside the chat.
+            const layout = layoutService ?? safeProp(scope, 'layout')
+            let fleetVisible = false
+            try { fleetVisible = layout?.getSelectedPanel?.() === FLEET_PANEL_KEY } catch { fleetVisible = false }
+            if (fleetVisible) jumpBus.trigger()
+            else openInboxPane(scope)
           },
         }),
       })
-    }, 'fleet: register attention jump shortcut')
+      return () => {
+        attentionShortcutKeys = []
+        if (typeof dispose === 'function') dispose()
+      }
+    }, 'fleet: register attention shortcut')
   })
 }
 

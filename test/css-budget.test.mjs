@@ -7,7 +7,8 @@ import fs from 'node:fs'
 // (12a-roster), roster + swimlanes + pulse + watch wall (12b-stage-trace) and the Nodes rework (13-connections).
 // The cap stays BELOW the pre-V26 total (184,451 B): V26 ships strictly more UI in less CSS than V25 did.
 // (The looser historical caps in the older vNN tests all stay satisfied by this one.)
-export const CSS_TOTAL_CAP = 182_000
+// Reviewed raise (V26 Phase 3): + Agent 收件箱 pane and the needs-you header chip (~1.5 KB). Still below 184,451 B.
+export const CSS_TOTAL_CAP = 184_000
 
 test('modular CSS stays within budget', () => {
   const files = fs.readdirSync(new URL('../src/ui/styles/', import.meta.url)).filter((file) => file.endsWith('.css'))

@@ -143,7 +143,7 @@ test('stylesheet stays within the lane budget: 13 files, +6,000 B at most over t
   const BASELINE = 6_886 // 13-connections.css at the start of this lane
   assert.ok(size - BASELINE <= 6_000, `13-connections.css grew by ${size - BASELINE} B (lane budget 6,000 B)`)
   const total = files.reduce((sum, f) => sum + fs.statSync(path.join(dir, f)).size, 0)
-  assert.ok(total <= 182_000, `total CSS ${total} B (repo cap, see test/css-budget.test.mjs)`)
+  assert.ok(total <= 184_000, `total CSS ${total} B (repo cap, see test/css-budget.test.mjs)`)
   const css = read('src/ui/styles/13-connections.css')
   assert.equal(css.includes('backdrop-filter'), false)
   assert.equal(css.includes('--dsw-'), false)
