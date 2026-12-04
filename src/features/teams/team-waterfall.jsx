@@ -1,6 +1,6 @@
 /**
  * Reusable Multi-Agent Concurrent Trajectory Waterfall & Anomaly Strip.
- * Shared by TeamsView (`编队轨迹瀑布`) and MonitorView (`轨迹异常`).
+ * Shared by TeamsView (`团队轨迹瀑布`) and MonitorView (`轨迹异常`).
  */
 import { useMemo, useState } from 'react'
 import {

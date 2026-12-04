@@ -1,5 +1,5 @@
 /**
- * Opaque Slide-Over Team Launcher Drawer for V19 Agent Teams.
+ * Opaque slide-over launcher for a new 团队 (V19 Agent Teams).
  */
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -17,9 +17,9 @@ export const DEFAULT_TEAM_BLUEPRINTS = Object.freeze([
   {
     id: 'fullstack-squad',
     name: '全栈混编小队',
-    description: 'DSH 原生 Lead 负责拆解调度，ACP 编码与调研并行推进，Herdr 独立审校。',
+    description: 'DSH 原生负责人负责拆解调度，ACP 编码与调研并行推进，Herdr 独立审校。',
     members: [
-      { id: 'lead', name: 'DSH 原生 Lead', role: 'lead', runtime: 'dsh-native', engineKind: 'dsh' },
+      { id: 'lead', name: 'DSH 原生负责人', role: 'lead', runtime: 'dsh-native', engineKind: 'dsh' },
       { id: 'coder', name: 'Codex ACP 编码手', role: 'teammate', runtime: 'acp', engineKind: 'codex' },
       { id: 'researcher', name: 'Claude Code ACP 调研手', role: 'teammate', runtime: 'acp', engineKind: 'claude' },
       { id: 'reviewer', name: 'Herdr 审校', role: 'teammate', runtime: 'herdr', engineKind: 'claude' },
@@ -36,10 +36,10 @@ export const DEFAULT_TEAM_BLUEPRINTS = Object.freeze([
   },
   {
     id: 'parallel-research',
-    name: '并行调研编队',
-    description: 'DSH 原生 Lead 统筹问题拆解，两名子代理并行检索代码与外部资料。',
+    name: '并行调研团队',
+    description: 'DSH 原生负责人统筹问题拆解，两名子代理并行检索代码与外部资料。',
     members: [
-      { id: 'lead', name: 'DSH 原生 Lead', role: 'lead', runtime: 'dsh-native', engineKind: 'dsh' },
+      { id: 'lead', name: 'DSH 原生负责人', role: 'lead', runtime: 'dsh-native', engineKind: 'dsh' },
       { id: 'scout-a', name: '并行调研专家 A', role: 'teammate', runtime: 'dsh-subagent', engineKind: 'dsh-subagent' },
       { id: 'scout-b', name: '并行调研专家 B', role: 'teammate', runtime: 'dsh-subagent', engineKind: 'dsh-subagent' },
     ],
@@ -87,7 +87,7 @@ export function TeamLauncherDrawer({
   async function handleSubmit(e) {
     e.preventDefault()
     if (submitting) return
-    const teamName = name.trim() || activeBlueprint?.name || '新建编队'
+    const teamName = name.trim() || activeBlueprint?.name || '新建团队'
     setErrorText('')
     setSubmitting(true)
     try {
@@ -98,10 +98,10 @@ export function TeamLauncherDrawer({
         worktree: Boolean(worktree),
         members: Array.isArray(activeBlueprint?.members) ? activeBlueprint.members : undefined,
       })
-      if (res && res.ok === false) { setErrorText(res.message || res.error || '创建编队失败'); return }
+      if (res && res.ok === false) { setErrorText(res.message || res.error || '创建团队失败'); return }
       onClose?.()
     } catch (err) {
-      setErrorText(err?.message || '创建编队失败')
+      setErrorText(err?.message || '创建团队失败')
     } finally {
       setSubmitting(false)
     }
@@ -111,20 +111,20 @@ export function TeamLauncherDrawer({
 
   const drawerContent = (
     <div className="fl-team-bd" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.() }}>
-      <div className="fl-team-drawer fl-team-c" role="dialog" aria-modal="true" aria-label="新建 Agent 编队">
+      <div className="fl-team-drawer fl-team-c" role="dialog" aria-modal="true" aria-label="新建团队">
         <header className="fl-team-h fl-team-b">
           <strong className="fl-team-r">
             <IconNetwork size={15} />
-            <span>新建 Agent 编队</span>
+            <span>新建团队</span>
           </strong>
-          <button type="button" className="dsh-fleet-ghost-btn" onClick={onClose} aria-label="关闭新建编队抽屉">
+          <button type="button" className="dsh-fleet-ghost-btn" onClick={onClose} aria-label="关闭新建团队抽屉">
             <IconClose size={14} />
           </button>
         </header>
 
         <form className="fl-team-c fl-team-g" onSubmit={handleSubmit}>
           <div className="fl-team-c">
-            <strong className="fl-team-m">选择编队模板</strong>
+            <strong className="fl-team-m">选择团队模板</strong>
             {catalog.map((bp) => {
               const selected = bp.id === activeBlueprint?.id
               const bpMembers = Array.isArray(bp.members) ? bp.members : []
@@ -156,7 +156,7 @@ export function TeamLauncherDrawer({
 
           <div className="fl-team-c">
             <label className="fl-team-c fl-team-m">
-              <span>编队名称</span>
+              <span>团队名称</span>
               <input type="text" className="dsh-fleet-input" value={name} onChange={(e) => setName(e.target.value)} placeholder={activeBlueprint?.name || '例如：支付模块重构小队'} />
             </label>
             <label className="fl-team-c fl-team-m">
@@ -182,7 +182,7 @@ export function TeamLauncherDrawer({
                   <div key={m.id || idx} className="fl-team-msg fl-team-b">
                     <span>{m.name || m.id}</span>
                     <span className="fl-team-r">
-                      <span className={`fl-team-tag${isLead ? ' fl-team-ac' : ''}`}>{isLead ? 'Team Lead' : 'Teammate'}</span>
+                      <span className={`fl-team-tag${isLead ? ' fl-team-ac' : ''}`}>{isLead ? '负责人' : '成员'}</span>
                       <span className={`fl-team-tag ${rt.tone}`}>{rt.label}</span>
                     </span>
                   </div>
@@ -199,7 +199,7 @@ export function TeamLauncherDrawer({
               <button type="button" className="dsh-fleet-btn" onClick={onClose} disabled={submitting}>取消</button>
               <button type="submit" className="dsh-fleet-btn dsh-fleet-btn--primary" disabled={submitting}>
                 <IconPlay size={12} />
-                <span>{submitting ? '启动中...' : '启动编队'}</span>
+                <span>{submitting ? '启动中...' : '启动团队'}</span>
               </button>
             </div>
           </footer>

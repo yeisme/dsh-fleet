@@ -336,6 +336,15 @@ export function IconStop({ size = 14, ...props }) {
   )
 }
 
+export function IconPause({ size = 14, ...props }) {
+  return (
+    <Svg size={size} {...props}>
+      <rect x="4" y="3.5" width="2.75" height="9" rx="1" fill="currentColor" stroke="none" />
+      <rect x="9.25" y="3.5" width="2.75" height="9" rx="1" fill="currentColor" stroke="none" />
+    </Svg>
+  )
+}
+
 export function IconArrowDown({ size = 14, ...props }) {
   return (
     <Svg size={size} strokeWidth="1.8" {...props}>

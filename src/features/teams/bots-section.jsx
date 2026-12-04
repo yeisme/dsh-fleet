@@ -49,9 +49,9 @@ export const BOT_PRESET_OPTIONS = Object.freeze([
     name: '飞书群机器人',
     kind: 'im',
     avatarTone: 'blue',
-    description: '接收编队告警、审批卡片并支持群内 @bot 双向协同',
+    description: '接收团队告警、审批卡片并支持群内 @bot 双向协同',
     commands: Object.freeze([
-      Object.freeze({ name: '/status', description: '查询当前编队与主机状态' }),
+      Object.freeze({ name: '/status', description: '查询当前团队与主机状态' }),
       Object.freeze({ name: '/report', description: '推送今日交付与费用摘要' }),
       Object.freeze({ name: '/approve', description: '远程确认待审批项' }),
     ]),
@@ -399,7 +399,8 @@ export function BotConnectSheet({ onRegister }) {
       <div className="connections-card-title"><IconPlus size={13} /><span>接入新 Bot</span></div>
       <div
         data-bot-preset-bar="true"
-        style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}
+        className="fl-team-r fl-team-w"
+        style={{ marginBottom: 10 }}
       >
         {BOT_PRESET_OPTIONS.map((preset) => {
           const active = activePresetId === preset.templateId
@@ -407,17 +408,10 @@ export function BotConnectSheet({ onRegister }) {
             <button
               key={preset.templateId}
               type="button"
-              className={`connections-link${active ? ' is-active' : ''}`}
+              className={`connections-link fl-bots-sm fl-bots-pill${active ? ' is-active' : ''}`}
               data-bot-preset={preset.templateId}
               aria-pressed={active}
               onClick={() => applyPreset(preset)}
-              style={{
-                padding: '4px 9px',
-                fontSize: 11.5,
-                borderRadius: 999,
-                borderColor: active ? 'var(--fl-accent)' : undefined,
-                color: active ? 'var(--fl-accent)' : undefined,
-              }}
             >
               <span>{preset.name}</span>
             </button>
@@ -430,27 +424,23 @@ export function BotConnectSheet({ onRegister }) {
         <label>类型<AppleSelect value={kind} onChange={setKind} ariaLabel="Bot 类型" options={[{ value: 'webhook', label: 'webhook' }, { value: 'daemon', label: 'daemon' }, { value: 'im', label: 'im' }]} /></label>
         <label>说明（可选）<input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="CI 审批与状态播报" /></label>
         {commands.length > 0 && (
-          <div
-            data-bot-preset-commands="true"
-            style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, fontSize: 11, color: 'var(--fl-text-3)' }}
-          >
+          <div data-bot-preset-commands="true" className="fl-team-r fl-team-w fl-team-g4 fl-team-d">
             <span>预设指令：</span>
             {commands.map((cmd) => (
-              <span key={cmd.name} className="connections-chip" style={{ fontSize: 10.5, padding: '1px 6px' }}>{cmd.name}</span>
+              <span key={cmd.name} className="connections-chip fl-bots-chip">{cmd.name}</span>
             ))}
           </div>
         )}
         <button className="connections-primary" type="submit" disabled={!id.trim()}><IconPlus size={12} /><span>注册 Bot</span></button>
       </form>
       <div style={{ marginTop: 10, borderTop: '1px solid var(--fl-edge)', paddingTop: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+        <div className="fl-team-b fl-team-w">
           <button
             type="button"
-            className="connections-link"
+            className="connections-link fl-bots-sm"
             data-bot-curl-toggle="true"
             aria-expanded={showCurl}
             onClick={() => setShowCurl((open) => !open)}
-            style={{ fontSize: 11.5 }}
           >
             <IconCommand size={11} />
             <span>一键复制 Webhook / 心跳接入示例 (curl)</span>
@@ -458,10 +448,9 @@ export function BotConnectSheet({ onRegister }) {
           {showCurl && (
             <button
               type="button"
-              className="connections-link"
+              className="connections-link fl-bots-sm"
               data-bot-curl-copy="true"
               onClick={copyCurlSnippet}
-              style={{ fontSize: 11 }}
             >
               {copiedCurl ? <IconCheck size={11} /> : <IconCopy size={11} />}
               <span>{copiedCurl ? '已复制示例' : '复制 curl'}</span>
@@ -491,7 +480,7 @@ export function BotConnectSheet({ onRegister }) {
       </div>
       {token && (
         <div className="connections-secret" data-bot-connect-secret="true">
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div className="fl-team-b fl-team-g8">
             <strong>令牌仅显示这一次</strong>
             <button type="button" className="connections-link" onClick={copyToken}>
               {copied ? <IconCheck size={11} /> : <IconCopy size={11} />}
@@ -881,8 +870,8 @@ export function BotsSection({
               minWidth: 0,
             }}
           >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 10px 8px', borderBottom: '1px solid var(--fl-edge)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 8px', border: '1px solid var(--fl-edge)', borderRadius: 'var(--fl-r-md)', background: 'var(--fl-bg-panel-solid)' }}>
+            <div className="fl-team-c fl-team-g8" style={{ padding: '10px 10px 8px', borderBottom: '1px solid var(--fl-edge)' }}>
+              <div className="fl-team-r" style={{ padding: '5px 8px', border: '1px solid var(--fl-edge)', borderRadius: 'var(--fl-r-md)', background: 'var(--fl-bg-panel-solid)' }}>
                 <IconSearch size={12} />
                 <input
                   type="text"
@@ -894,7 +883,7 @@ export function BotsSection({
                   style={{ border: 0, outline: 0, background: 'transparent', color: 'var(--fl-text-1)', fontSize: 12, width: '100%', minWidth: 0 }}
                 />
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }} role="tablist" aria-label="Bot 状态筛选">
+              <div className="fl-team-r fl-team-g4" role="tablist" aria-label="Bot 状态筛选">
                 {[
                   { id: 'all', label: '全部' },
                   { id: 'online', label: '在线' },
@@ -908,16 +897,9 @@ export function BotsSection({
                       role="tab"
                       aria-selected={active}
                       data-bots-filter={tab.id}
-                      className={`connections-link${active ? ' is-active' : ''}`}
+                      className={`connections-link fl-bots-sm${active ? ' is-active' : ''}`}
                       onClick={() => setStatusFilter(tab.id)}
-                      style={{
-                        flex: 1,
-                        justifyContent: 'center',
-                        padding: '3px 6px',
-                        fontSize: 11,
-                        borderColor: active ? 'var(--fl-accent)' : undefined,
-                        color: active ? 'var(--fl-accent)' : undefined,
-                      }}
+                      style={{ flex: 1, justifyContent: 'center' }}
                     >
                       {tab.label}
                     </button>
@@ -947,45 +929,30 @@ export function BotsSection({
                       data-bot-item={bot.id}
                       data-bot-online={online ? 'true' : 'false'}
                       aria-selected={isSelected}
+                      className="fl-bots-item"
                       onClick={() => setSelectedBotId(bot.id)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 9,
-                        width: '100%',
-                        padding: '8px 9px',
-                        border: isSelected ? '1px solid var(--fl-edge-strong)' : '1px solid transparent',
-                        borderRadius: 'var(--fl-r-md)',
-                        background: isSelected ? 'var(--fl-bg-sheet-solid)' : 'transparent',
-                        color: 'var(--fl-text-1)',
-                        textAlign: 'left',
-                        cursor: 'pointer',
-                      }}
                     >
-                      <div style={{ position: 'relative', flexShrink: 0 }}>
+                      <div className="fl-bots-av">
                         <IconTile icon={IconBot} tone={pickBotAvatarTone(bot)} size={34} />
-                        <span
-                          className={`connections-status-dot connections-status-dot--${online ? 'ok' : 'warn'}`}
-                          style={{ position: 'absolute', right: -1, bottom: -1, width: 8, height: 8, border: '1.5px solid var(--fl-bg-panel-solid)' }}
-                        />
+                        <span className={`connections-status-dot connections-status-dot--${online ? 'ok' : 'warn'}`} />
                       </div>
-                      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                          <strong style={{ fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <div className="fl-team-c fl-team-f1 fl-team-g2">
+                        <div className="fl-team-b fl-team-g4">
+                          <strong className="fl-team-t" style={{ fontSize: 12.5, fontWeight: 600 }}>
                             {bot.name || bot.id}
                           </strong>
                           {relClock && (
-                            <span style={{ fontSize: 10.5, color: 'var(--fl-text-3)', flexShrink: 0 }}>{relClock}</span>
+                            <span className="fl-team-d" style={{ flexShrink: 0 }}>{relClock}</span>
                           )}
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--fl-text-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <div className="fl-team-d fl-team-t">
                           {lastSummary}
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 1 }}>
-                          <span className="connections-chip" style={{ fontSize: 10, padding: '1px 6px' }}>{bot.kind || 'webhook'}</span>
+                        <div className="fl-team-r fl-team-g4" style={{ marginTop: 1 }}>
+                          <span className="connections-chip fl-bots-chip">{bot.kind || 'webhook'}</span>
                           {teamCount > 0 && (
-                            <span className="connections-chip" data-bot-team-badge={teamCount} style={{ fontSize: 10, padding: '1px 6px' }}>
-                              {teamCount} 编队
+                            <span className="connections-chip fl-bots-chip" data-bot-team-badge={teamCount}>
+                              {teamCount} 个团队
                             </span>
                           )}
                         </div>
@@ -1019,10 +986,10 @@ export function BotsSection({
                     flexWrap: 'wrap',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                  <div className="fl-team-r" style={{ gap: 9 }}>
                     <IconTile icon={IconBot} tone={pickBotAvatarTone(selectedBot)} size={30} />
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <div className="fl-team-r fl-team-w">
                         <strong style={{ fontSize: 13.5, fontWeight: 620 }}>{selectedBot.name || selectedBot.id}</strong>
                         <span className={`connections-status-pill connections-status-pill--${selectedOnline ? 'ok' : 'warn'}`}>
                           {selectedOnline ? '在线' : '离线'} · {selectedBot.status || 'unknown'}
@@ -1041,7 +1008,7 @@ export function BotsSection({
                         ))}
                       </div>
                       {selectedBot.description && (
-                        <div style={{ fontSize: 11.5, color: 'var(--fl-text-3)', marginTop: 2 }}>{selectedBot.description}</div>
+                        <div className="fl-team-d" style={{ marginTop: 2 }}>{selectedBot.description}</div>
                       )}
                     </div>
                   </div>
@@ -1107,7 +1074,7 @@ export function BotsSection({
                     flexWrap: 'wrap',
                   }}
                 >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--fl-text-3)' }}>
+                  <span className="fl-team-r fl-team-g4 fl-team-d">
                     <IconCommand size={11} />
                     <span>快捷指令</span>
                   </span>
@@ -1115,7 +1082,7 @@ export function BotsSection({
                     <button
                       key={cmd.name}
                       type="button"
-                      className="connections-link"
+                      className="connections-link fl-bots-sm fl-bots-pill"
                       data-bot-cmd={cmd.name}
                       title={cmd.description || cmd.name}
                       disabled={sending}
@@ -1126,7 +1093,6 @@ export function BotsSection({
                         mentions: [],
                         replyTo: null,
                       })}
-                      style={{ padding: '2px 8px', fontSize: 11, borderRadius: 999 }}
                     >
                       {cmd.name}
                     </button>
@@ -1168,44 +1134,31 @@ export function BotsSection({
                 minWidth: 0,
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <div className="fl-team-b">
+                <div className="fl-team-r fl-team-g4">
                   <button
                     type="button"
-                    className="connections-link"
+                    className={`connections-link fl-bots-sm${drawerTab === 'config' ? ' is-active' : ''}`}
                     data-bots-drawer-tab="config"
                     onClick={() => setDrawerTab('config')}
-                    style={{
-                      padding: '4px 8px',
-                      fontSize: 11.5,
-                      borderColor: drawerTab === 'config' ? 'var(--fl-accent)' : undefined,
-                      color: drawerTab === 'config' ? 'var(--fl-accent)' : undefined,
-                    }}
                   >
                     配置与通知
                   </button>
                   <button
                     type="button"
-                    className="connections-link"
+                    className={`connections-link fl-bots-sm${drawerTab === 'register' ? ' is-active' : ''}`}
                     data-bots-drawer-tab="register"
                     onClick={() => setDrawerTab('register')}
-                    style={{
-                      padding: '4px 8px',
-                      fontSize: 11.5,
-                      borderColor: drawerTab === 'register' ? 'var(--fl-accent)' : undefined,
-                      color: drawerTab === 'register' ? 'var(--fl-accent)' : undefined,
-                    }}
                   >
                     接入新 Bot
                   </button>
                 </div>
                 <button
                   type="button"
-                  className="connections-link"
+                  className="connections-link fl-bots-sm"
                   aria-label="关闭配置抽屉"
                   data-bots-drawer-close="true"
                   onClick={() => setDrawerOpen(false)}
-                  style={{ padding: '4px 6px' }}
                 >
                   <IconClose size={12} />
                 </button>
@@ -1237,7 +1190,7 @@ export function BotsSection({
                         </button>
                         {rotatedToken && (
                           <div className="connections-secret" data-bots-rotated-secret="true">
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <div className="fl-team-b fl-team-g8">
                               <strong>令牌仅显示这一次</strong>
                               <button type="button" className="connections-link" onClick={handleCopyRotatedToken}>
                                 {copiedToken ? <IconCheck size={11} /> : <IconCopy size={11} />}
@@ -1254,7 +1207,7 @@ export function BotsSection({
                           <IconClock size={13} />
                           <span>心跳与指令摘要</span>
                         </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--fl-text-2)' }}>
+                        <div className="fl-team-c fl-team-g4 fl-team-m">
                           <div>类型：{selectedBot.kind || 'webhook'} · 状态：{selectedBot.status || 'unknown'}</div>
                           <div>最近心跳：{formatRelativeClock(selectedBot.lastHeartbeatAt) || '暂无记录'}</div>
                           <div>已注册指令：{botCommands.map((c) => c.name).join('、')}</div>

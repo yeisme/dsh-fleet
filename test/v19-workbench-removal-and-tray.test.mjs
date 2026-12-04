@@ -317,7 +317,7 @@ describe('V19 Component Rendering & Shell Contracts', { skip: !hasBun && 'bun is
 
     const teamsPane = collectNodes(expandedTree, (n) => n.props?.['data-fleet-view'] === 'teams')
     assert.equal(teamsPane.length, 1, 'TeamsView should mount cleanly with data-fleet-view="teams"')
-    assert.match(textOf(teamsPane[0]), /新建编队|编队/)
+    assert.match(textOf(teamsPane[0]), /新建团队|团队/)
 
     // Custom TeamsViewComponent prop mounts cleanly
     let customMounted = false

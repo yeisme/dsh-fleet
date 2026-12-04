@@ -1,12 +1,18 @@
 /**
- * V19/V22-B Agent Teams Workspace (`编队管理` + Feishu/WeChat-Style Group Chat Workbench).
+ * 团队协作 (V19/V22-B Agent Teams Workspace): 团队总览与成员、共享任务板、团队轨迹瀑布、Feishu/WeChat 风格的团队消息，
+ * and 外部 Bot 与通知.
+ *
+ * V26: a calm header (nothing team-related while in Bots mode), one compact row per member, and 「查看」 opens the member
+ * in the shared AgentViewport inside an in-page drawer, so approving, replying and interrupting never leave this page.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ensureFleetStyles } from '../../fleet/styles.js'
+import { useSeenMap } from '../../fleet/store-client.js'
 import {
   findBridgeSessionIdByPaneId,
   requestBridgeOpenSession,
 } from '../../bridge/fleet-bridge-store.js'
+import { formatSince, paneStateLabel } from '../../ui/viewport/agent-viewport.jsx'
 import {
   DshFileTypeIcon,
   DshSegmentedControl,
@@ -18,37 +24,39 @@ import {
   ImThreadDrawer,
 } from '../../ui/im/index.js'
 import {
+  IconAlert,
   IconAt,
   IconCheckCircle,
   IconChevronDown,
   IconChevronRight,
   IconClose,
-  IconExternal,
+  IconEye,
   IconFile,
   IconGitConflict,
-  IconMessage,
   IconNetwork,
   IconPanelRight,
+  IconPause,
   IconPin,
   IconPlay,
   IconPlus,
   IconRefresh,
-  IconStop,
   IconTransfer,
   IconTrash,
   IconWebhook,
 } from '../../fleet/icons.jsx'
 import { BotsSection } from './bots-section.jsx'
+import { MemberDrawer } from './member-drawer.jsx'
+import { MemberRow, shortPath } from './member-row.jsx'
 import { TeamTaskBoard } from './team-board.jsx'
 import { DEFAULT_TEAM_BLUEPRINTS, TeamLauncherDrawer } from './team-launcher-drawer.jsx'
 import { MultiAgentWaterfall } from './team-waterfall.jsx'
 
-export { BotsSection, TeamTaskBoard, TeamLauncherDrawer, MultiAgentWaterfall }
+export { BotsSection, MemberDrawer, MemberRow, TeamTaskBoard, TeamLauncherDrawer, MultiAgentWaterfall, shortPath }
 
 const SUB_TABS = Object.freeze([
   { id: 'overview', label: '总览与成员' },
   { id: 'board', label: '共享任务板' },
-  { id: 'waterfall', label: '编队轨迹瀑布' },
+  { id: 'waterfall', label: '团队轨迹瀑布' },
   { id: 'messages', label: '团队消息' },
 ])
 
@@ -73,9 +81,23 @@ const TEAM_SLASH_COMMANDS = Object.freeze([
   { name: 'handoff', description: '向 @成员 发送上下文交接消息（/handoff @成员 说明）' },
 ])
 
+/** States in which an interrupt means something (the same ones the viewport offers 中断 for). */
+const INTERRUPTIBLE_STATES = new Set(['needs-you', 'working', 'stalled'])
+/** Overview composer and message composer keep separate drafts (per team): typing in one never shows up in the other. */
+const EMPTY_DRAFT = Object.freeze({ text: '', atts: Object.freeze([]) })
+
+/** The live pane behind a member / waterfall track / board owner, however it is referenced. */
+function findLivePane(paneById, member) {
+  if (!member) return null
+  return (member.paneId && paneById.get(String(member.paneId)))
+    || (member.sessionId && paneById.get(String(member.sessionId)))
+    || (member.id && paneById.get(String(member.id)))
+    || null
+}
+
 function sourceMeta(source) {
   const s = String(source || '').toLowerCase()
-  if (s === 'dsh-native' || s === 'dsh') return { label: 'DSH 原生 Team', tone: 'fl-team-ac' }
+  if (s === 'dsh-native' || s === 'dsh') return { label: 'DSH 原生团队', tone: 'fl-team-ac' }
   if (s === 'swarm') return { label: 'Swarm', tone: 'fl-team-cy' }
   return { label: '跨引擎混编', tone: 'fl-team-tl' }
 }
@@ -110,10 +132,6 @@ function runtimeMeta(member) {
   return { label: 'Herdr', tone: 'fl-team-ok', kind: 'herdr' }
 }
 
-function isHerdrMember(member) {
-  return runtimeMeta(member).kind === 'herdr' && Boolean(member?.paneId)
-}
-
 function dotTone(status) {
   const s = String(status || '').toLowerCase()
   if (s === 'blocked') return 'blocked'
@@ -129,10 +147,6 @@ function taskStatusMeta(status) {
   if (s === 'in_progress' || s === 'running' || s === 'working') return { label: '进行中', tone: 'fl-team-ac' }
   if (s === 'blocked') return { label: '阻塞', tone: 'fl-team-er' }
   return { label: '待处理', tone: '' }
-}
-
-function formatPct(value) {
-  return typeof value === 'number' && Number.isFinite(value) ? `${Math.round(value)}%` : '—'
 }
 
 function formatCost(value) {
@@ -184,7 +198,7 @@ function deriveTeamsFromPanes(panes = []) {
     if (!p || p.agent === null) continue
     if (p.teamId) {
       const isDsh = String(p.runtime || '').startsWith('dsh') || String(p.id || '').startsWith('dsh:')
-      addToGroup(String(p.teamId), { name: p.teamName || `编队 ${p.teamId}`, source: isDsh ? 'dsh-native' : 'swarm' }, p)
+      addToGroup(String(p.teamId), { name: p.teamName || `团队 ${p.teamId}`, source: isDsh ? 'dsh-native' : 'swarm' }, p)
       continue
     }
     const rootKey = p.rootSessionId || p.parentSessionId || p.sessionId || null
@@ -200,7 +214,7 @@ function deriveTeamsFromPanes(panes = []) {
     const lead = list.find((p) => !p.parentSessionId) || list[0]
     for (const p of list) {
       addToGroup(`derived-${rootKey}`, {
-        name: lead?.title || lead?.agent?.name || `协作编队 ${rootKey.slice(0, 8)}`,
+        name: lead?.title || lead?.agent?.name || `协作团队 ${rootKey.slice(0, 8)}`,
         source: String(lead?.id || '').startsWith('dsh:') ? 'dsh-native' : 'swarm',
       }, p, p === lead ? 'lead' : 'teammate')
     }
@@ -329,29 +343,39 @@ export function TeamsView({
   onPinRight,
   onAct,
   onNavigateView,
+  onHandoff = null,
+  onOpenOfficialTerminal = null,
+  onOpenDshFile = null,
 }) {
   useEffect(() => { ensureFleetStyles() }, [])
+  const { seen, markSeen } = useSeenMap()
+  // The Fleet page re-renders on its own clock, so relative times ("3 分钟") stay fresh without a timer of our own.
+  const now = Date.now()
 
   const [snapshot, setSnapshot] = useState(null)
-  const [loading, setLoading] = useState(false)
+  // True until the first read settles: a slow host shows skeleton rows instead of flashing 「还没有团队」.
+  const [loading, setLoading] = useState(() => typeof transport?.getTeams === 'function')
+  const [loadError, setLoadError] = useState('')
   const [selectedTeamId, setSelectedTeamId] = useState(null)
   const [sectionMode, setSectionMode] = useState('teams')
   const [subTab, setSubTab] = useState('overview')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [drawerBlueprintId, setDrawerBlueprintId] = useState('')
-  const [confirmDisband, setConfirmDisband] = useState(false)
+  // At most one two-step confirm is armed at a time: 'disband' or `interrupt:<member>`. It disarms itself (effect below).
+  const [armedKey, setArmedKey] = useState(null)
   const [lifecycleBusy, setLifecycleBusy] = useState(false)
   const [msgSending, setMsgSending] = useState(false)
-  const [feedback, setFeedback] = useState('')
+  const [notice, setNotice] = useState(null)
+  // The pane shown in the member drawer (an AgentViewport); null = drawer closed.
+  const [viewPaneId, setViewPaneId] = useState(null)
   const [localMessages, setLocalMessages] = useState({})
   const [localMsgPatches, setLocalMsgPatches] = useState({})
   const [localTasks, setLocalTasks] = useState({})
   const [waterfall, setWaterfall] = useState(null)
   const [wfLoading, setWfLoading] = useState(false)
 
-  // V22-B Group Chat Workbench state
-  const [composerText, setComposerText] = useState('')
-  const [pendingAttachments, setPendingAttachments] = useState([])
+  // V22-B Group Chat Workbench state. Drafts are per team and per composer: `${teamId}:overview` / `${teamId}:chat`.
+  const [drafts, setDrafts] = useState({})
   const [replyTo, setReplyTo] = useState(null)
   const [msgFilter, setMsgFilter] = useState('all')
   const [pinExpanded, setPinExpanded] = useState(false)
@@ -364,6 +388,8 @@ export function TeamsView({
   const [checkpoints, setCheckpoints] = useState([])
 
   const chatMainRef = useRef(null)
+  // The row or button that opened the drawer, so closing it with Esc puts focus back where the person was.
+  const triggerRef = useRef(null)
 
   const paneById = useMemo(() => {
     const map = new Map()
@@ -382,12 +408,19 @@ export function TeamsView({
   }, [panes, bindings])
 
   const loadTeams = useCallback(async () => {
-    if (typeof transport?.getTeams !== 'function') return
+    if (typeof transport?.getTeams !== 'function') { setLoading(false); return }
     setLoading(true)
     try {
       const data = await transport.getTeams()
-      if (data && typeof data === 'object') setSnapshot(data)
-    } catch { /* graceful fallback */ } finally {
+      if (data && typeof data === 'object' && data.ok !== false) {
+        setSnapshot(data)
+        setLoadError('')
+      } else {
+        setLoadError((data && (data.message || data.error)) || '请检查连接后重试')
+      }
+    } catch (error) {
+      setLoadError(error?.message || '请检查连接后重试')
+    } finally {
       setLoading(false)
     }
   }, [transport])
@@ -417,7 +450,7 @@ export function TeamsView({
     const base = serverTeams.length > 0 ? serverTeams : deriveTeamsFromPanes(panes)
     return base.map((team) => {
       const members = (Array.isArray(team.members) ? team.members : []).map((m) => {
-        const live = (m.paneId && paneById.get(String(m.paneId))) || (m.sessionId && paneById.get(String(m.sessionId))) || (m.id && paneById.get(String(m.id))) || null
+        const live = findLivePane(paneById, m)
         if (!live) return m
         return {
           ...m,
@@ -475,16 +508,42 @@ export function TeamsView({
     [selectedTeam],
   )
 
+  // Everything scoped to one team (reply target, forward popover, open thread, armed confirms, the viewed member) is
+  // dropped when the selection changes, however it changed.
+  function resetTeamScope() {
+    setArmedKey(null)
+    setThreadParentId(null)
+    setReplyTo(null)
+    setForwardMsg(null)
+    setPreviewFile(null)
+    setViewPaneId(null)
+  }
+
+  function selectTeam(id) {
+    if (String(id) === String(selectedTeam?.id)) return
+    setSelectedTeamId(id)
+    resetTeamScope()
+  }
+
   useEffect(() => {
     if (selectedTeam && String(selectedTeam.id) !== String(selectedTeamId)) {
       setSelectedTeamId(selectedTeam.id)
-      setConfirmDisband(false)
-      setThreadParentId(null)
-      setReplyTo(null)
-      setForwardMsg(null)
-      setPreviewFile(null)
+      resetTeamScope()
     }
   }, [selectedTeam, selectedTeamId])
+
+  // A confirm is a moment, not a mode: it disarms itself (3 s for 中断, 5 s for 解散).
+  useEffect(() => {
+    if (!armedKey) return undefined
+    const timer = setTimeout(() => setArmedKey(null), armedKey === 'disband' ? 5000 : 3000)
+    return () => clearTimeout(timer)
+  }, [armedKey])
+
+  const viewedPane = viewPaneId ? (paneById.get(String(viewPaneId)) || null) : null
+  // The viewed agent went away (its pane left the fleet): close the drawer instead of leaving an empty viewport.
+  useEffect(() => {
+    if (viewPaneId && !paneById.has(String(viewPaneId))) setViewPaneId(null)
+  }, [viewPaneId, paneById])
 
   useEffect(() => {
     if (typeof transport?.listCheckpoints !== 'function' || !selectedTeam?.cwd) {
@@ -526,16 +585,39 @@ export function TeamsView({
     if (subTab === 'waterfall' && selectedTeam?.id) void loadWaterfall(selectedTeam.id)
   }, [subTab, selectedTeam?.id, loadWaterfall])
 
-  function flashNote(text) {
-    setFeedback(text)
-    setTimeout(() => setFeedback((cur) => (cur === text ? '' : cur)), 2800)
+  // A note is a short confirmation that clears itself. An error stays until it is dismissed or replaced, so a failed
+  // action is never silent.
+  function showNotice(text, tone) {
+    const next = { text, tone }
+    setNotice(next)
+    if (tone === 'ok') setTimeout(() => setNotice((cur) => (cur === next ? null : cur)), 2800)
   }
 
-  function appendComposerToken(token) {
+  function flashNote(text) {
+    showNotice(text, 'ok')
+  }
+
+  function flashError(text) {
+    showNotice(text, 'error')
+  }
+
+  const teamKey = selectedTeam ? String(selectedTeam.id) : ''
+  const activeSlot = subTab === 'overview' ? 'overview' : 'chat'
+  const draftOf = (slot) => drafts[`${teamKey}:${slot}`] || EMPTY_DRAFT
+
+  function patchDraft(slot, patch) {
+    const key = `${teamKey}:${slot}`
+    setDrafts((prev) => {
+      const cur = prev[key] || EMPTY_DRAFT
+      return { ...prev, [key]: { ...cur, ...(typeof patch === 'function' ? patch(cur) : patch) } }
+    })
+  }
+
+  function appendComposerToken(token, slot = activeSlot) {
     if (!token) return
-    setComposerText((prev) => {
-      const sep = prev && !/\s$/.test(prev) ? ' ' : ''
-      return `${prev}${sep}${token} `
+    patchDraft(slot, (cur) => {
+      const sep = cur.text && !/\s$/.test(cur.text) ? ' ' : ''
+      return { text: `${cur.text}${sep}${token} ` }
     })
   }
 
@@ -543,24 +625,24 @@ export function TeamsView({
     const fp = String(fileItem?.path || fileItem?.title || fileItem?.name || '').trim()
     if (!fp) return
     const title = fileItem?.title && !fileItem.title.includes('/') ? fileItem.title : (fp.split('/').pop() || fp)
-    setPendingAttachments((prev) => (
-      prev.some((a) => a.kind === 'file' && a.path === fp)
-        ? prev
-        : [...prev, { kind: 'file', id: fp, path: fp, title, subtitle: fileItem?.subtitle || '' }]
-    ))
-    appendComposerToken(`@${fp}`)
+    patchDraft('chat', (cur) => ({
+      atts: cur.atts.some((a) => a.kind === 'file' && a.path === fp)
+        ? cur.atts
+        : [...cur.atts, { kind: 'file', id: fp, path: fp, title, subtitle: fileItem?.subtitle || '' }],
+    }))
+    appendComposerToken(`@${fp}`, 'chat')
     flashNote(`已引用文件 ${title}`)
   }
 
   function referenceTaskInComposer(task) {
     if (!task?.id) return
     const title = task.subject || task.title || task.id
-    setPendingAttachments((prev) => (
-      prev.some((a) => a.kind === 'task' && a.id === task.id)
-        ? prev
-        : [...prev, { kind: 'task', id: task.id, title: `${task.id} ${title}`, status: task.status || '' }]
-    ))
-    appendComposerToken(`#${task.id}`)
+    patchDraft('chat', (cur) => ({
+      atts: cur.atts.some((a) => a.kind === 'task' && a.id === task.id)
+        ? cur.atts
+        : [...cur.atts, { kind: 'task', id: task.id, title: `${task.id} ${title}`, status: task.status || '' }],
+    }))
+    appendComposerToken(`#${task.id}`, 'chat')
     flashNote(`已关联任务 #${task.id}`)
   }
 
@@ -572,14 +654,47 @@ export function TeamsView({
     if (memberOrItem.paneId && typeof onPinRight === 'function') onPinRight(memberOrItem.paneId)
   }
 
+  /** 查看: show the member in the in-page viewport drawer. Items without a live pane keep the host's own open path. */
+  function openMemberViewport(item, event) {
+    const live = findLivePane(paneById, item)
+    if (!live) { handleOpenChat(item); return }
+    triggerRef.current = event?.currentTarget ?? null
+    setViewPaneId(String(live.id))
+  }
+
+  const closeMemberViewport = useCallback(() => {
+    setViewPaneId(null)
+    const trigger = triggerRef.current
+    triggerRef.current = null
+    if (trigger?.isConnected && typeof trigger.focus === 'function') trigger.focus()
+  }, [])
+
   async function handleInterruptMember(member) {
     const targetPane = member?.paneId || member?.id
     if (!targetPane) return
+    const label = member.name || targetPane
     try {
-      if (typeof onAct === 'function') await onAct({ pane: targetPane, verb: 'interrupt' })
-      else if (typeof transport?.act === 'function') await transport.act({ pane: targetPane, verb: 'interrupt' })
-      flashNote(`已向 ${member.name || targetPane} 发送中断指令`)
-    } catch { flashNote('发送中断失败') }
+      const request = { pane: targetPane, verb: 'interrupt' }
+      let res = null
+      if (typeof onAct === 'function') res = await onAct(request)
+      else if (typeof transport?.act === 'function') res = await transport.act(request)
+      else { flashError(`无法中断 ${label}：当前连接不支持`); return }
+      if (res?.ok === false) flashError(`中断 ${label} 失败：${res.message || res.error || res.reason || '请求被拒绝'}`)
+      else flashNote(`已向 ${label} 发送中断指令`)
+    } catch (error) {
+      flashError(`中断 ${label} 失败：${error?.message || '请求异常'}`)
+    }
+  }
+
+  /** 中断 is two-step: the first click arms (「再次点击确认中断」), the second one sends; the arm lapses after 3 s. */
+  function requestInterrupt(member) {
+    const key = `interrupt:${member.id || member.paneId}`
+    if (armedKey === key) {
+      setArmedKey(null)
+      void handleInterruptMember(member)
+    } else {
+      setArmedKey(key)
+    }
   }
 
   function focusMessageForMember(member) {
@@ -589,33 +704,35 @@ export function TeamsView({
   }
 
   async function handleLaunchTeam(spec) {
-    if (typeof transport?.createTeam !== 'function') return { ok: false, message: '当前连接暂不支持创建编队' }
+    if (typeof transport?.createTeam !== 'function') return { ok: false, message: '当前连接暂不支持创建团队' }
     const res = await transport.createTeam(spec)
     if (res?.ok === false) return res
     await loadTeams()
     const createdId = res?.team?.id || res?.id
-    if (createdId) setSelectedTeamId(createdId)
-    flashNote(`已启动编队「${spec.name}」`)
+    if (createdId) selectTeam(createdId)
+    flashNote(`已启动团队「${spec.name}」`)
     return { ok: true, ...res }
   }
 
   async function handleTeamLifecycle(action) {
     if (!selectedTeam || lifecycleBusy) return
-    if (typeof transport?.setTeamState !== 'function') { flashNote('当前连接暂不支持编队状态变更'); return }
+    if (typeof transport?.setTeamState !== 'function') { flashError('当前连接暂不支持团队状态变更'); return }
+    setArmedKey(null)
     setLifecycleBusy(true)
     try {
       const res = await transport.setTeamState(selectedTeam.id, { action })
-      if (res?.ok === false) flashNote(res.message || '操作失败')
+      if (res?.ok === false) flashError(res.message || res.error || '团队状态变更失败')
       else {
-        setConfirmDisband(false)
-        flashNote(action === 'disband' ? '编队已解散' : action === 'pause' ? '编队已暂停' : '编队已恢复')
+        flashNote(action === 'disband' ? '团队已解散' : action === 'pause' ? '团队已暂停' : '团队已恢复')
         await loadTeams()
       }
-    } catch { flashNote('编队状态变更失败') } finally { setLifecycleBusy(false) }
+    } catch (error) {
+      flashError(error?.message ? `团队状态变更失败：${error.message}` : '团队状态变更失败')
+    } finally { setLifecycleBusy(false) }
   }
 
   async function handleCreateTask(taskSpec) {
-    if (!selectedTeam) return { ok: false, message: '未选择编队' }
+    if (!selectedTeam) return { ok: false, message: '未选择团队' }
     if (typeof transport?.createTeamTask === 'function') {
       const res = await transport.createTeamTask(selectedTeam.id, taskSpec)
       if (res?.ok !== false) await loadTeams()
@@ -648,7 +765,7 @@ export function TeamsView({
     if (typeof transport?.sendTeamMessage === 'function') {
       const res = await transport.sendTeamMessage(selectedTeam.id, payload)
       if (res?.ok === false) {
-        flashNote(res.message || '消息发送失败')
+        flashError(res.message || '消息发送失败')
         return res
       }
       await loadTeams()
@@ -751,7 +868,7 @@ export function TeamsView({
         else flashNote('消息已发送')
       }
     } catch {
-      flashNote('消息发送失败')
+      flashError('消息发送失败')
     } finally {
       setMsgSending(false)
     }
@@ -768,7 +885,7 @@ export function TeamsView({
       }
       flashNote(nextPinned ? '已置顶到群公告' : '已取消置顶')
     } catch {
-      flashNote('更新置顶状态失败')
+      flashError('更新置顶状态失败')
     }
   }
 
@@ -786,7 +903,7 @@ export function TeamsView({
         await loadTeams()
       }
     } catch {
-      flashNote('更新确认状态失败')
+      flashError('更新确认状态失败')
     }
   }
 
@@ -797,7 +914,7 @@ export function TeamsView({
       let taskId = null
       if (typeof transport?.convertTeamMessageToTask === 'function') {
         const res = await transport.convertTeamMessageToTask(selectedTeam.id, msg.id, { subject })
-        if (res?.ok === false) { flashNote(res.message || '转为任务失败'); return }
+        if (res?.ok === false) { flashError(res.message || '转为任务失败'); return }
         taskId = res?.task?.id || res?.linkedTaskId || res?.id || null
         await loadTeams()
       } else {
@@ -807,7 +924,7 @@ export function TeamsView({
       }
       flashNote(taskId ? `已转为任务 #${taskId}` : '已转为共享任务')
     } catch {
-      flashNote('转为任务失败')
+      flashError('转为任务失败')
     }
   }
 
@@ -818,7 +935,7 @@ export function TeamsView({
     try {
       if (typeof transport?.forwardTeamMessage === 'function') {
         const res = await transport.forwardTeamMessage(selectedTeam.id, msg.id, target.payload)
-        if (res?.ok === false) { flashNote(res.message || '转发失败'); return }
+        if (res?.ok === false) { flashError(res.message || '转发失败'); return }
         await loadTeams()
       } else {
         await dispatchTeamMessage({
@@ -830,7 +947,7 @@ export function TeamsView({
       }
       flashNote(`已转发给 ${target.label}`)
     } catch {
-      flashNote('转发失败')
+      flashError('转发失败')
     }
   }
 
@@ -869,7 +986,7 @@ export function TeamsView({
       return
     }
     if (ref.kind === 'member') {
-      appendComposerToken(`@${ref.label || ref.id}`)
+      appendComposerToken(`@${ref.label || ref.id}`, 'chat')
     }
   }
 
@@ -879,8 +996,10 @@ export function TeamsView({
     [waterfall, selectedTeam, paneById],
   )
   const activeAnomalies = useMemo(() => (Array.isArray(activeWaterfall?.anomalies) ? activeWaterfall.anomalies : []), [activeWaterfall])
-  const leadMembers = useMemo(() => (selectedTeam?.members ?? []).filter((m) => m.role === 'lead'), [selectedTeam])
-  const teammateMembers = useMemo(() => (selectedTeam?.members ?? []).filter((m) => m.role !== 'lead'), [selectedTeam])
+  const orderedMembers = useMemo(() => {
+    const members = selectedTeam?.members ?? []
+    return [...members.filter((m) => m.role === 'lead'), ...members.filter((m) => m.role !== 'lead')]
+  }, [selectedTeam])
   const taskSubjectMap = useMemo(() => {
     const map = new Map()
     for (const t of selectedTeam?.tasks ?? []) if (t?.id) map.set(String(t.id), t.subject || t.title || '')
@@ -922,47 +1041,38 @@ export function TeamsView({
   }, [threadParentId, selectedTeam])
 
   const isPaused = selectedTeam?.state === 'paused' || selectedTeam?.paused === true
+  // More than three teams: the current one stays a pill and the rest live in an overflow menu, not a truncated strip.
+  const overflowTeams = primaryTeams.length > 3
+  const pillTeams = overflowTeams ? (selectedTeam && !selectedIsSolo ? [selectedTeam] : []) : primaryTeams
+  const overviewDraft = draftOf('overview')
+  const chatDraft = draftOf('chat')
   const activeCount = (selectedTeam?.members ?? []).filter((m) => m.status === 'working' || m.status === 'running').length
   const completedTasks = (selectedTeam?.tasks ?? []).filter((t) => t.status === 'completed' || t.status === 'done').length
   const totalCost = (selectedTeam?.members ?? []).reduce((sum, m) => sum + (Number.isFinite(m.costUsd) ? m.costUsd : 0), 0)
 
   const renderMemberRow = (member) => {
-    const rt = runtimeMeta(member)
-    const taskTitle = (member.currentTaskId && taskSubjectMap.get(String(member.currentTaskId))) || member.summary || member.cwd || '待命中'
+    const live = findLivePane(paneById, member)
+    // A member the fleet has no live pane for is described by the team snapshot's own status.
+    const pane = live || { id: member.paneId || member.id, agent: {}, status: member.status }
+    const state = paneStateLabel(pane, { seen, now })
+    const key = String(member.id || member.paneId)
     return (
-      <div key={member.id || member.paneId} className="fl-team-member">
-        <div className="fl-team-r">
-          <span className={`dsh-fleet-dot dsh-fleet-dot--${dotTone(member.status)}`} />
-          <div className="fl-team-c">
-            <div className="fl-team-r fl-team-w">
-              <strong className="fl-team-t">{member.name || member.id}</strong>
-              <span className={`fl-team-tag ${rt.tone}`}>{rt.label}</span>
-              {member.branch && <span className="fl-team-tag fl-team-mono">{member.branch}</span>}
-            </div>
-            <div className="fl-team-m fl-team-t">{taskTitle}</div>
-          </div>
-        </div>
-        <div className="fl-team-r fl-team-m dsh-fleet-num">
-          <span title="上下文占用">Ctx {formatPct(member.contextPercent)}</span>
-          <span title="累计花费">{formatCost(member.costUsd)}</span>
-        </div>
-        <div className="fl-team-r">
-          <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={() => handleOpenChat(member)}>
-            <IconExternal size={11} /><span>打开原生对话</span>
-          </button>
-          <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={() => focusMessageForMember(member)}>
-            <IconMessage size={11} /><span>发消息</span>
-          </button>
-          <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger" onClick={() => handleInterruptMember(member)}>
-            <IconStop size={11} /><span>中断</span>
-          </button>
-          {typeof onPinRight === 'function' && isHerdrMember(member) && (
-            <button type="button" className="dsh-fleet-ghost-btn" title="钉在右侧栏" onClick={() => onPinRight(member.paneId)}>
-              <IconPanelRight size={13} />
-            </button>
-          )}
-        </div>
-      </div>
+      <MemberRow
+        key={key}
+        member={member}
+        engine={runtimeMeta(member)}
+        state={state}
+        since={live && Number.isFinite(live.stateSince) ? formatSince(now - live.stateSince) : ''}
+        summary={(member.currentTaskId && taskSubjectMap.get(String(member.currentTaskId))) || member.summary || ''}
+        costLabel={Number.isFinite(member.costUsd) ? `累计花费 ${formatCost(member.costUsd)}` : ''}
+        viewable={Boolean(live)}
+        viewing={Boolean(live) && String(live.id) === String(viewPaneId)}
+        canInterrupt={INTERRUPTIBLE_STATES.has(state.key) && (!live || live.writable !== false)}
+        armed={armedKey === `interrupt:${key}`}
+        onView={openMemberViewport}
+        onMessage={focusMessageForMember}
+        onInterrupt={requestInterrupt}
+      />
     )
   }
 
@@ -1005,8 +1115,8 @@ export function TeamsView({
   return (
     <div className="fl-team-page fl-team-c" data-fleet-view="teams" aria-label="团队协作">
       <header className="fl-team-strip fl-team-b">
-        <div className="fl-team-r" style={{ minWidth: 0, flex: 1, gap: '8px' }}>
-          <div className="fl-team-seg" role="tablist" aria-label="团队协作分区" style={{ flexShrink: 0 }}>
+        <div className="fl-team-r fl-team-f1 fl-team-w fl-team-g8">
+          <div className="fl-team-seg" role="tablist" aria-label="团队协作分区">
             <button
               type="button"
               role="tab"
@@ -1015,7 +1125,7 @@ export function TeamsView({
               className={sectionMode === 'teams' ? 'is-active' : ''}
               onClick={() => setSectionMode('teams')}
             >
-              <span>编队协作</span>
+              <span>团队</span>
             </button>
             <button
               type="button"
@@ -1023,94 +1133,124 @@ export function TeamsView({
               data-teams-mode="bots"
               aria-selected={sectionMode === 'bots'}
               className={sectionMode === 'bots' ? 'is-active' : ''}
-              onClick={() => setSectionMode('bots')}
+              onClick={() => { setSectionMode('bots'); setViewPaneId(null) }}
             >
               <span>外部 Bot 与通知</span>
               {externalBots.length > 0 && <span className="fl-team-tag dsh-fleet-num">{externalBots.length}</span>}
             </button>
           </div>
-          {sectionMode === 'teams' && (
-          <div className="fl-team-pills fl-team-r" role="tablist" aria-label="编队列表" data-team-primary-pills="true">
-            {primaryTeams.map((team) => {
-              const active = selectedTeam && String(team.id) === String(selectedTeam.id)
-              const src = sourceMeta(team.source)
-              const tConflicts = conflictsForTeam(team)
-              const paused = team.state === 'paused' || team.paused === true
-              return (
-                <button
-                  key={team.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  className={`fl-team-pill${active ? ' is-active' : ''}`}
-                  onClick={() => { setSelectedTeamId(team.id); setConfirmDisband(false) }}
-                >
-                  <span className="fl-team-t" style={{ maxWidth: '160px' }}>{team.name || team.id}</span>
-                  <span className={`fl-team-tag ${src.tone}`}>{src.label}</span>
-                  <span className="fl-team-d dsh-fleet-num">{team.members.length} 人</span>
-                  {paused && <span className="fl-team-tag fl-team-wn">已暂停</span>}
-                  {tConflicts.length > 0 && (
-                    <span className="fl-team-tag fl-team-er dsh-fleet-num"><IconGitConflict size={10} />{tConflicts.length}</span>
-                  )}
-                </button>
-              )
-            })}
-          </div>
+
+          {sectionMode === 'teams' && pillTeams.length > 0 && (
+            <div className="fl-team-r fl-team-w" role="tablist" aria-label="团队列表" data-team-primary-pills="true">
+              {pillTeams.map((team) => {
+                const active = selectedTeam && String(team.id) === String(selectedTeam.id)
+                const src = sourceMeta(team.source)
+                const tConflicts = conflictsForTeam(team)
+                const paused = team.state === 'paused' || team.paused === true
+                return (
+                  <button
+                    key={team.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`fl-team-pill${active ? ' is-active' : ''}`}
+                    onClick={() => selectTeam(team.id)}
+                  >
+                    <span className="fl-team-t" style={{ maxWidth: '160px' }}>{team.name || team.id}</span>
+                    <span className={`fl-team-tag ${src.tone}`}>{src.label}</span>
+                    <span className="fl-team-d dsh-fleet-num">{team.members.length} 人</span>
+                    {paused && <span className="fl-team-tag fl-team-wn">已暂停</span>}
+                    {tConflicts.length > 0 && (
+                      <span className="fl-team-tag fl-team-er dsh-fleet-num"><IconGitConflict size={10} />{tConflicts.length}</span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {sectionMode === 'teams' && overflowTeams && (
+            <span className="fl-team-r" data-team-overflow="true">
+              <AppleSelect
+                value=""
+                placeholder={`全部团队 (${primaryTeams.length})`}
+                ariaLabel={`全部团队 (${primaryTeams.length})`}
+                options={primaryTeams.map((t) => ({
+                  value: String(t.id),
+                  label: t.name || t.id,
+                  description: `${t.members.length} 人`,
+                  badge: selectedTeam && String(t.id) === String(selectedTeam.id) ? '当前' : undefined,
+                }))}
+                onChange={(val) => { if (val) selectTeam(val) }}
+              />
+            </span>
           )}
 
           {sectionMode === 'teams' && soloSwarmTeams.length > 0 && (
-            <div className="fl-team-r" data-team-solo-picker="true" style={{ flexShrink: 0 }}>
-              <span className="fl-team-d dsh-fleet-num" style={{ fontSize: '11.5px', whiteSpace: 'nowrap' }}>
-                单人会话 ({soloSwarmTeams.length})
-              </span>
+            <div className="fl-team-r" data-team-solo-picker="true">
+              <span className="fl-team-m fl-team-t">单人会话 ({soloSwarmTeams.length})</span>
               <AppleSelect
                 value={selectedIsSolo && selectedTeam ? String(selectedTeam.id) : ''}
-                placeholder={`切换单人会话 (${soloSwarmTeams.length})`}
-                ariaLabel={`单人会话 (${soloSwarmTeams.length})`}
+                placeholder="选择会话"
+                ariaLabel="切换单人会话"
                 options={soloSwarmTeams.map((t) => ({
                   value: String(t.id),
                   label: t.name || t.id,
                 }))}
-                onChange={(val) => {
-                  if (val) {
-                    setSelectedTeamId(val)
-                    setConfirmDisband(false)
-                  }
-                }}
+                onChange={(val) => { if (val) selectTeam(val) }}
               />
             </div>
           )}
         </div>
 
-        <div className="fl-team-r">
-          {selectedTeam && (
-            <>
-              <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" disabled={lifecycleBusy} onClick={() => handleTeamLifecycle(isPaused ? 'resume' : 'pause')}>
-                {isPaused ? <IconPlay size={11} /> : <IconStop size={11} />}
-                <span>{isPaused ? '恢复' : '暂停'}</span>
-              </button>
-              {confirmDisband ? (
-                <span className="fl-team-r">
-                  <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger" disabled={lifecycleBusy} onClick={() => handleTeamLifecycle('disband')}>确认解散</button>
-                  <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={() => setConfirmDisband(false)}>取消</button>
-                </span>
-              ) : (
-                <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger" disabled={lifecycleBusy} onClick={() => setConfirmDisband(true)}>
-                  <IconTrash size={11} /><span>解散</span>
+        {sectionMode === 'teams' && (
+          <div className="fl-team-r" data-team-actions="true">
+            {selectedTeam && (
+              <>
+                <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" data-team-action="pause" disabled={lifecycleBusy} onClick={() => handleTeamLifecycle(isPaused ? 'resume' : 'pause')}>
+                  {isPaused ? <IconPlay size={11} /> : <IconPause size={11} />}
+                  <span>{isPaused ? '恢复' : '暂停'}</span>
                 </button>
-              )}
-            </>
-          )}
-          <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" disabled={loading} onClick={() => void loadTeams()} title="刷新编队状态">
-            <IconRefresh size={12} /><span>刷新</span>
-          </button>
-          <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary" onClick={() => { setDrawerBlueprintId(''); setDrawerOpen(true) }}>
-            <IconPlus size={12} /><span>新建编队</span>
-          </button>
-        </div>
+                {armedKey === 'disband' ? (
+                  <span className="fl-team-r">
+                    <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger is-armed" data-team-action="disband-confirm" disabled={lifecycleBusy} onClick={() => handleTeamLifecycle('disband')}>确认解散</button>
+                    <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" data-team-action="disband-cancel" onClick={() => setArmedKey(null)}>取消</button>
+                  </span>
+                ) : (
+                  <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--danger" data-team-action="disband" disabled={lifecycleBusy} onClick={() => setArmedKey('disband')}>
+                    <IconTrash size={11} /><span>解散</span>
+                  </button>
+                )}
+              </>
+            )}
+            <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" data-team-action="refresh" disabled={loading} onClick={() => void loadTeams()} title="刷新团队状态">
+              <IconRefresh size={12} /><span>刷新</span>
+            </button>
+            {/* The one primary button of the header; with no team yet the empty state owns the primary 新建团队. */}
+            <button type="button" className={`dsh-fleet-btn dsh-fleet-btn--sm${selectedTeam ? ' dsh-fleet-btn--primary' : ''}`} data-team-action="create" onClick={() => { setDrawerBlueprintId(''); setDrawerOpen(true) }}>
+              <IconPlus size={12} /><span>新建团队</span>
+            </button>
+          </div>
+        )}
       </header>
 
-      {feedback && <div className="fl-team-note fl-team-ac" role="status">{feedback}</div>}
+      {notice && (
+        <div className={`fl-team-note fl-team-b ${notice.tone === 'error' ? 'fl-team-er' : 'fl-team-ac'}`} role={notice.tone === 'error' ? 'alert' : 'status'} data-team-notice={notice.tone}>
+          <span>{notice.text}</span>
+          {notice.tone === 'error' && (
+            <button type="button" className="fl-im-fbtn" aria-label="关闭提示" onClick={() => setNotice(null)}>
+              <IconClose size={12} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {sectionMode === 'teams' && loadError && selectedTeam && (
+        <div className="fl-team-note fl-team-b fl-team-er" role="alert" data-team-error="load">
+          <span>团队列表刷新失败：{loadError}</span>
+          <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm" onClick={() => void loadTeams()}>重试</button>
+        </div>
+      )}
 
       {sectionMode === 'bots' ? (
         <div className="fl-team-main fl-team-c fl-team-g" data-teams-bots-panel="true">
@@ -1120,42 +1260,44 @@ export function TeamsView({
           />
         </div>
       ) : !selectedTeam ? (
-        <div className="fl-team-empty fl-team-c">
-          <div className="fl-team-c" style={{ alignItems: 'center', textAlign: 'center', maxWidth: '480px' }}>
+        loading ? (
+          <div className="fl-team-main" data-team-loading="true" role="status" aria-busy="true" aria-label="正在加载团队">
+            <div className="connections-skel-list">
+              <div className="connections-skel" />
+              <div className="connections-skel" />
+              <div className="connections-skel" />
+            </div>
+          </div>
+        ) : loadError ? (
+          <div className="fl-team-empty fl-team-c" data-team-error="empty" role="alert">
+            <IconAlert size={20} />
+            <div className="fl-team-c" style={{ alignItems: 'center', textAlign: 'center', maxWidth: '420px' }}>
+              <h2 style={{ margin: 0, fontSize: '16px' }}>团队列表加载失败</h2>
+              <p className="fl-team-m" style={{ margin: 0 }}>{loadError}</p>
+            </div>
+            <button type="button" className="dsh-fleet-btn dsh-fleet-btn--primary" data-team-action="retry" onClick={() => void loadTeams()}>
+              <IconRefresh size={12} /><span>重试</span>
+            </button>
+          </div>
+        ) : (
+          <div className="fl-team-empty fl-team-c" data-team-empty="true">
             <IconNetwork size={20} />
-            <h2 style={{ margin: 0, fontSize: '16px' }}>当前暂无运行中的 Agent 编队</h2>
-            <p className="fl-team-m" style={{ margin: 0 }}>选择一个预设编队模板，即可一键拉起跨 DSH、ACP 与 Herdr 的协同编队，共享任务板与轨迹瀑布。</p>
+            <div className="fl-team-c" style={{ alignItems: 'center', textAlign: 'center', maxWidth: '420px' }}>
+              <h2 style={{ margin: 0, fontSize: '16px' }}>还没有团队</h2>
+              <p className="fl-team-m" style={{ margin: 0 }}>团队把 DSH、ACP 与 Herdr 的 Agent 编在一起，共享任务板与轨迹瀑布。</p>
+            </div>
+            <button type="button" className="dsh-fleet-btn dsh-fleet-btn--primary" data-team-action="create" onClick={() => { setDrawerBlueprintId(''); setDrawerOpen(true) }}>
+              <IconPlus size={12} /><span>新建团队</span>
+            </button>
+            {typeof onNavigateView === 'function' && (
+              <button type="button" className="dsh-fleet-ghost-btn" onClick={() => onNavigateView('live')}>返回实时运行查看单代理会话</button>
+            )}
           </div>
-          <div className="fl-team-egrid">
-            {blueprints.slice(0, 3).map((bp) => (
-              <div key={bp.id} className="fl-team-x fl-team-p12 fl-team-c">
-                <div className="fl-team-b">
-                  <strong>{bp.name}</strong>
-                  <span className="fl-team-d dsh-fleet-num">{(bp.members || []).length} 名成员</span>
-                </div>
-                <div className="fl-team-m">{bp.description}</div>
-                <div className="fl-team-r fl-team-w">
-                  {(bp.members || []).map((m, idx) => {
-                    const rt = runtimeMeta(m)
-                    return <span key={m.id || idx} className={`fl-team-tag ${rt.tone}`}>{rt.label}</span>
-                  })}
-                </div>
-                <div style={{ marginTop: 'auto', paddingTop: '4px' }}>
-                  <button type="button" className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary" onClick={() => { setDrawerBlueprintId(bp.id); setDrawerOpen(true) }}>
-                    <IconPlay size={11} /><span>以此模板新建</span>
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-          {typeof onNavigateView === 'function' && (
-            <button type="button" className="dsh-fleet-ghost-btn" onClick={() => onNavigateView('live')}>返回实时运行查看单代理会话</button>
-          )}
-        </div>
+        )
       ) : (
         <div className="fl-team-main fl-team-c fl-team-g">
           <div className="fl-team-b fl-team-w">
-            <div className="fl-team-seg" role="tablist" aria-label="编队子视图">
+            <div className="fl-team-seg" role="tablist" aria-label="团队子视图">
               {SUB_TABS.map((tab) => (
                 <button
                   key={tab.id}
@@ -1179,37 +1321,27 @@ export function TeamsView({
               <span>活跃 {activeCount}/{selectedTeam.members.length}</span>
               <span>任务 {completedTasks}/{selectedTeam.tasks.length}</span>
               <span>成本 {formatCost(totalCost)}</span>
-              {selectedTeam.cwd && <span className="fl-team-d fl-team-mono fl-team-t" style={{ maxWidth: '220px' }}>{selectedTeam.cwd}</span>}
+              {selectedTeam.cwd && <span className="fl-team-d fl-team-mono fl-team-t" style={{ maxWidth: '220px' }} title={selectedTeam.cwd}>{shortPath(selectedTeam.cwd)}</span>}
             </div>
           </div>
 
           {subTab === 'overview' && (
             <div className="fl-team-c fl-team-g">
-              {leadMembers.length > 0 && (
-                <section className="fl-team-x">
-                  <div className="fl-team-h fl-team-b">
-                    <span>Team Lead</span>
-                    <span className="dsh-fleet-num">{leadMembers.length}</span>
-                  </div>
-                  {leadMembers.map(renderMemberRow)}
-                </section>
-              )}
-
-              <section className="fl-team-x">
+              <section className="fl-team-x" data-team-members="true">
                 <div className="fl-team-h fl-team-b">
-                  <span>Teammates</span>
-                  <span className="dsh-fleet-num">{teammateMembers.length}</span>
+                  <span>成员</span>
+                  <span className="dsh-fleet-num">{orderedMembers.length}</span>
                 </div>
-                {teammateMembers.length === 0 ? <div className="fl-team-d fl-team-e">暂无协同成员</div> : teammateMembers.map(renderMemberRow)}
+                {orderedMembers.length === 0 ? <div className="fl-team-d fl-team-e">暂无成员</div> : orderedMembers.map(renderMemberRow)}
               </section>
 
               <section className="fl-team-x" data-team-overview-composer="true">
                 <ImMentionComposer
                   compact
-                  value={composerText}
-                  onChange={setComposerText}
-                  pendingAttachments={pendingAttachments}
-                  onAttachmentsChange={setPendingAttachments}
+                  value={overviewDraft.text}
+                  onChange={(text) => patchDraft('overview', { text })}
+                  pendingAttachments={overviewDraft.atts}
+                  onAttachmentsChange={(atts) => patchDraft('overview', { atts })}
                   sending={msgSending}
                   members={selectedTeam.members}
                   bots={externalBots}
@@ -1217,7 +1349,7 @@ export function TeamsView({
                   tasks={composerTasks}
                   checkpoints={checkpoints}
                   commands={TEAM_SLASH_COMMANDS}
-                  placeholder="快速向编队发指令，@成员 / @所有人 / #任务 / /assign..."
+                  placeholder="快速向团队发指令，@成员 / @所有人 / #任务 / /assign..."
                   onAttachGitDiff={handleAttachGitDiff}
                   onSend={handleImSend}
                 />
@@ -1231,7 +1363,7 @@ export function TeamsView({
               conflicts={activeConflicts}
               onCreateTask={handleCreateTask}
               onUpdateTask={handleUpdateTask}
-              onOpenMember={handleOpenChat}
+              onOpenMember={openMemberViewport}
             />
           )}
 
@@ -1440,7 +1572,7 @@ export function TeamsView({
                               payload: { targetTeamId: t.id, sender: 'user' },
                             })}
                           >
-                            <IconNetwork size={11} /><span>编队：{t.name || t.id}</span>
+                            <IconNetwork size={11} /><span>团队：{t.name || t.id}</span>
                           </button>
                         ))}
                         {externalBots.map((b) => (
@@ -1467,7 +1599,7 @@ export function TeamsView({
                     members={selectedTeam.members}
                     bots={externalBots}
                     threadCounts={threadCounts}
-                    emptyText={msgFilter === 'all' ? '尚未发送编队消息。输入 @ 提及成员/Bot/文件，或 # 关联任务开始协同。' : '当前筛选条件下暂无消息'}
+                    emptyText={msgFilter === 'all' ? '尚未发送团队消息。输入 @ 提及成员/Bot/文件，或 # 关联任务开始协同。' : '当前筛选条件下暂无消息'}
                     onQuote={handleQuoteMessage}
                     onOpenThread={(msg) => setThreadParentId(msg?.id || null)}
                     onConvertToTask={(msg) => void handleConvertToTask(msg)}
@@ -1484,10 +1616,10 @@ export function TeamsView({
                   />
 
                   <ImMentionComposer
-                    value={composerText}
-                    onChange={setComposerText}
-                    pendingAttachments={pendingAttachments}
-                    onAttachmentsChange={setPendingAttachments}
+                    value={chatDraft.text}
+                    onChange={(text) => patchDraft('chat', { text })}
+                    pendingAttachments={chatDraft.atts}
+                    onAttachmentsChange={(atts) => patchDraft('chat', { atts })}
                     replyTo={replyTo}
                     onClearReply={() => setReplyTo(null)}
                     sending={msgSending}
@@ -1552,16 +1684,17 @@ export function TeamsView({
                                   type="button"
                                   className="dsh-fleet-btn dsh-fleet-btn--sm"
                                   data-im-side-mention={member.id || member.name}
-                                  onClick={() => appendComposerToken(`@${member.name || member.id}`)}
+                                  onClick={() => appendComposerToken(`@${member.name || member.id}`, 'chat')}
                                 >
                                   <IconAt size={11} /><span>@TA</span>
                                 </button>
                                 <button
                                   type="button"
                                   className="dsh-fleet-btn dsh-fleet-btn--sm"
-                                  onClick={() => handleOpenChat(member)}
+                                  data-im-side-view={member.id || member.name}
+                                  onClick={(event) => openMemberViewport(member, event)}
                                 >
-                                  <IconExternal size={11} /><span>对话</span>
+                                  <IconEye size={11} /><span>查看</span>
                                 </button>
                               </div>
                             </div>
@@ -1682,6 +1815,21 @@ export function TeamsView({
             </div>
           )}
         </div>
+      )}
+
+      {sectionMode === 'teams' && viewedPane && (
+        <MemberDrawer
+          pane={viewedPane}
+          transport={transport}
+          seen={seen}
+          now={now}
+          onClose={closeMemberViewport}
+          onMarkSeen={markSeen}
+          onPinRight={typeof onPinRight === 'function' ? onPinRight : null}
+          onHandoff={typeof onHandoff === 'function' ? onHandoff : null}
+          onOpenOfficialTerminal={typeof onOpenOfficialTerminal === 'function' ? onOpenOfficialTerminal : null}
+          onOpenDshFile={typeof onOpenDshFile === 'function' ? onOpenDshFile : null}
+        />
       )}
 
       {drawerOpen && (

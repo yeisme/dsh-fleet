@@ -572,7 +572,7 @@ describe('V23 BotConnectSheet Presets & Curl UI', { skip: !hasBun && 'bun is not
     const inputs = collectNodes(tree, (n) => n.type === 'input')
     assert.equal(inputs[0].props.value, 'feishu-bot')
     assert.equal(inputs[1].props.value, '飞书群机器人')
-    assert.equal(inputs[2].props.value, '接收编队告警、审批卡片并支持群内 @bot 双向协同')
+    assert.equal(inputs[2].props.value, '接收团队告警、审批卡片并支持群内 @bot 双向协同')
 
     const form = collectNodes(tree, (n) => n.type === 'form')[0]
     form.props.onSubmit({ preventDefault() {} })

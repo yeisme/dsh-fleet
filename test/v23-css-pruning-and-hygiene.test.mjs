@@ -408,6 +408,6 @@ describe('V23 Lane 1: WorkspaceManager System-Dir Grouping & TeamsView Solo-Swar
     await flushMicrotasks()
     const soloTree = soloHarness.render(soloPlugin.TeamsView, { transport: soloTransport })
     assert.ok(extractText(soloTree).includes('单人会话 (2)'))
-    assert.ok(extractText(soloTree).includes('Team Lead'), 'solo-only TeamsView must still select first solo team and render content')
+    assert.ok(extractText(soloTree).includes('负责人'), 'solo-only TeamsView must still select first solo team and render content')
   })
 })

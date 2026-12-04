@@ -16,10 +16,12 @@ import {
   IconRefresh,
 } from '../../fleet/icons.jsx'
 
+// Dot colors follow the fleet state vocabulary: only a column that is actually running wears the working color, and the
+// amber "blocked" dot is reserved for 需要你, never for work that is simply in progress.
 const COLUMNS = Object.freeze([
   { id: 'pending', label: '待启动', dot: 'idle' },
-  { id: 'ready', label: '就绪', dot: 'working' },
-  { id: 'in_progress', label: '进行中', dot: 'blocked' },
+  { id: 'ready', label: '就绪', dot: 'idle' },
+  { id: 'in_progress', label: '进行中', dot: 'working' },
   { id: 'completed', label: '已完成', dot: 'success' },
 ])
 
@@ -138,7 +140,7 @@ export function TeamTaskBoard({
     ...members.map((m) => ({
       value: String(m.id || m.paneId || m.name),
       label: m.name || m.id,
-      description: m.role === 'lead' ? 'Team Lead' : (m.runtime || 'Teammate'),
+      description: m.role === 'lead' ? '负责人' : (m.runtime || '成员'),
     })),
   ]), [members])
 
