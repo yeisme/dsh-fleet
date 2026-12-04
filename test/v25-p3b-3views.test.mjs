@@ -50,13 +50,15 @@ describe('V25 Phase 3B: 3-View Convergence, Bots Migration, ECharts/⌘K Removal
 
   it('wires viewports lease lifecycle in FleetPaneView and abort cleanup in src/main.js', () => {
     const paneViewSrc = read('src/fleet/pane-view.jsx')
+    const surfaceSrc = read('src/ui/viewport/use-agent-surface.js')
     const hookSrc = read('src/ui/viewport/use-viewport-lease.js')
     const registrySrc = read('src/ui/viewport/lease-registry.js')
     const mainSrc = read('src/main.js')
 
     // V26: the lease lifecycle moved into the shared hook + registry (one multiplexed stream per page).
     assert.ok(paneViewSrc.includes('export async function releaseViewportLeaseForPane'))
-    assert.ok(paneViewSrc.includes('useViewportLease('))
+    assert.ok(paneViewSrc.includes('useAgentSurface('))
+    assert.ok(surfaceSrc.includes('useViewportLease('))
     assert.ok(hookSrc.includes('viewports.open('))
     assert.ok(hookSrc.includes('registry.acquire('))
     assert.ok(registrySrc.includes('domain.streamMany('))

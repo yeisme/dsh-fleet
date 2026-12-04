@@ -329,12 +329,13 @@ export function InteractiveTui({
   const isRemotePane = Boolean(pane?.isRemote || extractRemoteLabel(pane))
   const writable = Boolean(pane?.writable)
 
+  // V26: the terminal tab shows the AGENT's own pane unless asked otherwise. A remote or read-only agent never falls
+  // back to a LOCAL shell (V25 did: the "agent terminal" of a remote agent was a shell on this Mac).
+  const safeMode = (mode) => (mode === 'herdr-attach' && (isRemotePane || !writable) ? 'herdr' : mode)
   const resolveInitialMode = () => {
-    if (initialMode && VALID_MODES.has(initialMode)) {
-      return initialMode === 'herdr-attach' && isRemotePane ? 'pty-shell' : initialMode
-    }
+    if (initialMode && VALID_MODES.has(initialMode)) return safeMode(initialMode)
     if (writable && pane?.agent && !isRemotePane) return 'herdr-attach'
-    return 'pty-shell'
+    return pane?.agent ? 'herdr' : 'pty-shell'
   }
 
   const [termMode, setTermMode] = useState(resolveInitialMode)
@@ -367,11 +368,11 @@ export function InteractiveTui({
   // Switch cleanly when the caller explicitly changes the main terminal mode.
   useEffect(() => {
     if (initialMode && VALID_MODES.has(initialMode)) {
-      const nextMode = initialMode === 'herdr-attach' && isRemotePane ? 'pty-shell' : initialMode
+      const nextMode = safeMode(initialMode)
       if (nextMode !== 'reflow') lastNonReflowModeRef.current = nextMode
       setTermMode(nextMode)
     }
-  }, [initialMode, isRemotePane])
+  }, [initialMode, isRemotePane, writable])
 
   useEffect(() => {
     setShellTabs([])

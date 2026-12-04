@@ -20,7 +20,6 @@ import {
   IconCpu,
   IconGitConflict,
   IconMore,
-  IconNetwork,
   IconPanelRight,
   IconPlug,
   IconPlus,
@@ -45,6 +44,7 @@ import { createEntityStore } from '../state/entity-store.js'
 import { useAdaptiveInterval } from '../state/selectors.js'
 import { FixtureTransport, LiveTransport, SCENARIO_NAMES } from '../fleet/transport.js'
 import { TeamsView } from '../features/teams/index.jsx'
+import { LiveConsole } from '../features/live/index.js'
 import { MultiAgentWaterfall } from '../features/teams/team-waterfall.jsx'
 
 // V19_TEAMS_VIEW_MOUNT
@@ -254,6 +254,7 @@ export function FleetView({
   onPinToRightPane = null,
   onOpenOfficialTerminal = null,
   onOpenDshFile = null,
+  onHandoffContinue = null,
   jumpSignal = 0,
   conflicts: externalConflicts = null,
   onOpenApprovalInbox = null,
@@ -263,8 +264,9 @@ export function FleetView({
   const showDevFixture = isDevModeEnabled(devMode)
   const [mode, setMode] = useState(externalTransport ? 'custom' : initialMode)
   const [pageView, setPageView] = useState(() => normalizePageView(requestedView ?? initialView, 'live'))
-  const [liveSubView, setLiveSubView] = useState(() => (
-    String(requestedView ?? initialView ?? '').trim().toLowerCase() === 'topology' ? 'topology' : 'overview'
+  // V26: 实时运行 is the command desk; `topology` / `wall` are its layouts (old routes still land here).
+  const [liveLayoutRequest, setLiveLayoutRequest] = useState(() => (
+    String(requestedView ?? initialView ?? '').trim().toLowerCase() === 'topology' ? 'topology' : null
   ))
   const [monitorPerspective, setMonitorPerspective] = useState('overview')
   const [telemetry, setTelemetry] = useState(null)
@@ -292,8 +294,7 @@ export function FleetView({
     const rawKey = String(rawView ?? '').trim().toLowerCase()
     const next = normalizePageView(rawKey, 'live')
     setPageView(next)
-    if (rawKey === 'topology') setLiveSubView('topology')
-    else if (rawKey === 'monitor' || rawKey === 'live') setLiveSubView('overview')
+    if (rawKey === 'topology' || rawKey === 'wall') setLiveLayoutRequest(rawKey)
   }, [])
 
   useEffect(() => {
@@ -441,10 +442,19 @@ export function FleetView({
     const idx = ids.indexOf(selectedId)
     const next = paneById.get(ids[(idx + 1) % ids.length])
     if (!next) return false
+    // V26: the Fleet page is visible, so "next" means "select it on the command desk" — never leave the page.
     setSelectedId(next.id)
-    handleOpenNativeChat(next)
+    setPageView('live')
     return true
-  }, [attention.nextIds, paneById, selectedId, handleOpenNativeChat])
+  }, [attention.nextIds, paneById, selectedId])
+
+  /** 查看: select an agent on the command desk (the Fleet page stays open). */
+  const viewAgent = useCallback((paneOrId) => {
+    const id = typeof paneOrId === 'string' ? paneOrId : paneOrId?.id
+    if (!id) return
+    setSelectedId(id)
+    setPageView('live')
+  }, [])
 
   // An external jump (shortcut) is consumed exactly once per sequence number. V25 re-ran this effect whenever
   // `jumpNextAttention` changed identity (every 5 s clock tick), so one ⌘⌥A kept bouncing the Fleet page away.
@@ -677,7 +687,7 @@ export function FleetView({
     }
     const section = typeof opts === 'string'
       ? opts
-      : (typeof opts?.section === 'string' ? opts.section : monitorPerspective)
+      : (typeof opts?.section === 'string' ? opts.section : (pageView === 'live' ? 'overview' : monitorPerspective))
     const force = Boolean(opts && typeof opts === 'object' && opts.force === true)
     try {
       if (typeof transport?.getTelemetry === 'function') {
@@ -687,7 +697,7 @@ export function FleetView({
       }
     } catch { /* fallback telemetry derived from state */ }
     return null
-  }, [isLiveLikeMode, transport, monitorPerspective])
+  }, [isLiveLikeMode, transport, monitorPerspective, pageView])
 
   const refreshDiagnostics = useCallback(async (opts = undefined) => {
     if (!isLiveLikeMode) {
@@ -744,8 +754,9 @@ export function FleetView({
     return res
   }, [transport, showToast])
 
+  const telemetryVisible = pageView === 'live' || pageView === 'nodes'
   useEffect(() => {
-    if (pageView !== 'live') {
+    if (!telemetryVisible) {
       transport?.cancelScope?.('route:monitor')
       return undefined
     }
@@ -756,16 +767,16 @@ export function FleetView({
     return () => {
       transport?.cancelScope?.('route:monitor')
     }
-  }, [pageView, monitorPerspective, transport, refreshTelemetry, refreshDiagnostics])
+  }, [pageView, telemetryVisible, monitorPerspective, transport, refreshTelemetry, refreshDiagnostics])
 
   useAdaptiveInterval(() => { void refreshTelemetry() }, 5000, {
-    enabled: pageView === 'live' && isLiveLikeMode,
+    enabled: telemetryVisible && isLiveLikeMode,
     pauseWhenHidden: true,
     immediateOnVisible: true,
   })
 
   useAdaptiveInterval(() => { void refreshDiagnostics() }, 5000, {
-    enabled: pageView === 'live' && monitorPerspective === 'perf' && isLiveLikeMode,
+    enabled: pageView === 'nodes' && monitorPerspective === 'perf' && isLiveLikeMode,
     pauseWhenHidden: true,
     immediateOnVisible: true,
   })
@@ -1024,11 +1035,11 @@ export function FleetView({
                 type="button"
                 className="dsh-fleet-btn dsh-fleet-btn--sm dsh-fleet-btn--primary"
                 onClick={() => {
-                  handleOpenNativeChat(toast.targetPaneId)
+                  viewAgent(toast.targetPaneId)
                   setToast(null)
                 }}
               >
-                打开原生对话
+                查看
               </button>
             )}
             <button
@@ -1067,87 +1078,49 @@ export function FleetView({
           </div>
         </div>
       ) : pageView === 'live' ? (
-        <div className="dsh-fleet-page-scroll" data-fleet-view="live">
-          <div className="dsh-fleet-live-subbar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, padding: '8px 16px 0' }}>
-            <div className="dsh-fleet-tabs" role="tablist" aria-label="实时运行子视图">
-              <button
-                type="button"
-                role="tab"
-                data-fleet-live-sub="overview"
-                aria-selected={liveSubView === 'overview'}
-                className={`dsh-fleet-tab ${liveSubView === 'overview' ? 'dsh-fleet-tab--active' : ''}`}
-                onClick={() => setLiveSubView('overview')}
-              >
-                <IconBarChart size={12} />
-                <span>运行概览</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                data-fleet-live-sub="topology"
-                aria-selected={liveSubView === 'topology'}
-                className={`dsh-fleet-tab ${liveSubView === 'topology' ? 'dsh-fleet-tab--active' : ''}`}
-                onClick={() => setLiveSubView('topology')}
-              >
-                <IconNetwork size={12} />
-                <span>拓扑结构</span>
-              </button>
-            </div>
-          </div>
-          {liveSubView === 'topology' ? (
-            <TopologyView
-              state={state}
-              telemetry={telemetry}
-              conflicts={effectiveConflicts}
-              diagnostics={diagnostics}
-              transport={transport}
-              baseUrl={originBase}
-              machines={machines}
-              seen={seen}
-              now={now}
-              selectedId={selectedId}
-              onSelectPane={handleOpenNativeChat}
-              onOpenNativeChat={handleOpenNativeChat}
-              onAct={handleAct}
-              onRespondAcpPermission={handleRespondAcpPermission}
-              onPinPane={onPinToRightPane}
-              onPinRight={onPinToRightPane}
-              onOpenTerminal={handleOpenPaneTerminal}
-              onOpenDiff={handleOpenDiff}
-              onOpenFile={handleOpenFile}
-              onSpawnInWorktree={() => setSpawnDrawerOpen(true)}
-              onRenamePane={handleRenamePane}
-              onZoomPane={handleZoomPane}
-            />
-          ) : (
-            <MonitorView
-              state={state}
-              telemetry={telemetry}
-              diagnostics={diagnostics}
-              conflicts={effectiveConflicts}
-              machines={machines}
-              now={now}
-              seen={seen}
-              transport={transport}
-              baseUrl={originBase}
-              onSelectPane={handleOpenNativeChat}
-              onOpenNativeChat={handleOpenNativeChat}
-              onPinPane={onPinToRightPane}
-              onPinRight={onPinToRightPane}
-              onOpenTerminal={handleOpenPaneTerminal}
-              onOpenDiff={handleOpenDiff}
-              onOpenFile={handleOpenFile}
-              onRenamePane={handleRenamePane}
-              onAct={handleAct}
-              onRespondAcpPermission={handleRespondAcpPermission}
-              onRefreshTelemetry={refreshTelemetry}
-              perspective={monitorPerspective}
-              onPerspectiveChange={setMonitorPerspective}
-              onClearCache={handleClearCache}
-              onRefreshDiagnostics={refreshDiagnostics}
-              WaterfallComponent={WaterfallComponent}
-            />
-          )}
+        <div className="dsh-fleet-page-fill" data-fleet-view="live">
+          <LiveConsole
+            panes={allPanes}
+            summary={attention}
+            transport={transport}
+            seen={seen}
+            now={now}
+            telemetry={telemetry}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            onMarkSeen={markSeen}
+            onPinRight={onPinToRightPane}
+            onHandoff={onHandoffContinue}
+            onOpenOfficialTerminal={onOpenOfficialTerminal}
+            onOpenDshFile={onOpenDshFile}
+            initialLayout={liveLayoutRequest}
+            renderTopology={({ onSelectPane }) => (
+              <TopologyView
+                state={state}
+                telemetry={telemetry}
+                conflicts={effectiveConflicts}
+                diagnostics={diagnostics}
+                transport={transport}
+                baseUrl={originBase}
+                machines={machines}
+                seen={seen}
+                now={now}
+                selectedId={selectedId}
+                onSelectPane={onSelectPane}
+                onOpenNativeChat={onSelectPane}
+                onAct={handleAct}
+                onRespondAcpPermission={handleRespondAcpPermission}
+                onPinPane={onPinToRightPane}
+                onPinRight={onPinToRightPane}
+                onOpenTerminal={handleOpenPaneTerminal}
+                onOpenDiff={handleOpenDiff}
+                onOpenFile={handleOpenFile}
+                onSpawnInWorktree={() => setSpawnDrawerOpen(true)}
+                onRenamePane={handleRenamePane}
+                onZoomPane={handleZoomPane}
+              />
+            )}
+          />
         </div>
       ) : pageView === 'teams' ? (
         <div className="dsh-fleet-page-scroll">
@@ -1175,6 +1148,39 @@ export function FleetView({
             baseUrl={originBase}
             onRefreshMachines={refreshMachines}
             onOpenFleet={() => setPageView('live')}
+            extraSections={[{
+              id: 'usage',
+              title: '诊断与用量',
+              render: () => (
+                  <MonitorView
+                    state={state}
+                    telemetry={telemetry}
+                    diagnostics={diagnostics}
+                    conflicts={effectiveConflicts}
+                    machines={machines}
+                    now={now}
+                    seen={seen}
+                    transport={transport}
+                    baseUrl={originBase}
+                    onSelectPane={handleOpenNativeChat}
+                    onOpenNativeChat={handleOpenNativeChat}
+                    onPinPane={onPinToRightPane}
+                    onPinRight={onPinToRightPane}
+                    onOpenTerminal={handleOpenPaneTerminal}
+                    onOpenDiff={handleOpenDiff}
+                    onOpenFile={handleOpenFile}
+                    onRenamePane={handleRenamePane}
+                    onAct={handleAct}
+                    onRespondAcpPermission={handleRespondAcpPermission}
+                    onRefreshTelemetry={refreshTelemetry}
+                    perspective={monitorPerspective}
+                    onPerspectiveChange={setMonitorPerspective}
+                    onClearCache={handleClearCache}
+                    onRefreshDiagnostics={refreshDiagnostics}
+                    WaterfallComponent={WaterfallComponent}
+                  />
+              ),
+            }]}
           />
         </div>
       )}
@@ -1192,11 +1198,11 @@ export function FleetView({
         onRespondAcpPermission={handleRespondAcpPermission}
         onLocatePane={(paneId) => {
           setApprovalInboxOpen(false)
-          if (paneId) handleOpenNativeChat(paneId)
+          if (paneId) viewAgent(paneId)
         }}
         onOpenDiff={(paneId) => {
           setApprovalInboxOpen(false)
-          if (paneId) handleOpenDiff(paneId)
+          if (paneId) viewAgent(paneId)
         }}
         onRefreshConflicts={refreshConflicts}
       />

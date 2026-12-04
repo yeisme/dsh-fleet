@@ -570,6 +570,8 @@ export const IconBot = lazyLucide(() => require('lucide-react/dist/esm/icons/bot
 export const IconEdit = lazyLucide(() => require('lucide-react/dist/esm/icons/pencil.js'), 14, 1.65)
 export const IconPlus = lazyLucide(() => require('lucide-react/dist/esm/icons/plus.js'), 14, 1.8)
 export const IconSearch = lazyLucide(() => require('lucide-react/dist/esm/icons/search.js'), 14, 1.7)
+export const IconLayoutGrid = lazyLucide(() => require('lucide-react/dist/esm/icons/layout-grid.js'), 14, 1.65)
+export const IconRows = lazyLucide(() => require('lucide-react/dist/esm/icons/rows-3.js'), 14, 1.65)
 export const IconSparkleChart = lazyLucide(() => require('lucide-react/dist/esm/icons/sparkles.js'), 14, 1.65)
 export const IconSlidersHorizontal = lazyLucide(() => require('lucide-react/dist/esm/icons/sliders-horizontal.js'), 14, 1.65)
 export const IconTerminalSquare = lazyLucide(() => require('lucide-react/dist/esm/icons/square-terminal.js'), 14, 1.65)

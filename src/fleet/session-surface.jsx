@@ -238,6 +238,7 @@ export function SessionSurface({
   renderTranscript = null,
   renderDiff = null,
   renderComposer = null,
+  renderApproval = null,
   initialMode = null,
   machines = [],
   sshMachine = null,
@@ -314,6 +315,19 @@ export function SessionSurface({
     onOpenFile,
   }
   const diffCount = pane?.changesCount ?? pane?.changedFiles?.length ?? pane?.diff?.files?.length ?? 0
+  // V26: a host may render its own approval card (the unified ApprovalCard, which also understands Herdr menus read
+  // off the screen); without one, the legacy OvisApprovalCard keeps working for ACP permission frames.
+  const approvalNode = typeof renderApproval === 'function'
+    ? renderApproval(renderContext)
+    : (approval ? (
+      <OvisApprovalCard
+        approval={approval}
+        busy={isApprovalBusy}
+        onApprove={handleApprove}
+        onDeny={handleDeny}
+        onAlwaysAllow={handleAlwaysAllow}
+      />
+    ) : null)
 
   const tabBtnStyle = (selected) => ({
     border: 'none',
@@ -367,15 +381,9 @@ export function SessionSurface({
       <div className="fl-session-surface-body" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: '1 1 auto', overflow: 'hidden' }}>
         {tab === 'transcript' && (
           <div className="fl-session-surface-transcript" style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
-            {approval && (
+            {approvalNode && (
               <div style={{ maxWidth: 880, margin: '0 auto', padding: '4px 20px 0' }}>
-                <OvisApprovalCard
-                  approval={approval}
-                  busy={isApprovalBusy}
-                  onApprove={handleApprove}
-                  onDeny={handleDeny}
-                  onAlwaysAllow={handleAlwaysAllow}
-                />
+                {approvalNode}
               </div>
             )}
             {typeof renderTranscript === 'function'
@@ -392,15 +400,9 @@ export function SessionSurface({
         )}
         {!isAcpSession && mountedTabs.has('terminal') && (
           <div className="fl-session-surface-terminal" style={{ display: tab === 'terminal' ? 'flex' : 'none', flexDirection: 'column', minHeight: 0, flex: '1 1 auto', height: '100%' }}>
-            {approval && (
+            {approvalNode && (
               <div style={{ padding: '4px 12px 0' }}>
-                <OvisApprovalCard
-                  approval={approval}
-                  busy={isApprovalBusy}
-                  onApprove={handleApprove}
-                  onDeny={handleDeny}
-                  onAlwaysAllow={handleAlwaysAllow}
-                />
+                {approvalNode}
               </div>
             )}
             <InteractiveTui

@@ -35,9 +35,10 @@ import {
 import { SessionSurface } from './session-surface.jsx'
 import { useFleetStore } from './store-client.js'
 import { ensureFleetStyles } from './styles.js'
-import { createFleetApiClient } from '../sdk/fleet-api-client.js'
 import { getLeaseRegistry } from '../ui/viewport/lease-registry.js'
-import { useViewportLease } from '../ui/viewport/use-viewport-lease.js'
+import { apiClientFor, useAgentSurface } from '../ui/viewport/use-agent-surface.js'
+import { TakeoverComposer } from '../ui/viewport/takeover-composer.jsx'
+import { ApprovalCard } from '../ui/approval/approval-card.jsx'
 
 /** The API client the right pane last used; leases live in its registry (one multiplexed stream per page). */
 let rightPaneClient = null
@@ -145,8 +146,6 @@ export function FleetPaneView({
   const [assetsDrawerOpen, setAssetsDrawerOpen] = useState(false)
   const [surfaceMode, setSurfaceMode] = useState('terminal') // 'transcript' | 'terminal' | 'diff'
   const [userSurfaceModeByPane, setUserSurfaceModeByPane] = useState({})
-  const [framesData, setFramesData] = useState(null)
-  const [screenData, setScreenData] = useState(null)
   const [toast, setToast] = useState(null)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [previewMode, setPreviewMode] = useState('preview')
@@ -191,6 +190,11 @@ export function FleetPaneView({
     [panes, activePaneId, paneId],
   )
 
+  // V26: the shared data path (viewport lease + frames fallback + screen reads) every Agent viewport uses.
+  const surface = useAgentSurface({ pane, transport, owner: RIGHT_PANE_LEASE_OWNER })
+  const { framesData, screenData, refreshScreen, setFramesData } = surface
+  useEffect(() => { const client = apiClientFor(transport); if (client) rightPaneClient = client }, [transport])
+
   const paneIsAcp = isAcpPane(pane)
   const hasStructuredFrames = Boolean(
     pane && pane.agent !== null && Array.isArray(framesData?.frames) && framesData.frames.length > 0,
@@ -217,56 +221,6 @@ export function FleetPaneView({
     }
   }, [pane?.id, pane?.status, pane?.completionSeq, store])
 
-  const refreshScreen = useCallback(async () => {
-    if (!pane || paneIsAcp) return
-    try {
-      const res = await transport.getScreen(pane.id)
-      setScreenData(res)
-    } catch {
-      setScreenData(null)
-    }
-  }, [pane?.id, paneIsAcp, transport])
-
-  // V26: one viewport lease per shown pane (opened once; revisions never re-open it). Events arrive through the
-  // shared lease registry's multiplexed stream. Without a lease (fixtures, ACP, unsupported agent, open failure)
-  // the one-shot `getFrames` path below keeps working exactly as before.
-  const apiClient = useMemo(() => (transport ? createFleetApiClient({ adapter: transport }) : null), [transport])
-  useEffect(() => { if (apiClient) rightPaneClient = apiClient }, [apiClient])
-  const leaseEnabled = Boolean(pane && !paneIsAcp && pane.agent !== null && pane.status !== 'offline')
-  const lease = useViewportLease({
-    client: apiClient,
-    paneId: leaseEnabled ? pane.id : null,
-    machine: pane ? (paneMachineKey(pane) || 'local') : 'local',
-    kind: pane?.agent?.kind ?? null,
-    cwd: pane?.cwd ?? null,
-    enabled: leaseEnabled,
-    owner: RIGHT_PANE_LEASE_OWNER,
-  })
-  const leaseLive = lease.phase === 'live' || lease.phase === 'opening'
-
-  useEffect(() => {
-    if (lease.phase === 'live' && lease.frames.length > 0) {
-      setFramesData({ ok: true, frames: lease.frames, cursor: null, source: 'viewport' })
-    }
-  }, [lease.phase, lease.frames])
-
-  useEffect(() => {
-    if (!pane) {
-      setFramesData(null)
-      setScreenData(null)
-      return undefined
-    }
-    let cancelled = false
-    if (!leaseLive && typeof transport?.getFrames === 'function' && pane.agent !== null) {
-      transport.getFrames(pane.id, { limit: 40 })
-        .then((res) => { if (!cancelled && res?.ok) setFramesData(res) })
-        .catch(() => {})
-    }
-    if (!paneIsAcp && pane.status !== 'offline') {
-      void refreshScreen()
-    }
-    return () => { cancelled = true }
-  }, [pane?.id, pane?.revision, pane?.status, paneIsAcp, transport, refreshScreen, leaseLive])
 
   const handleAct = useCallback(async (request) => {
     const res = await transport.act(request)
@@ -289,12 +243,18 @@ export function FleetPaneView({
 
   const handleSwitchPane = useCallback((nextId) => {
     setSwitcherOpen(false)
+    if (!nextId || nextId === pane?.id) return
+    // V26: a right-pane tab's identity is its address. Open (or reveal) the chosen agent's own tab; V25 also swapped
+    // this tab's body, so tab titles stopped matching their content.
+    if (typeof onOpenPane === 'function') {
+      onOpenPane(nextId)
+      return
+    }
     setAssetsDrawerOpen(false)
     setPreviewOpen(false)
     setFramesData(null)
     setActivePaneId(nextId)
-    if (typeof onOpenPane === 'function') onOpenPane(nextId)
-  }, [onOpenPane])
+  }, [onOpenPane, pane?.id])
 
   const sessionAssets = useMemo(
     () => collectSessionAssets({ frames: framesData?.frames ?? [], screenText: screenData?.text ?? '' }),
@@ -683,12 +643,31 @@ export function FleetPaneView({
         onTabChange={(next) => setSurfaceModeForPane(next)}
         hostMode="right-pane"
         hideTopBar={true}
-        onAnswer={(approval, decision) => handleAct({
-          verb: 'answer',
-          pane: pane.id,
-          text: decision,
-          expectRevision: approval?.revision ?? pane.revision,
-        })}
+        renderApproval={() => (
+          pane.agent !== null && (pane.status === 'blocked' || (pane.pendingPermission && typeof pane.pendingPermission === 'object'))
+            ? (
+              <ApprovalCard
+                pane={screenData && Number.isSafeInteger(screenData.revision) ? { ...pane, revision: screenData.revision } : pane}
+                screenText={screenData?.text ?? ''}
+                transport={transport}
+                compact
+                onNeedsRefresh={() => void refreshScreen()}
+              />
+            )
+            : null
+        )}
+        renderComposer={() => (
+          pane.agent !== null
+            ? (
+              <TakeoverComposer
+                pane={pane}
+                transport={transport}
+                compact
+                onNeedsRefresh={() => void refreshScreen()}
+              />
+            )
+            : null
+        )}
         onOpenFile={handleSmartOpenFile}
         onOpenOfficialTerminal={onOpenOfficialTerminal}
         onRefresh={refreshScreen}
