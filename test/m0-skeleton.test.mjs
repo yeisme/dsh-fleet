@@ -30,8 +30,19 @@ describe('M0 clean-slate skeleton', () => {
     assert.equal(typeof loaded?.factory, 'function')
 
     const seeds = {
-      react: { Component: class {}, useEffect: () => {}, useState: (v) => [v, () => {}], default: { Component: class {} } },
+      react: {
+        Component: class {},
+        useEffect: () => {},
+        useState: (v) => [v, () => {}],
+        useRef: (v) => ({ current: v }),
+        useMemo: (fn) => fn(),
+        useCallback: (fn) => fn,
+        useSyncExternalStore: (_s, get) => get(),
+        default: { Component: class {} },
+      },
       'react/jsx-runtime': { jsx: (t, p) => ({ t, p }), jsxs: (t, p) => ({ t, p }), Fragment: Symbol('f') },
+      'react-dom': { createPortal: (n) => n },
+      '@deepseek-ai/dsh-client-ui-primitives': { MarkdownText: () => null },
     }
     const plugin = loaded.factory((spec) => {
       if (Object.hasOwn(seeds, spec)) return seeds[spec]

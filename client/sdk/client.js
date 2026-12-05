@@ -1,20 +1,24 @@
 /**
  * Single HTTP/SSE client for dsh-fleet v0.2.
- * All network requests stay strictly inside client/sdk/.
+ * All browser network requests live strictly inside client/sdk/.
  */
 export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globalThis.fetch } = {}) {
   const base = String(baseUrl || '/plugin/fleet').replace(/\/+$/, '')
 
   async function requestJson(path, init = {}) {
     if (typeof fetchImpl !== 'function') throw new Error('fetch unavailable')
+    const headers = { ...(init.headers || {}) }
+    if (init.body !== undefined && !headers['content-type']) {
+      headers['content-type'] = 'application/json'
+    }
     const res = await fetchImpl(`${base}${path}`, {
       credentials: 'same-origin',
-      headers: { 'content-type': 'application/json', ...(init.headers || {}) },
       ...init,
+      headers,
     })
     const data = await res.json().catch(() => ({ ok: false, reason: `http-${res.status}` }))
     if (!res.ok) {
-      const err = new Error(data?.message || data?.reason || `HTTP ${res.status}`)
+      const err = new Error(data?.error || data?.message || data?.reason || `HTTP ${res.status}`)
       err.status = res.status
       err.reason = data?.reason || `http-${res.status}`
       throw err
@@ -22,7 +26,66 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
     return data
   }
 
+  function qs(params) {
+    const sp = new URLSearchParams()
+    for (const [k, v] of Object.entries(params || {})) {
+      if (v !== undefined && v !== null && v !== '') sp.set(k, String(v))
+    }
+    const s = sp.toString()
+    return s ? `?${s}` : ''
+  }
+
+  function subscribeSse(path, handlers = {}) {
+    if (typeof globalThis.EventSource !== 'function') return () => {}
+    let closed = false
+    let es = null
+    let retryTimer = null
+
+    const connect = () => {
+      if (closed) return
+      es = new globalThis.EventSource(`${base}${path}`, { withCredentials: true })
+      for (const [eventName, fn] of Object.entries(handlers)) {
+        if (typeof fn !== 'function' || eventName === 'error') continue
+        es.addEventListener(eventName, (ev) => {
+          try { fn(JSON.parse(ev.data)) } catch {}
+        })
+      }
+      es.onerror = () => {
+        try { es?.close() } catch {}
+        es = null
+        if (!closed) {
+          clearTimeout(retryTimer)
+          retryTimer = setTimeout(connect, 3000)
+        }
+      }
+    }
+
+    connect()
+    return () => {
+      closed = true
+      clearTimeout(retryTimer)
+      try { es?.close() } catch {}
+      es = null
+    }
+  }
+
   return Object.freeze({
     health: () => requestJson('/health'),
+    getConfig: () => requestJson('/config'),
+    updateConfig: (patch) => requestJson('/config', { method: 'PUT', body: JSON.stringify(patch) }),
+
+    // ACP
+    getAcpPresets: () => requestJson('/acp/presets'),
+    probeAcpPreset: (id) => requestJson(`/acp/presets/${encodeURIComponent(id)}/probe`, { method: 'POST', body: '{}' }),
+    getAcpBindings: () => requestJson('/acp/bindings'),
+    spawnAcpSession: (payload) => requestJson('/acp/sessions', { method: 'POST', body: JSON.stringify(payload) }),
+    reconnectAcpSession: (id) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/reconnect`, { method: 'POST', body: '{}' }),
+    setAcpModel: (id, modelId) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/model`, { method: 'POST', body: JSON.stringify({ modelId }) }),
+    setAcpMode: (id, modeId) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/mode`, { method: 'POST', body: JSON.stringify({ modeId }) }),
+    upgradeAcpSession: (id, payload = {}) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/upgrade`, { method: 'POST', body: JSON.stringify(payload) }),
+    listAcpHistory: (params) => requestJson(`/acp/history${qs(params)}`),
+    previewAcpHistory: (key) => requestJson(`/acp/history/preview${qs({ key })}`),
+    importAcpHistory: (payload) => requestJson('/acp/history/import', { method: 'POST', body: JSON.stringify(payload) }),
+    subscribeAcp: (handlers) => subscribeSse('/acp/stream', handlers),
   })
 }
