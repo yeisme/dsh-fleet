@@ -5,6 +5,7 @@
 import { AcpBridge } from './acp/bridge.js'
 import { listHistory, parseTranscriptTurns } from './acp/history.js'
 import { createConfigStore, fleetDataDir, resolveDshHome } from './config.js'
+import { HerdrManager } from './herdr/manager.js'
 
 export const name = 'dsh-fleet'
 export const inject = ['webServer', 'connection']
@@ -48,6 +49,14 @@ export async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   })
 }
 
+function startSse(res) {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache, no-transform',
+    connection: 'keep-alive',
+  })
+}
+
 export function apply(ctx) {
   const startedAt = Date.now()
   const dataDir = fleetDataDir()
@@ -55,17 +64,21 @@ export function apply(ctx) {
   const acpBridge = new AcpBridge({ ctx, configStore, dataDir, logger: ctx.logger })
   acpBridge.attachHostServices()
 
-  const sseClients = new Set()
+  const herdr = new HerdrManager({ configStore, dataDir, logger: ctx.logger })
+
+  const acpSseClients = new Set()
+  const allSseResponses = new Set()
+
   const unsubscribeBridge = acpBridge.subscribe((ev) => {
     const line = `event: ${ev.type}\ndata: ${JSON.stringify(ev.payload)}\n\n`
-    for (const res of sseClients) {
-      try { res.write(line) } catch { sseClients.delete(res) }
+    for (const res of acpSseClients) {
+      try { res.write(line) } catch { acpSseClients.delete(res) }
     }
   })
 
   const heartbeat = setInterval(() => {
-    for (const res of sseClients) {
-      try { res.write(': ping\n\n') } catch { sseClients.delete(res) }
+    for (const res of allSseResponses) {
+      try { res.write(': ping\n\n') } catch { allSseResponses.delete(res) }
     }
   }, 20_000)
   heartbeat.unref?.()
@@ -73,11 +86,13 @@ export function apply(ctx) {
   ctx.effect?.(() => () => {
     clearInterval(heartbeat)
     unsubscribeBridge()
-    for (const res of sseClients) {
+    herdr.dispose()
+    for (const res of allSseResponses) {
       try { res.end() } catch {}
     }
-    sseClients.clear()
-  }, 'dsh-fleet: sse cleanup')
+    acpSseClients.clear()
+    allSseResponses.clear()
+  }, 'dsh-fleet: cleanup')
 
   async function handleRequest(req, res) {
     const rejection = ctx.connection?.requestRejection?.(req)
@@ -97,23 +112,26 @@ export function apply(ctx) {
         version: '0.2.0',
         uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
         dataDir,
+        activeViewports: herdr.getActiveLeaseCount(),
       })
       return
     }
 
     // Config (custom ACP commands, SSH hosts, write policy)
     if (method === 'GET' && pathname === '/plugin/fleet/config') {
-      sendJson(res, 200, { ok: true, config: configStore.load() })
+      const discovered = await herdr._getDiscoveredMachines(false).catch(() => [])
+      sendJson(res, 200, { ok: true, config: configStore.load(), discoveredMachines: discovered })
       return
     }
     if (method === 'PUT' && pathname === '/plugin/fleet/config') {
       const body = await readJsonBody(req)
       const config = configStore.update(body)
+      void herdr.refreshState().catch(() => {})
       sendJson(res, 200, { ok: true, config, presets: acpBridge.listPresets() })
       return
     }
 
-    // ACP presets & probe
+    // --- Track 1: ACP ---
     if (method === 'GET' && pathname === '/plugin/fleet/acp/presets') {
       sendJson(res, 200, { ok: true, presets: acpBridge.listPresets() })
       return
@@ -125,28 +143,24 @@ export function apply(ctx) {
       sendJson(res, 200, { ok: true, result, presets: acpBridge.listPresets() })
       return
     }
-
-    // ACP bindings & SSE stream
     if (method === 'GET' && pathname === '/plugin/fleet/acp/bindings') {
       sendJson(res, 200, { ok: true, bindings: acpBridge.listBindings() })
       return
     }
     if (method === 'GET' && pathname === '/plugin/fleet/acp/stream') {
-      res.writeHead(200, {
-        'content-type': 'text/event-stream; charset=utf-8',
-        'cache-control': 'no-cache, no-transform',
-        connection: 'keep-alive',
-      })
-      sseClients.add(res)
+      startSse(res)
+      acpSseClients.add(res)
+      allSseResponses.add(res)
       res.write(`event: snapshot\ndata: ${JSON.stringify({
         presets: acpBridge.listPresets(),
         bindings: acpBridge.listBindings(),
       })}\n\n`)
-      req.on('close', () => sseClients.delete(res))
+      req.on('close', () => {
+        acpSseClients.delete(res)
+        allSseResponses.delete(res)
+      })
       return
     }
-
-    // ACP session spawn / reconnect / model / mode / upgrade
     if (method === 'POST' && pathname === '/plugin/fleet/acp/sessions') {
       const body = await readJsonBody(req)
       const binding = await acpBridge.spawnSession(body)
@@ -166,19 +180,13 @@ export function apply(ctx) {
       sendJson(res, 200, { ok: true, binding })
       return
     }
-
-    // ACP & local history discovery / preview / import
     if (method === 'GET' && pathname === '/plugin/fleet/acp/history') {
-      const engine = url.searchParams.get('engine') || 'all'
-      const query = url.searchParams.get('q') || ''
-      const workspaceCwd = url.searchParams.get('cwd') || ''
-      const includeAcpList = url.searchParams.get('live') === '1'
       const items = await listHistory({
         presets: acpBridge.listPresets(),
-        workspaceCwd,
-        engine,
-        query,
-        includeAcpList,
+        workspaceCwd: url.searchParams.get('cwd') || '',
+        engine: url.searchParams.get('engine') || 'all',
+        query: url.searchParams.get('q') || '',
+        includeAcpList: url.searchParams.get('live') === '1',
       })
       sendJson(res, 200, { ok: true, items })
       return
@@ -191,14 +199,79 @@ export function apply(ctx) {
         sendJson(res, 404, { ok: false, reason: 'not-found' })
         return
       }
-      const turns = parseTranscriptTurns(item)
-      sendJson(res, 200, { ok: true, item, turns })
+      sendJson(res, 200, { ok: true, item, turns: parseTranscriptTurns(item) })
       return
     }
     if (method === 'POST' && pathname === '/plugin/fleet/acp/history/import') {
       const body = await readJsonBody(req)
       const binding = await acpBridge.importHistory(body)
       sendJson(res, 200, { ok: true, binding })
+      return
+    }
+
+    // --- Track 2: Herdr Zero-Write External Agents ---
+    if (method === 'GET' && pathname === '/plugin/fleet/herdr/state') {
+      const state = await herdr.refreshState({ includeDiscovered: url.searchParams.get('discover') === '1' })
+      sendJson(res, 200, { ok: true, ...state, writePolicy: configStore.load().writePolicy })
+      return
+    }
+    if (method === 'GET' && pathname === '/plugin/fleet/herdr/stream') {
+      startSse(res)
+      allSseResponses.add(res)
+      const push = (st) => {
+        try { res.write(`event: state\ndata: ${JSON.stringify({ ...st, writePolicy: configStore.load().writePolicy })}\n\n`) } catch {}
+      }
+      const unsub = herdr.subscribeState(push)
+      req.on('close', () => {
+        unsub()
+        allSseResponses.delete(res)
+      })
+      return
+    }
+    if (method === 'POST' && pathname === '/plugin/fleet/herdr/act') {
+      const body = await readJsonBody(req)
+      const result = await herdr.act({ ...body, origin: 'dsh-ui' })
+      sendJson(res, 200, result)
+      return
+    }
+    if (method === 'GET' && pathname === '/plugin/fleet/herdr/diff') {
+      const uid = url.searchParams.get('uid') || ''
+      const file = url.searchParams.get('file') || ''
+      const result = await herdr.readDiff({ uid, file })
+      sendJson(res, 200, result)
+      return
+    }
+    if (method === 'POST' && pathname === '/plugin/fleet/herdr/viewports') {
+      const body = await readJsonBody(req)
+      const lease = herdr.acquireViewport(body)
+      sendJson(res, 200, { ok: true, ...lease })
+      return
+    }
+    const vpStreamMatch = pathname.match(/^\/plugin\/fleet\/herdr\/viewports\/([^/]+)\/stream$/)
+    if (method === 'GET' && vpStreamMatch) {
+      const leaseId = decodeURIComponent(vpStreamMatch[1])
+      startSse(res)
+      allSseResponses.add(res)
+      const detach = herdr.attachViewportStream(leaseId, (frame) => {
+        try { res.write(`event: frame\ndata: ${JSON.stringify(frame)}\n\n`) } catch {}
+      })
+      if (!detach) {
+        res.write(`event: error\ndata: ${JSON.stringify({ reason: 'lease-not-found' })}\n\n`)
+        res.end()
+        allSseResponses.delete(res)
+        return
+      }
+      req.on('close', () => {
+        detach()
+        allSseResponses.delete(res)
+      })
+      return
+    }
+    const vpDeleteMatch = pathname.match(/^\/plugin\/fleet\/herdr\/viewports\/([^/]+)$/)
+    if (method === 'DELETE' && vpDeleteMatch) {
+      const leaseId = decodeURIComponent(vpDeleteMatch[1])
+      const released = herdr.releaseViewport(leaseId)
+      sendJson(res, 200, { ok: true, released })
       return
     }
 
@@ -215,7 +288,12 @@ export function apply(ctx) {
         const status = Number(error?.statusCode) || 500
         ctx.logger?.warn?.('[dsh-fleet] %s %s failed: %s', req.method, req.url, String(error?.message ?? error))
         if (!res.headersSent) {
-          sendJson(res, status, { ok: false, error: String(error?.message ?? error) })
+          sendJson(res, status, {
+            ok: false,
+            code: error?.code || undefined,
+            currentRevision: error?.currentRevision,
+            error: String(error?.message ?? error),
+          })
         }
       }
     },

@@ -10,6 +10,7 @@ import { createModelOptionsComponent } from './acp/model-options.jsx'
 import { createSidebarLeadingComponent, createSidebarTrailingComponent } from './acp/sidebar-decorations.jsx'
 import { installAcpSlashTrigger } from './acp/slash-trigger.js'
 import { createAcpStore } from './acp/store.js'
+import { createHerdrStore } from './herdr/store.js'
 import { createFleetClient } from './sdk/client.js'
 import { ExternalAgentsView } from './ui/external-view.jsx'
 import { ensureStyles, IconAgents, SafeBoundary } from './ui/primitives.jsx'
@@ -21,8 +22,13 @@ const PANEL_KEY = 'fleet'
 export function apply(ctx) {
   const sdk = createFleetClient()
   const acpStore = createAcpStore(sdk)
+  const herdrStore = createHerdrStore(sdk)
   const stopAcp = acpStore.start()
-  ctx.effect?.(() => () => stopAcp(), 'dsh-fleet: acp store')
+  const stopHerdr = herdrStore.start()
+  ctx.effect?.(() => () => {
+    stopAcp()
+    stopHerdr()
+  }, 'dsh-fleet: stores')
 
   let uiWorkspaceService = null
   try {
@@ -84,7 +90,11 @@ export function apply(ctx) {
     function MainPanel() {
       return (
         <SafeBoundary>
-          <ExternalAgentsView />
+          <ExternalAgentsView
+            herdrStore={herdrStore}
+            acpStore={acpStore}
+            getUiWorkspace={getUiWorkspace}
+          />
         </SafeBoundary>
       )
     }

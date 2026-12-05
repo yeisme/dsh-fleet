@@ -20,6 +20,8 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
     if (!res.ok) {
       const err = new Error(data?.error || data?.message || data?.reason || `HTTP ${res.status}`)
       err.status = res.status
+      err.code = data?.code
+      err.currentRevision = data?.currentRevision
       err.reason = data?.reason || `http-${res.status}`
       throw err
     }
@@ -35,7 +37,7 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
     return s ? `?${s}` : ''
   }
 
-  function subscribeSse(path, handlers = {}) {
+  function subscribeSse(path, handlers = {}, { reconnect = true } = {}) {
     if (typeof globalThis.EventSource !== 'function') return () => {}
     let closed = false
     let es = null
@@ -45,7 +47,7 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
       if (closed) return
       es = new globalThis.EventSource(`${base}${path}`, { withCredentials: true })
       for (const [eventName, fn] of Object.entries(handlers)) {
-        if (typeof fn !== 'function' || eventName === 'error') continue
+        if (typeof fn !== 'function' || eventName === 'onError') continue
         es.addEventListener(eventName, (ev) => {
           try { fn(JSON.parse(ev.data)) } catch {}
         })
@@ -53,7 +55,8 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
       es.onerror = () => {
         try { es?.close() } catch {}
         es = null
-        if (!closed) {
+        handlers.onError?.()
+        if (!closed && reconnect) {
           clearTimeout(retryTimer)
           retryTimer = setTimeout(connect, 3000)
         }
@@ -74,7 +77,7 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
     getConfig: () => requestJson('/config'),
     updateConfig: (patch) => requestJson('/config', { method: 'PUT', body: JSON.stringify(patch) }),
 
-    // ACP
+    // Track 1: ACP
     getAcpPresets: () => requestJson('/acp/presets'),
     probeAcpPreset: (id) => requestJson(`/acp/presets/${encodeURIComponent(id)}/probe`, { method: 'POST', body: '{}' }),
     getAcpBindings: () => requestJson('/acp/bindings'),
@@ -87,5 +90,14 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
     previewAcpHistory: (key) => requestJson(`/acp/history/preview${qs({ key })}`),
     importAcpHistory: (payload) => requestJson('/acp/history/import', { method: 'POST', body: JSON.stringify(payload) }),
     subscribeAcp: (handlers) => subscribeSse('/acp/stream', handlers),
+
+    // Track 2: Herdr External Agents (Zero-Write)
+    getHerdrState: (params) => requestJson(`/herdr/state${qs(params)}`),
+    subscribeHerdrState: (handlers) => subscribeSse('/herdr/stream', handlers),
+    actHerdr: (payload) => requestJson('/herdr/act', { method: 'POST', body: JSON.stringify(payload) }),
+    getHerdrDiff: ({ uid, file }) => requestJson(`/herdr/diff${qs({ uid, file })}`),
+    acquireViewport: (payload) => requestJson('/herdr/viewports', { method: 'POST', body: JSON.stringify(payload) }),
+    subscribeViewport: (leaseId, handlers) => subscribeSse(`/herdr/viewports/${encodeURIComponent(leaseId)}/stream`, handlers, { reconnect: false }),
+    releaseViewport: (leaseId) => requestJson(`/herdr/viewports/${encodeURIComponent(leaseId)}`, { method: 'DELETE' }),
   })
 }
