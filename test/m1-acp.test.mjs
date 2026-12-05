@@ -234,6 +234,7 @@ test('ACP discovery excludes dsh acp and surfaces installed/custom presets', () 
       dataDir: tmp,
     })
     assert.ok(!presets.some((p) => p.id.includes('dsh')))
+    assert.ok(presets.some((p) => p.id === 'agy-acp'))
     assert.ok(presets.some((p) => p.id === 'claude-acp'))
     assert.ok(presets.some((p) => p.id === 'codex-acp'))
     assert.ok(presets.some((p) => p.id === 'opencode-acp'))
@@ -361,8 +362,9 @@ test('AcpBridge spawns session, streams turn with tool diff, and handles L3 summ
     assert.ok(events.some((e) => e.type === 'tool/call' && e.data.name === 'edit_file'))
     const toolRes = events.find((e) => e.type === 'tool/result')
     assert.equal(toolRes?.data?.meta?.diffs?.[0]?.path, 'a.js')
-    const asst = events.find((e) => e.type === 'assistant/message')
-    assert.match(asst?.data?.message?.content?.find((b) => b.type === 'text')?.text || '', /ECHO:hello world/)
+    const asst = events.filter((e) => e.type === 'assistant/message')
+    assert.ok(asst.some((e) => e.data?.message?.content?.some((b) => b.type === 'tool-call' && b.id === 'tc-1')))
+    assert.ok(asst.some((e) => /ECHO:hello world/.test(e.data?.message?.content?.find((b) => b.type === 'text')?.text || '')))
     assert.ok(emitted.some((e) => e.name === 'agent/assistant-stream'))
 
     // Model switch

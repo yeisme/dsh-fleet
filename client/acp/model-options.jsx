@@ -114,6 +114,21 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
       }
     }
 
+    async function handleSelectMode(mode) {
+      if (!binding || !mode?.id || busyId) return
+      setBusyId(`mode:${mode.id}`)
+      try {
+        const res = await acpStore.sdk.setAcpMode(binding.sessionId, mode.id)
+        if (res?.binding) acpStore.upsertBinding(res.binding)
+        setOpen(false)
+        dismiss?.()
+      } catch (err) {
+        reportFailure?.(`无法切换模式：${String(err?.message ?? err)}`)
+      } finally {
+        setBusyId(null)
+      }
+    }
+
     function handleOpenHistory() {
       const { workspaceId, cwd } = resolveWorkspaceContext()
       setOpen(false)
@@ -125,6 +140,7 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
     const presets = snap.presets || []
     const installed = presets.filter((p) => p.installed)
     const missing = presets.filter((p) => !p.installed)
+    const modes = binding && !binding.readonly && Array.isArray(binding.modes) ? binding.modes : []
 
     const submenu = open && typeof document !== 'undefined' && document.body
       ? createPortal(
@@ -179,6 +195,32 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
                 <span className="df-menu-meta">未安装</span>
               </div>
             ))}
+
+            {modes.length > 0 && (
+              <>
+                <div className="df-menu-sep" />
+                <div className="df-menu-group">执行模式</div>
+                {modes.map((m) => {
+                  const selected = binding?.currentModeId === m.id
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="menuitem"
+                      className={`df-menu-row${selected ? ' is-selected' : ''}`}
+                      disabled={Boolean(busyId)}
+                      title={m.description || ''}
+                      onClick={() => handleSelectMode(m)}
+                    >
+                      <span className="df-menu-label">{m.name}</span>
+                      <span className="df-menu-meta">
+                        {busyId === `mode:${m.id}` ? '切换中…' : selected ? <IconCheck size={13} /> : ''}
+                      </span>
+                    </button>
+                  )
+                })}
+              </>
+            )}
 
             <div className="df-menu-sep" />
             <button

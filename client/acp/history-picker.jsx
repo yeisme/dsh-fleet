@@ -17,9 +17,9 @@ import { useAcpState } from './store.js'
 
 const ENGINE_FILTERS = [
   { id: 'all', label: '全部' },
+  { id: 'agy', label: 'AGY' },
   { id: 'claude', label: 'Claude Code' },
   { id: 'codex', label: 'Codex' },
-  { id: 'agy', label: 'AGY' },
 ]
 
 export function createHistoryPickerComponent({ acpStore, getUiWorkspace }) {
@@ -273,7 +273,11 @@ export function createHistoryPickerComponent({ acpStore, getUiWorkspace }) {
                     {previewLoading ? (
                       <div className="df-empty">正在读取对话内容…</div>
                     ) : turns.length === 0 ? (
-                      <div className="df-empty">此会话暂无可预览的文本记录</div>
+                      <div className="df-empty">
+                        {selected.source === 'acp'
+                          ? '该会话来自 ACP 实时列表，暂无本地日志缓存；导入时将自动经原生协议恢复或拉取历史'
+                          : '此会话暂无可预览的文本记录'}
+                      </div>
                     ) : (
                       turns.slice(-12).map((t, idx) => (
                         <div key={idx} className={`df-turn df-turn--${t.role}`}>

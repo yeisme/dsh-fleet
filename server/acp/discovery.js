@@ -80,11 +80,20 @@ export function discoverPresets({ customAcp = [], homeDir = os.homedir(), env = 
   const capMap = capRead.ok && capRead.data?.entries ? capRead.data.entries : {}
   const now = Date.now()
 
+  const agyCmd = findInPath('agy', env)
   const claudeCmd = findZedClaudeAcp(homeDir) || findInPath('claude-agent-acp', env) || findInPath('claude-code-acp', env)
   const codexCmd = findZedCodexAcp(homeDir) || findInPath('codex-acp', env)
   const opencodeCmd = findInPath('opencode', env)
 
   const builtin = [
+    {
+      id: 'agy-acp',
+      family: 'agy',
+      label: 'Antigravity (AGY)',
+      command: agyCmd,
+      args: ['acp'],
+      builtin: true,
+    },
     {
       id: 'claude-acp',
       family: 'claude',
@@ -165,11 +174,14 @@ export async function probePreset(preset, { dataDir = fleetDataDir(), cwd = proc
     const init = await client.initialize({ timeoutMs })
     const agentCaps = init?.agentCapabilities || {}
     const capabilities = {
-      loadSession: Boolean(agentCaps.loadSession),
-      listSessions: Boolean(agentCaps.sessionCapabilities?.list),
-      resumeSession: Boolean(agentCaps.sessionCapabilities?.resume),
-      forkSession: Boolean(agentCaps.sessionCapabilities?.fork),
+      loadSession: Boolean(agentCaps.loadSession || agentCaps.load_session),
+      listSessions: Boolean(agentCaps.sessionCapabilities?.list || agentCaps.session_capabilities?.list),
+      resumeSession: Boolean(agentCaps.sessionCapabilities?.resume || agentCaps.session_capabilities?.resume),
+      forkSession: Boolean(agentCaps.sessionCapabilities?.fork || agentCaps.session_capabilities?.fork),
+      closeSession: Boolean(agentCaps.sessionCapabilities?.close || agentCaps.session_capabilities?.close),
       promptImage: Boolean(agentCaps.promptCapabilities?.image),
+      embeddedContext: Boolean(agentCaps.promptCapabilities?.embeddedContext),
+      systemPromptAppend: Boolean(agentCaps._meta?.antigravity?.systemPrompt?.append),
     }
     const entry = {
       probedAt: Date.now(),

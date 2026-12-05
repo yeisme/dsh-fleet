@@ -1,12 +1,14 @@
 /**
- * Native DSH Session <-> ACP Agent bridge (`fleet-acp-*` sessions ONLY).
+ * Native DSH Session <-> ACP Agent bridge (`fleet-acp-*` sessions + M6 shared adapters).
  *
- * Guarantees:
- * - Zero writes for non-ACP / Herdr sessions.
- * - Durable persistence through `ctx.sessionPersistence` + `ctx.sessions` + `ctx.workspaceRegistry`.
- * - Registers live custom `Agent` into `ctx.agents` so DSH UI chat/tools/approvals/model-select work natively.
- * - Startup reconcile is strictly additive-only and lazy (never spawns idle subprocesses, never archives sessions).
- * - L1 (`session/resume`) -> L2 (`session/load(capture|suppress)`) -> L3 (`pendingContext` prepended to first user prompt).
+ * v0.3.1 M4 guarantees:
+ * - Strict V4 multi-step tool pairing: `assistant(tool-call)` -> `tool/call` -> `tool/result(toolCallId)` -> next step.
+ *   Passes real `@deepseek-ai/dsh-llm-deepseek` serializer with zero orphan or unresolved tool calls.
+ * - Single ordered block accumulator + strictly monotonic stream revisions + complete `block-end` payloads.
+ *   Passes real `SessionAssistantStreamAccumulator` with zero dropped attempts.
+ * - Real FIFO single-turn queue, `source.rpcId` idempotency, proper `cancel({ keepInbox })`, and image blocks.
+ * - Dual-layer AGY model catalog (`baseModels` + per-model `thought_level` efforts + `modes`).
+ * - Honest L1 (`session/resume`) -> L2 (`session/load`) -> L3 (`pending` -> `unknown` -> `confirmed` handoff).
  */
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -14,7 +16,13 @@ import path from 'node:path'
 import { createBindingStore, fleetDataDir } from '../config.js'
 import { AcpClient } from './client.js'
 import { discoverPresets, probePreset } from './discovery.js'
-import { buildSummaryContext, listHistory, parseTranscriptTurns } from './history.js'
+import {
+  buildSummaryContext,
+  parseTranscriptTurnsFull,
+  resolveHistoryItem,
+} from './history.js'
+
+const MAX_SEEN_RPC_IDS = 200
 
 function isAuthError(err) {
   const code = err?.code
@@ -22,65 +30,210 @@ function isAuthError(err) {
   return code === -32000 || msg.includes('auth') || msg.includes('login') || msg.includes('api key') || msg.includes('unauthorized')
 }
 
-function normalizeModelsFromSessionResult(res) {
-  const models = []
-  let currentModelId = null
+function isSessionNotFoundOrUnsupported(err) {
+  const code = err?.code
+  const msg = String(err?.message ?? err ?? '').toLowerCase()
+  return (
+    code === -32601
+    || code === -32602
+    || msg.includes('not found')
+    || msg.includes('unknown session')
+    || msg.includes('does not exist')
+    || msg.includes('not supported')
+    || msg.includes('unimplemented')
+  )
+}
+
+function normalizeConfigOptions(res) {
+  const raw = Array.isArray(res?.configOptions) ? res.configOptions : []
+  const byCategory = {}
+  for (const c of raw) {
+    if (!c || typeof c !== 'object') continue
+    const key = String(c.category || c.id || '').toLowerCase()
+    if (!key) continue
+    byCategory[key] = {
+      id: String(c.id || key),
+      name: String(c.name || key),
+      category: key,
+      currentValue: c.currentValue ? String(c.currentValue) : null,
+      options: (Array.isArray(c.options) ? c.options : [])
+        .map((o) => {
+          const val = o?.value ?? o?.id
+          if (!val) return null
+          return {
+            id: String(val),
+            name: String(o.name || o.label || val),
+            ...(o.description ? { description: String(o.description) } : {}),
+          }
+        })
+        .filter(Boolean),
+    }
+  }
+  return byCategory
+}
+
+export function normalizeSessionCatalog(res, prev = {}) {
+  const flatModels = []
+  let currentModelId = prev.currentModelId || null
 
   if (res?.models?.availableModels && Array.isArray(res.models.availableModels)) {
-    currentModelId = res.models.currentModelId || null
+    currentModelId = res.models.currentModelId ? String(res.models.currentModelId) : currentModelId
     for (const m of res.models.availableModels) {
       if (!m?.modelId) continue
-      models.push({ id: String(m.modelId), name: String(m.name || m.modelId), description: m.description || '' })
+      flatModels.push({
+        id: String(m.modelId),
+        name: String(m.name || m.modelId),
+        ...(m.description ? { description: String(m.description) } : {}),
+      })
     }
-  } else if (Array.isArray(res?.configOptions)) {
-    const opt = res.configOptions.find((c) => c?.category === 'model' || c?.id === 'model')
-    if (opt) {
-      currentModelId = opt.currentValue || null
-      for (const v of opt.options || []) {
-        const id = v?.value ?? v?.id
-        if (!id) continue
-        models.push({ id: String(id), name: String(v.name || v.label || id), description: v.description || '' })
+  }
+
+  const cfg = normalizeConfigOptions(res)
+  const modelOpt = cfg.model || null
+  const effortOpt = cfg.thought_level || cfg.reasoning_effort || null
+  const modeOpt = cfg.mode || null
+
+  const effectiveFlat = flatModels.length > 0
+    ? flatModels
+    : (modelOpt?.options?.length ? modelOpt.options : (prev.models || []))
+
+  const allEfforts = effortOpt?.options || prev.thoughtLevels || []
+  const currentThoughtLevel = effortOpt?.currentValue || prev.currentThoughtLevel || null
+  const currentBaseModel = modelOpt?.currentValue || prev.currentBaseModel || null
+
+  let baseModels = []
+  if (modelOpt?.options?.length) {
+    const flatIds = new Set(effectiveFlat.map((m) => m.id))
+    baseModels = modelOpt.options.map((bm) => {
+      let allowedEfforts = []
+      if (allEfforts.length > 0) {
+        if (flatIds.size > 0) {
+          // Cross-reference composite modelIds (e.g. `gemini-4-neon-xhigh`) so Carbon/Claude never advertise unsupported `xhigh`
+          allowedEfforts = allEfforts.filter((ef) => flatIds.has(`${bm.id}-${ef.id}`))
+          if (allowedEfforts.length === 0 && !flatIds.has(bm.id)) {
+            allowedEfforts = allEfforts
+          }
+        } else {
+          allowedEfforts = allEfforts
+        }
+      }
+      const defaultEffort = allowedEfforts.some((e) => e.id === currentThoughtLevel)
+        ? currentThoughtLevel
+        : (allowedEfforts.find((e) => e.id === 'high')?.id || allowedEfforts[0]?.id || undefined)
+      return {
+        id: bm.id,
+        name: bm.name,
+        ...(bm.description ? { description: bm.description } : {}),
+        efforts: allowedEfforts,
+        ...(defaultEffort ? { defaultEffort } : {}),
+      }
+    })
+  } else if (effectiveFlat.length > 0) {
+    baseModels = effectiveFlat.map((m) => ({ ...m, efforts: [] }))
+  } else {
+    baseModels = prev.baseModels || []
+  }
+
+  // Reconcile currentModelId / currentBaseModel / currentThoughtLevel
+  let resolvedBase = currentBaseModel
+  let resolvedEffort = currentThoughtLevel
+  if (!resolvedBase && currentModelId && baseModels.length > 0) {
+    const exact = baseModels.find((b) => b.id === currentModelId)
+    if (exact) {
+      resolvedBase = exact.id
+    } else {
+      for (const b of baseModels) {
+        if (currentModelId.startsWith(`${b.id}-`)) {
+          resolvedBase = b.id
+          resolvedEffort = currentModelId.slice(b.id.length + 1)
+          break
+        }
       }
     }
   }
+  if (!currentModelId && resolvedBase) {
+    currentModelId = resolvedEffort && effectiveFlat.some((m) => m.id === `${resolvedBase}-${resolvedEffort}`)
+      ? `${resolvedBase}-${resolvedEffort}`
+      : resolvedBase
+  }
 
-  return { models, currentModelId }
+  // Modes
+  let modes = prev.modes || []
+  let currentModeId = prev.currentModeId || null
+  if (res?.modes?.availableModes && Array.isArray(res.modes.availableModes)) {
+    currentModeId = res.modes.currentModeId ? String(res.modes.currentModeId) : currentModeId
+    modes = res.modes.availableModes
+      .filter((m) => m?.id)
+      .map((m) => ({
+        id: String(m.id),
+        name: String(m.name || m.id),
+        ...(m.description ? { description: String(m.description) } : {}),
+      }))
+  } else if (modeOpt?.options?.length) {
+    modes = modeOpt.options
+    currentModeId = modeOpt.currentValue || currentModeId
+  }
+
+  return {
+    models: effectiveFlat,
+    baseModels,
+    thoughtLevels: allEfforts,
+    hasConfigModel: Boolean(modelOpt) || Boolean(prev.hasConfigModel),
+    hasConfigEffort: Boolean(effortOpt) || Boolean(prev.hasConfigEffort),
+    effortConfigId: effortOpt?.id || prev.effortConfigId || 'thought_level',
+    currentModelId,
+    currentBaseModel: resolvedBase,
+    currentThoughtLevel: resolvedEffort,
+    modes,
+    currentModeId,
+  }
 }
 
-function normalizeModesFromSessionResult(res) {
-  const modes = []
-  let currentModeId = null
-  if (res?.modes?.availableModes && Array.isArray(res.modes.availableModes)) {
-    currentModeId = res.modes.currentModeId || null
-    for (const m of res.modes.availableModes) {
-      if (!m?.id) continue
-      modes.push({ id: String(m.id), name: String(m.name || m.id), description: m.description || '' })
+function extractUserContent(message) {
+  if (!message) return { text: '', blocks: [], hasContent: false }
+  if (typeof message === 'string') {
+    const t = message.trim()
+    return { text: t, blocks: t ? [{ type: 'text', text: t }] : [], hasContent: Boolean(t) }
+  }
+  const content = Array.isArray(message.content) ? message.content : []
+  const texts = []
+  const blocks = []
+  for (const b of content) {
+    if (!b) continue
+    if (b.type === 'text' && typeof b.text === 'string') {
+      texts.push(b.text)
+      blocks.push({ type: 'text', text: b.text })
+    } else if (b.type === 'image') {
+      blocks.push(b)
+    } else if (b.type === 'file') {
+      blocks.push(b)
     }
   }
-  return { modes, currentModeId }
+  const text = texts.join('\n').trim()
+  return { text, blocks, hasContent: blocks.length > 0 }
 }
 
-function extractUserText(message) {
-  if (!message) return ''
-  if (typeof message === 'string') return message
-  const content = Array.isArray(message.content) ? message.content : []
-  return content
-    .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
-    .map((b) => b.text)
-    .join('\n')
-    .trim()
-}
-
-function createNoopInbox() {
+function createQueueInbox(rt) {
   return {
-    nextTurn: [],
+    get nextTurn() { return rt.queue },
     nextStep: [],
-    clear() {},
-    append() {},
-    prepend() {},
-    replace() { return false },
-    remove() { return false },
-    splice() { return [] },
+    clear() { rt.queue.length = 0 },
+    append(msg) { rt.queue.push(msg) },
+    prepend(msg) { rt.queue.unshift(msg) },
+    replace(idx, msg) {
+      if (idx < 0 || idx >= rt.queue.length) return false
+      rt.queue[idx] = msg
+      return true
+    },
+    remove(idx) {
+      if (idx < 0 || idx >= rt.queue.length) return false
+      rt.queue.splice(idx, 1)
+      return true
+    },
+    splice(_target, start, deleteCount, items = []) {
+      const idx = start === Infinity ? rt.queue.length : Math.max(0, start)
+      return rt.queue.splice(idx, deleteCount || 0, ...(Array.isArray(items) ? items : []))
+    },
   }
 }
 
@@ -106,6 +259,22 @@ function extractToolText(content) {
     }
   }
   return { text: parts.join('\n').trim(), diffs }
+}
+
+function normalizeJsonArgs(rawInput) {
+  if (typeof rawInput === 'string') {
+    try {
+      const parsed = JSON.parse(rawInput)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return JSON.stringify(parsed)
+      return JSON.stringify({ value: parsed })
+    } catch {
+      return JSON.stringify({ raw: rawInput })
+    }
+  }
+  if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
+    try { return JSON.stringify(rawInput) } catch { return '{}' }
+  }
+  return '{}'
 }
 
 function turnsFromReplayedUpdates(updates) {
@@ -174,7 +343,6 @@ function appendTurnsToSession(session, turns, { provider = 'acp', model = 'acp' 
       session.append('turn/end', { turn: turnNum, reason: { kind: 'completed' } })
     }
   }
-  // Close dangling open user turn cleanly if transcript ended on a user prompt
   const events = session.snapshotEvents()
   let openTurn = null
   for (const ev of events) {
@@ -185,6 +353,17 @@ function appendTurnsToSession(session, turns, { provider = 'acp', model = 'acp' 
     session.append('step/end', { turn: openTurn, step: 1 })
     session.append('turn/end', { turn: openTurn, reason: { kind: 'completed' } })
   }
+}
+
+export function selectPermissionOptions(options = []) {
+  const list = Array.isArray(options) ? options : []
+  const allowOpt = list.find((o) => o?.kind === 'allow_once')
+    || list.find((o) => o?.kind === 'allow_always')
+    || null
+  const rejectOpt = list.find((o) => o?.kind === 'reject_once')
+    || list.find((o) => o?.kind === 'reject_always')
+    || null
+  return { allowOpt, rejectOpt }
 }
 
 export class AcpBridge {
@@ -204,8 +383,8 @@ export class AcpBridge {
       userQuestions: null,
     }
 
-    this.bindings = new Map()   // sessionId -> persisted binding record
-    this.runtimes = new Map()   // sessionId -> { agent, session, client, writeHandle, detachSession, detachAgent, ... }
+    this.bindings = new Map()
+    this.runtimes = new Map()
     this.listeners = new Set()
     this.reconciled = false
   }
@@ -310,7 +489,6 @@ export class AcpBridge {
     const { sessions, agents, sessionPersistence } = this.hostServices
     if (!sessions || !agents || !sessionPersistence) return
 
-    // Additive-only: restore lazy live AcpAgent stubs for persisted fleet-acp-* sessions
     for (const binding of this.bindings.values()) {
       if (this.runtimes.has(binding.sessionId) || agents.get(binding.sessionId)) continue
       try {
@@ -423,11 +601,19 @@ export class AcpBridge {
       status: 'connecting',
       error: null,
       models: [],
+      baseModels: [],
+      thoughtLevels: [],
+      hasConfigModel: false,
+      hasConfigEffort: false,
+      effortConfigId: 'thought_level',
       currentModelId: null,
+      currentBaseModel: null,
+      currentThoughtLevel: null,
       modes: [],
       currentModeId: null,
       availableCommands: [],
       pendingContext: null,
+      handoff: { state: 'idle', requestId: null, updatedAt: Date.now() },
       createdAt: Date.now(),
       updatedAt: Date.now(),
     }
@@ -463,13 +649,13 @@ export class AcpBridge {
 
   async importHistory({ key, mode = 'continue', workspaceId, cwd } = {}) {
     const presets = this.listPresets()
-    const all = await listHistory({ presets, includeAcpList: false, limit: 400 })
-    const item = all.find((x) => x.key === key)
+    const item = await resolveHistoryItem({ key, presets })
     if (!item) throw new Error(`History item not found: ${key}`)
 
     const targetCwd = cwd || item.cwd || process.cwd()
     const { ws, cwd: canonicalCwd } = await this._resolveWorkspaceAndCwd({ workspaceId, cwd: targetCwd })
-    const turns = parseTranscriptTurns(item)
+    const parsed = parseTranscriptTurnsFull(item)
+    const turns = parsed.turns
 
     const preset = presets.find((p) => p.id === item.engineId || p.family === item.family) || null
     const wantReadonly = mode === 'readonly' || !item.resumable || !preset?.installed
@@ -493,17 +679,32 @@ export class AcpBridge {
       cwd: canonicalCwd,
       workspaceId: ws?.id || null,
       acpSessionId: item.nativeSessionId,
-      importedFrom: { key: item.key, nativeSessionId: item.nativeSessionId, filePath: item.filePath },
+      importedFrom: {
+        key: item.key,
+        nativeSessionId: item.nativeSessionId,
+        filePath: item.filePath,
+        source: item.source,
+        truncated: parsed.truncated,
+        totalTurns: parsed.totalTurns,
+      },
       resumedVia: wantReadonly ? 'readonly' : 'pending',
       readonly: wantReadonly,
       status: wantReadonly ? 'readonly' : 'connecting',
       error: null,
       models: [],
+      baseModels: [],
+      thoughtLevels: [],
+      hasConfigModel: false,
+      hasConfigEffort: false,
+      effortConfigId: 'thought_level',
       currentModelId: null,
+      currentBaseModel: null,
+      currentThoughtLevel: null,
       modes: [],
       currentModeId: null,
       availableCommands: [],
       pendingContext: null,
+      handoff: { state: 'idle', requestId: null, updatedAt: Date.now() },
       createdAt: Date.now(),
       updatedAt: Date.now(),
     }
@@ -534,7 +735,7 @@ export class AcpBridge {
 
     const rt = this.runtimes.get(sessionId)
     const turns = binding.importedFrom?.filePath
-      ? parseTranscriptTurns({ family: binding.family, filePath: binding.importedFrom.filePath })
+      ? parseTranscriptTurnsFull({ family: binding.family, filePath: binding.importedFrom.filePath }).turns
       : this._extractTurnsFromSession(rt?.session)
 
     if (fork) {
@@ -544,13 +745,15 @@ export class AcpBridge {
         sessionId: childId,
         cwd,
         ws,
-        title: `${binding.engineLabel} · Fork`,
+        title: `${targetPreset.label} · Fork`,
         seedTurns: turns,
         modelName: targetPreset.id,
       })
+      const summaryText = buildSummaryContext(turns, { engineLabel: binding.engineLabel, family: binding.family })
       const childBinding = {
         ...binding,
         sessionId: childId,
+        parentSessionId: sessionId,
         presetId: targetPreset.id,
         family: targetPreset.family,
         engineLabel: targetPreset.label,
@@ -559,7 +762,8 @@ export class AcpBridge {
         resumedVia: 'summary',
         status: 'connecting',
         error: null,
-        pendingContext: buildSummaryContext(turns, { engineLabel: binding.engineLabel, family: binding.family }),
+        pendingContext: summaryText || null,
+        handoff: { state: summaryText ? 'pending' : 'idle', requestId: null, updatedAt: Date.now() },
         createdAt: Date.now(),
         updatedAt: Date.now(),
       }
@@ -579,7 +783,6 @@ export class AcpBridge {
       return this.getBinding(childId)
     }
 
-    // Upgrade in-place
     binding.readonly = false
     binding.presetId = targetPreset.id
     binding.family = targetPreset.family
@@ -633,18 +836,77 @@ export class AcpBridge {
     return this.getBinding(sessionId)
   }
 
-  async setModel(sessionId, modelId) {
+  async setModel(sessionId, modelId, reasoningEffort = undefined) {
     const rt = this.runtimes.get(sessionId)
     const binding = this.bindings.get(sessionId)
     if (!rt || !binding) throw new Error(`Unknown ACP session: ${sessionId}`)
     if (binding.readonly) throw new Error('Read-only archive cannot switch models')
+    if (rt.status === 'running') throw Object.assign(new Error('Cannot switch model while a turn is running'), { statusCode: 409 })
     await this._ensureConnected(rt)
-    try {
-      await rt.client.sessionSetModel({ sessionId: binding.acpSessionId, modelId })
-    } catch {
-      await rt.client.sessionSetConfigOption({ sessionId: binding.acpSessionId, configId: 'model', value: modelId })
+
+    const targetModel = modelId ? String(modelId) : (binding.currentBaseModel || binding.currentModelId)
+    const targetEffort = reasoningEffort ? String(reasoningEffort) : undefined
+
+    if (binding.hasConfigModel) {
+      // Step 1: set base model via configOptions if base model changed
+      const baseMatch = (binding.baseModels || []).find((b) => b.id === targetModel)
+      const baseId = baseMatch
+        ? baseMatch.id
+        : (binding.baseModels || []).find((b) => targetModel?.startsWith(`${b.id}-`))?.id || targetModel
+
+      if (baseId && baseId !== binding.currentBaseModel) {
+        const res1 = await rt.client.sessionSetConfigOption({
+          sessionId: binding.acpSessionId,
+          configId: 'model',
+          value: baseId,
+        })
+        if (res1?.configOptions) this._applySessionMetadata(binding, res1)
+        else binding.currentBaseModel = baseId
+      }
+
+      // Step 2: set thought_level if requested & allowed by updated catalog
+      const desiredEffort = targetEffort
+        || (!baseMatch && baseId && targetModel?.startsWith(`${baseId}-`) ? targetModel.slice(baseId.length + 1) : undefined)
+      if (desiredEffort && binding.hasConfigEffort) {
+        const activeBase = (binding.baseModels || []).find((b) => b.id === binding.currentBaseModel)
+        const allowed = !activeBase?.efforts?.length || activeBase.efforts.some((e) => e.id === desiredEffort)
+        if (allowed && desiredEffort !== binding.currentThoughtLevel) {
+          try {
+            const res2 = await rt.client.sessionSetConfigOption({
+              sessionId: binding.acpSessionId,
+              configId: binding.effortConfigId || 'thought_level',
+              value: desiredEffort,
+            })
+            if (res2?.configOptions) this._applySessionMetadata(binding, res2)
+            else binding.currentThoughtLevel = desiredEffort
+          } catch (err) {
+            // Keep server-actual state from step 1 if step 2 fails
+            this.logger?.warn?.('[dsh-fleet:acp] thought_level update failed: %s', String(err?.message ?? err))
+          }
+        }
+      }
+
+      // Recompute effective composite currentModelId cleanly
+      const composite = binding.currentBaseModel && binding.currentThoughtLevel
+        ? `${binding.currentBaseModel}-${binding.currentThoughtLevel}`
+        : binding.currentBaseModel
+      binding.currentModelId = (binding.models || []).some((m) => m.id === composite)
+        ? composite
+        : (binding.currentBaseModel || targetModel)
+    } else {
+      const composite = targetEffort && (binding.models || []).some((m) => m.id === `${targetModel}-${targetEffort}`)
+        ? `${targetModel}-${targetEffort}`
+        : targetModel
+      try {
+        await rt.client.sessionSetModel({ sessionId: binding.acpSessionId, modelId: composite })
+      } catch {
+        const res = await rt.client.sessionSetConfigOption({ sessionId: binding.acpSessionId, configId: 'model', value: composite })
+        if (res?.configOptions) this._applySessionMetadata(binding, res)
+      }
+      binding.currentModelId = composite
+      if (targetEffort) binding.currentThoughtLevel = targetEffort
     }
-    binding.currentModelId = modelId
+
     binding.updatedAt = Date.now()
     this._persistBindings()
     this._notify('binding', this.getBinding(sessionId))
@@ -657,7 +919,12 @@ export class AcpBridge {
     if (!rt || !binding) throw new Error(`Unknown ACP session: ${sessionId}`)
     if (binding.readonly) throw new Error('Read-only archive cannot switch modes')
     await this._ensureConnected(rt)
-    await rt.client.sessionSetMode({ sessionId: binding.acpSessionId, modeId })
+    try {
+      await rt.client.sessionSetMode({ sessionId: binding.acpSessionId, modeId })
+    } catch {
+      const res = await rt.client.sessionSetConfigOption({ sessionId: binding.acpSessionId, configId: 'mode', value: modeId })
+      if (res?.configOptions) this._applySessionMetadata(binding, res)
+    }
     binding.currentModeId = modeId
     binding.updatedAt = Date.now()
     this._persistBindings()
@@ -679,22 +946,29 @@ export class AcpBridge {
     try {
       const init = await client.initialize()
       const caps = init?.agentCapabilities || {}
+      const canResume = Boolean(caps.sessionCapabilities?.resume || caps.session_capabilities?.resume)
+      const canLoad = Boolean(caps.loadSession || caps.load_session)
       let sessionRes = null
       let resumedVia = 'new'
 
-      // L1: native session/resume
-      if (nativeId && caps.sessionCapabilities?.resume) {
+      // When importing an ACP-only item with 0 local turns, prefer L2 `session/load(capture)` so display history is populated
+      const needDisplayHistory = !suppressReplay && turns.length === 0
+
+      // L1: native session/resume (note: AGY resume does not replay history)
+      if (nativeId && canResume && !(needDisplayHistory && canLoad)) {
         try {
           sessionRes = await client.sessionResume({ sessionId: nativeId, cwd: binding.cwd })
           binding.acpSessionId = nativeId
           resumedVia = 'session/resume'
-        } catch {}
+        } catch (err) {
+          if (isAuthError(err) || !isSessionNotFoundOrUnsupported(err)) throw err
+        }
       }
 
-      // L2: native session/load (with strict replay isolation!)
-      if (!sessionRes && nativeId && caps.loadSession) {
+      // L2: native session/load (with strict replay isolation)
+      if (!sessionRes && nativeId && canLoad) {
         try {
-          const replayMode = (!suppressReplay && turns.length === 0) ? 'capture' : 'suppress'
+          const replayMode = needDisplayHistory ? 'capture' : 'suppress'
           const loaded = await client.sessionLoad({ sessionId: nativeId, cwd: binding.cwd, replayMode })
           sessionRes = loaded.result
           binding.acpSessionId = nativeId
@@ -706,20 +980,24 @@ export class AcpBridge {
               await this.hostServices.sessions?.flush(rt.session).catch(() => {})
             }
           }
-        } catch {}
+        } catch (err) {
+          if (isAuthError(err) || !isSessionNotFoundOrUnsupported(err)) throw err
+        }
       }
 
-      // L3: session/new + pendingContext summary prepended to the user's FIRST real prompt (zero synthetic turn!)
+      // L3: explicit degradation to new thread + budgeted summary handoff (NEVER swallows auth/transient failures!)
       if (!sessionRes) {
         sessionRes = await client.sessionNew({ cwd: binding.cwd })
         binding.acpSessionId = sessionRes?.sessionId || null
         resumedVia = turns.length > 0 ? 'summary' : 'new'
         if (turns.length > 0) {
-          binding.pendingContext = buildSummaryContext(turns, {
+          const summary = buildSummaryContext(turns, {
             engineLabel: item?.engineLabel || binding.engineLabel,
             family: item?.family || binding.family,
             title: item?.title,
           })
+          binding.pendingContext = summary || null
+          binding.handoff = { state: summary ? 'pending' : 'idle', requestId: null, updatedAt: Date.now() }
         }
       }
 
@@ -736,15 +1014,13 @@ export class AcpBridge {
     }
   }
 
-  async _connectRuntime(rt, { mode = 'new' } = {}) {
+  async _connectRuntime(rt) {
     const { binding } = rt
     const preset = this.listPresets().find((p) => p.id === binding.presetId)
     if (!preset?.installed) throw new Error(`ACP engine "${binding.engineLabel}" is not installed`)
     const client = this._spawnClientForRuntime(rt, preset)
     await client.initialize()
-    const res = mode === 'new'
-      ? await client.sessionNew({ cwd: binding.cwd })
-      : await client.sessionNew({ cwd: binding.cwd })
+    const res = await client.sessionNew({ cwd: binding.cwd })
     binding.acpSessionId = res?.sessionId || null
     this._applySessionMetadata(binding, res)
     binding.status = 'ready'
@@ -754,12 +1030,8 @@ export class AcpBridge {
 
   _applySessionMetadata(binding, res) {
     if (!res || typeof res !== 'object') return
-    const { models, currentModelId } = normalizeModelsFromSessionResult(res)
-    if (models.length > 0) binding.models = models
-    if (currentModelId) binding.currentModelId = currentModelId
-    const { modes, currentModeId } = normalizeModesFromSessionResult(res)
-    if (modes.length > 0) binding.modes = modes
-    if (currentModeId) binding.currentModeId = currentModeId
+    const cat = normalizeSessionCatalog(res, binding)
+    Object.assign(binding, cat)
   }
 
   _spawnClientForRuntime(rt, preset) {
@@ -772,8 +1044,14 @@ export class AcpBridge {
     })
     rt.client = client
 
-    client.onUpdate = (params) => this._handleSessionUpdate(rt, params)
-    client.onPermissionRequest = (params) => this._handlePermissionRequest(rt, params)
+    client.onUpdate = (params) => {
+      if (rt.client !== client) return
+      this._handleSessionUpdate(rt, params)
+    }
+    client.onPermissionRequest = (params) => {
+      if (rt.client !== client) return { outcome: { outcome: 'cancelled' } }
+      return this._handlePermissionRequest(rt, params)
+    }
     client.onExit = ({ code, error }) => {
       if (rt.client !== client) return
       rt.client = null
@@ -784,7 +1062,6 @@ export class AcpBridge {
         this._persistBindings()
         this._notify('binding', this.getBinding(rt.binding.sessionId))
       } else {
-        // Quiet exit when idle -> stay clean 'idle' (zero noisy alert)
         rt.binding.status = 'idle'
         this._notify('binding', this.getBinding(rt.binding.sessionId))
       }
@@ -799,7 +1076,7 @@ export class AcpBridge {
       if (!rt.client?.alive) throw new Error(rt.binding.error || 'Failed to reconnect ACP engine')
       return
     }
-    await this._connectRuntime(rt, { mode: 'new' })
+    await this._connectRuntime(rt)
   }
 
   _createRuntime({ binding, session, writeHandle, detachSession }) {
@@ -813,6 +1090,10 @@ export class AcpBridge {
       client: null,
       status: 'idle',
       turnNum: this._countExistingTurns(session),
+      streamRevision: 0,
+      queue: [],
+      draining: false,
+      seenRpcIds: new Set(),
       activeTurn: null,
       idleResolvers: [],
       agent: null,
@@ -830,12 +1111,22 @@ export class AcpBridge {
     }
 
     const enqueuePrompt = (message) => {
-      const text = extractUserText(message)
-      if (!text) return
+      const { hasContent } = extractUserContent(message)
+      if (!hasContent) return
       if (binding.readonly) {
         throw new Error('This imported conversation is read-only. Upgrade or fork to continue.')
       }
-      void bridge._runPromptTurn(rt, message, text, emitStatus)
+      const rpcId = message?.source?.rpcId
+      if (rpcId) {
+        if (rt.seenRpcIds.has(rpcId)) return
+        rt.seenRpcIds.add(rpcId)
+        if (rt.seenRpcIds.size > MAX_SEEN_RPC_IDS) {
+          const first = rt.seenRpcIds.values().next().value
+          rt.seenRpcIds.delete(first)
+        }
+      }
+      rt.queue.push(message)
+      void bridge._drainQueue(rt, emitStatus)
     }
 
     rt.agent = {
@@ -844,20 +1135,27 @@ export class AcpBridge {
       ctx: bridge.ctx,
       options: { provider: 'acp', model: binding.currentModelId || binding.presetId },
       get status() { return rt.status },
-      inbox: createNoopInbox(),
+      inbox: createQueueInbox(rt),
       model: {
         current() {
-          return { provider: 'acp', model: binding.currentModelId || binding.presetId }
+          return {
+            provider: 'acp',
+            model: binding.currentBaseModel || binding.currentModelId || binding.presetId,
+            ...(binding.currentThoughtLevel ? { reasoningEffort: binding.currentThoughtLevel } : {}),
+          }
         },
         select(sel) {
-          if (sel?.model) void bridge.setModel(binding.sessionId, sel.model).catch(() => {})
+          if (sel?.model || sel?.reasoningEffort) {
+            void bridge.setModel(binding.sessionId, sel.model, sel.reasoningEffort).catch(() => {})
+          }
         },
       },
       followup(message) { enqueuePrompt(message) },
       steer(message) { enqueuePrompt(message) },
       send(message) { enqueuePrompt(message) },
       inject() {},
-      cancel() {
+      cancel(_cause, opts = {}) {
+        if (!opts?.keepInbox) rt.queue.length = 0
         if (rt.activeTurn) {
           rt.activeTurn.cancelled = true
           try { rt.activeTurn.abort?.abort() } catch {}
@@ -867,7 +1165,7 @@ export class AcpBridge {
         }
       },
       whenIdle() {
-        if (rt.status === 'idle') return Promise.resolve()
+        if (rt.status === 'idle' && !rt.draining && rt.queue.length === 0) return Promise.resolve()
         return new Promise((resolve) => rt.idleResolvers.push(resolve))
       },
       async runMaintenance(task) {
@@ -877,6 +1175,21 @@ export class AcpBridge {
     }
 
     return rt
+  }
+
+  async _drainQueue(rt, emitStatus) {
+    if (rt.draining) return
+    rt.draining = true
+    emitStatus('running')
+    try {
+      while (rt.queue.length > 0) {
+        const msg = rt.queue.shift()
+        await this._runPromptTurn(rt, msg)
+      }
+    } finally {
+      rt.draining = false
+      emitStatus('idle')
+    }
   }
 
   _countExistingTurns(session) {
@@ -894,196 +1207,271 @@ export class AcpBridge {
     const turns = []
     for (const ev of session.snapshotEvents()) {
       if (ev.type === 'user/message') {
-        const text = extractUserText(ev.data)
+        const { text } = extractUserContent(ev.data)
         if (text) turns.push({ role: 'user', text })
       } else if (ev.type === 'assistant/message') {
         const blocks = ev.data?.message?.content || []
         const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim()
-        if (text) turns.push({ role: 'assistant', text })
+        const tools = blocks.filter((b) => b.type === 'tool-call').map((b) => ({ name: b.name, summary: b.arguments?.slice(0, 60) || '' }))
+        if (text || tools.length) turns.push({ role: 'assistant', text, ...(tools.length ? { tools } : {}) })
       }
     }
     return turns
   }
 
-  async _runPromptTurn(rt, userMessage, rawText, emitStatus) {
+  _resetStepState(t) {
+    t.attemptId = randomUUID()
+    t.chunkIndex = 0
+    t.nextBlockIndex = 0
+    t.startedStream = false
+    t.blocks = []
+    t.openBlock = null
+  }
+
+  _buildAcpPromptBlocks(userBlocks, promptText) {
+    const out = []
+    if (promptText) out.push({ type: 'text', text: promptText })
+    for (const b of userBlocks) {
+      if (b.type === 'image' && b.attachment?.data && b.attachment?.mediaType) {
+        out.push({
+          type: 'image',
+          mimeType: b.attachment.mediaType,
+          data: Buffer.isBuffer(b.attachment.data) ? b.attachment.data.toString('base64') : String(b.attachment.data),
+        })
+      }
+    }
+    if (out.length === 0) out.push({ type: 'text', text: '[Attachment]' })
+    return out
+  }
+
+  async _runPromptTurn(rt, userMessage) {
     const { binding, session } = rt
+    const { text: rawText, blocks: userBlocks } = extractUserContent(userMessage)
     const turn = ++rt.turnNum
-    const step = 1
-    const attemptId = randomUUID()
     const abort = new AbortController()
 
-    rt.activeTurn = {
+    const t = {
       turn,
-      step,
-      attemptId,
-      revision: 1,
+      step: 1,
+      stepOpen: false,
+      attemptId: randomUUID(),
       chunkIndex: 0,
+      nextBlockIndex: 0,
+      startedStream: false,
+      blocks: [],
+      openBlock: null,
       abort,
       cancelled: false,
-      textBuf: '',
-      reasoningBuf: '',
-      activeBlockType: null,
-      activeBlockIndex: -1,
-      startedStream: false,
-      toolCalls: new Map(), // acpToolCallId -> { name, args, seq, emittedResult }
+      pendingBatch: new Map(), // rawAcpToolId -> { uniqueId, name, arguments, done, isError, body, diffs }
+      seenCallIds: new Set(),
     }
+    rt.activeTurn = t
 
-    emitStatus('running')
     session.append('turn/start', { turn })
-    session.append('step/start', { turn, step })
+    session.append('step/start', { turn, step: t.step })
+    t.stepOpen = true
+
+    const persistedContent = userBlocks.length > 0 ? userBlocks : [{ type: 'text', text: rawText }]
+    const userSource = userMessage?.source && typeof userMessage.source === 'object'
+      ? userMessage.source
+      : { kind: 'user' }
     session.append('user/message', {
       id: userMessage?.id || randomUUID(),
       role: 'user',
-      source: { kind: 'user' },
-      content: [{ type: 'text', text: rawText }],
+      source: userSource,
+      content: persistedContent,
     }, { surfaceOp: 'append' })
 
     let endReason = { kind: 'completed' }
+    let sentHandoff = false
+    const handoffReqId = randomUUID()
     try {
       await this._ensureConnected(rt)
 
-      // Prepend L3 pendingContext ONCE on the user's first real prompt (never sends a fake assistant turn!)
+      // Deliver pending handoff safely: mark 'unknown' before sending, clear/confirm ONLY after settlement
       let promptText = rawText
-      if (binding.pendingContext) {
+      if (binding.pendingContext && binding.handoff?.state !== 'unknown') {
         promptText = `${binding.pendingContext}\n\n---\n\n${rawText}`
-        binding.pendingContext = null
+        sentHandoff = true
+        binding.handoff = { state: 'unknown', requestId: handoffReqId, updatedAt: Date.now() }
         this._persistBindings()
       }
 
+      const acpBlocks = this._buildAcpPromptBlocks(userBlocks, promptText)
       this._emitStreamStart(rt)
       const res = await rt.client.sessionPrompt({
         sessionId: binding.acpSessionId,
-        prompt: [{ type: 'text', text: promptText }],
+        prompt: acpBlocks,
       })
 
-      if (rt.activeTurn.cancelled || res?.stopReason === 'cancelled') {
+      if (sentHandoff) {
+        binding.pendingContext = null
+        binding.handoff = { state: 'confirmed', requestId: handoffReqId, updatedAt: Date.now() }
+        this._persistBindings()
+      }
+
+      if (t.cancelled || res?.stopReason === 'cancelled') {
         endReason = { kind: 'aborted', reason: { kind: 'user' } }
       }
-      this._commitAssistantMessage(rt, endReason.kind === 'aborted')
+      // Flush any trailing tool batch (closing unfinished tools honestly as outcome unknown)
+      if (t.pendingBatch.size > 0) {
+        this._flushToolBatch(rt, { closeUnfinished: true, advanceStep: false })
+      } else {
+        this._commitStepAssistantMessage(rt, endReason.kind === 'aborted')
+      }
     } catch (err) {
       binding.status = isAuthError(err) ? 'needs-auth' : 'disconnected'
       binding.error = String(err?.message ?? err)
       this._persistBindings()
       this._notify('binding', this.getBinding(binding.sessionId))
 
-      if (rt.activeTurn.textBuf || rt.activeTurn.reasoningBuf) {
-        this._commitAssistantMessage(rt, true)
-      } else if (rt.activeTurn.startedStream) {
+      if (t.pendingBatch.size > 0) {
+        this._flushToolBatch(rt, { closeUnfinished: true, advanceStep: false, interrupted: true })
+      } else if (t.blocks.length > 0 || t.openBlock) {
+        this._commitStepAssistantMessage(rt, true)
+      } else if (t.startedStream) {
         this._emitStreamEnd(rt, { kind: 'abandoned' })
       }
-      endReason = rt.activeTurn.cancelled
+      endReason = t.cancelled
         ? { kind: 'aborted', reason: { kind: 'user' } }
         : { kind: 'error', error: { message: String(err?.message ?? err), code: 'ACP_ERROR' } }
     } finally {
-      session.append('step/end', { turn, step })
+      if (t.stepOpen) {
+        session.append('step/end', { turn, step: t.step })
+        t.stepOpen = false
+      }
       session.append('turn/end', { turn, reason: endReason })
       await this.hostServices.sessions?.flush(session).catch(() => {})
       rt.activeTurn = null
-      emitStatus('idle')
     }
+  }
+
+  _emitStreamFrame(rt, frame) {
+    try {
+      this.ctx?.emit?.('agent/assistant-stream', { agent: rt.agent, frame })
+    } catch {}
   }
 
   _emitStreamStart(rt) {
     const t = rt.activeTurn
     if (!t || t.startedStream) return
     t.startedStream = true
-    try {
-      this.ctx?.emit?.('agent/assistant-stream', {
-        agent: rt.agent,
-        frame: { type: 'start', attemptId: t.attemptId, revision: t.revision, turn: t.turn, step: t.step },
-      })
-    } catch {}
+    this._emitStreamFrame(rt, {
+      type: 'start',
+      attemptId: t.attemptId,
+      revision: ++rt.streamRevision,
+      turn: t.turn,
+      step: t.step,
+    })
   }
 
-  _emitStreamChunk(rt, blockType, deltaText) {
+  _closeOpenStreamBlock(rt) {
+    const t = rt.activeTurn
+    if (!t || !t.openBlock) return
+    const ob = t.openBlock
+    t.openBlock = null
+    const block = ob.type === 'reasoning'
+      ? { type: 'reasoning', text: ob.text }
+      : { type: 'text', text: ob.text }
+    t.blocks.push(block)
+    this._emitStreamFrame(rt, {
+      type: 'chunk',
+      attemptId: t.attemptId,
+      revision: ++rt.streamRevision,
+      index: t.chunkIndex++,
+      time: Date.now(),
+      chunk: { type: 'block-end', index: ob.index, block },
+    })
+  }
+
+  _appendOrderedTextDelta(rt, blockType, deltaText) {
     const t = rt.activeTurn
     if (!t || !deltaText) return
     this._emitStreamStart(rt)
     const now = Date.now()
-    if (t.activeBlockType !== blockType) {
-      if (t.activeBlockType !== null) {
-        try {
-          this.ctx?.emit?.('agent/assistant-stream', {
-            agent: rt.agent,
-            frame: {
-              type: 'chunk',
-              attemptId: t.attemptId,
-              revision: t.revision,
-              index: t.chunkIndex++,
-              time: now,
-              chunk: { type: 'block-end', index: t.activeBlockIndex },
-            },
-          })
-        } catch {}
-      }
-      t.activeBlockIndex += 1
-      t.activeBlockType = blockType
-      try {
-        this.ctx?.emit?.('agent/assistant-stream', {
-          agent: rt.agent,
-          frame: {
-            type: 'chunk',
-            attemptId: t.attemptId,
-            revision: t.revision,
-            index: t.chunkIndex++,
-            time: now,
-            chunk: { type: 'block-start', index: t.activeBlockIndex, blockType },
-          },
-        })
-      } catch {}
+    if (t.openBlock && t.openBlock.type !== blockType) {
+      this._closeOpenStreamBlock(rt)
     }
-    const chunkType = blockType === 'reasoning' ? 'reasoning-delta' : 'text-delta'
-    try {
-      this.ctx?.emit?.('agent/assistant-stream', {
-        agent: rt.agent,
-        frame: {
-          type: 'chunk',
-          attemptId: t.attemptId,
-          revision: t.revision,
-          index: t.chunkIndex++,
-          time: now,
-          chunk: { type: chunkType, index: t.activeBlockIndex, text: deltaText },
-        },
+    if (!t.openBlock) {
+      const idx = t.nextBlockIndex++
+      t.openBlock = { index: idx, type: blockType, text: '' }
+      this._emitStreamFrame(rt, {
+        type: 'chunk',
+        attemptId: t.attemptId,
+        revision: ++rt.streamRevision,
+        index: t.chunkIndex++,
+        time: now,
+        chunk: { type: 'block-start', index: idx, blockType },
       })
-    } catch {}
+    }
+    t.openBlock.text += deltaText
+    const chunkType = blockType === 'reasoning' ? 'reasoning-delta' : 'text-delta'
+    this._emitStreamFrame(rt, {
+      type: 'chunk',
+      attemptId: t.attemptId,
+      revision: ++rt.streamRevision,
+      index: t.chunkIndex++,
+      time: now,
+      chunk: { type: chunkType, index: t.openBlock.index, text: deltaText },
+    })
+  }
+
+  _emitToolCallStreamBlock(rt, tc) {
+    const t = rt.activeTurn
+    if (!t) return
+    this._emitStreamStart(rt)
+    const idx = t.nextBlockIndex++
+    const now = Date.now()
+    const block = { type: 'tool-call', id: tc.uniqueId, name: tc.name, arguments: tc.arguments }
+    t.blocks.push(block)
+    this._emitStreamFrame(rt, {
+      type: 'chunk',
+      attemptId: t.attemptId,
+      revision: ++rt.streamRevision,
+      index: t.chunkIndex++,
+      time: now,
+      chunk: { type: 'block-start', index: idx, blockType: 'tool-call' },
+    })
+    this._emitStreamFrame(rt, {
+      type: 'chunk',
+      attemptId: t.attemptId,
+      revision: ++rt.streamRevision,
+      index: t.chunkIndex++,
+      time: now,
+      chunk: { type: 'tool-call-delta', index: idx, id: tc.uniqueId, name: tc.name, argumentsDelta: tc.arguments },
+    })
+    this._emitStreamFrame(rt, {
+      type: 'chunk',
+      attemptId: t.attemptId,
+      revision: ++rt.streamRevision,
+      index: t.chunkIndex++,
+      time: now,
+      chunk: { type: 'block-end', index: idx, block },
+    })
   }
 
   _emitStreamEnd(rt, outcome) {
     const t = rt.activeTurn
     if (!t || !t.startedStream) return
-    if (t.activeBlockType !== null) {
-      try {
-        this.ctx?.emit?.('agent/assistant-stream', {
-          agent: rt.agent,
-          frame: {
-            type: 'chunk',
-            attemptId: t.attemptId,
-            revision: t.revision,
-            index: t.chunkIndex++,
-            time: Date.now(),
-            chunk: { type: 'block-end', index: t.activeBlockIndex },
-          },
-        })
-      } catch {}
-      t.activeBlockType = null
-    }
-    try {
-      this.ctx?.emit?.('agent/assistant-stream', {
-        agent: rt.agent,
-        frame: { type: 'end', attemptId: t.attemptId, revision: t.revision, index: t.chunkIndex, outcome },
-      })
-    } catch {}
+    this._closeOpenStreamBlock(rt)
+    this._emitStreamFrame(rt, {
+      type: 'end',
+      attemptId: t.attemptId,
+      revision: ++rt.streamRevision,
+      index: t.chunkIndex,
+      outcome,
+    })
+    t.startedStream = false
   }
 
-  _commitAssistantMessage(rt, interrupted = false) {
+  _commitStepAssistantMessage(rt, interrupted = false) {
     const t = rt.activeTurn
-    if (!t) return
-    const content = []
-    if (t.reasoningBuf) content.push({ type: 'reasoning', text: t.reasoningBuf })
-    if (t.textBuf) content.push({ type: 'text', text: t.textBuf })
+    if (!t) return null
+    this._closeOpenStreamBlock(rt)
+    const content = t.blocks.filter((b) => (b.type === 'tool-call' ? true : Boolean(b.text)))
     if (content.length === 0) {
       this._emitStreamEnd(rt, { kind: 'abandoned' })
-      return
+      return null
     }
     const ev = rt.session.append('assistant/message', {
       turn: t.turn,
@@ -1098,6 +1486,74 @@ export class AcpBridge {
       ...(interrupted ? { interrupted: true } : {}),
     }, { surfaceOp: 'append' })
     this._emitStreamEnd(rt, { kind: 'committed', eventType: 'assistant/message', seq: ev.seq })
+    return ev
+  }
+
+  _flushToolBatch(rt, { closeUnfinished = false, advanceStep = true, interrupted = false } = {}) {
+    const t = rt.activeTurn
+    if (!t || t.pendingBatch.size === 0) return
+
+    const batch = [...t.pendingBatch.values()]
+    t.pendingBatch.clear()
+
+    // 1. Append every tool-call block into the assistant message BEFORE emitting any tool/result
+    this._closeOpenStreamBlock(rt)
+    for (const tc of batch) {
+      this._emitToolCallStreamBlock(rt, tc)
+    }
+
+    // 2. Commit assistant/message containing the tool-call blocks
+    this._commitStepAssistantMessage(rt, interrupted)
+
+    // 3. Emit paired tool/call log + tool/result surface event for every call in exact order
+    for (const tc of batch) {
+      const callEv = rt.session.append('tool/call', {
+        turn: t.turn,
+        step: t.step,
+        callId: tc.uniqueId,
+        name: tc.name,
+        arguments: tc.arguments,
+      })
+      const body = tc.done
+        ? tc.body
+        : (closeUnfinished ? 'Outcome unknown (interrupted before tool completion)' : 'Done')
+      const isError = tc.done ? Boolean(tc.isError) : Boolean(closeUnfinished)
+      rt.session.append('tool/result', {
+        turn: t.turn,
+        step: t.step,
+        message: {
+          id: randomUUID(),
+          role: 'tool',
+          source: { kind: 'tool', callId: tc.uniqueId },
+          toolCallId: tc.uniqueId,
+          content: [{ type: 'text', text: body }],
+          isError,
+        },
+        ...(tc.diffs?.length ? { meta: { diffs: tc.diffs } } : {}),
+      }, { surfaceOp: 'append', sourceEventSeqs: [callEv.seq] })
+    }
+
+    // 4. Advance to a clean next step for subsequent post-tool assistant reply
+    if (advanceStep) {
+      rt.session.append('step/end', { turn: t.turn, step: t.step })
+      t.step += 1
+      rt.session.append('step/start', { turn: t.turn, step: t.step })
+      t.stepOpen = true
+      this._resetStepState(t)
+    }
+  }
+
+  _allocateUniqueCallId(t, rawId) {
+    const base = String(rawId || `tc-${randomUUID().slice(0, 8)}`)
+    if (!t.seenCallIds.has(base)) {
+      t.seenCallIds.add(base)
+      return base
+    }
+    let n = 2
+    while (t.seenCallIds.has(`${base}-${n}`)) n += 1
+    const uniq = `${base}-${n}`
+    t.seenCallIds.add(uniq)
+    return uniq
   }
 
   _handleSessionUpdate(rt, params) {
@@ -1133,88 +1589,83 @@ export class AcpBridge {
 
     if (kind === 'agent_message_chunk') {
       const text = upd.content?.text || ''
-      if (text) {
-        t.textBuf += text
-        this._emitStreamChunk(rt, 'text', text)
-      }
+      if (text) this._appendOrderedTextDelta(rt, 'text', text)
       return
     }
 
     if (kind === 'agent_thought_chunk') {
       const text = upd.content?.text || ''
-      if (text) {
-        t.reasoningBuf += text
-        this._emitStreamChunk(rt, 'reasoning', text)
-      }
+      if (text) this._appendOrderedTextDelta(rt, 'reasoning', text)
       return
     }
 
     if (kind === 'tool_call') {
-      const callId = String(upd.toolCallId || randomUUID())
-      const name = String(upd.title || upd.kind || 'tool')
-      const argsStr = JSON.stringify(upd.rawInput ?? {})
-      const ev = rt.session.append('tool/call', {
-        turn: t.turn,
-        step: t.step,
-        callId,
-        name,
-        arguments: argsStr,
-      })
-      t.toolCalls.set(callId, { callId, name, seq: ev.seq, emittedResult: false })
+      const rawId = String(upd.toolCallId || randomUUID())
+      const existing = t.pendingBatch.get(rawId)
+      if (!existing) {
+        t.pendingBatch.set(rawId, {
+          uniqueId: this._allocateUniqueCallId(t, rawId),
+          name: String(upd.title || upd.kind || 'tool'),
+          arguments: normalizeJsonArgs(upd.rawInput),
+          done: false,
+          isError: false,
+          body: '',
+          diffs: [],
+        })
+      }
       return
     }
 
     if (kind === 'tool_call_update') {
-      const callId = String(upd.toolCallId || '')
-      if (!callId) return
-      let rec = t.toolCalls.get(callId)
+      const rawId = String(upd.toolCallId || '')
+      if (!rawId) return
+      let rec = t.pendingBatch.get(rawId)
       if (!rec) {
-        const name = String(upd.title || upd.kind || 'tool')
-        const ev = rt.session.append('tool/call', {
-          turn: t.turn,
-          step: t.step,
-          callId,
-          name,
-          arguments: JSON.stringify(upd.rawInput ?? {}),
-        })
-        rec = { callId, name, seq: ev.seq, emittedResult: false }
-        t.toolCalls.set(callId, rec)
+        rec = {
+          uniqueId: this._allocateUniqueCallId(t, rawId),
+          name: String(upd.title || upd.kind || 'tool'),
+          arguments: normalizeJsonArgs(upd.rawInput),
+          done: false,
+          isError: false,
+          body: '',
+          diffs: [],
+        }
+        t.pendingBatch.set(rawId, rec)
       }
-      if ((upd.status === 'completed' || upd.status === 'failed') && !rec.emittedResult) {
-        rec.emittedResult = true
+      if (upd.title && rec.name === 'tool') rec.name = String(upd.title)
+      if (upd.rawInput && rec.arguments === '{}') rec.arguments = normalizeJsonArgs(upd.rawInput)
+
+      if ((upd.status === 'completed' || upd.status === 'failed') && !rec.done) {
+        rec.done = true
+        rec.isError = upd.status === 'failed'
         const { text, diffs } = extractToolText(upd.content)
         const fallbackText = typeof upd.rawOutput === 'string'
           ? upd.rawOutput
           : upd.rawOutput !== undefined
             ? JSON.stringify(upd.rawOutput)
             : ''
-        const body = text || fallbackText || (upd.status === 'failed' ? 'Tool failed' : 'Done')
-        rt.session.append('tool/result', {
-          turn: t.turn,
-          step: t.step,
-          message: {
-            id: randomUUID(),
-            role: 'tool',
-            source: { kind: 'tool', callId },
-            toolCallId: callId,
-            content: [{ type: 'text', text: body }],
-            isError: upd.status === 'failed',
-          },
-          ...(diffs.length > 0 ? { meta: { diffs } } : {}),
-        }, { surfaceOp: 'append', sourceEventSeqs: [rec.seq] })
+        rec.body = text || fallbackText || (rec.isError ? 'Tool failed' : 'Done')
+        rec.diffs = diffs
+
+        // Flush batch as soon as ALL tools in this parallel batch have settled
+        const allDone = [...t.pendingBatch.values()].every((item) => item.done)
+        if (allDone) {
+          this._flushToolBatch(rt, { closeUnfinished: false, advanceStep: true })
+        }
       }
     }
   }
 
   async _handlePermissionRequest(rt, params) {
-    const options = Array.isArray(params?.options) ? params.options : []
-    const allowOpt = options.find((o) => o.kind === 'allow_once' || o.kind === 'allow_always') || options[0]
-    const rejectOpt = options.find((o) => o.kind === 'reject_once' || o.kind === 'reject_always') || options[options.length - 1]
+    if (!rt.activeTurn) {
+      return { outcome: { outcome: 'cancelled' } }
+    }
+    const { allowOpt, rejectOpt } = selectPermissionOptions(params?.options)
     const toolName = String(params?.toolCall?.title || params?.toolCall?.kind || 'ACP Tool')
     const callId = params?.toolCall?.toolCallId ? String(params.toolCall.toolCallId) : undefined
 
     const approval = this.hostServices.approval
-    if (approval && rt.activeTurn) {
+    if (approval) {
       try {
         const outcome = await approval.request({
           agent: rt.agent,

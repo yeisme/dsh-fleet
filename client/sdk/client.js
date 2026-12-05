@@ -83,7 +83,10 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
     getAcpBindings: () => requestJson('/acp/bindings'),
     spawnAcpSession: (payload) => requestJson('/acp/sessions', { method: 'POST', body: JSON.stringify(payload) }),
     reconnectAcpSession: (id) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/reconnect`, { method: 'POST', body: '{}' }),
-    setAcpModel: (id, modelId) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/model`, { method: 'POST', body: JSON.stringify({ modelId }) }),
+    setAcpModel: (id, modelId, reasoningEffort) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/model`, {
+      method: 'POST',
+      body: JSON.stringify({ modelId, ...(reasoningEffort ? { reasoningEffort } : {}) }),
+    }),
     setAcpMode: (id, modeId) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/mode`, { method: 'POST', body: JSON.stringify({ modeId }) }),
     upgradeAcpSession: (id, payload = {}) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/upgrade`, { method: 'POST', body: JSON.stringify(payload) }),
     listAcpHistory: (params) => requestJson(`/acp/history${qs(params)}`),

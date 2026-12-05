@@ -3,7 +3,7 @@
  * Registers `/plugin/fleet/*` authenticated HTTP/SSE routes cleanly without touching host internals.
  */
 import { AcpBridge } from './acp/bridge.js'
-import { listHistory, parseTranscriptTurns } from './acp/history.js'
+import { listHistory, parseTranscriptTurnsWithMeta, resolveHistoryItem } from './acp/history.js'
 import { createConfigStore, fleetDataDir, resolveDshHome } from './config.js'
 import { HerdrManager } from './herdr/manager.js'
 
@@ -174,7 +174,7 @@ export function apply(ctx) {
       const body = await readJsonBody(req)
       let binding
       if (action === 'reconnect') binding = await acpBridge.reconnectSession(sessionId)
-      else if (action === 'model') binding = await acpBridge.setModel(sessionId, body.modelId)
+      else if (action === 'model') binding = await acpBridge.setModel(sessionId, body.modelId, body.reasoningEffort)
       else if (action === 'mode') binding = await acpBridge.setMode(sessionId, body.modeId)
       else if (action === 'upgrade') binding = await acpBridge.upgradeReadonly(sessionId, body)
       sendJson(res, 200, { ok: true, binding })
@@ -193,13 +193,19 @@ export function apply(ctx) {
     }
     if (method === 'GET' && pathname === '/plugin/fleet/acp/history/preview') {
       const key = url.searchParams.get('key') || ''
-      const items = await listHistory({ presets: acpBridge.listPresets(), limit: 400 })
-      const item = items.find((x) => x.key === key)
+      const item = await resolveHistoryItem({ key, presets: acpBridge.listPresets() })
       if (!item) {
         sendJson(res, 404, { ok: false, reason: 'not-found' })
         return
       }
-      sendJson(res, 200, { ok: true, item, turns: parseTranscriptTurns(item) })
+      const parsed = parseTranscriptTurnsWithMeta(item)
+      sendJson(res, 200, {
+        ok: true,
+        item,
+        turns: parsed.turns,
+        totalTurns: parsed.totalTurns,
+        truncated: parsed.truncated,
+      })
       return
     }
     if (method === 'POST' && pathname === '/plugin/fleet/acp/history/import') {

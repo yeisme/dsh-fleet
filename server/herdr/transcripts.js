@@ -7,119 +7,15 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { decodeTranscriptLines } from '../acp/transcript-decoder.js'
 
 const execFileAsync = promisify(execFile)
 const MAX_TRANSCRIPT_BYTES = 256 * 1024
 const MAX_TURNS = 60
 const MAX_PATCH_BYTES = 120 * 1024
 
-function extractText(content) {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  const out = []
-  for (const b of content) {
-    if (!b) continue
-    if (typeof b === 'string') out.push(b)
-    else if (b.type === 'text' || b.type === 'input_text' || b.type === 'output_text') {
-      if (typeof b.text === 'string') out.push(b.text)
-    }
-  }
-  return out.join('\n').trim()
-}
-
 export function parseTranscriptLines(rawText, family = 'custom') {
-  const lines = String(rawText || '').split('\n').filter(Boolean)
-  const turns = []
-  const f = String(family || '').toLowerCase()
-
-  for (const line of lines) {
-    let obj
-    try { obj = JSON.parse(line) } catch { continue }
-
-    if (f === 'claude') {
-      if (obj.isMeta) continue
-      if (obj.type === 'user') {
-        const text = extractText(obj.message?.content)
-        if (text && !text.startsWith('<local-command') && !text.startsWith('<command-name') && !text.startsWith('<task-notification')) {
-          turns.push({ role: 'user', text, ts: Date.parse(obj.timestamp) || null })
-        }
-      } else if (obj.type === 'assistant') {
-        const blocks = Array.isArray(obj.message?.content) ? obj.message.content : []
-        const texts = []
-        const thoughts = []
-        const tools = []
-        for (const b of blocks) {
-          if (b?.type === 'text' && b.text) texts.push(b.text)
-          else if (b?.type === 'thinking' && b.thinking) thoughts.push(b.thinking)
-          else if (b?.type === 'tool_use') tools.push({ name: b.name, summary: b.input?.command || b.input?.file_path || b.input?.path || '' })
-        }
-        const text = texts.join('\n').trim()
-        const reasoning = thoughts.join('\n').trim()
-        if (text || reasoning || tools.length) {
-          turns.push({ role: 'assistant', text, reasoning, tools, ts: Date.parse(obj.timestamp) || null })
-        }
-      }
-    } else if (f === 'codex') {
-      if (obj.type === 'response_item' && obj.payload?.type === 'message') {
-        const role = obj.payload.role
-        const text = extractText(obj.payload.content)
-        if ((role === 'user' || role === 'assistant') && text) {
-          if (role === 'user' && (text.startsWith('# AGENTS.md') || text.startsWith('<environment_context'))) continue
-          turns.push({ role, text, ts: Date.parse(obj.timestamp) || null })
-        }
-      } else if (obj.type === 'event_msg' && obj.payload?.type === 'agent_message' && obj.payload.message) {
-        turns.push({ role: 'assistant', text: String(obj.payload.message), ts: Date.parse(obj.timestamp) || null })
-      } else if (obj.type === 'response_item' && obj.payload?.type === 'function_call') {
-        turns.push({ role: 'assistant', text: '', tools: [{ name: obj.payload.name || 'tool', summary: '' }], ts: Date.parse(obj.timestamp) || null })
-      }
-    } else if (f === 'pi') {
-      const msg = obj.message || obj
-      const role = msg?.role
-      if (role === 'user' || role === 'assistant') {
-        const blocks = Array.isArray(msg.content) ? msg.content : []
-        const texts = []
-        const thoughts = []
-        const tools = []
-        if (typeof msg.content === 'string') texts.push(msg.content)
-        for (const b of blocks) {
-          if (b?.type === 'text' && b.text) texts.push(b.text)
-          else if ((b?.type === 'thinking' || b?.type === 'reasoning') && (b.thinking || b.text)) thoughts.push(b.thinking || b.text)
-          else if (b?.type === 'toolCall' || b?.type === 'tool_use') tools.push({ name: b.name || 'tool', summary: b.arguments?.command || b.arguments?.path || '' })
-        }
-        const text = texts.join('\n').trim()
-        const reasoning = thoughts.join('\n').trim()
-        if (text || reasoning || tools.length) {
-          turns.push({ role, text, reasoning, tools, ts: Date.parse(obj.timestamp) || null })
-        }
-      }
-    } else {
-      // AGY or generic JSONL transcript
-      const type = String(obj.type || obj.kind || '')
-      const role = obj.role || (type.includes('user') ? 'user' : (type.includes('model') || type.includes('assistant')) ? 'assistant' : '')
-      if (role === 'user' || role === 'assistant') {
-        const text = typeof obj.text === 'string'
-          ? obj.text
-          : typeof obj.content === 'string'
-            ? obj.content
-            : extractText(obj.content || obj.parts)
-        if (text) turns.push({ role, text, ts: obj.timestamp || null })
-      }
-    }
-  }
-
-  // Collapse adjacent same-role streaming chunks
-  const collapsed = []
-  for (const t of turns) {
-    const prev = collapsed[collapsed.length - 1]
-    if (prev && prev.role === t.role) {
-      if (t.text) prev.text = prev.text ? `${prev.text}\n${t.text}` : t.text
-      if (t.reasoning) prev.reasoning = prev.reasoning ? `${prev.reasoning}\n${t.reasoning}` : t.reasoning
-      if (t.tools?.length) prev.tools = [...(prev.tools || []), ...t.tools]
-    } else {
-      collapsed.push({ ...t })
-    }
-  }
-  return collapsed.slice(-MAX_TURNS)
+  return decodeTranscriptLines(rawText, family, { maxTurns: MAX_TURNS }).turns
 }
 
 export function resolveLocalTranscriptPath(agent, homeDir = os.homedir()) {
