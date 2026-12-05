@@ -154,16 +154,59 @@ test('HerdrManager enforces writePolicy, expectRevision 409, rate limit, and zer
     // Stale revision rejects with 409 revision_conflict
     await assert.rejects(() => mgr.act({ uid: 'local:w1:p1', kind: 'prompt', text: 'hi', expectRevision: 6 }), (e) => e.statusCode === 409 && e.code === 'revision_conflict')
 
-    // Valid prompt + ctrl+c keys succeed
+    // Valid prompt + ctrl+c keys + text succeed (and agent.prompt omits invalid `wait` field per v22 schema!)
     await mgr.act({ uid: 'local:w1:p1', kind: 'prompt', text: 'continue', expectRevision: 7 })
     assert.equal(actions[0].method, 'agent.prompt')
+    assert.equal('wait' in actions[0].params, false, 'Herdr v22 agent.prompt must omit wait when not waiting')
 
+    await mgr.act({ uid: 'local:w1:p1', kind: 'prompt', text: 'second prompt', expectRevision: 7 })
+    // 3rd prompt within 1s triggers 429 rate limit
+    await assert.rejects(() => mgr.act({ uid: 'local:w1:p1', kind: 'prompt', text: 'third prompt' }), (e) => e.statusCode === 429)
+
+    // Interactive keys & text use dedicated fast bucket
     await mgr.act({ uid: 'local:w1:p1', kind: 'keys', keys: ['ctrl+c'] })
-    assert.equal(actions[1].method, 'pane.send_keys')
-    assert.deepEqual(actions[1].params.keys, ['ctrl+c'])
+    await mgr.act({ uid: 'local:w1:p1', kind: 'text', text: '你好' })
+    assert.ok(actions.some((a) => a.method === 'pane.send_keys' && a.params.keys[0] === 'ctrl+c'))
+    assert.ok(actions.some((a) => a.method === 'pane.send_text' && a.params.text === '你好'))
 
-    // 3rd request within 1s triggers 429 rate limit
-    await assert.rejects(() => mgr.act({ uid: 'local:w1:p1', kind: 'keys', keys: ['enter'] }), (e) => e.statusCode === 429)
+    // Shared per-UID poller: 2 leases on same UID share ONE target poller and drop cleanly to 0
+    const l1 = mgr.acquireViewport({ uid: 'local:w1:p1', tab: 'auto' })
+    const l2 = mgr.acquireViewport({ uid: 'local:w1:p1', tab: 'auto' })
+    assert.equal(mgr.getActiveLeaseCount(), 2)
+    assert.equal(mgr.targetPollers.size, 1, 'dual viewports watching same uid must share ONE target poller')
+    mgr.releaseViewport(l1.leaseId)
+    assert.equal(mgr.targetPollers.size, 1)
+    mgr.releaseViewport(l2.leaseId)
+    assert.equal(mgr.targetPollers.size, 0)
+
+    // Disabled remote host MUST NEVER fall back to local socket!
+    mgr.state.agents.push({
+      uid: 'ssh:disabled-host:w1:p1',
+      paneId: 'w1:p1',
+      machineId: 'disabled-host',
+      machineLabel: 'Disabled Box',
+      remote: true,
+      family: 'claude',
+      title: 'Remote Claude',
+      status: 'idle',
+      cwd: '/remote/work',
+      revision: 1,
+    })
+    const remoteFrame = await mgr.readViewportFrame('ssh:disabled-host:w1:p1')
+    assert.equal(remoteFrame.ok, false, 'disabled remote host must return ok=false, never fall back to local w1:p1')
+    assert.equal(remoteFrame.screen, '')
+
+    // Destructive close-pane requires explicit confirmed: true
+    await assert.rejects(
+      () => mgr.manage({ action: 'close-pane', uid: 'local:w1:p1', confirmed: false }),
+      (e) => e.statusCode === 400 && e.code === 'confirmation_required',
+    )
+    await mgr.manage({ action: 'rename', uid: 'local:w1:p1', name: 'my-claude' })
+    assert.ok(actions.some((a) => a.method === 'agent.rename' && a.params.name === 'my-claude'))
+    await mgr.manage({ action: 'focus', uid: 'local:w1:p1' })
+    assert.ok(actions.some((a) => a.method === 'agent.focus'))
+    await mgr.manage({ action: 'close-pane', uid: 'local:w1:p1', confirmed: true })
+    assert.ok(actions.some((a) => a.method === 'pane.close' && a.params.pane_id === 'w1:p1'))
 
     mgr.dispose()
   } finally {

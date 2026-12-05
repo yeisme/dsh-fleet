@@ -185,9 +185,9 @@ export function createHandoffModalComponent({ acpStore, herdrStore, getUiWorkspa
               <div className="df-empty">未能读取当前会话内容</div>
             ) : (
               <>
-                <section className="df-section">
-                  <div className="df-section-title">便携导出（零侵入外部目录）</div>
-                  <div className="df-section-desc">
+                <section className="df-set-sec">
+                  <div className="df-set-title">便携导出（零侵入外部目录）</div>
+                  <div className="df-set-desc">
                     {data.handoff?.omittedTurns > 0
                       ? `交接摘要已按 12 KiB 预算裁剪（略去更早 ${data.handoff.omittedTurns} 轮）；便携 JSON 包含完整文本轮次。`
                       : '导出为 Markdown 纪要、可复导入的便携 JSON 包，或一键复制续聊上下文。'}
@@ -209,8 +209,8 @@ export function createHandoffModalComponent({ acpStore, herdrStore, getUiWorkspa
                 </section>
 
                 {installedPresets.length > 0 && (
-                  <section className="df-section">
-                    <div className="df-section-title">带上下文分叉到其他引擎（保留原对话）</div>
+                  <section className="df-set-sec">
+                    <div className="df-set-title">带上下文分叉到其他引擎（保留原对话）</div>
                     <div className="df-inline-actions">
                       {installedPresets.map((p) => (
                         <button
@@ -229,16 +229,14 @@ export function createHandoffModalComponent({ acpStore, herdrStore, getUiWorkspa
                 )}
 
                 {agyInstalled && (
-                  <section className="df-section">
-                    <div className="df-section-title">发送到本机 AGY（官方 agy acp 通道）</div>
-                    <div className="df-field-row">
-                      <input
-                        className="df-input"
-                        placeholder="可选：交给 AGY 的首条任务指令…"
-                        value={agyTask}
-                        onChange={(e) => setAgyTask(e.target.value)}
-                      />
-                    </div>
+                  <section className="df-set-sec">
+                    <div className="df-set-title">发送到本机 AGY（官方 agy acp 通道）</div>
+                    <input
+                      className="df-input"
+                      placeholder="可选：交给 AGY 的首条任务指令…"
+                      value={agyTask}
+                      onChange={(e) => setAgyTask(e.target.value)}
+                    />
                     <div className="df-inline-actions">
                       <button
                         type="button"
@@ -253,8 +251,8 @@ export function createHandoffModalComponent({ acpStore, herdrStore, getUiWorkspa
                       </button>
                     </div>
                     {agyReceipt && (
-                      <div className="df-host-row">
-                        <div className="df-host-info">
+                      <div className="df-set-row">
+                        <div className="df-set-row-info">
                           <strong>状态：{agyReceipt.state} · {agyReceipt.conversationId?.slice(0, 12)}</strong>
                           <span>{agyReceipt.cliCommand}</span>
                         </div>
@@ -267,8 +265,8 @@ export function createHandoffModalComponent({ acpStore, herdrStore, getUiWorkspa
                 )}
 
                 {herdrAgents.length > 0 && (
-                  <section className="df-section">
-                    <div className="df-section-title">派发到 Herdr 外部面板</div>
+                  <section className="df-set-sec">
+                    <div className="df-set-title">派发到 Herdr 外部面板</div>
                     <div className="df-pill-group">
                       {herdrAgents.slice(0, 6).map((a) => {
                         const active = (herdrUid || herdrAgents[0]?.uid) === a.uid

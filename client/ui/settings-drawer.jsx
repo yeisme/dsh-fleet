@@ -19,6 +19,8 @@ const POLICIES = [
 export function SettingsDrawer({ open, onClose, sdk, onConfigSaved }) {
   const [config, setConfig] = useState(null)
   const [discovered, setDiscovered] = useState([])
+  const [integrations, setIntegrations] = useState([])
+  const [installingId, setInstallingId] = useState(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
 
@@ -35,13 +37,30 @@ export function SettingsDrawer({ open, onClose, sdk, onConfigSaved }) {
     setError(null)
     sdk.getConfig()
       .then((res) => {
-        setConfig(res?.config || { writePolicy: 'dsh-only', sshHosts: [], customAcp: [] })
+        setConfig(res?.config || { writePolicy: 'dsh-only', experimentalInPlaceSwitch: true, sshHosts: [], customAcp: [] })
         setDiscovered(Array.isArray(res?.discoveredMachines) ? res.discoveredMachines : [])
       })
       .catch((err) => setError(String(err?.message ?? err)))
+    sdk.getHerdrIntegrations?.()
+      .then((res) => setIntegrations(Array.isArray(res?.integrations) ? res.integrations : []))
+      .catch(() => setIntegrations([]))
   }, [open, sdk])
 
   if (!open) return null
+
+  async function handleInstallIntegration(id) {
+    if (installingId) return
+    setInstallingId(id)
+    setError(null)
+    try {
+      const res = await sdk.installHerdrIntegration(id)
+      if (Array.isArray(res?.integrations)) setIntegrations(res.integrations)
+    } catch (err) {
+      setError(`安装 ${id} 集成失败：${String(err?.message ?? err)}`)
+    } finally {
+      setInstallingId(null)
+    }
+  }
 
   async function savePatch(patch) {
     setSaving(true)
@@ -157,6 +176,53 @@ export function SettingsDrawer({ open, onClose, sdk, onConfigSaved }) {
               {POLICIES.find((p) => p.id === config?.writePolicy)?.desc || ''}
             </div>
           </section>
+
+          <section className="df-set-sec">
+            <div className="df-set-title">单会话原地热切（实验性 LlmAdapter）</div>
+            <div className="df-pill-group">
+              <button
+                type="button"
+                disabled={saving || !config}
+                className={`df-pill${config?.experimentalInPlaceSwitch !== false ? ' is-active' : ''}`}
+                onClick={() => savePatch({ experimentalInPlaceSwitch: config?.experimentalInPlaceSwitch === false })}
+              >
+                {config?.experimentalInPlaceSwitch !== false ? '已开启（同会话切 DSH ↔ AGY/Codex/Claude）' : '已关闭（仅显式分叉）'}
+              </button>
+            </div>
+          </section>
+
+          {integrations.length > 0 && (
+            <section className="df-set-sec">
+              <div className="df-set-title">Herdr 对话流集成自检</div>
+              <div className="df-set-desc">安装官方会话上报钩子后，外部 Agent 可在 DSH 中直接以原生对话编排展示。</div>
+              <div className="df-set-list">
+                {integrations.map((item) => (
+                  <div key={item.id} className="df-set-row">
+                    <div className="df-set-row-info">
+                      <strong>{item.id}</strong>
+                      <span>
+                        {item.status === 'current'
+                          ? `已安装${item.version ? ` (${item.version})` : ''}`
+                          : item.status === 'outdated'
+                            ? `可更新${item.version ? ` (${item.version})` : ''}`
+                            : '未安装'}
+                      </span>
+                    </div>
+                    {item.status !== 'current' && (
+                      <button
+                        type="button"
+                        className="df-btn"
+                        disabled={Boolean(installingId) || config?.writePolicy === 'read-only'}
+                        onClick={() => handleInstallIntegration(item.id)}
+                      >
+                        {installingId === item.id ? '安装中…' : item.status === 'outdated' ? '更新' : '安装'}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           <section className="df-set-sec">
             <div className="df-set-title">SSH 远程 Herdr 宿主机</div>

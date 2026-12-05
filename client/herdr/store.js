@@ -25,6 +25,7 @@ function saveSeenMap(map) {
 export function createHerdrStore(sdk) {
   let state = {
     machines: [],
+    workspaces: [],
     agents: [],
     discoveredMachines: [],
     writePolicy: 'dsh-only',
@@ -62,6 +63,7 @@ export function createHerdrStore(sdk) {
 
     publish({
       machines: Array.isArray(data.machines) ? data.machines : state.machines,
+      workspaces: Array.isArray(data.workspaces) ? data.workspaces : state.workspaces,
       agents,
       discoveredMachines: Array.isArray(data.discoveredMachines) ? data.discoveredMachines : state.discoveredMachines,
       writePolicy: data.writePolicy || state.writePolicy,

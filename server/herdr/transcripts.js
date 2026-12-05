@@ -18,10 +18,21 @@ export function parseTranscriptLines(rawText, family = 'custom') {
   return decodeTranscriptLines(rawText, family, { maxTurns: MAX_TURNS }).turns
 }
 
+function isUnderAllowedTranscriptRoot(filePath, homeDir = os.homedir()) {
+  try {
+    const rp = fs.realpathSync(filePath)
+    const home = fs.realpathSync(homeDir)
+    const roots = ['.claude', '.codex', '.gemini', '.pi'].map((d) => path.join(home, d))
+    return roots.some((r) => rp.startsWith(r + path.sep))
+  } catch {
+    return false
+  }
+}
+
 export function resolveLocalTranscriptPath(agent, homeDir = os.homedir()) {
   const sess = agent?.agentSession
   if (sess?.kind === 'path' && typeof sess.value === 'string' && fs.existsSync(sess.value)) {
-    return sess.value
+    return isUnderAllowedTranscriptRoot(sess.value, homeDir) ? sess.value : null
   }
   const sid = sess?.value || sess?.id
   if (sid && typeof sid === 'string') {
@@ -30,14 +41,15 @@ export function resolveLocalTranscriptPath(agent, homeDir = os.homedir()) {
       if (fs.existsSync(base)) {
         for (const d of fs.readdirSync(base)) {
           const candidate = path.join(base, d, `${sid}.jsonl`)
-          if (fs.existsSync(candidate)) return candidate
+          if (fs.existsSync(candidate) && isUnderAllowedTranscriptRoot(candidate, homeDir)) return candidate
         }
       }
     } else if (agent.family === 'agy') {
       const candidate = path.join(homeDir, '.gemini/antigravity-cli/brain', sid, '.system_generated/logs/transcript.jsonl')
-      if (fs.existsSync(candidate)) return candidate
+      if (fs.existsSync(candidate) && isUnderAllowedTranscriptRoot(candidate, homeDir)) return candidate
     }
   }
+  // NEVER guess transcript path from cwd+mtime (prevents cross-pane transcript leakage!)
   return null
 }
 

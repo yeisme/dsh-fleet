@@ -1,25 +1,24 @@
 /**
- * Reusable zero-write external agent viewport (`mode: 'full' | 'compact'`).
- * Shared between the left-nav "外部 Agent" 2-pane workbench (M2) and the right-sidebar `fleet-pane` tab (M3).
+ * M7 Single-Mode Deduplicated External Agent Viewport (`mode: 'full' | 'compact'`).
  *
- * Acquires a ref-counted server ViewportLease on mount and releases it deterministically on unmount/uid change.
+ * STRICT SINGLE-MODE MUTUAL EXCLUSION:
+ * - `chat` (default when strong-bound structured transcript exists): DSH-native centered Chat layout
+ *   (user bubble, assistant DshMarkdown, collapsible thinking, grouped collapsible tool timeline,
+ *   inline ApprovalCard, and ONE bottom composer that preserves drafts across switches/errors).
+ *   ZERO terminal box or quick-keys bar!
+ * - `terminal` (default for plain shell / unbound TUI): Full-height ANSI visible snapshot with
+ *   ZERO bottom composer textarea. Clicking the canvas activates an IME-safe native keyboard sink
+ *   with strict per-pane FIFO ordering (`Esc` passes straight to the TUI; explicit "释放键盘" button
+ *   or `Ctrl+Shift+Esc` releases). Always offers 1-click "在 Herdr 聚焦" / "复制 attach" for raw PTY.
+ * - `diff`: Clean on-demand local/SSH Git Diff with ZERO composer clutter.
+ * - `readOnlySlot`: Secondary split-comparison pin (view-only, never holds keyboard focus).
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { stripAnsi } from '../../shared/approval-options.js'
 import { classifyAgent } from '../../shared/attention.js'
 import { AnsiScreen } from '../herdr/ansi.jsx'
-import { DshMarkdown, ensureStyles, IconEngine, IconRefresh } from './primitives.jsx'
+import { DshMarkdown, ensureStyles, IconClose, IconEngine, IconRefresh } from './primitives.jsx'
 
-const QUICK_KEYS = [
-  { label: 'Enter', keys: ['enter'] },
-  { label: 'Esc', keys: ['escape'] },
-  { label: '↑', keys: ['up'] },
-  { label: '↓', keys: ['down'] },
-  { label: 'Tab', keys: ['tab'] },
-  { label: 'y', keys: ['y', 'enter'] },
-  { label: 'n', keys: ['n', 'enter'] },
-  { label: 'Ctrl+C', keys: ['ctrl+c'], danger: true },
-]
+const draftByUid = new Map()
 
 function statusLabel(kind, rawStatus) {
   if (kind === 'needs-you') return '需要你'
@@ -28,25 +27,60 @@ function statusLabel(kind, rawStatus) {
   return rawStatus || '空闲'
 }
 
+function mapDomKeyToHerdrKey(ev) {
+  const k = ev.key
+  if (ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    if (k.length === 1 && /[a-z]/i.test(k)) return `ctrl+${k.toLowerCase()}`
+    if (k === '[' || k === 'Escape') return 'ctrl+['
+  }
+  switch (k) {
+    case 'Enter': return 'enter'
+    case 'Backspace': return 'backspace'
+    case 'Tab': return ev.shiftKey ? 'shift+tab' : 'tab'
+    case 'Escape': return 'escape'
+    case 'ArrowUp': return 'up'
+    case 'ArrowDown': return 'down'
+    case 'ArrowLeft': return 'left'
+    case 'ArrowRight': return 'right'
+    case 'Home': return 'home'
+    case 'End': return 'end'
+    case 'PageUp': return 'pageup'
+    case 'PageDown': return 'pagedown'
+    case 'Delete': return 'delete'
+    default: return null
+  }
+}
+
 export function AgentViewport({
   uid,
   agentMeta = null,
   writePolicy = 'dsh-only',
   sdk,
   mode = 'full',
-  initialTab = 'stream',
+  initialTab = 'auto',
+  readOnlySlot = false,
   onOpenInRightSidebar = null,
   onImportToDsh = null,
-  onStartDshSession = null,
+  onCloseSlot = null,
   onMarkSeen = null,
 }) {
-  const [tab, setTab] = useState(initialTab)
+  const [userTab, setUserTab] = useState(initialTab === 'stream' ? 'auto' : initialTab)
   const [frame, setFrame] = useState(null)
   const [loading, setLoading] = useState(true)
   const [draft, setDraft] = useState('')
   const [composing, setComposing] = useState(false)
   const [acting, setActing] = useState(false)
   const [actionError, setActionError] = useState(null)
+  const [notice, setNotice] = useState('')
+
+  // Controlled TUI keyboard takeover state
+  const [kbdActive, setKbdActive] = useState(false)
+  const [kbdValue, setKbdValue] = useState('')
+  const [kbdComposing, setKbdComposing] = useState(false)
+  const kbdSinkRef = useRef(null)
+  const kbdQueueRef = useRef(Promise.resolve())
+  const pendingTextBufRef = useRef('')
+  const textFlushTimerRef = useRef(null)
 
   const [diffData, setDiffData] = useState(null)
   const [diffLoading, setDiffLoading] = useState(false)
@@ -56,9 +90,25 @@ export function AgentViewport({
   const leaseIdRef = useRef(null)
 
   useEffect(() => { ensureStyles() }, [])
-  useEffect(() => { setTab(initialTab) }, [initialTab])
+  useEffect(() => { setUserTab(initialTab === 'stream' ? 'auto' : initialTab) }, [initialTab, uid])
 
-  // Acquire ref-counted viewport lease + live SSE stream; release cleanly on unmount or uid change
+  // Restore per-pane draft when switching panes; immediately revoke keyboard takeover
+  useEffect(() => {
+    setDraft(uid ? (draftByUid.get(uid) || '') : '')
+    setKbdActive(false)
+    setKbdValue('')
+    pendingTextBufRef.current = ''
+    clearTimeout(textFlushTimerRef.current)
+    setNotice('')
+  }, [uid])
+
+  // Revoke keyboard takeover when policy turns read-only or slot is read-only
+  const isReadOnly = readOnlySlot || writePolicy === 'read-only'
+  useEffect(() => {
+    if (isReadOnly && kbdActive) setKbdActive(false)
+  }, [isReadOnly, kbdActive])
+
+  // Acquire ref-counted shared viewport lease + SSE stream
   useEffect(() => {
     if (!uid) return
     let cancelled = false
@@ -69,7 +119,7 @@ export function AgentViewport({
     setDiffData(null)
     setSelectedFile('')
 
-    sdk.acquireViewport({ uid, tab: 'stream' })
+    sdk.acquireViewport({ uid, tab: 'auto' })
       .then((lease) => {
         if (cancelled) {
           if (lease?.leaseId) void sdk.releaseViewport(lease.leaseId).catch(() => {})
@@ -81,9 +131,7 @@ export function AgentViewport({
             if (cancelled) return
             setFrame(data)
             setLoading(false)
-            if (data?.agent?.completionSeq) {
-              onMarkSeen?.(uid, data.agent.completionSeq)
-            }
+            if (data?.agent?.completionSeq) onMarkSeen?.(uid, data.agent.completionSeq)
           },
           onError: () => {
             if (!cancelled) setLoading(false)
@@ -106,17 +154,34 @@ export function AgentViewport({
     }
   }, [uid, sdk])
 
-  // Auto-scroll stream/terminal gently to bottom on new frame
+  const agent = frame?.agent || agentMeta
+  const kind = classifyAgent(agent, {})
+  const turns = Array.isArray(frame?.turns) ? frame.turns : []
+  const hasStructuredChat = turns.length > 0
+  const screenText = frame?.screen || ''
+  const approval = frame?.approval || null
+
+  // Single active view mode: strictly mutually exclusive (`chat` | `terminal` | `diff`)
+  const activeMode = userTab === 'diff'
+    ? 'diff'
+    : userTab === 'terminal'
+      ? 'terminal'
+      : userTab === 'chat' && hasStructuredChat
+        ? 'chat'
+        : (hasStructuredChat ? 'chat' : 'terminal')
+
+  useEffect(() => {
+    if (activeMode !== 'terminal' && kbdActive) setKbdActive(false)
+  }, [activeMode, kbdActive])
+
+  // Gentle auto-scroll to bottom on new frames
   useEffect(() => {
     const el = scrollRef.current
-    if (!el || tab === 'diff') return
+    if (!el || activeMode === 'diff') return
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140
-    if (nearBottom || el.scrollTop === 0) {
-      el.scrollTop = el.scrollHeight
-    }
-  }, [frame?.ts, tab])
+    if (nearBottom || el.scrollTop === 0) el.scrollTop = el.scrollHeight
+  }, [frame?.ts, activeMode])
 
-  // On-demand Git Diff fetch when Diff tab is active
   const loadDiff = async (file = '') => {
     if (!uid) return
     setDiffLoading(true)
@@ -129,70 +194,118 @@ export function AgentViewport({
         const patchRes = await sdk.getHerdrDiff({ uid, file: first })
         setDiffData(patchRes)
       }
-    } catch {
-      setDiffData({ files: [], patch: '', branch: '' })
+    } catch (err) {
+      setDiffData({ files: [], patch: '', branch: '', transportError: String(err?.message ?? err) })
     } finally {
       setDiffLoading(false)
     }
   }
 
   useEffect(() => {
-    if (tab === 'diff' && uid) void loadDiff(selectedFile)
-  }, [tab, uid])
+    if (activeMode === 'diff' && uid) void loadDiff(selectedFile)
+  }, [activeMode, uid])
 
-  const agent = frame?.agent || agentMeta
-  const kind = classifyAgent(agent, {})
-  const turns = Array.isArray(frame?.turns) ? frame.turns : []
-  const screenText = frame?.screen || ''
-  const approval = frame?.approval || null
-  const isReadOnly = writePolicy === 'read-only'
-
-  async function sendAction(payload) {
-    if (!uid || acting) return
+  async function sendAction(payload, { checkRevision = true } = {}) {
+    if (!uid || isReadOnly) return false
     setActing(true)
     setActionError(null)
     try {
       await sdk.actHerdr({
         uid,
-        expectRevision: agent?.revision,
+        ...(checkRevision && agent?.revision !== undefined ? { expectRevision: agent.revision } : {}),
         ...payload,
       })
+      return true
     } catch (err) {
       if (err?.status === 409) {
-        setActionError('终端状态已变化，请确认画面后重试')
+        setActionError('终端状态已变化，请确认画面后重试（草稿已保留）')
       } else {
         setActionError(String(err?.message ?? err))
       }
+      return false
     } finally {
       setActing(false)
     }
   }
 
-  async function handleSubmitPrompt() {
-    const text = draft.trim()
-    if (!text || isReadOnly || acting) return
-    setDraft('')
-    await sendAction({ kind: 'prompt', text })
+  // Ordered per-pane FIFO queue for controlled terminal keyboard input
+  function enqueueKbdOp(payload) {
+    if (!uid || isReadOnly) return
+    kbdQueueRef.current = kbdQueueRef.current
+      .then(async () => {
+        try {
+          await sdk.actHerdr({ uid, ...payload })
+          setActionError(null)
+        } catch (err) {
+          setActionError(String(err?.message ?? err))
+          setKbdActive(false)
+        }
+      })
   }
 
-  function handleStartDshWithContext() {
-    if (!onStartDshSession || !agent) return
-    const lastTurn = turns[turns.length - 1]
-    const snippet = lastTurn?.text
-      ? lastTurn.text.slice(0, 1200)
-      : stripAnsi(screenText).trim().slice(-1200)
-    const prompt = [
-      `继续处理来自外部 Agent「${agent.title}」（${agent.machineLabel}，目录：${agent.cwd || '未知'}）的工作：`,
-      '',
-      snippet ? `最近上下文：\n${snippet}` : '',
-    ].filter(Boolean).join('\n')
-    onStartDshSession(prompt)
+  function flushPendingKbdText() {
+    clearTimeout(textFlushTimerRef.current)
+    const buf = pendingTextBufRef.current
+    if (!buf) return
+    pendingTextBufRef.current = ''
+    enqueueKbdOp({ kind: 'text', text: buf })
+  }
+
+  function pushKbdText(str) {
+    if (!str || isReadOnly) return
+    pendingTextBufRef.current += str
+    clearTimeout(textFlushTimerRef.current)
+    textFlushTimerRef.current = setTimeout(flushPendingKbdText, 40)
+  }
+
+  function activateKeyboard() {
+    if (isReadOnly) return
+    setKbdActive(true)
+    setTimeout(() => kbdSinkRef.current?.focus?.(), 10)
+  }
+
+  function releaseKeyboard() {
+    flushPendingKbdText()
+    setKbdActive(false)
+    setKbdValue('')
+    kbdSinkRef.current?.blur?.()
+  }
+
+  // Chat composer submit: preserves draft on error/409!
+  async function handleSubmitChatPrompt() {
+    const text = draft.trim()
+    if (!text || isReadOnly || acting) return
+    const ok = await sendAction({ kind: 'prompt', text }, { checkRevision: true })
+    if (ok) {
+      setDraft('')
+      if (uid) draftByUid.delete(uid)
+    }
+  }
+
+  async function handleFocusOrCopyAttach() {
+    if (!agent) return
+    if (!agent.remote) {
+      try {
+        await sdk.manageHerdr({ action: 'focus', uid })
+        setNotice('已聚焦本机 Herdr 窗格')
+        setTimeout(() => setNotice(''), 2500)
+      } catch (err) {
+        setActionError(String(err?.message ?? err))
+      }
+    } else if (agent.attachCommand) {
+      try {
+        await navigator.clipboard.writeText(agent.attachCommand)
+        setNotice(`已复制：${agent.attachCommand}`)
+        setTimeout(() => setNotice(''), 3000)
+      } catch {
+        setNotice(agent.attachCommand)
+      }
+    }
   }
 
   const diffLines = useMemo(() => {
     const patch = diffData?.patch || ''
-    if (!patch) return []
-    return patch.split('\n')
+    return patch ? patch.split('\n') : []
   }, [diffData?.patch])
 
   if (!uid) {
@@ -200,36 +313,32 @@ export function AgentViewport({
       <div className="df-vp df-vp--empty">
         <div className="df-empty">
           <strong>选择一个外部 Agent</strong>
-          <span>实时查看对话流、ANSI 终端画面与 Git Diff，按需接管，绝不污染 DSH 侧栏会话。</span>
+          <span>结构化 Agent 以 DSH 原生对话展示，普通终端直通受控键盘，绝不污染 DSH 侧栏。</span>
         </div>
       </div>
     )
   }
 
   return (
-    <div className={`df-vp df-vp--${mode}`}>
+    <div className={`df-vp df-vp--${mode}${readOnlySlot ? ' df-vp--ro' : ''}`}>
       <div className="df-vp-head">
         <div className="df-vp-ident">
           <span className={`df-status-dot df-status-dot--${kind}`} />
           <IconEngine family={agent?.family || 'custom'} size={15} />
           <span className="df-vp-title">{agent?.title || uid}</span>
           <span className="df-badge">{agent?.machineLabel || '本机'}</span>
+          {readOnlySlot && <span className="df-badge">只读对比</span>}
           {diffData?.branch && <span className="df-badge">{diffData.branch}</span>}
           <span className={`df-status-pill df-status-pill--${kind}`}>{statusLabel(kind, agent?.status)}</span>
         </div>
 
         <div className="df-vp-actions">
-          {mode === 'full' && onOpenInRightSidebar && (
-            <button
-              type="button"
-              className="df-btn"
-              onClick={() => onOpenInRightSidebar(uid, tab)}
-              title="在 DSH 对话右侧栏打开此 Agent"
-            >
-              在对话旁打开
+          {!readOnlySlot && mode === 'full' && onOpenInRightSidebar && (
+            <button type="button" className="df-btn" onClick={() => onOpenInRightSidebar(uid, activeMode === 'chat' ? 'stream' : activeMode)} title="在 DSH 对话右侧栏打开">
+              对话旁打开
             </button>
           )}
-          {onImportToDsh ? (
+          {!readOnlySlot && onImportToDsh && (
             <button
               type="button"
               className="df-btn"
@@ -237,99 +346,190 @@ export function AgentViewport({
               onClick={async () => {
                 setActing(true)
                 setActionError(null)
-                try {
-                  await onImportToDsh(uid, agent)
-                } catch (err) {
-                  setActionError(String(err?.message ?? err))
-                } finally {
-                  setActing(false)
-                }
+                try { await onImportToDsh(uid, agent) } catch (err) { setActionError(String(err?.message ?? err)) } finally { setActing(false) }
               }}
-              title="将当前外部 Agent 对话作为独立副本导入 DSH 继续对话（未点击前绝不写入 DSH）"
+              title="将当前外部 Agent 作为独立副本导入 DSH 共享对话"
             >
-              导入为 DSH 对话
-            </button>
-          ) : onStartDshSession && (
-            <button
-              type="button"
-              className="df-btn"
-              onClick={handleStartDshWithContext}
-              title="带当前上下文新建一条 DSH 原生对话"
-            >
-              带上下文开新对话
+              导入 DSH
             </button>
           )}
           <button
             type="button"
-            className="df-btn df-btn--danger"
-            disabled={isReadOnly || acting}
-            onClick={() => sendAction({ kind: 'keys', keys: ['ctrl+c'] })}
-            title="发送 Ctrl+C 中断当前操作"
+            className="df-btn"
+            onClick={handleFocusOrCopyAttach}
+            title={agent?.remote ? '复制远程 herdr --remote 命令在原生终端接管完整 PTY' : '切回本机 Herdr 窗口聚焦该窗格'}
           >
-            中断
+            {agent?.remote ? '复制 attach' : 'Herdr 聚焦'}
           </button>
+          {!readOnlySlot && (
+            <button
+              type="button"
+              className="df-btn df-btn--danger"
+              disabled={isReadOnly || acting}
+              onClick={() => void sendAction({ kind: 'keys', keys: ['ctrl+c'] }, { checkRevision: false })}
+              title="发送 Ctrl+C 中断当前操作"
+            >
+              中断
+            </button>
+          )}
+          {onCloseSlot && (
+            <button type="button" className="df-icon-btn" aria-label="关闭对比视口" onClick={onCloseSlot}>
+              <IconClose size={14} />
+            </button>
+          )}
         </div>
       </div>
 
       <div className="df-vp-subbar">
-        <div className="df-pill-group" role="tablist" aria-label="视口视图">
-          <button type="button" role="tab" aria-selected={tab === 'stream'} className={`df-pill${tab === 'stream' ? ' is-active' : ''}`} onClick={() => setTab('stream')}>
-            对话流
-          </button>
-          <button type="button" role="tab" aria-selected={tab === 'terminal'} className={`df-pill${tab === 'terminal' ? ' is-active' : ''}`} onClick={() => setTab('terminal')}>
+        <div className="df-pill-group" role="tablist" aria-label="视口模式">
+          {hasStructuredChat && (
+            <button type="button" role="tab" aria-selected={activeMode === 'chat'} className={`df-pill${activeMode === 'chat' ? ' is-active' : ''}`} onClick={() => setUserTab('chat')}>
+              对话
+            </button>
+          )}
+          <button type="button" role="tab" aria-selected={activeMode === 'terminal'} className={`df-pill${activeMode === 'terminal' ? ' is-active' : ''}`} onClick={() => setUserTab('terminal')}>
             终端
           </button>
-          <button type="button" role="tab" aria-selected={tab === 'diff'} className={`df-pill${tab === 'diff' ? ' is-active' : ''}`} onClick={() => setTab('diff')}>
+          <button type="button" role="tab" aria-selected={activeMode === 'diff'} className={`df-pill${activeMode === 'diff' ? ' is-active' : ''}`} onClick={() => setUserTab('diff')}>
             Diff{diffData?.files?.length ? ` (${diffData.files.length})` : ''}
           </button>
         </div>
-        <span className="df-vp-cwd" title={agent?.cwd || ''}>{agent?.cwd || ''}</span>
+        <div className="df-inline-actions">
+          {activeMode === 'terminal' && !isReadOnly && (
+            kbdActive ? (
+              <button type="button" className="df-pill is-active" onClick={releaseKeyboard} title="Esc 已直通终端应用；点击此处或按 Ctrl+Shift+Esc 释放键盘">
+                键盘已接管 · 释放
+              </button>
+            ) : (
+              <button type="button" className="df-btn" onClick={activateKeyboard} title="点击终端画面直接向 PTY 输入（支持中文 IME 与方向键/Esc）">
+                接管键盘
+              </button>
+            )
+          )}
+          <span className="df-vp-cwd" title={agent?.cwd || ''}>{agent?.cwd || ''}</span>
+        </div>
       </div>
+
+      {notice && <div className="df-inline-bar df-inline-bar--muted">{notice}</div>}
 
       <div ref={scrollRef} className="df-vp-body">
         {loading && !frame ? (
           <div className="df-empty">正在连接外部 Agent 视口…</div>
-        ) : tab === 'stream' ? (
-          turns.length > 0 ? (
-            <div className="df-stream">
-              {turns.map((t, idx) => (
-                <div key={idx} className={`df-turn df-turn--${t.role}`}>
-                  <div className="df-turn-role">{t.role === 'user' ? '用户' : (agent?.title || 'Agent')}</div>
-                  {t.reasoning && (
-                    <details className="df-reasoning">
-                      <summary>思考过程</summary>
-                      <div className="df-reasoning-body">{t.reasoning}</div>
-                    </details>
-                  )}
-                  {Array.isArray(t.tools) && t.tools.length > 0 && (
-                    <div className="df-tool-pills">
-                      {t.tools.map((tl, ti) => (
-                        <span key={ti} className="df-badge">{tl.name}{tl.summary ? `: ${String(tl.summary).slice(0, 42)}` : ''}</span>
-                      ))}
-                    </div>
-                  )}
-                  {t.text && (
-                    <div className="df-turn-body">
-                      <DshMarkdown text={t.text} />
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="df-stream-fallback">
-              <div className="df-stream-hint">该 Agent 暂无独立 JSONL 对话日志，已自动展示实时终端输出：</div>
-              <AnsiScreen text={screenText} />
-            </div>
-          )
-        ) : tab === 'terminal' ? (
-          <div className="df-term-wrap">
+        ) : frame?.ok === false ? (
+          <div className="df-empty">
+            <strong>{frame.error || '外部 Agent 视口不可用'}</strong>
+            <span>请检查目标主机或刷新名册后重试</span>
+          </div>
+        ) : activeMode === 'chat' ? (
+          <div className="df-chat-col">
+            {turns.map((t, idx) => (
+              <div key={idx} className={`df-chat-msg df-chat-msg--${t.role}`}>
+                {t.role === 'user' ? (
+                  <div className="df-chat-user-bubble">{t.text}</div>
+                ) : (
+                  <div className="df-chat-asst">
+                    {t.reasoning && (
+                      <details className="df-reasoning">
+                        <summary>思考过程</summary>
+                        <div className="df-reasoning-body">{t.reasoning}</div>
+                      </details>
+                    )}
+                    {Array.isArray(t.tools) && t.tools.length > 0 && (
+                      <details className="df-tools-group">
+                        <summary>已执行 {t.tools.length} 项工具</summary>
+                        <div className="df-tools-list">
+                          {t.tools.map((tl, ti) => (
+                            <div key={ti} className="df-tool-row">
+                              <code>{tl.name}</code>
+                              {tl.summary && <span>{String(tl.summary).slice(0, 72)}</span>}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                    {t.text && (
+                      <div className="df-turn-body">
+                        <DshMarkdown text={t.text} />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : activeMode === 'terminal' ? (
+          <div
+            className={`df-term-stage${kbdActive ? ' is-kbd' : ''}`}
+            onClick={() => { if (!isReadOnly) activateKeyboard() }}
+          >
+            <input
+              ref={kbdSinkRef}
+              type="text"
+              className="df-kbd-sink"
+              aria-label="终端受控键盘输入"
+              disabled={isReadOnly}
+              value={kbdValue}
+              onFocus={() => { if (!isReadOnly) setKbdActive(true) }}
+              onBlur={() => {
+                flushPendingKbdText()
+                setKbdActive(false)
+                setKbdValue('')
+              }}
+              onCompositionStart={() => setKbdComposing(true)}
+              onCompositionEnd={(ev) => {
+                setKbdComposing(false)
+                const txt = ev.data || ev.currentTarget.value
+                setKbdValue('')
+                if (txt) pushKbdText(txt)
+              }}
+              onChange={(ev) => {
+                const v = ev.target.value
+                if (kbdComposing) {
+                  setKbdValue(v)
+                  return
+                }
+                setKbdValue('')
+                if (v) pushKbdText(v)
+              }}
+              onPaste={(ev) => {
+                const clip = ev.clipboardData?.getData('text')
+                if (clip) {
+                  ev.preventDefault()
+                  flushPendingKbdText()
+                  enqueueKbdOp({ kind: 'text', text: clip })
+                }
+              }}
+              onKeyDown={(ev) => {
+                if (kbdComposing) return
+                // Explicit non-conflicting exit chord: Ctrl+Shift+Esc releases keyboard; plain Esc goes to TUI app!
+                if (ev.ctrlKey && ev.shiftKey && ev.key === 'Escape') {
+                  ev.preventDefault()
+                  releaseKeyboard()
+                  return
+                }
+                const mapped = mapDomKeyToHerdrKey(ev)
+                if (mapped) {
+                  ev.preventDefault()
+                  flushPendingKbdText()
+                  enqueueKbdOp({ kind: 'keys', keys: [mapped] })
+                }
+              }}
+            />
             <AnsiScreen text={screenText} />
+            {frame?.truncated && (
+              <div className="df-term-note">当前为可见屏快照（历史行已截断）· 需完整交互请点击上方「{agent?.remote ? '复制 attach' : 'Herdr 聚焦'}」</div>
+            )}
           </div>
         ) : (
           <div className="df-diff-wrap">
             <div className="df-diff-bar">
-              <span>{diffData?.files?.length ? `${diffData.files.length} 个变更文件` : '工作区干净（无未提交变更）'}</span>
+              <span>
+                {diffData?.transportError
+                  ? `读取 Diff 失败：${diffData.transportError}`
+                  : diffData?.files?.length
+                    ? `${diffData.files.length} 个变更文件${diffData.stagedOnly ? '（仅暂存区）' : ''}`
+                    : '工作区干净（无未提交变更）'}
+              </span>
               <button type="button" className="df-btn" disabled={diffLoading} onClick={() => loadDiff(selectedFile)}>
                 <IconRefresh size={12} />
                 <span>刷新</span>
@@ -374,23 +574,7 @@ export function AgentViewport({
         )}
       </div>
 
-      {tab === 'terminal' && (
-        <div className="df-quick-keys-bar" role="toolbar" aria-label="快捷按键">
-          {QUICK_KEYS.map((qk) => (
-            <button
-              key={qk.label}
-              type="button"
-              className={`df-btn${qk.danger ? ' df-btn--danger' : ''}`}
-              disabled={isReadOnly || acting}
-              onClick={() => sendAction({ kind: 'keys', keys: qk.keys })}
-            >
-              {qk.label}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {approval && (
+      {!readOnlySlot && approval && activeMode !== 'diff' && (
         <div className="df-approval-card" role="region" aria-label="等待审批">
           <div className="df-approval-q">{approval.question}</div>
           <div className="df-approval-opts">
@@ -400,7 +584,7 @@ export function AgentViewport({
                 type="button"
                 className={`df-btn${opt.danger ? ' df-btn--danger' : ' df-btn--primary'}`}
                 disabled={isReadOnly || acting}
-                onClick={() => sendAction({ kind: 'answer', keys: opt.sendKeys })}
+                onClick={() => void sendAction({ kind: 'answer', keys: opt.sendKeys }, { checkRevision: true })}
               >
                 {opt.key}. {opt.label}
               </button>
@@ -411,32 +595,42 @@ export function AgentViewport({
 
       {actionError && <div className="df-vp-error">{actionError}</div>}
 
-      <div className="df-composer">
-        <textarea
-          className="df-composer-input"
-          rows={mode === 'compact' ? 1 : 2}
-          disabled={isReadOnly || acting}
-          placeholder={isReadOnly ? '当前为只读观察模式（可在右上角「设置」中切换写入策略）' : '向该外部 Agent 发送指令…（Enter 发送，Shift+Enter 换行）'}
-          value={draft}
-          onChange={(ev) => setDraft(ev.target.value)}
-          onCompositionStart={() => setComposing(true)}
-          onCompositionEnd={() => setComposing(false)}
-          onKeyDown={(ev) => {
-            if (ev.key === 'Enter' && !ev.shiftKey && !composing) {
-              ev.preventDefault()
-              void handleSubmitPrompt()
-            }
-          }}
-        />
-        <button
-          type="button"
-          className="df-btn df-btn--primary"
-          disabled={isReadOnly || acting || !draft.trim()}
-          onClick={handleSubmitPrompt}
-        >
-          {acting ? '发送中…' : '发送'}
-        </button>
-      </div>
+      {/* STRICT DEDUPLICATION: bottom composer renders ONLY in `chat` mode (NEVER in `terminal` or `diff` or `readOnlySlot`) */}
+      {!readOnlySlot && activeMode === 'chat' && (
+        <div className="df-composer">
+          <textarea
+            className="df-composer-input"
+            rows={mode === 'compact' ? 1 : 2}
+            disabled={isReadOnly || acting}
+            placeholder={isReadOnly ? '当前为只读观察模式（可在右上角「设置」放开写入）' : '回复此外部 Agent…（Enter 发送，Shift+Enter 换行）'}
+            value={draft}
+            onChange={(ev) => {
+              const next = ev.target.value
+              setDraft(next)
+              if (uid) {
+                if (next) draftByUid.set(uid, next)
+                else draftByUid.delete(uid)
+              }
+            }}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onKeyDown={(ev) => {
+              if (ev.key === 'Enter' && !ev.shiftKey && !composing) {
+                ev.preventDefault()
+                void handleSubmitChatPrompt()
+              }
+            }}
+          />
+          <button
+            type="button"
+            className="df-btn df-btn--primary"
+            disabled={isReadOnly || acting || !draft.trim()}
+            onClick={() => void handleSubmitChatPrompt()}
+          >
+            {acting ? '发送中…' : '发送'}
+          </button>
+        </div>
+      )}
     </div>
   )
 }

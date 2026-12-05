@@ -408,6 +408,24 @@ export function apply(ctx) {
       sendJson(res, 200, result)
       return
     }
+    if (method === 'GET' && pathname === '/plugin/fleet/herdr/integrations') {
+      const integrations = await herdr.listIntegrations()
+      sendJson(res, 200, { ok: true, integrations })
+      return
+    }
+    if (method === 'POST' && pathname === '/plugin/fleet/herdr/integrations/install') {
+      const body = await readJsonBody(req)
+      const result = await herdr.installIntegration(body?.id, { origin: 'dsh-ui' })
+      const integrations = await herdr.listIntegrations()
+      sendJson(res, 200, { ...result, integrations })
+      return
+    }
+    if (method === 'POST' && pathname === '/plugin/fleet/herdr/manage') {
+      const body = await readJsonBody(req)
+      const result = await herdr.manage({ ...body, origin: 'dsh-ui' })
+      sendJson(res, result.ok === false ? 207 : 200, result)
+      return
+    }
     if (method === 'GET' && pathname === '/plugin/fleet/herdr/diff') {
       const uid = url.searchParams.get('uid') || ''
       const file = url.searchParams.get('file') || ''

@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { ensureDir, fleetDataDir } from '../config.js'
-import { normalizeSnapshotAgents, validateActionPayload } from './socket.js'
+import { normalizeSnapshotAgents, normalizeSnapshotWorkspaces, validateActionPayload } from './socket.js'
 
 const execFileAsync = promisify(execFile)
 const SSH_TIMEOUT_MS = 6000
@@ -108,17 +108,24 @@ export async function snapshotRemote(hostCfg, { dataDir = fleetDataDir() } = {})
       machineLabel: hostCfg.label || hostCfg.host,
       remote: true,
     })
+    const workspaces = normalizeSnapshotWorkspaces(res, {
+      machineId: hostCfg.id,
+      machineLabel: hostCfg.label || hostCfg.host,
+      remote: true,
+    })
     return {
       machine: {
         id: hostCfg.id,
         label: hostCfg.label || hostCfg.host,
         host: hostCfg.host,
+        user: hostCfg.user || undefined,
         remote: true,
         online: true,
         agentCount: agents.length,
         error: null,
       },
       agents,
+      workspaces,
     }
   } catch (err) {
     return {
@@ -126,26 +133,33 @@ export async function snapshotRemote(hostCfg, { dataDir = fleetDataDir() } = {})
         id: hostCfg.id,
         label: hostCfg.label || hostCfg.host,
         host: hostCfg.host,
+        user: hostCfg.user || undefined,
         remote: true,
         online: false,
         agentCount: 0,
         error: String(err?.message ?? err),
       },
       agents: [],
+      workspaces: [],
     }
   }
 }
 
-export async function readRemotePaneScreen(hostCfg, paneId, { lines = 120, stripAnsi = false, dataDir = fleetDataDir() } = {}) {
+export async function readRemotePaneScreen(hostCfg, paneId, { lines = 120, source = 'visible', stripAnsi = false, dataDir = fleetDataDir() } = {}) {
+  const safeSource = source === 'recent' || source === 'visible' || source === 'recent_unwrapped' ? source : 'visible'
   const res = await callRemoteHerdr(hostCfg, 'pane.read', {
     pane_id: paneId,
-    source: 'recent',
+    source: safeSource,
     lines: Math.min(Math.max(10, Number(lines) || 120), 400),
     strip_ansi: Boolean(stripAnsi),
   }, { dataDir })
+  const readObj = res?.read || res || {}
   return {
     paneId,
-    text: String(res?.read?.text ?? res?.text ?? ''),
+    text: String(readObj.text ?? ''),
+    revision: typeof readObj.revision === 'number' ? readObj.revision : null,
+    source: String(readObj.source || safeSource),
+    truncated: Boolean(readObj.truncated),
   }
 }
 
@@ -165,8 +179,13 @@ export async function executeRemoteAction(hostCfg, { paneId, kind, text, keys, e
     }
   }
 
+  // Omit `wait` per Herdr v22 schema
   if (kind === 'prompt') {
-    await callRemoteHerdr(hostCfg, 'agent.prompt', { target: paneId, text: String(text), wait: false }, { dataDir })
+    await callRemoteHerdr(hostCfg, 'agent.prompt', { target: paneId, text: String(text) }, { dataDir })
+    return { ok: true }
+  }
+  if (kind === 'text') {
+    await callRemoteHerdr(hostCfg, 'pane.send_text', { pane_id: paneId, text: String(text) }, { dataDir })
     return { ok: true }
   }
   if (kind === 'keys') {
@@ -193,22 +212,130 @@ export async function readRemoteTranscriptTail(hostCfg, remoteFilePath, { maxByt
 }
 
 export async function readRemoteGitDiff(hostCfg, cwd, filePath = '', { dataDir = fleetDataDir() } = {}) {
-  if (!cwd) return { files: [], patch: '' }
+  if (!cwd) return { branch: '', status: '', numstat: '', patch: '' }
   const py = [
     'import json, subprocess, sys',
     'args = json.loads(sys.stdin.read())',
     'cwd = str(args["cwd"])',
     'fp = str(args.get("file", ""))',
+    'br = subprocess.run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=3)',
     'st = subprocess.run(["git", "-C", cwd, "status", "--porcelain=v1"], capture_output=True, text=True, timeout=4)',
     'num = subprocess.run(["git", "-C", cwd, "diff", "--numstat"], capture_output=True, text=True, timeout=4)',
     'patch = ""',
+    'staged_only = False',
     'if fp:',
     '    d = subprocess.run(["git", "-C", cwd, "diff", "--", fp], capture_output=True, text=True, timeout=4)',
     '    patch = d.stdout[:120000]',
-    'print(json.dumps({"status": st.stdout, "numstat": num.stdout, "patch": patch}))',
+    '    if not patch:',
+    '        sc = subprocess.run(["git", "-C", cwd, "diff", "--cached", "--", fp], capture_output=True, text=True, timeout=4)',
+    '        patch = sc.stdout[:120000]',
+    '        staged_only = bool(patch)',
+    'print(json.dumps({"branch": br.stdout.strip(), "status": st.stdout, "numstat": num.stdout, "patch": patch, "stagedOnly": staged_only}))',
   ].join('\n')
   const out = await runSshWithStdin(hostCfg, dataDir, ['python3', '-c', py], JSON.stringify({ cwd, file: filePath }), SSH_TIMEOUT_MS)
   return JSON.parse(out)
+}
+
+export async function renameRemotePane(hostCfg, { paneId, name, isAgent = true, dataDir = fleetDataDir() }) {
+  const clean = String(name || '').trim().slice(0, 64)
+  if (!clean) throw Object.assign(new Error('Name cannot be empty'), { statusCode: 400 })
+  if (isAgent) {
+    try {
+      await callRemoteHerdr(hostCfg, 'agent.rename', { target: paneId, name: clean }, { dataDir })
+      return { ok: true }
+    } catch {}
+  }
+  await callRemoteHerdr(hostCfg, 'pane.rename', { pane_id: paneId, label: clean }, { dataDir })
+  return { ok: true }
+}
+
+export async function closeRemotePane(hostCfg, { paneId, dataDir = fleetDataDir() }) {
+  await callRemoteHerdr(hostCfg, 'pane.close', { pane_id: paneId }, { dataDir })
+  return { ok: true }
+}
+
+export async function createRemoteAgentFlow(hostCfg, {
+  kind = 'agy',
+  name = '',
+  cwd = '',
+  createWorktree = false,
+  branch = '',
+  baseRef = '',
+  initialPrompt = '',
+  splitFromPaneId = '',
+  dataDir = fleetDataDir(),
+}) {
+  const steps = []
+  let targetWorkspaceId = null
+  let targetPaneId = null
+
+  if (createWorktree) {
+    if (!cwd || !branch.trim()) throw Object.assign(new Error('新建远程 Worktree 需提供路径与分支名'), { statusCode: 400 })
+    const wtRes = await callRemoteHerdr(hostCfg, 'worktree.create', {
+      cwd,
+      branch: branch.trim(),
+      ...(baseRef.trim() ? { base: baseRef.trim() } : {}),
+      ...(name.trim() ? { label: name.trim() } : {}),
+      focus: false,
+    }, { dataDir, timeoutMs: 15_000 })
+    targetWorkspaceId = wtRes?.workspace?.workspace_id || wtRes?.workspace_id || null
+    targetPaneId = wtRes?.root_pane?.pane_id || wtRes?.pane?.pane_id || null
+    steps.push({ step: 'worktree.create', ok: true, workspaceId: targetWorkspaceId, paneId: targetPaneId })
+  } else if (splitFromPaneId) {
+    const splitRes = await callRemoteHerdr(hostCfg, 'pane.split', {
+      pane_id: splitFromPaneId,
+      direction: 'right',
+      ...(cwd ? { cwd } : {}),
+      focus: false,
+    }, { dataDir, timeoutMs: 10_000 })
+    targetPaneId = splitRes?.pane?.pane_id || splitRes?.pane_id || null
+    steps.push({ step: 'pane.split', ok: true, paneId: targetPaneId })
+  } else {
+    const wsRes = await callRemoteHerdr(hostCfg, 'workspace.create', {
+      ...(cwd ? { cwd } : {}),
+      ...(name.trim() ? { label: name.trim() } : {}),
+      focus: false,
+    }, { dataDir, timeoutMs: 10_000 })
+    targetWorkspaceId = wsRes?.workspace?.workspace_id || wsRes?.workspace_id || null
+    targetPaneId = wsRes?.root_pane?.pane_id || wsRes?.pane?.pane_id || null
+    steps.push({ step: 'workspace.create', ok: true, workspaceId: targetWorkspaceId, paneId: targetPaneId })
+  }
+
+  if (!targetPaneId) throw Object.assign(new Error('远程 Herdr 未返回新建窗格 ID'), { statusCode: 500 })
+  if (kind === 'shell') return { ok: true, state: 'completed', workspaceId: targetWorkspaceId, paneId: targetPaneId, steps }
+
+  await new Promise((r) => setTimeout(r, 500))
+  const agentName = (name.trim() || `${kind}-${Date.now().toString(36).slice(-4)}`).replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 32)
+  try {
+    await callRemoteHerdr(hostCfg, 'agent.start', {
+      name: agentName,
+      kind,
+      pane_id: targetPaneId,
+      timeout_ms: 25_000,
+    }, { dataDir, timeoutMs: 30_000 })
+    steps.push({ step: 'agent.start', ok: true, agentName, kind })
+  } catch (err) {
+    steps.push({ step: 'agent.start', ok: false, error: String(err?.message ?? err) })
+    return {
+      ok: false,
+      state: 'partial',
+      workspaceId: targetWorkspaceId,
+      paneId: targetPaneId,
+      steps,
+      error: `远程窗格已创建（${targetPaneId}），启动 ${kind} 失败：${String(err?.message ?? err)}`,
+    }
+  }
+
+  if (initialPrompt && initialPrompt.trim()) {
+    try {
+      await callRemoteHerdr(hostCfg, 'agent.prompt', { target: targetPaneId, text: initialPrompt.trim() }, { dataDir, timeoutMs: 10_000 })
+      steps.push({ step: 'agent.prompt', ok: true })
+    } catch (err) {
+      steps.push({ step: 'agent.prompt', ok: false, error: String(err?.message ?? err) })
+    }
+  }
+
+  return { ok: true, state: 'completed', workspaceId: targetWorkspaceId, paneId: targetPaneId, agentName, steps }
 }
 
 export async function discoverHerdrMachines() {
