@@ -9,7 +9,8 @@ export function createAcpStore(sdk) {
     presets: [],
     bindings: new Map(), // sessionId -> binding
     loaded: false,
-    picker: { open: false, workspaceId: null, cwd: '' },
+    picker: { open: false, workspaceId: null, cwd: '', query: '' },
+    handoff: { open: false, sessionId: null, cwd: '' },
     dismissedSummaryAlerts: new Set(),
   }
   const listeners = new Set()
@@ -97,8 +98,8 @@ export function createAcpStore(sdk) {
     }
   }
 
-  function openHistoryPicker({ workspaceId = null, cwd = '' } = {}) {
-    state = { ...state, picker: { open: true, workspaceId, cwd } }
+  function openHistoryPicker({ workspaceId = null, cwd = '', query = '' } = {}) {
+    state = { ...state, picker: { open: true, workspaceId, cwd, query } }
     for (const fn of listeners) {
       try { fn() } catch {}
     }
@@ -106,7 +107,23 @@ export function createAcpStore(sdk) {
 
   function closeHistoryPicker() {
     if (!state.picker.open) return
-    state = { ...state, picker: { open: false, workspaceId: null, cwd: '' } }
+    state = { ...state, picker: { open: false, workspaceId: null, cwd: '', query: '' } }
+    for (const fn of listeners) {
+      try { fn() } catch {}
+    }
+  }
+
+  function openHandoffModal({ sessionId = null, cwd = '' } = {}) {
+    if (!sessionId) return
+    state = { ...state, handoff: { open: true, sessionId, cwd } }
+    for (const fn of listeners) {
+      try { fn() } catch {}
+    }
+  }
+
+  function closeHandoffModal() {
+    if (!state.handoff.open) return
+    state = { ...state, handoff: { open: false, sessionId: null, cwd: '' } }
     for (const fn of listeners) {
       try { fn() } catch {}
     }
@@ -134,6 +151,8 @@ export function createAcpStore(sdk) {
     start,
     openHistoryPicker,
     closeHistoryPicker,
+    openHandoffModal,
+    closeHandoffModal,
     dismissSummaryAlert,
   }
 

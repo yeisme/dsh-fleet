@@ -25,7 +25,7 @@ const ENGINE_FILTERS = [
 export function createHistoryPickerComponent({ acpStore, getUiWorkspace }) {
   return function AcpHistoryPicker() {
     const snap = useAcpState(acpStore)
-    const { open, workspaceId, cwd } = snap.picker
+    const { open, workspaceId, cwd, query: initialQuery } = snap.picker
 
     const [engine, setEngine] = useState('all')
     const [query, setQuery] = useState('')
@@ -38,15 +38,17 @@ export function createHistoryPickerComponent({ acpStore, getUiWorkspace }) {
     const [importingMode, setImportingMode] = useState(null)
     const [error, setError] = useState(null)
     const searchRef = useRef(null)
+    const fileInputRef = useRef(null)
 
     useEffect(() => { ensureStyles() }, [])
 
     useEffect(() => {
       if (!open) return
       setOnlyWorkspace(Boolean(cwd))
+      if (initialQuery) setQuery(initialQuery)
       setError(null)
       setTimeout(() => searchRef.current?.focus?.(), 40)
-    }, [open, cwd])
+    }, [open, cwd, initialQuery])
 
     useEffect(() => {
       if (!open) return
@@ -129,6 +131,35 @@ export function createHistoryPickerComponent({ acpStore, getUiWorkspace }) {
       }
     }
 
+    async function handleFileUpload(file) {
+      if (!file || importingMode) return
+      if (file.size > 2 * 1024 * 1024) {
+        setError('导入文件不能超过 2 MB')
+        return
+      }
+      setImportingMode('upload')
+      setError(null)
+      try {
+        const content = await file.text()
+        const res = await acpStore.sdk.uploadAcpHistory({
+          filename: file.name,
+          content,
+          mode: 'continue',
+          workspaceId,
+          cwd,
+        })
+        if (res?.binding) {
+          acpStore.upsertBinding(res.binding)
+          acpStore.closeHistoryPicker()
+          getUiWorkspace()?.openSession?.(res.binding.sessionId)
+        }
+      } catch (err) {
+        setError(`文件导入失败：${String(err?.message ?? err)}`)
+      } finally {
+        setImportingMode(null)
+      }
+    }
+
     async function handleRefreshLive() {
       setLoading(true)
       setError(null)
@@ -159,13 +190,44 @@ export function createHistoryPickerComponent({ acpStore, getUiWorkspace }) {
           if (ev.target === ev.currentTarget) acpStore.closeHistoryPicker()
         }}
       >
-        <div className="df-modal" role="dialog" aria-modal="true" aria-label="导入历史对话">
+        <div
+          className="df-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="导入历史对话"
+          onDragOver={(ev) => { ev.preventDefault() }}
+          onDrop={(ev) => {
+            ev.preventDefault()
+            const f = ev.dataTransfer?.files?.[0]
+            if (f) void handleFileUpload(f)
+          }}
+        >
           <div className="df-modal-head">
             <div className="df-title">
               <span>导入历史对话</span>
               <span className="df-badge">{items.length} 条</span>
             </div>
             <div className="df-modal-head-actions">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,.md,.jsonl,.txt"
+                style={{ display: 'none' }}
+                onChange={(ev) => {
+                  const f = ev.target.files?.[0]
+                  ev.target.value = ''
+                  if (f) void handleFileUpload(f)
+                }}
+              />
+              <button
+                type="button"
+                className="df-btn"
+                disabled={Boolean(importingMode)}
+                onClick={() => fileInputRef.current?.click?.()}
+                title="从 .dsh-chat.json / .md / .jsonl 文件导入（也支持直接拖入）"
+              >
+                <span>{importingMode === 'upload' ? '导入中…' : '导入文件'}</span>
+              </button>
               <button
                 type="button"
                 className="df-btn"

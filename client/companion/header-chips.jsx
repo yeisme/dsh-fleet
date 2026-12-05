@@ -116,6 +116,18 @@ export function createHeaderChipComponents({ acpStore, herdrStore, onOpenAttenti
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => {
                 setOpen(false)
+                acpStore.openHandoffModal({ sessionId, cwd: binding.cwd || '' })
+              }}
+            >
+              <span className="df-menu-label">交接与便携导出…</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="df-menu-row"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => {
+                setOpen(false)
                 acpStore.openHistoryPicker({ workspaceId: binding.workspaceId, cwd: binding.cwd || '' })
               }}
             >

@@ -3,6 +3,15 @@
  * Registers `/plugin/fleet/*` authenticated HTTP/SSE routes cleanly without touching host internals.
  */
 import { AcpBridge } from './acp/bridge.js'
+import {
+  buildHandoffPayload,
+  buildPortableBundle,
+  formatHandoffMarkdown,
+  getOperationReceipt,
+  MAX_IMPORT_UPLOAD_BYTES,
+  readSessionExportData,
+  sendHandoffToLocalAgy,
+} from './acp/handoff.js'
 import { listHistory, parseTranscriptTurnsWithMeta, resolveHistoryItem } from './acp/history.js'
 import { createConfigStore, fleetDataDir, resolveDshHome } from './config.js'
 import { HerdrManager } from './herdr/manager.js'
@@ -63,6 +72,49 @@ export function apply(ctx) {
   const configStore = createConfigStore(dataDir)
   const acpBridge = new AcpBridge({ ctx, configStore, dataDir, logger: ctx.logger })
   acpBridge.attachHostServices()
+
+  // M5 Real executable DSH slash commands (strictly non-colliding with host `/export`)
+  try {
+    ctx.inject?.(['commands'], (scope) => {
+      const reg = scope.commands
+      if (!reg || typeof reg.register !== 'function') return
+      const defs = [
+        {
+          definitionId: 'dsh-fleet:fleet-import',
+          name: 'fleet-import',
+          description: '打开外部历史与文件导入选择器（AGY / Claude / Codex / JSON / Markdown）',
+          input: '[关键词或会话ID]',
+          handler: async (inv) => ({
+            kind: 'success',
+            text: inv?.rawInput?.trim()
+              ? `已打开历史导入（筛选：${inv.rawInput.trim()}）。`
+              : '已打开外部历史与文件导入选择器。',
+          }),
+        },
+        {
+          definitionId: 'dsh-fleet:fleet-handoff',
+          name: 'fleet-handoff',
+          description: '打开当前会话的交接上下文、便携 JSON 导出与本机 AGY / Herdr 派发',
+          handler: async () => ({ kind: 'success', text: '已打开交接与便携导出面板。' }),
+        },
+        {
+          definitionId: 'dsh-fleet:fleet-engine',
+          name: 'fleet-engine',
+          description: '带上下文分叉或切换当前会话引擎（agy / claude / codex / opencode / dsh）',
+          input: '<agy|claude|codex|opencode|dsh>',
+          handler: async (inv) => ({
+            kind: 'success',
+            text: inv?.rawInput?.trim()
+              ? `正在处理引擎指令：${inv.rawInput.trim()}`
+              : '请指定目标引擎：agy / claude / codex / opencode / dsh',
+          }),
+        },
+      ]
+      for (const d of defs) {
+        scope.effect?.(() => reg.register(d), `dsh-fleet: cmd ${d.name}`)
+      }
+    })
+  } catch {}
 
   const herdr = new HerdrManager({ configStore, dataDir, logger: ctx.logger })
 
@@ -212,6 +264,99 @@ export function apply(ctx) {
       const body = await readJsonBody(req)
       const binding = await acpBridge.importHistory(body)
       sendJson(res, 200, { ok: true, binding })
+      return
+    }
+    if (method === 'POST' && pathname === '/plugin/fleet/acp/history/upload') {
+      const body = await readJsonBody(req, MAX_IMPORT_UPLOAD_BYTES + 64 * 1024)
+      const result = await acpBridge.importFromUpload(body)
+      sendJson(res, 200, { ok: true, ...result })
+      return
+    }
+    if (method === 'POST' && pathname === '/plugin/fleet/acp/fork') {
+      const body = await readJsonBody(req)
+      const result = await acpBridge.forkSessionToEngine(body)
+      sendJson(res, 200, { ok: true, ...result })
+      return
+    }
+    if (method === 'POST' && pathname === '/plugin/fleet/acp/import-herdr') {
+      const body = await readJsonBody(req)
+      const uid = String(body?.uid || '')
+      if (!uid) {
+        sendJson(res, 400, { ok: false, error: 'Missing Herdr uid' })
+        return
+      }
+      const frame = await herdr.readViewportFrame(uid)
+      const binding = await acpBridge.importFromHerdr({
+        agent: frame.agent,
+        turns: frame.turns,
+        screenText: frame.screen,
+        presetId: body.presetId,
+        workspaceId: body.workspaceId,
+        cwd: body.cwd,
+      })
+      sendJson(res, 200, { ok: true, binding })
+      return
+    }
+    const reconcileMatch = pathname.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/handoff$/)
+    if (method === 'POST' && reconcileMatch) {
+      const sessionId = decodeURIComponent(reconcileMatch[1])
+      const body = await readJsonBody(req)
+      const binding = acpBridge.reconcileHandoff(sessionId, body?.action)
+      sendJson(res, 200, { ok: true, binding })
+      return
+    }
+    const exportMatch = pathname.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/export$/)
+    if (method === 'GET' && exportMatch) {
+      const sessionId = decodeURIComponent(exportMatch[1])
+      const exportData = await readSessionExportData({
+        hostServices: acpBridge.hostServices,
+        acpBridge,
+        sessionId,
+      })
+      const bundle = buildPortableBundle(exportData)
+      const markdown = formatHandoffMarkdown(exportData)
+      const handoff = buildHandoffPayload(exportData)
+      sendJson(res, 200, {
+        ok: true,
+        sessionId,
+        title: exportData.title,
+        cwd: exportData.cwd,
+        engineLabel: exportData.engineLabel,
+        bundle,
+        markdown,
+        handoff,
+      })
+      return
+    }
+    const sendAgyMatch = pathname.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/send-agy$/)
+    if (method === 'POST' && sendAgyMatch) {
+      const sessionId = decodeURIComponent(sendAgyMatch[1])
+      const body = await readJsonBody(req)
+      const exportData = await readSessionExportData({
+        hostServices: acpBridge.hostServices,
+        acpBridge,
+        sessionId,
+      })
+      const handoff = buildHandoffPayload(exportData)
+      const receipt = await sendHandoffToLocalAgy({
+        presets: acpBridge.listPresets(),
+        cwd: body?.cwd || exportData.cwd || process.cwd(),
+        handoffText: handoff.text,
+        taskPrompt: body?.taskPrompt || '',
+        submitNow: Boolean(body?.submitNow),
+        logger: ctx.logger,
+      })
+      sendJson(res, 200, { ok: true, receipt })
+      return
+    }
+    const receiptMatch = pathname.match(/^\/plugin\/fleet\/operations\/([^/]+)$/)
+    if (method === 'GET' && receiptMatch) {
+      const receipt = getOperationReceipt(decodeURIComponent(receiptMatch[1]))
+      if (!receipt) {
+        sendJson(res, 404, { ok: false, reason: 'not-found' })
+        return
+      }
+      sendJson(res, 200, { ok: true, receipt })
       return
     }
 

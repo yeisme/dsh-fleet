@@ -16,6 +16,7 @@ const INBOX_TAB_ID = 'dsh-fleet.inbox'
 export function installRightSidebarCompanion({
   ctx,
   herdrStore,
+  acpStore,
   getUiWorkspace,
   getLayout,
   onSidebarRightReady,
@@ -103,6 +104,13 @@ export function installRightSidebarCompanion({
                 sdk={herdrStore.sdk}
                 mode="compact"
                 initialTab={parsed.tab}
+                onImportToDsh={async (uid) => {
+                  const res = await herdrStore.sdk.importHerdrToDsh({ uid })
+                  if (res?.binding) {
+                    acpStore?.upsertBinding?.(res.binding)
+                    getUiWorkspace?.()?.openSession?.(res.binding.sessionId)
+                  }
+                }}
                 onStartDshSession={(prompt) => getUiWorkspace?.()?.startSession?.(undefined, { prompt, whenDraftExists: 'append' })}
                 onMarkSeen={(uid, seq) => herdrStore.markSeen(uid, seq)}
               />

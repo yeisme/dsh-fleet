@@ -136,6 +136,38 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
       acpStore.openHistoryPicker({ workspaceId, cwd })
     }
 
+    function handleOpenHandoff() {
+      if (!sessionId) return
+      const { cwd } = resolveWorkspaceContext()
+      setOpen(false)
+      dismiss?.()
+      acpStore.openHandoffModal({ sessionId, cwd })
+    }
+
+    async function handleForkToPreset(preset) {
+      if (!sessionId || !preset?.installed || busyId) return
+      setBusyId(`fork:${preset.id}`)
+      try {
+        const { workspaceId, cwd } = resolveWorkspaceContext()
+        const res = await acpStore.sdk.forkAcpSession({
+          sourceSessionId: sessionId,
+          targetPresetId: preset.id,
+          workspaceId,
+          cwd,
+        })
+        if (res?.binding) {
+          acpStore.upsertBinding(res.binding)
+          setOpen(false)
+          dismiss?.()
+          getUiWorkspace()?.openSession?.(res.binding.sessionId)
+        }
+      } catch (err) {
+        reportFailure?.(`分叉到 ${preset.label} 失败：${String(err?.message ?? err)}`)
+      } finally {
+        setBusyId(null)
+      }
+    }
+
     const currentLabel = binding ? binding.engineLabel : 'DSH 原生'
     const presets = snap.presets || []
     const installed = presets.filter((p) => p.installed)
@@ -222,6 +254,27 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
               </>
             )}
 
+            {sessionId && installed.length > 0 && (
+              <>
+                <div className="df-menu-sep" />
+                <div className="df-menu-group">带上下文分叉到</div>
+                {installed.map((preset) => (
+                  <button
+                    key={`fork-${preset.id}`}
+                    type="button"
+                    role="menuitem"
+                    className="df-menu-row"
+                    disabled={Boolean(busyId)}
+                    onClick={() => handleForkToPreset(preset)}
+                  >
+                    <IconEngine family={preset.family} size={13} />
+                    <span className="df-menu-label">{preset.label}</span>
+                    <span className="df-menu-meta">{busyId === `fork:${preset.id}` ? '分叉中…' : '分叉'}</span>
+                  </button>
+                ))}
+              </>
+            )}
+
             <div className="df-menu-sep" />
             <button
               type="button"
@@ -232,6 +285,17 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
               <IconHistory size={14} />
               <span className="df-menu-label">导入历史对话…</span>
             </button>
+            {sessionId && (
+              <button
+                type="button"
+                role="menuitem"
+                className="df-menu-row"
+                onClick={handleOpenHandoff}
+              >
+                <IconEngine family="dsh" size={14} />
+                <span className="df-menu-label">交接与便携导出…</span>
+              </button>
+            )}
           </div>,
           document.body,
         )

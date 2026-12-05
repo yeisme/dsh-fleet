@@ -3,6 +3,7 @@
  * Exports strictly `{ inject, apply }` as a clean DSH web plugin.
  */
 import React, { useEffect } from 'react'
+import { createHandoffModalComponent } from './acp/handoff-modal.jsx'
 import { createHistoryPickerComponent } from './acp/history-picker.jsx'
 import { createInlineAlertComponent } from './acp/inline-alert.jsx'
 import { installAcpModelBridge } from './acp/model-bridge.js'
@@ -64,12 +65,55 @@ export function apply(ctx) {
   const companion = installRightSidebarCompanion({
     ctx,
     herdrStore,
+    acpStore,
     getUiWorkspace,
     getLayout,
   })
   installFleetShortcut(ctx, () => companion.openInboxOrAttention())
 
-  // Workspace context menu: 「导入历史对话…」
+  // M5 Real executable command listeners (`/fleet-import`, `/fleet-handoff`, `/fleet-engine`)
+  try {
+    ctx.on?.('command/executed', (sessionId, commandName, result) => {
+      if (result?.kind !== 'success') return
+      const binding = sessionId ? acpStore.getBinding(sessionId) : null
+      if (commandName === 'fleet-import') {
+        const m = String(result.text || '').match(/筛选：([^）]+)/)
+        acpStore.openHistoryPicker({
+          workspaceId: binding?.workspaceId || null,
+          cwd: binding?.cwd || '',
+          query: m?.[1]?.trim() || '',
+        })
+      } else if (commandName === 'fleet-handoff' && sessionId) {
+        acpStore.openHandoffModal({ sessionId, cwd: binding?.cwd || '' })
+      } else if (commandName === 'fleet-engine' && sessionId) {
+        const m = String(result.text || '').match(/引擎指令：(\S+)/)
+        const target = (m?.[1] || '').toLowerCase()
+        if (!target) {
+          acpStore.openHandoffModal({ sessionId, cwd: binding?.cwd || '' })
+          return
+        }
+        const presets = acpStore.getSnapshot().presets || []
+        const matched = presets.find((p) => p.installed && (p.id === target || p.family === target || p.id.startsWith(`${target}-`)))
+        if (matched) {
+          void sdk.forkAcpSession({
+            sourceSessionId: sessionId,
+            targetPresetId: matched.id,
+            workspaceId: binding?.workspaceId || null,
+            cwd: binding?.cwd || '',
+          }).then((res) => {
+            if (res?.binding) {
+              acpStore.upsertBinding(res.binding)
+              getUiWorkspace()?.openSession?.(res.binding.sessionId)
+            }
+          }).catch(() => {})
+        } else if (target === 'dsh' || target === 'native') {
+          getUiWorkspace()?.startSession?.(binding?.workspaceId || undefined)
+        }
+      }
+    })
+  } catch {}
+
+  // Context menus: workspace import + sessionHeader handoff (non-colliding with native `/export`)
   try {
     ctx.inject?.(['contextMenus'], (scope) => {
       const menus = scope.contextMenus
@@ -92,6 +136,24 @@ export function apply(ctx) {
           }]
         },
       }), 'dsh-fleet: workspace import menu')
+
+      scope.effect?.(() => menus.register({
+        id: 'dsh-fleet:session-handoff',
+        target: 'sessionHeader',
+        order: 150,
+        resolve({ sessionId }) {
+          if (!sessionId) return []
+          return [{
+            id: 'dsh-fleet:session-handoff-action',
+            label: '交接与便携导出…',
+            separatorBefore: true,
+            run() {
+              const binding = acpStore.getBinding(sessionId)
+              acpStore.openHandoffModal({ sessionId, cwd: binding?.cwd || '' })
+            },
+          }]
+        },
+      }), 'dsh-fleet: session header handoff menu')
     })
   } catch {}
 
@@ -99,6 +161,7 @@ export function apply(ctx) {
   ctx.inject?.(['slots'], (scope) => {
     const EngineModelOption = createModelOptionsComponent({ acpStore, getUiWorkspace })
     const AcpHistoryPicker = createHistoryPickerComponent({ acpStore, getUiWorkspace })
+    const AcpHandoffModal = createHandoffModalComponent({ acpStore, herdrStore, getUiWorkspace })
     const AcpInlineAlert = createInlineAlertComponent({ acpStore, getUiWorkspace })
     const AcpSessionLeading = createSidebarLeadingComponent({ acpStore })
     const AcpSessionTrailing = createSidebarTrailingComponent({ acpStore })
@@ -156,6 +219,12 @@ export function apply(ctx) {
       id: 'dsh-fleet-history-picker',
       order: 60,
     }, AcpHistoryPicker)), 'dsh-fleet: history picker')
+
+    scope.effect?.(() => scope.slots.inject('shell.overlay', () => scope.slots.register({
+      name: 'shell.overlay',
+      id: 'dsh-fleet-handoff-modal',
+      order: 65,
+    }, AcpHandoffModal)), 'dsh-fleet: handoff modal')
 
     scope.effect?.(() => scope.slots.inject('sidebar.session.row.leading', () => scope.slots.register({
       name: 'sidebar.session.row.leading',

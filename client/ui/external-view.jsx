@@ -78,6 +78,14 @@ export function ExternalAgentsView({
     getUiWorkspace?.()?.startSession?.(undefined, { prompt, whenDraftExists: 'append' })
   }
 
+  async function handleImportToDsh(uid) {
+    const res = await herdrStore.sdk.importHerdrToDsh({ uid })
+    if (res?.binding) {
+      acpStore?.upsertBinding?.(res.binding)
+      getUiWorkspace?.()?.openSession?.(res.binding.sessionId)
+    }
+  }
+
   const attentionCount = summary.needsYou + summary.unreadDone
 
   return (
@@ -186,6 +194,7 @@ export function ExternalAgentsView({
             sdk={herdrStore.sdk}
             mode="full"
             onOpenInRightSidebar={onOpenInRightSidebar}
+            onImportToDsh={handleImportToDsh}
             onStartDshSession={handleStartDshSession}
             onMarkSeen={(uid, seq) => herdrStore.markSeen(uid, seq)}
           />

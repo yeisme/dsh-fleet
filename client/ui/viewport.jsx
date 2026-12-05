@@ -36,6 +36,7 @@ export function AgentViewport({
   mode = 'full',
   initialTab = 'stream',
   onOpenInRightSidebar = null,
+  onImportToDsh = null,
   onStartDshSession = null,
   onMarkSeen = null,
 }) {
@@ -228,7 +229,27 @@ export function AgentViewport({
               在对话旁打开
             </button>
           )}
-          {onStartDshSession && (
+          {onImportToDsh ? (
+            <button
+              type="button"
+              className="df-btn"
+              disabled={acting}
+              onClick={async () => {
+                setActing(true)
+                setActionError(null)
+                try {
+                  await onImportToDsh(uid, agent)
+                } catch (err) {
+                  setActionError(String(err?.message ?? err))
+                } finally {
+                  setActing(false)
+                }
+              }}
+              title="将当前外部 Agent 对话作为独立副本导入 DSH 继续对话（未点击前绝不写入 DSH）"
+            >
+              导入为 DSH 对话
+            </button>
+          ) : onStartDshSession && (
             <button
               type="button"
               className="df-btn"

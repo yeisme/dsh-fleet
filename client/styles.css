@@ -186,3 +186,4 @@ body[data-ds-dark-theme] .df-root,body[data-ds-dark-theme] .df-portal,body[data-
 .df-inbox-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid var(--df-border);flex:0 0 auto}
 .df-vp--compact .df-vp-head,.df-vp--compact .df-vp-body,.df-vp--compact .df-composer{padding:8px 10px}
 .df-vp--compact .df-vp-subbar{padding:5px 10px}
+.df-modal--compact{max-width:560px;height:auto;max-height:84vh}

@@ -24,10 +24,24 @@ export function createInlineAlertComponent({ acpStore, getUiWorkspace }) {
     const isError = binding.status === 'disconnected' || binding.status === 'error'
     const isAuth = binding.status === 'needs-auth'
     const isReadonly = Boolean(binding.readonly)
-    const isSummary = binding.resumedVia === 'summary' && !isReadonly && !isError && !isAuth && !snap.dismissedSummaryAlerts.has(sessionId)
+    const isUnknownHandoff = binding.handoff?.state === 'unknown' && !isReadonly
+    const isSummary = binding.resumedVia === 'summary' && !isReadonly && !isError && !isAuth && !isUnknownHandoff && !snap.dismissedSummaryAlerts.has(sessionId)
 
     // Healthy & quiet-idle ACP sessions render STRICTLY 0 DOM
-    if (!isError && !isAuth && !isReadonly && !isSummary) return null
+    if (!isError && !isAuth && !isReadonly && !isUnknownHandoff && !isSummary) return null
+
+    async function handleReconcileHandoff(action) {
+      setBusy(`handoff:${action}`)
+      setLocalErr(null)
+      try {
+        const res = await acpStore.sdk.reconcileHandoff(sessionId, action)
+        if (res?.binding) acpStore.upsertBinding(res.binding)
+      } catch (err) {
+        setLocalErr(String(err?.message ?? err))
+      } finally {
+        setBusy(null)
+      }
+    }
 
     async function handleReconnect() {
       setBusy('reconnect')
@@ -71,6 +85,25 @@ export function createInlineAlertComponent({ acpStore, getUiWorkspace }) {
             </button>
             <button type="button" className="df-btn df-btn--primary" disabled={Boolean(busy)} onClick={() => handleUpgrade(true)}>
               {busy === 'fork' ? '创建中…' : 'Fork 新对话'}
+            </button>
+          </div>
+        </div>
+      )
+    }
+
+    if (isUnknownHandoff) {
+      return (
+        <div className="df-inline-bar df-inline-bar--warn" role="alert">
+          <IconAlert size={13} />
+          <span className="df-inline-text">
+            {localErr || '上次跨引擎交接结果未知（连接中断/超时）· 为防重复执行已暂停自动重发'}
+          </span>
+          <div className="df-inline-actions">
+            <button type="button" className="df-btn" disabled={Boolean(busy)} onClick={() => handleReconcileHandoff('confirm')}>
+              确认已送达
+            </button>
+            <button type="button" className="df-btn df-btn--primary" disabled={Boolean(busy)} onClick={() => handleReconcileHandoff('retry')}>
+              下次重新附带
             </button>
           </div>
         </div>

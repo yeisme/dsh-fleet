@@ -21,6 +21,13 @@ import {
   parseTranscriptTurnsFull,
   resolveHistoryItem,
 } from './history.js'
+import {
+  buildHandoffPayload,
+  hashHandoffDigest,
+  parseImportedUpload,
+  readSessionExportData,
+  recordOperationReceipt,
+} from './handoff.js'
 
 const MAX_SEEN_RPC_IDS = 200
 
@@ -800,6 +807,324 @@ export class AcpBridge {
         turns,
       })
     }
+    this._persistBindings()
+    this._notify('binding', this.getBinding(sessionId))
+    return this.getBinding(sessionId)
+  }
+
+  /**
+   * M5 Explicit Fork-with-Context from ANY DSH session (native `session-*` OR `fleet-acp-*`)
+   * into any target ACP engine (preserving parent lineage, normalized V4 turns, and budgeted handoff).
+   */
+  async forkSessionToEngine({ sourceSessionId, targetPresetId, workspaceId, cwd, title } = {}) {
+    const exportData = await readSessionExportData({
+      hostServices: this.hostServices,
+      acpBridge: this,
+      sessionId: sourceSessionId,
+    })
+    const presets = this.listPresets()
+    const targetPreset = presets.find((p) => p.id === targetPresetId && p.installed)
+    if (!targetPreset) {
+      throw Object.assign(new Error(`Target ACP engine is not installed: ${targetPresetId}`), { statusCode: 400 })
+    }
+
+    const targetCwd = cwd || exportData.cwd || process.cwd()
+    const { ws, cwd: canonicalCwd } = await this._resolveWorkspaceAndCwd({
+      workspaceId: workspaceId || exportData.binding?.workspaceId,
+      cwd: targetCwd,
+    })
+
+    const childId = `fleet-acp-${randomUUID().slice(0, 12)}`
+    const displayTitle = title || `${exportData.title} · ${targetPreset.label}`
+    const { session, writeHandle, detachSession } = await this._createNativeSession({
+      sessionId: childId,
+      cwd: canonicalCwd,
+      ws,
+      title: displayTitle,
+      seedTurns: exportData.turns,
+      modelName: targetPreset.id,
+    })
+
+    const handoffPayload = buildHandoffPayload(exportData)
+    const binding = {
+      sessionId: childId,
+      origin: 'fork',
+      parentSessionId: sourceSessionId,
+      forkedFromEngine: exportData.engineLabel,
+      presetId: targetPreset.id,
+      family: targetPreset.family,
+      engineLabel: targetPreset.label,
+      cwd: canonicalCwd,
+      workspaceId: ws?.id || null,
+      acpSessionId: null,
+      resumedVia: handoffPayload.text ? 'summary' : 'new',
+      readonly: false,
+      status: 'connecting',
+      error: null,
+      models: [],
+      baseModels: [],
+      thoughtLevels: [],
+      hasConfigModel: false,
+      hasConfigEffort: false,
+      effortConfigId: 'thought_level',
+      currentModelId: null,
+      currentBaseModel: null,
+      currentThoughtLevel: null,
+      modes: [],
+      currentModeId: null,
+      availableCommands: [],
+      pendingContext: handoffPayload.text || null,
+      handoff: {
+        state: handoffPayload.text ? 'pending' : 'idle',
+        requestId: null,
+        sourceSessionId,
+        syncedSeq: exportData.lastSeq,
+        digestHash: handoffPayload.digestHash,
+        omittedTurns: handoffPayload.omittedTurns,
+        missingAttachments: handoffPayload.missingAttachments,
+        updatedAt: Date.now(),
+      },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+    this.bindings.set(childId, binding)
+
+    const rt = this._createRuntime({ binding, session, writeHandle, detachSession })
+    if (this.hostServices.agents) {
+      rt.detachAgent = this.hostServices.agents.register(rt.agent)
+    }
+    this.runtimes.set(childId, rt)
+
+    try {
+      await this._connectRuntime(rt)
+    } catch (err) {
+      binding.status = isAuthError(err) ? 'needs-auth' : 'error'
+      binding.error = String(err?.message ?? err)
+    }
+
+    this._persistBindings()
+    this._notify('binding', this.getBinding(childId))
+    const receipt = recordOperationReceipt({
+      kind: 'fork',
+      sourceSessionId,
+      targetSessionId: childId,
+      targetPresetId: targetPreset.id,
+      state: binding.status === 'ready' ? 'ready' : binding.status,
+      digestHash: handoffPayload.digestHash,
+      omittedTurns: handoffPayload.omittedTurns,
+    })
+    return { binding: this.getBinding(childId), receipt }
+  }
+
+  /**
+   * M5 Safe Uploaded File Import (`.dsh-chat.json`, `.md`, `.jsonl`).
+   * Never reads arbitrary host filesystem paths submitted from browser.
+   */
+  async importFromUpload({ filename, content, mode = 'continue', presetId, workspaceId, cwd } = {}) {
+    const parsed = parseImportedUpload({ filename, content })
+    const presets = this.listPresets()
+    const targetPreset = presets.find((p) => p.id === presetId && p.installed)
+      || presets.find((p) => p.family === parsed.family && p.installed)
+      || presets.find((p) => p.installed)
+      || null
+
+    const wantReadonly = mode === 'readonly' || !targetPreset
+    const { ws, cwd: canonicalCwd } = await this._resolveWorkspaceAndCwd({ workspaceId, cwd })
+    const sessionId = `fleet-acp-${randomUUID().slice(0, 12)}`
+    const { session, writeHandle, detachSession } = await this._createNativeSession({
+      sessionId,
+      cwd: canonicalCwd,
+      ws,
+      title: parsed.title,
+      seedTurns: parsed.turns,
+      modelName: targetPreset?.id || 'archive',
+    })
+
+    const summaryText = !wantReadonly && parsed.turns.length > 0
+      ? buildSummaryContext(parsed.turns, {
+          engineLabel: parsed.family,
+          family: parsed.family,
+          title: parsed.title,
+          missingAttachments: parsed.coverage.missingAttachments,
+        })
+      : null
+
+    const binding = {
+      sessionId,
+      origin: 'upload',
+      presetId: targetPreset?.id || 'archive',
+      family: targetPreset?.family || parsed.family || 'custom',
+      engineLabel: targetPreset?.label || '导入归档',
+      cwd: canonicalCwd,
+      workspaceId: ws?.id || null,
+      acpSessionId: null,
+      importedFrom: {
+        filename: String(filename || 'upload'),
+        cwdHint: parsed.cwdHint,
+        coverage: parsed.coverage,
+      },
+      resumedVia: wantReadonly ? 'readonly' : (summaryText ? 'summary' : 'new'),
+      readonly: wantReadonly,
+      status: wantReadonly ? 'readonly' : 'connecting',
+      error: null,
+      models: [],
+      baseModels: [],
+      thoughtLevels: [],
+      hasConfigModel: false,
+      hasConfigEffort: false,
+      effortConfigId: 'thought_level',
+      currentModelId: null,
+      currentBaseModel: null,
+      currentThoughtLevel: null,
+      modes: [],
+      currentModeId: null,
+      availableCommands: [],
+      pendingContext: summaryText,
+      handoff: {
+        state: summaryText ? 'pending' : 'idle',
+        requestId: null,
+        digestHash: summaryText ? hashHandoffDigest(summaryText) : null,
+        missingAttachments: parsed.coverage.missingAttachments,
+        updatedAt: Date.now(),
+      },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+    this.bindings.set(sessionId, binding)
+
+    const rt = this._createRuntime({ binding, session, writeHandle, detachSession })
+    if (this.hostServices.agents) {
+      rt.detachAgent = this.hostServices.agents.register(rt.agent)
+    }
+    this.runtimes.set(sessionId, rt)
+
+    if (!wantReadonly) {
+      try {
+        await this._connectRuntime(rt)
+      } catch (err) {
+        binding.status = isAuthError(err) ? 'needs-auth' : 'error'
+        binding.error = String(err?.message ?? err)
+      }
+    }
+
+    this._persistBindings()
+    this._notify('binding', this.getBinding(sessionId))
+    return { binding: this.getBinding(sessionId), coverage: parsed.coverage }
+  }
+
+  /**
+   * M5 User-Confirmed Import from a live Herdr pane (Herdr itself stays strictly zero-write!).
+   * Always creates an independent DSH copy/fork so two clients never contend over the live Herdr thread.
+   */
+  async importFromHerdr({ agent, turns = [], screenText = '', presetId, workspaceId, cwd } = {}) {
+    if (!agent?.uid) throw Object.assign(new Error('Missing Herdr agent metadata'), { statusCode: 400 })
+    const presets = this.listPresets()
+    const targetPreset = presets.find((p) => p.id === presetId && p.installed)
+      || presets.find((p) => p.family === agent.family && p.installed)
+      || presets.find((p) => p.installed)
+      || null
+
+    const wantReadonly = !targetPreset
+    const effectiveTurns = Array.isArray(turns) && turns.length > 0
+      ? turns
+      : (screenText ? [{ role: 'assistant', text: String(screenText).slice(-4000) }] : [])
+    const targetCwd = cwd || (!agent.remote ? agent.cwd : '') || process.cwd()
+    const { ws, cwd: canonicalCwd } = await this._resolveWorkspaceAndCwd({ workspaceId, cwd: targetCwd })
+
+    const sessionId = `fleet-acp-${randomUUID().slice(0, 12)}`
+    const title = `${agent.title || agent.paneId} · Herdr 导入`
+    const { session, writeHandle, detachSession } = await this._createNativeSession({
+      sessionId,
+      cwd: canonicalCwd,
+      ws,
+      title,
+      seedTurns: effectiveTurns,
+      modelName: targetPreset?.id || agent.family || 'herdr',
+    })
+
+    const summaryText = !wantReadonly && effectiveTurns.length > 0
+      ? buildSummaryContext(effectiveTurns, {
+          engineLabel: `${agent.title || agent.family} (${agent.machineLabel || 'Herdr'})`,
+          family: agent.family,
+          title,
+        })
+      : null
+
+    const binding = {
+      sessionId,
+      origin: 'herdr-import',
+      presetId: targetPreset?.id || 'archive',
+      family: targetPreset?.family || agent.family || 'custom',
+      engineLabel: targetPreset?.label || agent.title || 'Herdr 导入',
+      cwd: canonicalCwd,
+      workspaceId: ws?.id || null,
+      acpSessionId: null,
+      importedFrom: {
+        herdrUid: agent.uid,
+        machineLabel: agent.machineLabel,
+        paneId: agent.paneId,
+      },
+      resumedVia: wantReadonly ? 'readonly' : (summaryText ? 'summary' : 'new'),
+      readonly: wantReadonly,
+      status: wantReadonly ? 'readonly' : 'connecting',
+      error: null,
+      models: [],
+      baseModels: [],
+      thoughtLevels: [],
+      hasConfigModel: false,
+      hasConfigEffort: false,
+      effortConfigId: 'thought_level',
+      currentModelId: null,
+      currentBaseModel: null,
+      currentThoughtLevel: null,
+      modes: [],
+      currentModeId: null,
+      availableCommands: [],
+      pendingContext: summaryText,
+      handoff: {
+        state: summaryText ? 'pending' : 'idle',
+        requestId: null,
+        digestHash: summaryText ? hashHandoffDigest(summaryText) : null,
+        updatedAt: Date.now(),
+      },
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+    this.bindings.set(sessionId, binding)
+
+    const rt = this._createRuntime({ binding, session, writeHandle, detachSession })
+    if (this.hostServices.agents) {
+      rt.detachAgent = this.hostServices.agents.register(rt.agent)
+    }
+    this.runtimes.set(sessionId, rt)
+
+    if (!wantReadonly) {
+      try {
+        await this._connectRuntime(rt)
+      } catch (err) {
+        binding.status = isAuthError(err) ? 'needs-auth' : 'error'
+        binding.error = String(err?.message ?? err)
+      }
+    }
+
+    this._persistBindings()
+    this._notify('binding', this.getBinding(sessionId))
+    return this.getBinding(sessionId)
+  }
+
+  /**
+   * M5 Delta/Handoff reconciliation when a handoff entered `unknown` state after disconnect/timeout.
+   */
+  reconcileHandoff(sessionId, action = 'confirm') {
+    const binding = this.bindings.get(sessionId)
+    if (!binding) throw Object.assign(new Error(`Unknown ACP session: ${sessionId}`), { statusCode: 404 })
+    if (action === 'retry' && binding.pendingContext) {
+      binding.handoff = { ...(binding.handoff || {}), state: 'pending', updatedAt: Date.now() }
+    } else {
+      binding.pendingContext = null
+      binding.handoff = { ...(binding.handoff || {}), state: 'confirmed', updatedAt: Date.now() }
+    }
+    binding.updatedAt = Date.now()
     this._persistBindings()
     this._notify('binding', this.getBinding(sessionId))
     return this.getBinding(sessionId)

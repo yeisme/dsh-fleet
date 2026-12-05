@@ -92,6 +92,12 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
     listAcpHistory: (params) => requestJson(`/acp/history${qs(params)}`),
     previewAcpHistory: (key) => requestJson(`/acp/history/preview${qs({ key })}`),
     importAcpHistory: (payload) => requestJson('/acp/history/import', { method: 'POST', body: JSON.stringify(payload) }),
+    uploadAcpHistory: (payload) => requestJson('/acp/history/upload', { method: 'POST', body: JSON.stringify(payload) }),
+    forkAcpSession: (payload) => requestJson('/acp/fork', { method: 'POST', body: JSON.stringify(payload) }),
+    importHerdrToDsh: (payload) => requestJson('/acp/import-herdr', { method: 'POST', body: JSON.stringify(payload) }),
+    reconcileHandoff: (id, action) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/handoff`, { method: 'POST', body: JSON.stringify({ action }) }),
+    exportSessionHandoff: (id) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/export`),
+    sendSessionToAgy: (id, payload) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/send-agy`, { method: 'POST', body: JSON.stringify(payload || {}) }),
     subscribeAcp: (handlers) => subscribeSse('/acp/stream', handlers),
 
     // Track 2: Herdr External Agents (Zero-Write)
