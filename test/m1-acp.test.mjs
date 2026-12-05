@@ -355,6 +355,8 @@ test('AcpBridge spawns session, streams turn with tool diff, and handles L3 summ
     await agent.whenIdle()
 
     const events = sessionsMap.get(binding.sessionId).snapshotEvents()
+    const titleEv = events.find((e) => e.type === 'session/title')
+    assert.deepEqual(titleEv?.data?.source, { kind: 'user' }, 'V4 requires source.kind=user when messageSeqs is empty')
     assert.ok(events.some((e) => e.type === 'user/message'))
     assert.ok(events.some((e) => e.type === 'tool/call' && e.data.name === 'edit_file'))
     const toolRes = events.find((e) => e.type === 'tool/result')

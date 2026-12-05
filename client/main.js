@@ -10,6 +10,10 @@ import { createModelOptionsComponent } from './acp/model-options.jsx'
 import { createSidebarLeadingComponent, createSidebarTrailingComponent } from './acp/sidebar-decorations.jsx'
 import { installAcpSlashTrigger } from './acp/slash-trigger.js'
 import { createAcpStore } from './acp/store.js'
+import { createHeaderChipComponents } from './companion/header-chips.jsx'
+import { installFleetResources } from './companion/resources.js'
+import { installRightSidebarCompanion } from './companion/right-sidebar.jsx'
+import { installFleetShortcut } from './companion/shortcuts.js'
 import { createHerdrStore } from './herdr/store.js'
 import { createFleetClient } from './sdk/client.js'
 import { ExternalAgentsView } from './ui/external-view.jsx'
@@ -31,6 +35,7 @@ export function apply(ctx) {
   }, 'dsh-fleet: stores')
 
   let uiWorkspaceService = null
+  let layoutService = null
   try {
     ctx.inject?.(['uiWorkspace'], (scope) => {
       uiWorkspaceService = scope.uiWorkspace
@@ -39,13 +44,30 @@ export function apply(ctx) {
       }, 'dsh-fleet: uiWorkspace')
     })
   } catch {}
+  try {
+    ctx.inject?.(['layout'], (scope) => {
+      layoutService = scope.layout
+      scope.effect?.(() => () => {
+        if (layoutService === scope.layout) layoutService = null
+      }, 'dsh-fleet: layout')
+    })
+  } catch {}
   const getUiWorkspace = () => uiWorkspaceService
+  const getLayout = () => layoutService
 
-  // Per-session ACP ModelSelect / `/model` isolation & readonly composer blocks
+  // Track 1: Per-session ACP ModelSelect / `/model` isolation, readonly blocks, and `/` commands
   installAcpModelBridge(ctx, acpStore, sdk)
-
-  // Native `/` slash-command trigger for ACP sessions
   installAcpSlashTrigger(ctx, acpStore)
+
+  // Track 3: Resource protocol (`dsh-resource://fleet/pane/<uid>`), Right-Sidebar companion, and shortcut
+  installFleetResources(ctx, sdk)
+  const companion = installRightSidebarCompanion({
+    ctx,
+    herdrStore,
+    getUiWorkspace,
+    getLayout,
+  })
+  installFleetShortcut(ctx, () => companion.openInboxOrAttention())
 
   // Workspace context menu: 「导入历史对话…」
   try {
@@ -80,8 +102,13 @@ export function apply(ctx) {
     const AcpInlineAlert = createInlineAlertComponent({ acpStore, getUiWorkspace })
     const AcpSessionLeading = createSidebarLeadingComponent({ acpStore })
     const AcpSessionTrailing = createSidebarTrailingComponent({ acpStore })
+    const { FleetNeedsYouChip, AcpHeaderBadge } = createHeaderChipComponents({
+      acpStore,
+      herdrStore,
+      onOpenAttention: () => companion.openInboxOrAttention(),
+    })
 
-    // Native sidebar.panellist contract: slot supplies `label`, component renders ONLY the icon
+    // Native sidebar.panellist contract: slot metadata supplies `label`, component renders ONLY the icon
     function PanelIcon({ size }) {
       useEffect(() => { ensureStyles() }, [])
       return <IconAgents size={size ?? 16} />
@@ -94,6 +121,7 @@ export function apply(ctx) {
             herdrStore={herdrStore}
             acpStore={acpStore}
             getUiWorkspace={getUiWorkspace}
+            onOpenInRightSidebar={(uid, tab) => companion.openPaneBesideConversation(uid, tab)}
           />
         </SafeBoundary>
       )
@@ -140,5 +168,17 @@ export function apply(ctx) {
       id: 'dsh-fleet-acp-trailing',
       order: 20,
     }, AcpSessionTrailing)), 'dsh-fleet: session trailing')
+
+    scope.effect?.(() => scope.slots.inject('conversation.session.header.actions', () => scope.slots.register({
+      name: 'conversation.session.header.actions',
+      id: 'dsh-fleet-acp-badge',
+      order: 30,
+    }, AcpHeaderBadge)), 'dsh-fleet: header acp badge')
+
+    scope.effect?.(() => scope.slots.inject('conversation.session.header.actions', () => scope.slots.register({
+      name: 'conversation.session.header.actions',
+      id: 'dsh-fleet-needs-you',
+      order: 40,
+    }, FleetNeedsYouChip)), 'dsh-fleet: header needs-you chip')
   })
 }

@@ -378,7 +378,7 @@ export class AcpBridge {
       session.append('session/title', {
         title: String(title).slice(0, 120),
         messageSeqs: [],
-        source: { kind: 'fallback' },
+        source: { kind: 'user' },
       })
     }
     if (seedTurns.length > 0) {
