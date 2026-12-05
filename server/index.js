@@ -167,7 +167,7 @@ export function apply(ctx) {
     if (method === 'GET' && pathname === '/plugin/fleet/health') {
       sendJson(res, 200, {
         ok: true,
-        version: '0.2.0',
+        version: '0.3.1',
         uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
         dataDir,
         activeViewports: herdr.getActiveLeaseCount(),

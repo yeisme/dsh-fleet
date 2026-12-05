@@ -80,7 +80,7 @@ describe('M0 clean-slate skeleton', () => {
     const ok = await call('/plugin/fleet/health')
     assert.equal(ok.status, 200)
     assert.equal(ok.data.ok, true)
-    assert.equal(ok.data.version, '0.2.0')
+    assert.equal(ok.data.version, '0.3.1')
 
     const denied = await call('/plugin/fleet/health', { 'x-deny': '1' })
     assert.equal(denied.status, 403)

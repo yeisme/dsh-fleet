@@ -1,4 +1,4 @@
-/* dsh-fleet v0.2 — minimal stylesheet (<= 18 KB), inherits DSH host Light/Dark tokens. */
+/* dsh-fleet v0.3 */
 .df-root,.df-portal,.df-inline-bar,.df-chip{
 --df-bg:var(--dsh-surface-canvas,var(--dsw-alias-surface-canvas,#fff));
 --df-panel:var(--dsh-surface-panel,var(--dsw-alias-surface-panel,#f7f8fa));
@@ -59,7 +59,9 @@ body[data-ds-dark-theme] .df-root,body[data-ds-dark-theme] .df-portal,body[data-
 .df-engine-trigger{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:32px;padding:6px 10px;border:0;border-radius:7px;background:transparent;color:inherit;font-size:13px;cursor:pointer;text-align:left}
 .df-engine-trigger:hover:not(:disabled){background:var(--dsh-surface-hover,rgba(128,128,128,.1))}
 .df-engine-trigger-val{display:inline-flex;align-items:center;gap:4px;color:var(--dsh-text-secondary,#6e6e73);font-size:12px}
-.df-engine-submenu{position:fixed;z-index:12000;width:248px;padding:6px;border:1px solid var(--df-border);border-radius:12px;background:var(--df-elevated);box-shadow:var(--df-shadow)}
+.df-engine-submenu{position:fixed;z-index:12000;width:248px;max-height:calc(100vh - 24px);overflow-y:auto;padding:6px;border:1px solid var(--df-border);border-radius:12px;background:var(--df-elevated);box-shadow:var(--df-shadow)}
+.df-menu-pills{padding:2px 6px 4px}
+.df-modal-foot-end{display:flex;justify-content:flex-end;gap:8px;padding-top:4px}
 .df-menu-group{padding:4px 8px 3px;font-size:11px;font-weight:500;color:var(--df-muted)}
 .df-menu-sep{height:1px;margin:5px 6px;background:var(--df-border)}
 .df-menu-row{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:5px 8px;border:0;border-radius:8px;background:transparent;color:var(--df-text);font-size:13px;cursor:pointer;text-align:left}
@@ -177,16 +179,13 @@ body[data-ds-dark-theme] .df-root,body[data-ds-dark-theme] .df-portal,body[data-
 
 .df-drawer-backdrop{position:fixed;inset:0;z-index:10500;display:flex;justify-content:flex-end;background:rgba(0,0,0,.35)}
 .df-drawer{width:min(440px,92vw);height:100%;display:flex;flex-direction:column;background:var(--df-bg);border-left:1px solid var(--df-border);box-shadow:var(--df-shadow)}
-.df-drawer-body{flex:1 1 auto;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:18px}
+.df-drawer-body{flex:1 1 auto;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:16px}
 .df-set-sec,.df-set-sub,.df-set-list,.df-set-form{display:flex;flex-direction:column;gap:6px}
-.df-set-sec{gap:8px}
 .df-set-title{font-size:13px;font-weight:600}
 .df-set-desc{font-size:11.5px;color:var(--df-muted)}
 .df-set-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:1px solid var(--df-border);border-radius:8px;background:var(--df-panel)}
 .df-set-row-info{display:flex;flex-direction:column;gap:2px;min-width:0}
 .df-set-row-info span{font-family:var(--df-mono);font-size:11px;color:var(--df-muted)}
-
-/* M3: Right-Sidebar companion & header chips */
 .df-chip{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 8px;border:1px solid var(--df-border);border-radius:999px;background:var(--df-panel);color:var(--df-text);font-size:11.5px;cursor:pointer;white-space:nowrap}
 .df-chip:hover{background:var(--df-hover)}
 .df-chip--warn{border-color:rgba(217,119,6,.4);color:var(--df-warn)}

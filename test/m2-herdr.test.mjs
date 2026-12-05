@@ -215,6 +215,22 @@ test('HerdrManager enforces writePolicy, expectRevision 409, rate limit, and zer
   }
 })
 
+test('Herdr integration.list normalizes real v22 target/label/state payloads', async () => {
+  const { normalizeIntegrationItem } = await import('../server/herdr/socket.js')
+  const agy = normalizeIntegrationItem({
+    target: 'antigravity_cli',
+    label: 'antigravity-cli',
+    command: 'agy',
+    available: true,
+    state: 'current',
+  })
+  assert.equal(agy?.id, 'antigravity-cli')
+  assert.equal(agy?.status, 'current')
+  assert.equal(agy?.available, true)
+  const unsupported = normalizeIntegrationItem({ target: 'grok', label: 'grok', state: 'not_installed' })
+  assert.equal(unsupported, null)
+})
+
 test('ZERO-WRITE INVARIANT: server/herdr/* never imports acp bridge or DSH session stores', () => {
   const dir = path.join(ROOT, 'server/herdr')
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js'))

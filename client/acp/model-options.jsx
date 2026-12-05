@@ -5,7 +5,7 @@
  * (`preventDefault` + `stopPropagation`) so clicking an ACP engine NEVER gets
  * swallowed by DSH ModelSelect's `onBlur` unmount.
  */
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ensureStyles,
@@ -44,6 +44,22 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
     }, [open])
 
     useEffect(() => () => { clearTimeout(closeTimer.current) }, [])
+
+    // Re-clamp submenu vertical position after actual height is measured so it NEVER clips off bottom/top
+    useLayoutEffect(() => {
+      if (!open || !subRef.current || !rowRef.current) return
+      const subRect = subRef.current.getBoundingClientRect()
+      const rowRect = rowRef.current.getBoundingClientRect()
+      const pad = 12
+      const maxTop = Math.max(pad, window.innerHeight - subRect.height - pad)
+      // Prefer anchoring bottom of submenu near bottom of trigger when near lower half of viewport
+      const desiredTop = rowRect.top > window.innerHeight * 0.5
+        ? Math.min(maxTop, Math.max(pad, rowRect.bottom - subRect.height))
+        : Math.min(maxTop, Math.max(pad, rowRect.top - 8))
+      if (Math.abs(desiredTop - pos.top) > 2) {
+        setPos((prev) => ({ ...prev, top: desiredTop }))
+      }
+    }, [open, pos.top, binding?.modes?.length, snap.presets?.length])
 
     function resolveWorkspaceContext() {
       const list = Array.isArray(wsSnap?.workspaces)
@@ -175,30 +191,6 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
       acpStore.openHandoffModal({ sessionId, cwd })
     }
 
-    async function handleForkToPreset(preset) {
-      if (!sessionId || !preset?.installed || busyId) return
-      setBusyId(`fork:${preset.id}`)
-      try {
-        const { workspaceId, cwd } = resolveWorkspaceContext()
-        const res = await acpStore.sdk.forkAcpSession({
-          sourceSessionId: sessionId,
-          targetPresetId: preset.id,
-          workspaceId,
-          cwd,
-        })
-        if (res?.binding) {
-          acpStore.upsertBinding(res.binding)
-          setOpen(false)
-          dismiss?.()
-          getUiWorkspace()?.openSession?.(res.binding.sessionId)
-        }
-      } catch (err) {
-        reportFailure?.(`分叉到 ${preset.label} 失败：${String(err?.message ?? err)}`)
-      } finally {
-        setBusyId(null)
-      }
-    }
-
     const isNativeActive = !binding || binding.activeEngine === 'dsh-native'
     const currentLabel = isNativeActive ? 'DSH 原生' : binding.engineLabel
     const presets = snap.presets || []
@@ -265,46 +257,24 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
               <>
                 <div className="df-menu-sep" />
                 <div className="df-menu-group">执行模式</div>
-                {modes.map((m) => {
-                  const selected = binding?.currentModeId === m.id
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      role="menuitem"
-                      className={`df-menu-row${selected ? ' is-selected' : ''}`}
-                      disabled={Boolean(busyId)}
-                      title={m.description || ''}
-                      onClick={() => handleSelectMode(m)}
-                    >
-                      <span className="df-menu-label">{m.name}</span>
-                      <span className="df-menu-meta">
-                        {busyId === `mode:${m.id}` ? '切换中…' : selected ? <IconCheck size={13} /> : ''}
-                      </span>
-                    </button>
-                  )
-                })}
-              </>
-            )}
-
-            {sessionId && installed.length > 0 && (
-              <>
-                <div className="df-menu-sep" />
-                <div className="df-menu-group">带上下文分叉到</div>
-                {installed.map((preset) => (
-                  <button
-                    key={`fork-${preset.id}`}
-                    type="button"
-                    role="menuitem"
-                    className="df-menu-row"
-                    disabled={Boolean(busyId)}
-                    onClick={() => handleForkToPreset(preset)}
-                  >
-                    <IconEngine family={preset.family} size={13} />
-                    <span className="df-menu-label">{preset.label}</span>
-                    <span className="df-menu-meta">{busyId === `fork:${preset.id}` ? '分叉中…' : '分叉'}</span>
-                  </button>
-                ))}
+                <div className="df-pill-group df-menu-pills">
+                  {modes.map((m) => {
+                    const selected = binding?.currentModeId === m.id
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        role="menuitem"
+                        className={`df-pill${selected ? ' is-active' : ''}`}
+                        disabled={Boolean(busyId)}
+                        title={m.description || ''}
+                        onClick={() => handleSelectMode(m)}
+                      >
+                        {busyId === `mode:${m.id}` ? '…' : m.name}
+                      </button>
+                    )
+                  })}
+                </div>
               </>
             )}
 
@@ -326,7 +296,7 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
                 onClick={handleOpenHandoff}
               >
                 <IconEngine family="dsh" size={14} />
-                <span className="df-menu-label">交接与便携导出…</span>
+                <span className="df-menu-label">交接、分叉与导出…</span>
               </button>
             )}
           </div>,

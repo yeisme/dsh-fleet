@@ -46,6 +46,13 @@ export function SettingsDrawer({ open, onClose, sdk, onConfigSaved }) {
       .catch(() => setIntegrations([]))
   }, [open, sdk])
 
+  useEffect(() => {
+    if (!open) return
+    const onKey = (ev) => { if (ev.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, onClose])
+
   if (!open) return null
 
   async function handleInstallIntegration(id) {

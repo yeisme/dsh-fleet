@@ -318,20 +318,31 @@ export async function executeLocalAction({ paneId, kind, text, keys, expectRevis
 /**
  * Native Herdr management helpers over Unix socket / CLI (`shell: false`).
  */
+export function normalizeIntegrationItem(x) {
+  if (!x || typeof x !== 'object') return null
+  const id = String(x.label || x.id || x.name || x.target || '').trim().toLowerCase().replace(/_/g, '-')
+  if (!ALLOWED_INTEGRATIONS.includes(id)) return null
+  const rawState = String(x.state || x.status || 'unknown').trim().toLowerCase()
+  const status = rawState === 'not installed' ? 'not_installed' : rawState
+  return {
+    id,
+    target: x.target ? String(x.target) : id.replace(/-/g, '_'),
+    command: x.command ? String(x.command) : null,
+    available: x.available !== false,
+    status,
+    version: x.version ? String(x.version) : null,
+    path: x.path ? String(x.path) : null,
+  }
+}
+
 export async function listLocalIntegrations({ socketPath = resolveHerdrSocketPath() } = {}) {
   // Prefer protocol `integration.list`, fall back to `herdr integration status`
   try {
     const res = await callHerdrSocket('integration.list', {}, { socketPath })
     const list = Array.isArray(res?.integrations) ? res.integrations : (Array.isArray(res) ? res : null)
     if (list) {
-      return list
-        .filter((x) => x && ALLOWED_INTEGRATIONS.includes(String(x.id || x.name || '')))
-        .map((x) => ({
-          id: String(x.id || x.name),
-          status: String(x.status || 'unknown'),
-          version: x.version ? String(x.version) : null,
-          path: x.path ? String(x.path) : null,
-        }))
+      const normalized = list.map(normalizeIntegrationItem).filter(Boolean)
+      if (normalized.length > 0) return normalized
     }
   } catch {}
 

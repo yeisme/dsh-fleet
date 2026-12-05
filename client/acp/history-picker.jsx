@@ -44,7 +44,7 @@ export function createHistoryPickerComponent({ acpStore, getUiWorkspace }) {
 
     useEffect(() => {
       if (!open) return
-      setOnlyWorkspace(Boolean(cwd))
+      setOnlyWorkspace(false)
       if (initialQuery) setQuery(initialQuery)
       setError(null)
       setTimeout(() => searchRef.current?.focus?.(), 40)

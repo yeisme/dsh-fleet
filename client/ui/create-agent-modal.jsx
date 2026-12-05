@@ -35,6 +35,13 @@ export function CreateAgentModal({ open, onClose, machines = [], workspaces = []
     if (firstWs && !cwd) setCwd(firstWs.worktree.repoRoot)
   }, [open, machineId])
 
+  useEffect(() => {
+    if (!open) return
+    const onKey = (ev) => { if (ev.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, onClose])
+
   if (!open) return null
 
   const onlineMachines = machines.filter((m) => m.online)
@@ -161,7 +168,7 @@ export function CreateAgentModal({ open, onClose, machines = [], workspaces = []
             )}
           </div>
 
-          <div className="df-modal-foot-actions">
+          <div className="df-modal-foot-end">
             <button type="button" className="df-btn" onClick={onClose}>取消</button>
             <button type="submit" className="df-btn df-btn--primary" disabled={busy}>
               {busy ? '创建并启动中…' : '创建并启动'}
