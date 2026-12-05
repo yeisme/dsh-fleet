@@ -1,0 +1,129 @@
+/* dsh-fleet v0.2 — single minimal stylesheet (hard cap <= 18 KB). Inherits DSH host theme tokens. */
+.df-root {
+  --df-bg: var(--dsh-surface-canvas, var(--dsw-alias-surface-canvas, #ffffff));
+  --df-panel: var(--dsh-surface-panel, var(--dsw-alias-surface-panel, #f8f9fb));
+  --df-hover: var(--dsh-surface-hover, var(--dsw-alias-surface-hover, rgba(0, 0, 0, 0.04)));
+  --df-border: var(--dsh-border-subtle, var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.09)));
+  --df-text: var(--dsh-text-primary, var(--dsw-alias-label-primary, #1d1d1f));
+  --df-muted: var(--dsh-text-secondary, var(--dsw-alias-label-secondary, #6e6e73));
+  --df-accent: var(--dsh-accent, var(--dsw-alias-accent-primary, #007aff));
+  --df-ok: var(--dsw-alias-state-success-fg, #16a34a);
+  --df-warn: var(--dsw-alias-state-warning-fg, #d97706);
+  --df-err: var(--dsw-alias-state-danger-fg, #dc2626);
+  --df-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--df-bg);
+  color: var(--df-text);
+  font-size: 13px;
+}
+
+:root[data-theme="dark"] .df-root,
+.dark .df-root {
+  --df-bg: var(--dsh-surface-canvas, #141518);
+  --df-panel: var(--dsh-surface-panel, #1b1d22);
+  --df-hover: var(--dsh-surface-hover, rgba(255, 255, 255, 0.06));
+  --df-border: var(--dsh-border-subtle, rgba(255, 255, 255, 0.1));
+  --df-text: var(--dsh-text-primary, #f3f4f6);
+  --df-muted: var(--dsh-text-secondary, #9ca3af);
+}
+
+.df-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 46px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--df-border);
+  flex: 0 0 auto;
+}
+
+.df-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.df-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--df-border);
+  border-radius: 7px;
+  background: var(--df-bg);
+  color: var(--df-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.df-btn:hover:not(:disabled) {
+  background: var(--df-hover);
+}
+
+.df-btn--primary {
+  border-color: transparent;
+  background: var(--df-accent);
+  color: #ffffff;
+}
+
+.df-empty {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 380px;
+  padding: 24px;
+  text-align: center;
+  color: var(--df-muted);
+}
+
+.df-empty strong {
+  color: var(--df-text);
+  font-size: 14px;
+}
+
+.df-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--df-panel);
+  border: 1px solid var(--df-border);
+  color: var(--df-muted);
+  font-size: 11px;
+}
+
+.df-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--df-ok);
+}
+
+.df-nav-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.df-nav-item:hover {
+  background: var(--df-hover);
+}

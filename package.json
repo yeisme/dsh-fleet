@@ -1,0 +1,42 @@
+{
+  "name": "dsh-fleet",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Minimal DSH plugin: Zed-style native ACP conversations + zero-write Herdr external agent viewer.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "server/",
+    "shared/",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "bun scripts/build.mjs",
+    "build:client": "bun scripts/build.mjs --write-client",
+    "dev": "bun scripts/build.mjs --write-client --watch",
+    "check": "bun scripts/build.mjs --check",
+    "test": "node --test \"test/**/*.test.mjs\""
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-resources",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "license": "MIT",
+  "author": "Yeisme"
+}
