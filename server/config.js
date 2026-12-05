@@ -55,6 +55,7 @@ export function readJsonFailClosed(filePath, fallback) {
 export const DEFAULT_CONFIG = Object.freeze({
   version: 2,
   writePolicy: 'dsh-only', // 'read-only' | 'dsh-only' | 'all'
+  experimentalInPlaceSwitch: true,
   customAcp: [],           // [{ id, label, command, args, env? }]
   sshHosts: [],            // [{ id, label, host, user?, port?, herdrBin?, enabled }]
 })
@@ -62,6 +63,7 @@ export const DEFAULT_CONFIG = Object.freeze({
 export function sanitizeConfig(input) {
   const src = input && typeof input === 'object' ? input : {}
   const policy = src.writePolicy === 'read-only' || src.writePolicy === 'all' ? src.writePolicy : 'dsh-only'
+  const experimentalInPlaceSwitch = src.experimentalInPlaceSwitch !== false
   const customAcp = Array.isArray(src.customAcp)
     ? src.customAcp
         .filter((x) => x && typeof x.id === 'string' && typeof x.command === 'string' && x.id.trim() && x.command.trim())
@@ -86,7 +88,7 @@ export function sanitizeConfig(input) {
           enabled: x.enabled !== false,
         }))
     : []
-  return { version: 2, writePolicy: policy, customAcp, sshHosts }
+  return { version: 2, writePolicy: policy, experimentalInPlaceSwitch, customAcp, sshHosts }
 }
 
 export function createConfigStore(dataDir = fleetDataDir()) {

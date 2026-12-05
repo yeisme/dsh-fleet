@@ -13,6 +13,7 @@ import {
   sendHandoffToLocalAgy,
 } from './acp/handoff.js'
 import { listHistory, parseTranscriptTurnsWithMeta, resolveHistoryItem } from './acp/history.js'
+import { SharedSessionManager } from './acp/llm-adapter.js'
 import { createConfigStore, fleetDataDir, resolveDshHome } from './config.js'
 import { HerdrManager } from './herdr/manager.js'
 
@@ -72,6 +73,10 @@ export function apply(ctx) {
   const configStore = createConfigStore(dataDir)
   const acpBridge = new AcpBridge({ ctx, configStore, dataDir, logger: ctx.logger })
   acpBridge.attachHostServices()
+  const sharedSessions = new SharedSessionManager({ ctx, acpBridge, configStore, dataDir, logger: ctx.logger })
+  sharedSessions.attachHostServices()
+
+  const listAllBindings = () => [...acpBridge.listBindings(), ...sharedSessions.listSharedBindings()]
 
   // M5 Real executable DSH slash commands (strictly non-colliding with host `/export`)
   try {
@@ -138,6 +143,7 @@ export function apply(ctx) {
   ctx.effect?.(() => () => {
     clearInterval(heartbeat)
     unsubscribeBridge()
+    void sharedSessions.disposeAll()
     herdr.dispose()
     for (const res of allSseResponses) {
       try { res.end() } catch {}
@@ -178,6 +184,7 @@ export function apply(ctx) {
     if (method === 'PUT' && pathname === '/plugin/fleet/config') {
       const body = await readJsonBody(req)
       const config = configStore.update(body)
+      sharedSessions.refreshAdapterRoutes()
       void herdr.refreshState().catch(() => {})
       sendJson(res, 200, { ok: true, config, presets: acpBridge.listPresets() })
       return
@@ -196,7 +203,7 @@ export function apply(ctx) {
       return
     }
     if (method === 'GET' && pathname === '/plugin/fleet/acp/bindings') {
-      sendJson(res, 200, { ok: true, bindings: acpBridge.listBindings() })
+      sendJson(res, 200, { ok: true, bindings: listAllBindings() })
       return
     }
     if (method === 'GET' && pathname === '/plugin/fleet/acp/stream') {
@@ -205,7 +212,7 @@ export function apply(ctx) {
       allSseResponses.add(res)
       res.write(`event: snapshot\ndata: ${JSON.stringify({
         presets: acpBridge.listPresets(),
-        bindings: acpBridge.listBindings(),
+        bindings: listAllBindings(),
       })}\n\n`)
       req.on('close', () => {
         acpSseClients.delete(res)
@@ -219,16 +226,32 @@ export function apply(ctx) {
       sendJson(res, 200, { ok: true, binding })
       return
     }
-    const sessionAction = pathname.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/(reconnect|model|mode|upgrade)$/)
+    const sessionAction = pathname.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/(reconnect|model|mode|upgrade|switch-engine)$/)
     if (method === 'POST' && sessionAction) {
       const sessionId = decodeURIComponent(sessionAction[1])
       const action = sessionAction[2]
       const body = await readJsonBody(req)
       let binding
-      if (action === 'reconnect') binding = await acpBridge.reconnectSession(sessionId)
-      else if (action === 'model') binding = await acpBridge.setModel(sessionId, body.modelId, body.reasoningEffort)
-      else if (action === 'mode') binding = await acpBridge.setMode(sessionId, body.modeId)
-      else if (action === 'upgrade') binding = await acpBridge.upgradeReadonly(sessionId, body)
+      if (action === 'switch-engine') {
+        binding = await sharedSessions.switchSessionEngine({
+          sessionId,
+          targetEngine: body.targetEngine,
+          modelId: body.modelId,
+          reasoningEffort: body.reasoningEffort,
+        })
+      } else if (action === 'reconnect') {
+        binding = await acpBridge.reconnectSession(sessionId)
+      } else if (action === 'model') {
+        binding = sharedSessions.getSharedBinding(sessionId)
+          ? await sharedSessions.setSharedModel(sessionId, body.modelId, body.reasoningEffort)
+          : await acpBridge.setModel(sessionId, body.modelId, body.reasoningEffort)
+      } else if (action === 'mode') {
+        binding = sharedSessions.getSharedBinding(sessionId)
+          ? await sharedSessions.setSharedMode(sessionId, body.modeId)
+          : await acpBridge.setMode(sessionId, body.modeId)
+      } else if (action === 'upgrade') {
+        binding = await acpBridge.upgradeReadonly(sessionId, body)
+      }
       sendJson(res, 200, { ok: true, binding })
       return
     }

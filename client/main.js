@@ -94,20 +94,42 @@ export function apply(ctx) {
         }
         const presets = acpStore.getSnapshot().presets || []
         const matched = presets.find((p) => p.installed && (p.id === target || p.family === target || p.id.startsWith(`${target}-`)))
-        if (matched) {
-          void sdk.forkAcpSession({
-            sourceSessionId: sessionId,
-            targetPresetId: matched.id,
-            workspaceId: binding?.workspaceId || null,
-            cwd: binding?.cwd || '',
-          }).then((res) => {
-            if (res?.binding) {
-              acpStore.upsertBinding(res.binding)
-              getUiWorkspace()?.openSession?.(res.binding.sessionId)
-            }
-          }).catch(() => {})
-        } else if (target === 'dsh' || target === 'native') {
-          getUiWorkspace()?.startSession?.(binding?.workspaceId || undefined)
+        if (target === 'dsh' || target === 'native') {
+          if (binding?.shared) {
+            void sdk.switchSessionEngine(sessionId, { targetEngine: 'dsh-native' }).then((res) => {
+              if (res?.binding) acpStore.upsertBinding(res.binding)
+            }).catch(() => {})
+          } else {
+            getUiWorkspace()?.startSession?.(binding?.workspaceId || undefined)
+          }
+        } else if (matched) {
+          if (!sessionId.startsWith('fleet-acp-')) {
+            void sdk.switchSessionEngine(sessionId, { targetEngine: matched.id }).then((res) => {
+              if (res?.binding) acpStore.upsertBinding(res.binding)
+            }).catch(() => sdk.forkAcpSession({
+              sourceSessionId: sessionId,
+              targetPresetId: matched.id,
+              workspaceId: binding?.workspaceId || null,
+              cwd: binding?.cwd || '',
+            }).then((res) => {
+              if (res?.binding) {
+                acpStore.upsertBinding(res.binding)
+                getUiWorkspace()?.openSession?.(res.binding.sessionId)
+              }
+            }).catch(() => {}))
+          } else {
+            void sdk.forkAcpSession({
+              sourceSessionId: sessionId,
+              targetPresetId: matched.id,
+              workspaceId: binding?.workspaceId || null,
+              cwd: binding?.cwd || '',
+            }).then((res) => {
+              if (res?.binding) {
+                acpStore.upsertBinding(res.binding)
+                getUiWorkspace()?.openSession?.(res.binding.sessionId)
+              }
+            }).catch(() => {})
+          }
         }
       }
     })

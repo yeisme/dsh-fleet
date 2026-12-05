@@ -55,9 +55,9 @@ export function createHeaderChipComponents({ acpStore, herdrStore, onOpenAttenti
       return () => window.removeEventListener('mousedown', onDown)
     }, [open])
 
-    // Strictly 0 DOM for non-ACP conversations
+    // Strictly 0 DOM for non-ACP conversations or shared sessions currently on DSH Native
     const binding = sessionId ? snap.bindings.get(sessionId) : null
-    if (!binding) return null
+    if (!binding || binding.activeEngine === 'dsh-native') return null
 
     function toggleMenu() {
       if (open) { setOpen(false); return }
@@ -68,13 +68,15 @@ export function createHeaderChipComponents({ acpStore, herdrStore, onOpenAttenti
       setOpen(true)
     }
 
-    const suffix = binding.readonly
-      ? ' · 只读'
-      : binding.resumedVia === 'summary'
-        ? ' · 摘要续聊'
-        : binding.status === 'disconnected' || binding.status === 'error'
-          ? ' · 已断开'
-          : ''
+    const suffix = binding.shared
+      ? ' · 原地切换'
+      : binding.readonly
+        ? ' · 只读'
+        : binding.resumedVia === 'summary'
+          ? ' · 摘要续聊'
+          : binding.status === 'disconnected' || binding.status === 'error'
+            ? ' · 已断开'
+            : ''
 
     return (
       <>
@@ -91,9 +93,24 @@ export function createHeaderChipComponents({ acpStore, herdrStore, onOpenAttenti
         {open && typeof document !== 'undefined' && document.body && createPortal(
           <div className="df-portal df-engine-submenu" style={{ top: pos.top, left: pos.left, width: 204 }} role="menu">
             <div className="df-menu-group">
-              {binding.engineLabel} · {binding.resumedVia || 'new'}
+              {binding.engineLabel} · {binding.shared ? '原地热切' : (binding.resumedVia || 'new')}
             </div>
-            {!binding.readonly && (
+            {binding.shared ? (
+              <button
+                type="button"
+                role="menuitem"
+                className="df-menu-row"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={() => {
+                  setOpen(false)
+                  void acpStore.sdk.switchSessionEngine(sessionId, { targetEngine: 'dsh-native' }).then((r) => {
+                    if (r?.binding) acpStore.upsertBinding(r.binding)
+                  }).catch(() => {})
+                }}
+              >
+                <span className="df-menu-label">切回 DSH 原生</span>
+              </button>
+            ) : !binding.readonly && (
               <button
                 type="button"
                 role="menuitem"

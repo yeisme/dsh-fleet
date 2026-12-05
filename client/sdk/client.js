@@ -88,6 +88,7 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
       body: JSON.stringify({ modelId, ...(reasoningEffort ? { reasoningEffort } : {}) }),
     }),
     setAcpMode: (id, modeId) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/mode`, { method: 'POST', body: JSON.stringify({ modeId }) }),
+    switchSessionEngine: (id, payload) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/switch-engine`, { method: 'POST', body: JSON.stringify(payload) }),
     upgradeAcpSession: (id, payload = {}) => requestJson(`/acp/sessions/${encodeURIComponent(id)}/upgrade`, { method: 'POST', body: JSON.stringify(payload) }),
     listAcpHistory: (params) => requestJson(`/acp/history${qs(params)}`),
     previewAcpHistory: (key) => requestJson(`/acp/history/preview${qs({ key })}`),

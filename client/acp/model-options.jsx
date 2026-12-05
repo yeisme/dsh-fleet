@@ -84,9 +84,24 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
     }
 
     async function handleSelectNative() {
+      if (busyId) return
+      if (binding?.shared && binding.activeEngine !== 'dsh-native' && sessionId) {
+        setBusyId('dsh-native')
+        try {
+          const res = await acpStore.sdk.switchSessionEngine(sessionId, { targetEngine: 'dsh-native' })
+          if (res?.binding) acpStore.upsertBinding(res.binding)
+          setOpen(false)
+          dismiss?.()
+        } catch (err) {
+          reportFailure?.(`无法切回 DSH 原生：${String(err?.message ?? err)}`)
+        } finally {
+          setBusyId(null)
+        }
+        return
+      }
       setOpen(false)
       dismiss?.()
-      if (!binding) return
+      if (!binding || binding.activeEngine === 'dsh-native') return
       const { workspaceId } = resolveWorkspaceContext()
       getUiWorkspace()?.startSession?.(workspaceId || undefined)
     }
@@ -95,6 +110,22 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
       if (!preset?.installed || busyId) return
       setBusyId(preset.id)
       try {
+        // M6 In-place hot-swap for ordinary host-created DSH sessions (`!fleet-acp-*`)
+        if (sessionId && !sessionId.startsWith('fleet-acp-')) {
+          try {
+            const res = await acpStore.sdk.switchSessionEngine(sessionId, { targetEngine: preset.id })
+            if (res?.binding) {
+              acpStore.upsertBinding(res.binding)
+              setOpen(false)
+              dismiss?.()
+              return
+            }
+          } catch (err) {
+            if (err?.code !== 'inplace_disabled' && err?.code !== 'agent_not_live') {
+              throw err
+            }
+          }
+        }
         const { workspaceId, cwd } = resolveWorkspaceContext()
         const res = await acpStore.sdk.spawnAcpSession({
           presetId: preset.id,
@@ -108,7 +139,7 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
           getUiWorkspace()?.openSession?.(res.binding.sessionId)
         }
       } catch (err) {
-        reportFailure?.(`无法启动 ${preset.label}：${String(err?.message ?? err)}`)
+        reportFailure?.(`无法切换至 ${preset.label}：${String(err?.message ?? err)}`)
       } finally {
         setBusyId(null)
       }
@@ -168,11 +199,12 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
       }
     }
 
-    const currentLabel = binding ? binding.engineLabel : 'DSH 原生'
+    const isNativeActive = !binding || binding.activeEngine === 'dsh-native'
+    const currentLabel = isNativeActive ? 'DSH 原生' : binding.engineLabel
     const presets = snap.presets || []
     const installed = presets.filter((p) => p.installed)
     const missing = presets.filter((p) => !p.installed)
-    const modes = binding && !binding.readonly && Array.isArray(binding.modes) ? binding.modes : []
+    const modes = !isNativeActive && binding && !binding.readonly && Array.isArray(binding.modes) ? binding.modes : []
 
     const submenu = open && typeof document !== 'undefined' && document.body
       ? createPortal(
@@ -188,19 +220,20 @@ export function createModelOptionsComponent({ acpStore, getUiWorkspace }) {
             <button
               type="button"
               role="menuitem"
-              className={`df-menu-row${!binding ? ' is-selected' : ''}`}
+              className={`df-menu-row${isNativeActive ? ' is-selected' : ''}`}
+              disabled={Boolean(busyId)}
               onClick={handleSelectNative}
             >
               <IconEngine family="dsh" size={14} />
               <span className="df-menu-label">DSH 原生</span>
-              {!binding && <IconCheck size={13} />}
+              {busyId === 'dsh-native' ? <span className="df-menu-meta">切回中…</span> : isNativeActive && <IconCheck size={13} />}
             </button>
 
             <div className="df-menu-sep" />
             <div className="df-menu-group">ACP 智能体</div>
 
             {installed.map((preset) => {
-              const selected = binding?.presetId === preset.id
+              const selected = !isNativeActive && binding?.presetId === preset.id
               const isBusy = busyId === preset.id
               return (
                 <button
