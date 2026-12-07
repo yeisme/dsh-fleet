@@ -391,9 +391,19 @@ test('v0.4 bundle, CSS, VM sandbox, client hygiene, and <= 6,000 total LOC budge
     }
   }
 
-  // Classic VM sandbox load check for built client.js
+  // Classic VM sandbox load check for built client.js + P0 #3 shortcut registration & Cmd+K fallback
   let loaded = null
-  const sandbox = { window: { __ModuleLoader__: { load: (m) => { loaded = m } } } }
+  const keyListeners = []
+  const sandbox = {
+    setTimeout,
+    clearTimeout,
+    navigator: { platform: 'MacIntel' },
+    window: {
+      __ModuleLoader__: { load: (m) => { loaded = m } },
+      addEventListener: (ev, fn, cap) => { if (ev === 'keydown') keyListeners.push({ fn, cap }) },
+      removeEventListener: () => {},
+    },
+  }
   vm.createContext(sandbox)
   new vm.Script(code, { filename: 'client.js' }).runInContext(sandbox)
   assert.equal(loaded?.id, 'dsh-fleet')
@@ -420,6 +430,32 @@ test('v0.4 bundle, CSS, VM sandbox, client hygiene, and <= 6,000 total LOC budge
   })
   assert.deepEqual(Object.keys(plugin).sort(), ['apply', 'inject'])
   assert.equal(typeof plugin.apply, 'function')
+
+  let regShortcut = null
+  const cleanups = []
+  plugin.apply({
+    effect: (fn) => { const c = fn(); if (typeof c === 'function') cleanups.push(c) },
+    inject: (deps, fn) => {
+      if (deps.includes('shortcuts')) {
+        fn({
+          shortcuts: {
+            platform: 'macos',
+            describeBinding: (b) => ({ binding: b, issue: Array.isArray(b?.modifiers) ? null : 'invalid', conflicts: [] }),
+            register: (def) => { regShortcut = def; return () => {} },
+          },
+          effect: (f) => { const c = f(); if (typeof c === 'function') cleanups.push(c) },
+        })
+      }
+    },
+  })
+  assert.ok(regShortcut, 'must register dsh-fleet.palette shortcut')
+  assert.ok(Array.isArray(regShortcut.defaults?.['web:macos']?.modifiers), 'web:macos default must use modifiers array')
+  assert.ok(Array.isArray(regShortcut.defaults?.['desktop:macos']?.modifiers), 'desktop:macos default must use modifiers array')
+  assert.ok(keyListeners.some((l) => l.cap === true), 'must install window capture keydown fallback for Cmd+K/Ctrl+K')
+  let prevented = false
+  keyListeners[0].fn({ code: 'KeyK', metaKey: true, ctrlKey: false, shiftKey: false, altKey: false, isComposing: false, preventDefault: () => { prevented = true } })
+  assert.equal(prevented, true, 'Cmd+K must preventDefault and toggle palette')
+  for (const c of cleanups) { try { c() } catch {} }
 
   // Total server/ + client/ + shared/ LOC <= 6,000 (>=50% reduction vs v0.3.1's 11,984 LOC)
   const allSrc = [

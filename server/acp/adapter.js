@@ -103,7 +103,7 @@ export class AcpRuntime {
     this.pool = pool || new AcpProcessPool({ dataDir, logger: this.logger })
     this.storeFile = path.join(dataDir, 'shared-sessions.json')
     this.bindings = new Map(); this.listeners = new Set(); this.legacyCleanups = []
-    this.adapterHandle = null; this.legacyReconciled = false
+    this.adapterHandle = null; this.legacyReconciled = false; this._warming = new Set(); this._disposed = false
     this.hostServices = { llm: null, agents: null, sessions: null, workspaceRegistry: null, sessionPersistence: null, approval: null, agentDefaultModel: null, agentPresets: null }
     this._loadPersisted()
   }
@@ -233,7 +233,11 @@ export class AcpRuntime {
         const matched = bms.find((m) => m.id === model) || bms.find((m) => String(model || '').startsWith(`${m.id}-`)) || null
         const raw = matched ? (matched.efforts || []) : (!bms.length && Array.isArray(cat?.thoughtLevels) ? cat.thoughtLevels : [])
         const efforts = raw.map((e) => ({ id: e.id, name: e.name || e.id }))
-        return { provider, id: model, name: matched?.name || model, ...(efforts.length ? { reasoning: { efforts, defaultEffort: matched?.defaultEffort || efforts[0].id } } : {}) }
+        return {
+          provider, id: model, name: matched?.name || model, context: { contextWindow: Number(matched?.contextWindow) || 200_000 },
+          defaultMaxTokens: Number(matched?.maxTokens) || 16_384, inputModalities: ['text', 'image'],
+          ...(efforts.length ? { reasoning: { efforts, defaultEffort: matched?.defaultEffort || efforts[0].id } } : {}),
+        }
       },
       async prepareCall(provider, model, signal) { return { model: await this.resolveModel(provider, model, signal), stream: (o) => this.stream(o) } },
       stream(options) { return rt._streamAdapterCall(options) },
@@ -424,10 +428,41 @@ export class AcpRuntime {
     if (this.hostServices.llm?.resolveCallConfig) await this.hostServices.llm.resolveCallConfig(nextSel)
     agent.model.select(nextSel)
 
-    const updatedCat = { ...cat, currentModelId: selectedModel, currentBaseModel: baseEntry?.id || selectedModel, ...(selectedEffort ? { currentThoughtLevel: selectedEffort } : {}) }
+    const updatedCat = {
+      models: cat.models || [], baseModels: cat.baseModels || [], thoughtLevels: cat.thoughtLevels || [], modes: cat.modes || [],
+      hasConfigModel: Boolean(cat.hasConfigModel), hasConfigEffort: Boolean(cat.hasConfigEffort), effortConfigId: cat.effortConfigId || null,
+      currentModeId: cat.currentModeId || null, currentModelId: selectedModel, currentBaseModel: baseEntry?.id || selectedModel, currentThoughtLevel: selectedEffort || null,
+    }
     Object.assign(binding, updatedCat, { activeEngine: preset.id, presetId: preset.id, family: preset.family, engineLabel: preset.label, acpSessionId: binding.engineThreads?.[preset.id]?.acpSessionId || null, status: 'ready', error: null, updatedAt: Date.now() })
     binding.catalogByEngine = { ...(binding.catalogByEngine || {}), [preset.id]: updatedCat }
+    if (!cat.baseModels?.length && !cat.models?.length) this._warmPresetCatalog(preset, binding.cwd, sessionId)
     return this._commit(sessionId)
+  }
+
+  _warmPresetCatalog(preset, cwd, sessionId) {
+    if (!preset?.installed || this._disposed || this._warming.has(preset.id)) return
+    this._warming.add(preset.id)
+    void (async () => {
+      try {
+        const b0 = this.bindings.get(sessionId), thread = await this.pool.ensureThread({ preset, cwd: canonicalizeCwd(cwd || process.cwd()), acpSessionId: b0?.engineThreads?.[preset.id]?.acpSessionId || null })
+        if (this._disposed || !thread?.catalog) return
+        const cat = thread.catalog, prov = providerForPreset(preset.id)
+        for (const [sid, b] of this.bindings.entries()) {
+          if (b.legacy || b.activeEngine !== preset.id || b.catalogByEngine?.[preset.id]?.baseModels?.length || b.catalogByEngine?.[preset.id]?.models?.length) continue
+          const ph = !b.currentModelId || b.currentModelId === preset.id, p = pickModelAndEffort(cat, preset.id, ph ? undefined : b.currentModelId, ph ? undefined : b.currentThoughtLevel)
+          const merged = { ...cat, currentModelId: p.selectedModel, currentBaseModel: p.baseEntry?.id || p.selectedModel, ...(p.selectedEffort ? { currentThoughtLevel: p.selectedEffort } : {}) }
+          b.catalogByEngine = { ...(b.catalogByEngine || {}), [preset.id]: merged }
+          if (sid === sessionId && thread.acpSessionId && !b.engineThreads?.[preset.id]?.acpSessionId) {
+            b.engineThreads = { ...(b.engineThreads || {}), [preset.id]: { acpSessionId: thread.acpSessionId, lastSyncedCount: 0, generation: 1, state: 'idle', updatedAt: Date.now() } }; b.acpSessionId = thread.acpSessionId
+          }
+          Object.assign(b, merged, { updatedAt: Date.now() })
+          const live = this.hostServices.agents?.get?.(sid), cur = live?.model?.current?.()
+          if (ph && live?.status === 'idle' && cur?.provider === prov && cur?.model === preset.id) try { live.model.select({ provider: prov, model: p.selectedModel, ...(p.selectedEffort ? { reasoningEffort: p.selectedEffort } : {}) }) } catch {}
+          this._commit(sid)
+        }
+        this._notify('presets', this.listPresets())
+      } catch {} finally { this._warming.delete(preset.id) }
+    })()
   }
 
   async setModel(sessionId, modelId, reasoningEffort = undefined) {
@@ -549,6 +584,7 @@ export class AcpRuntime {
     if (!preset) throw httpErr(`Unknown ACP preset: ${presetId}`, 400)
     if (!preset.installed) throw httpErr(`ACP engine "${preset.label}" is not installed`, 400)
     const { snap, agent } = await this._createBoundSession({ origin: 'user', preset, workspaceId, cwd, title: title || preset.label, extra: { resumedVia: 'new' } })
+    if (!snap.baseModels?.length && !snap.models?.length) this._warmPresetCatalog(preset, snap.cwd, snap.sessionId)
     if (initialPrompt && agent?.followup) agent.followup({ id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: String(initialPrompt) }] })
     return snap
   }
@@ -630,6 +666,7 @@ export class AcpRuntime {
   }
 
   async disposeAll() {
+    this._disposed = true
     if (this._persistTimer) this._persist()
     for (const fn of this.legacyCleanups.splice(0)) { try { fn() } catch {} }
     await this.pool.disposeAll()

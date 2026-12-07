@@ -20,6 +20,11 @@ export const formatRelativeTime = (ts) => {
   const m = Math.floor(Math.max(0, Date.now() - Number(ts)) / 60_000)
   return m < 1 ? '刚刚' : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : m < 43200 ? `${Math.floor(m / 1440)}d` : new Date(ts).toLocaleDateString()
 }
+export const cleanAgentTitle = (a) => {
+  const raw = String(a?.title || a?.paneId || '').trim()
+  const cleaned = raw.replace(/\s*(?:·\s*)?(?:agy\s+)?--conversation=[0-9a-f-]{6,}.*$/i, '').replace(/\s*·\s*$/, '').trim()
+  return cleaned || a?.family || a?.paneId || 'Agent'
+}
 
 const MD_LABELS = Object.freeze({ code: { copyLabel: '复制', copiedLabel: '已复制', toolbarLabels: { codeLabel: '代码', wrapLabel: '换行', unwrapLabel: '不换行' } }, footnotes: '脚注' })
 
@@ -68,4 +73,7 @@ export const Ban = ({ err, msg }) => <>{err && <div className="f-ban e">{err}</d
 export const Card = ({ title, right, children }) => <section className="f-card">{title && <div className="f-r f-btw"><strong>{title}</strong>{right}</div>}{children}</section>
 export const Pills = ({ items, value, onChange, disabled, role }) => (
   <div className="f-ps" role={role}>{items.map(([id, l]) => <Pill key={String(id)} role={role === 'tablist' ? 'tab' : undefined} aria-selected={role === 'tablist' ? value === id : undefined} disabled={disabled} on={value === id} onClick={() => onChange(id)}>{l}</Pill>)}</div>
+)
+export const Tabs = ({ items, value, onChange }) => (
+  <div className="f-tabs" role="tablist">{items.map(([id, l]) => <button key={String(id)} type="button" role="tab" aria-selected={value === id} className={`f-tab${value === id ? ' on' : ''}`} onClick={() => onChange(id)}>{l}</button>)}</div>
 )

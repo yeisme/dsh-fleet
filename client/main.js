@@ -9,27 +9,35 @@ import { FleetWorkbench } from './workbench.jsx'
 
 export const inject = []
 
-const KEYS = [
-  ['KeyK', 0, '⌘K', 'Ctrl+K'],
-  ['KeyJ', 1, '⌘⇧J', 'Ctrl+⇧J'],
-  ['KeyE', 1, '⌘⇧E', 'Ctrl+⇧E'],
-  ['KeyJ', 2, '⌘⌥J', 'Ctrl+Alt+J'],
+const WEB_KEYS = [
+  { code: 'KeyK', modifiers: ['primary', 'shift'] },
+  { code: 'KeyJ', modifiers: ['primary', 'shift'] },
+  { code: 'KeyE', modifiers: ['primary', 'shift'] },
 ]
 
-function pickKey(sc) {
-  const mac = sc?.platform === 'mac' || sc?.platform === 'darwin'
-  const mk = (c, f, isMac) => ({ code: c, [isMac ? 'meta' : 'control']: true, ...(f === 1 ? { shift: true } : f === 2 ? { alt: true } : {}) })
-  for (const [c, f, ml, ol] of KEYS) {
-    const m = mk(c, f, true), o = mk(c, f, false), res = { mac: m, other: o, label: mac ? ml : ol }
-    if (typeof sc?.describeBinding !== 'function') return res
-    try { const r = sc.describeBinding(mac ? m : o); if (!r?.issue && !r?.conflicts?.length) return res } catch {}
+function pickWebKey(sc) {
+  for (const cand of WEB_KEYS) {
+    if (typeof sc?.describeBinding !== 'function') return cand
+    try { const r = sc.describeBinding(cand); if (!r?.issue && !r?.conflicts?.length) return cand } catch {}
   }
-  return null
+  return WEB_KEYS[0]
 }
 
 export function apply(ctx) {
   const sdk = createFleetClient(), store = createFleetStore(sdk), stop = store.start()
   ctx.effect?.(() => () => stop())
+
+  const isMac = /mac/i.test(globalThis.navigator?.platform || '')
+  store.setShortcutLabel(isMac ? '⌘K' : 'Ctrl+K')
+  const onKey = (e) => {
+    if (e.isComposing || e.shiftKey || e.altKey || e.code !== 'KeyK') return
+    const inTerm = !!e.target?.classList?.contains?.('f-ks')
+    if (e.metaKey || (!inTerm && e.ctrlKey)) { e.preventDefault(); store.togglePalette({ view: 'jump' }) }
+  }
+  if (typeof globalThis.window?.addEventListener === 'function') {
+    window.addEventListener('keydown', onKey, true)
+    ctx.effect?.(() => () => window.removeEventListener('keydown', onKey, true))
+  }
 
   const fx = (s, fn) => s.effect?.(fn)
   let uiWs = null, layout = null
@@ -40,12 +48,14 @@ export function apply(ctx) {
   installModelBridge(ctx, store)
 
   inj(ctx, 'shortcuts', (s) => {
-    const ch = typeof s.shortcuts?.register === 'function' ? pickKey(s.shortcuts) : null
-    if (!ch) return
-    store.setShortcutLabel(ch.label)
+    if (typeof s.shortcuts?.register !== 'function') return
+    const mac = s.shortcuts.platform === 'macos' || s.shortcuts.platform === 'mac' || isMac
+    store.setShortcutLabel(mac ? '⌘K' : 'Ctrl+K')
+    const desk = { code: 'KeyK', modifiers: ['primary'] }, web = pickWebKey(s.shortcuts)
     fx(s, () => s.shortcuts.register({
       id: 'dsh-fleet.palette', label: () => '打开 dsh-fleet 命令面板', aliases: ['fleet', 'agent', '外部 agent'],
-      defaults: { mac: ch.mac, windows: ch.other, linux: ch.other }, regions: ['page', 'editable'], modals: [],
+      defaults: { 'desktop:macos': desk, 'desktop:windows': desk, 'desktop:linux': desk, 'web:macos': web, 'web:windows': web, 'web:linux': web },
+      regions: ['page', 'editable'], modals: [],
       resolve: () => ({ status: 'handled', run: () => store.togglePalette({ view: 'jump' }) }),
     }))
   })

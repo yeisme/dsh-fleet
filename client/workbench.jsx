@@ -1,7 +1,7 @@
 /** T3 Code 3-zone External Agent Workbench: Left Inbox (248px) | Center Smart Canvas | Right Inspector Drawer. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { classifyAgent, sortAgents, summarizeAttention } from '../shared/attention.js'
-import { Ban, Btn, cpText, Dot, DshMarkdown, Empty, ensureStyles, errText, Field, Glyph, IconEngine, MRow, Pill, useObj } from './icons.jsx'
+import { Ban, Btn, cleanAgentTitle, cpText, Dot, DshMarkdown, Empty, ensureStyles, errText, Field, Glyph, IconEngine, MRow, Pill, useObj } from './icons.jsx'
 import { AnsiScreen, InspectorDrawer } from './inspector.jsx'
 import { useFleetStore } from './store.js'
 
@@ -105,7 +105,7 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
                     const st = classifyAgent(a, snap.seenMap), on = a.uid === uid, tag = STAG[st]
                     return (
                       <button key={a.uid} type="button" role="option" aria-selected={on} className={`f-it${on ? ' on' : ''}`} onClick={() => store.watchAgent(a.uid)}>
-                        <div className="f-r"><Dot s={st} /><IconEngine family={a.family} size={13} /><span className="f-itt f-tr">{a.title || a.paneId}</span></div>
+                        <div className="f-r"><Dot s={st} /><IconEngine family={a.family} size={13} /><span className="f-itt f-tr" title={a.title || a.paneId}>{cleanAgentTitle(a)}</span></div>
                         <div className="f-is">
                           <span className="f-tr">{a.worktree?.branch || (a.worktree?.isLinkedWorktree ? 'WT' : shortPath(a.cwd) || a.paneId)}</span>
                           {tag ? <span className={tag[0]}>{tag[1]}</span> : a.remote ? <span>SSH</span> : null}
@@ -130,17 +130,17 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
         {!uid ? <Empty t="选择一个外部 Agent" s="已绑定展示对话流；未绑定点击即接管终端。" /> : (
           <>
             <header className="f-bar">
-              <div className="f-r f-g">
+              <div className="f-r f-hd-l">
                 <Dot s={kind} /><IconEngine family={agent?.family || 'custom'} size={14} />
                 {rename !== null ? (
                   <form className="f-g" onSubmit={(e) => { e.preventDefault(); const n = rename.trim(); setRename(null); if (n) void run(async () => { await sdk.manageHerdr({ action: 'rename', uid, name: n }); await store.refreshHerdr() }) }}>
                     <Field cls="sm" autoFocus v={rename} set={setRename} onBlur={() => setRename(null)} onKeyDown={(e) => e.key === 'Escape' && setRename(null)} />
                   </form>
-                ) : <strong className="f-tr">{agent?.title || uid}</strong>}
+                ) : <strong className="f-tr" title={agent?.title || uid}>{agent ? cleanAgentTitle(agent) : uid}</strong>}
                 {(branch || agent?.cwd) && <span className="f-cwd f-tr" title={agent?.cwd || ''}>{branch ? `${branch} · ${shortPath(agent?.cwd)}` : shortPath(agent?.cwd)}</span>}
               </div>
 
-              <div className="f-r">
+              <div className="f-r f-hd-r">
                 {[['diff', `Diff${diffN > 0 ? ` ${diffN}` : ''}`], ['terminal', '终端']].map(([m, l]) => <Btn key={m} on={drawer === m} onClick={() => setDrawer((d) => (d === m ? null : m))}><Glyph name={m} size={12} />{l}</Btn>)}
                 <div className="f-rel" ref={mRef}>
                   <Btn icon aria-label="更多操作" onClick={() => setMenu((m) => (m ? 0 : 1))}><Glyph name="more" size={14} /></Btn>
@@ -163,7 +163,7 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
 
             <Ban err={ui.err} msg={ui.msg} />
 
-            <div ref={scRef} className="f-sc f-p3">
+            <div ref={scRef} className={isBound ? 'f-sc f-p3' : 'f-c f-g f-p2 f-ovh'}>
               {snap.frameLoading && !frame ? <Empty s="读取会话…" />
                 : frame?.ok === false ? <Empty t={frame.error || '外部 Agent 不可用'} s="检查连接或刷新重试" />
                   : isBound ? (
@@ -182,7 +182,10 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
                     </div>
                   ) : (
                     <div className={`f-tm${ui.kbd ? ' k' : ''}`} onClick={() => setKbd(true)}>
-                      {!isRO && <div className="f-tp" onClick={(e) => e.stopPropagation()}><Pill on={ui.kbd} onClick={() => setKbd(!ui.kbd)} title="Esc 直通终端；Ctrl+Shift+Esc 释放">{ui.kbd ? '键盘已接管 · 释放' : '点击接管键盘'}</Pill></div>}
+                      <div className="f-tbar" onClick={(e) => e.stopPropagation()}>
+                        <span className="f-r f-tr"><Dot s={ui.kbd ? 'running' : 'idle'} /><span className="f-m f-tr">{isRO ? '只读终端视图' : ui.kbd ? '键盘已接管 · Esc 直通 · Ctrl+Shift+Esc 释放' : '点击终端画面接管键盘输入'}</span></span>
+                        {!isRO && <Pill on={ui.kbd} onClick={() => setKbd(!ui.kbd)}>{ui.kbd ? '释放键盘' : '接管键盘'}</Pill>}
+                      </div>
                       <input ref={(el) => { k.current.el = el }} type="text" className="f-ks" aria-label="终端键盘输入" disabled={isRO} value={ui.kval}
                         onFocus={() => !isRO && up({ kbd: true })} onBlur={() => setKbd(false)}
                         onCompositionStart={() => { k.current.comp = true }}
@@ -206,13 +209,18 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
 
             {isBound && (
               <div className="f-comp">
-                <textarea className="f-cin" rows={2} disabled={isRO || ui.acting}
-                  placeholder={isRO ? '只读观察模式' : '回复外部 Agent… (Enter 发送)'} value={draft}
-                  onChange={(e) => { const v = e.target.value; setDraft(v); if (uid) { if (v) drafts.set(uid, v); else drafts.delete(uid) } }}
-                  onCompositionStart={() => { k.current.dComp = true }} onCompositionEnd={() => { k.current.dComp = false }}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !k.current.dComp) { e.preventDefault(); void sendPrompt() } }}
-                />
-                <Btn pri disabled={isRO || ui.acting || !draft.trim()} onClick={() => void sendPrompt()}>{ui.acting ? '发送中…' : '发送'}</Btn>
+                <div className="f-cbox">
+                  <textarea className="f-cin" rows={2} disabled={isRO || ui.acting}
+                    placeholder={isRO ? '只读观察模式' : '回复外部 Agent…'} value={draft}
+                    onChange={(e) => { const v = e.target.value; setDraft(v); if (uid) { if (v) drafts.set(uid, v); else drafts.delete(uid) } }}
+                    onCompositionStart={() => { k.current.dComp = true }} onCompositionEnd={() => { k.current.dComp = false }}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !k.current.dComp) { e.preventDefault(); void sendPrompt() } }}
+                  />
+                  <div className="f-cfoot">
+                    <span className="f-m">{isRO ? '只读观察' : 'Enter 发送 · Shift+Enter 换行'}</span>
+                    <Btn pri disabled={isRO || ui.acting || !draft.trim()} onClick={() => void sendPrompt()}>{ui.acting ? '发送中…' : '发送'}</Btn>
+                  </div>
+                </div>
               </div>
             )}
           </>

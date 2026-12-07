@@ -379,6 +379,10 @@ test('Unified AcpRuntime: <5ms cached switch, purpose/global-default isolation, 
     const adp = registeredAdapters.get(providerForPreset('mock-agy'))
     assert.equal(adp.providerRetryPolicy(providerForPreset('mock-agy')).maxAttempts, 1)
     assert.deepEqual(await adp.listModels(providerForPreset('mock-agy')), [])
+    const resolvedMeta = await adp.resolveModel(providerForPreset('mock-agy'), 'agy-neon')
+    assert.ok(resolvedMeta.context?.contextWindow >= 100_000, 'resolveModel must expose context.contextWindow for DSH compaction-basic')
+    assert.ok(resolvedMeta.defaultMaxTokens > 0, 'resolveModel must expose defaultMaxTokens')
+    assert.deepEqual(resolvedMeta.inputModalities, ['text', 'image'])
 
     // Unsupported effort rejected cleanly by resolveCallConfig!
     await assert.rejects(
@@ -462,8 +466,18 @@ test('Unified AcpRuntime: <5ms cached switch, purpose/global-default isolation, 
     assert.match(agyLog1[0].text, /Turn 1 from native DSH/)
     assert.equal(agyLog1[1].permOutcome?.optionId, 'opt-once', 'must select allow_once over allow_always')
 
-    // Turn 3 on Codex
+    // Turn 3 on Codex (cold cache -> optimistic <5ms return + async background catalog warmup!)
+    const codexWarmEvents = []
+    const unsubCodex = runtime.subscribe((ev) => { if (ev.type === 'binding' && ev.payload?.activeEngine === 'mock-codex' && ev.payload?.models?.length) codexWarmEvents.push(ev.payload) })
+    const coldSwStart = performance.now()
     await runtime.switchEngine(sessionId, { targetEngine: 'mock-codex' })
+    assert.ok(performance.now() - coldSwStart < 15, 'cold switchEngine must stay non-blocking')
+    for (let i = 0; i < 60 && !codexWarmEvents.length; i += 1) await new Promise((r) => setTimeout(r, 25))
+    unsubCodex()
+    assert.ok(codexWarmEvents.length >= 1, 'cold switchEngine must warm catalog in background and push binding update')
+    assert.ok(runtime.getBinding(sessionId).models?.length >= 1)
+    assert.equal(currentModelSel.model, 'codex-neon', 'background warmup must replace placeholder model id on idle agent')
+    assert.equal(currentModelSel.reasoningEffort, 'high', 'background warmup must populate default reasoningEffort')
     const r3 = await runTurn(3, 'Turn 3 on Codex')
     assert.match(r3.text, /CODEX_REPLY:Turn 3 on Codex/)
     const codexLog = fs.readFileSync(codex.promptLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l))

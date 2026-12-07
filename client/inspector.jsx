@@ -1,6 +1,6 @@
 /** On-demand right slide-out Inspector Drawer (0 DOM when closed) + pure-JS ANSI SGR renderer. */
 import { useEffect, useMemo } from 'react'
-import { Btn, cpText, Empty, errText, Glyph, Pills, useObj } from './icons.jsx'
+import { Btn, cpText, Empty, errText, Glyph, Tabs, useObj } from './icons.jsx'
 
 const C16 = ['#6b7280', '#e5534b', '#2da44e', '#d29922', '#3b82f6', '#a371f7', '#2bc4cc', '#9ca3af', '#8b949e', '#ff7b72', '#3fb950', '#e3b341', '#58a6ff', '#bc8cff', '#56d4dd', '#e5e7eb']
 const c256 = (n) => n < 16 ? C16[n] : n >= 232 ? `rgb(${8 + (n - 232) * 10},${8 + (n - 232) * 10},${8 + (n - 232) * 10})` : ((i, v) => `rgb(${v(Math.floor(i / 36))},${v(Math.floor((i % 36) / 6))},${v(i % 6)})`)(n - 16, (x) => (x ? 55 + x * 40 : 0))
@@ -56,7 +56,7 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, onSwitchMode, on
   return (
     <aside className="f-insp" aria-label="审阅抽屉">
       <div className="f-bar">
-        <Pills role="tablist" value={mode} onChange={onSwitchMode} items={[['diff', `Diff${diff?.files?.length ? ` (${diff.files.length})` : ''}`], ['terminal', '终端']]} />
+        <Tabs value={mode} onChange={onSwitchMode} items={[['diff', `Diff${diff?.files?.length ? ` (${diff.files.length})` : ''}`], ['terminal', '终端']]} />
         <div className="f-r">
           {mode === 'diff' ? <Btn icon title="刷新" disabled={loading} onClick={() => void load(file)}><Glyph name="refresh" size={13} /></Btn> : <Btn onClick={() => void onFocusOrAttach?.()}>{agent?.remote ? '复制 attach' : 'Herdr 聚焦'}</Btn>}
           <Btn icon aria-label="关闭抽屉" onClick={onClose}><Glyph name="close" size={14} /></Btn>
@@ -64,29 +64,34 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, onSwitchMode, on
       </div>
       <div className="f-c f-g f-p2 f-ovh">
         {mode === 'diff' ? (
-          <>
-            <div className="f-r f-btw">
-              <span className="f-tr f-m">{diff?.transportError ? `失败：${diff.transportError}` : loading && !diff ? '读取 Diff…' : diff?.files?.length ? `${diff.files.length} 文件${diff.stagedOnly ? ' · 暂存' : ''}` : '工作区干净'}</span>
-              {diff?.branch && <span className="f-tag">{diff.branch}</span>}
-            </div>
-            {diff?.files?.length > 0 && (
-              <>
-                <div className="f-dfs">
-                  {diff.files.map((f) => (
-                    <div key={f.path} role="button" tabIndex={0} className={`f-df${file === f.path ? ' on' : ''}`}
-                      onClick={() => void load(f.path)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), void load(f.path))}>
-                      <span className="f-cwd f-tr f-g" title={f.path}>{f.path}</span>
-                      <span className="f-r f-cwd">{f.added > 0 && <span className="f-ok">+{f.added}</span>}{f.removed > 0 && <span className="f-er">-{f.removed}</span>}</span>
-                      <Btn icon xs title="复制路径" onClick={(ev) => { ev.stopPropagation(); void cpText(f.path).then(() => { up({ cp: f.path }); setTimeout(() => up({ cp: '' }), 1400) }).catch(() => {}) }}>
-                        <Glyph name={cp === f.path ? 'check' : 'copy'} size={11} />
-                      </Btn>
-                    </div>
-                  ))}
-                </div>
-                <pre className="f-pa">{loading ? '加载补丁…' : !lines.length ? '无文本差异' : lines.map((l, i) => <div key={i} className={l[0] === '+' && !l.startsWith('+++') ? 'f-da' : l[0] === '-' && !l.startsWith('---') ? 'f-dd' : l.startsWith('@@') ? 'f-dh' : ''}>{l || ' '}</div>)}</pre>
-              </>
-            )}
-          </>
+          loading && !diff ? <Empty s="读取 Diff…" />
+            : diff?.transportError ? <Empty t="无法读取 Diff" s={diff.transportError} />
+              : !diff?.files?.length ? (
+                <>
+                  {diff?.branch && <div className="f-r f-btw"><span className="f-m">分支</span><span className="f-tag">{diff.branch}</span></div>}
+                  <Empty t="工作区干净" s="当前工作区暂无未提交变更" />
+                </>
+              ) : (
+                <>
+                  <div className="f-r f-btw">
+                    <span className="f-tr f-m">{diff.files.length} 个变更文件{diff.stagedOnly ? ' · 暂存' : ''}</span>
+                    {diff.branch && <span className="f-tag">{diff.branch}</span>}
+                  </div>
+                  <div className="f-dfs">
+                    {diff.files.map((f) => (
+                      <div key={f.path} role="button" tabIndex={0} className={`f-df${file === f.path ? ' on' : ''}`}
+                        onClick={() => void load(f.path)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), void load(f.path))}>
+                        <span className="f-cwd f-tr f-g" title={f.path}>{f.path}</span>
+                        <span className="f-r f-cwd">{f.added > 0 && <span className="f-ok">+{f.added}</span>}{f.removed > 0 && <span className="f-er">-{f.removed}</span>}</span>
+                        <Btn icon xs title="复制路径" onClick={(ev) => { ev.stopPropagation(); void cpText(f.path).then(() => { up({ cp: f.path }); setTimeout(() => up({ cp: '' }), 1400) }).catch(() => {}) }}>
+                          <Glyph name={cp === f.path ? 'check' : 'copy'} size={11} />
+                        </Btn>
+                      </div>
+                    ))}
+                  </div>
+                  <pre className="f-pa">{loading ? '加载补丁…' : !lines.length ? '无文本差异' : lines.map((l, i) => <div key={i} className={l[0] === '+' && !l.startsWith('+++') ? 'f-da' : l[0] === '-' && !l.startsWith('---') ? 'f-dd' : l.startsWith('@@') ? 'f-dh' : ''}>{l || ' '}</div>)}</pre>
+                </>
+              )
         ) : (
           <><AnsiScreen text={frame?.screen || ''} />{frame?.truncated && <div className="f-m">仅可见屏 · 完整滚动请聚焦 Herdr</div>}</>
         )}

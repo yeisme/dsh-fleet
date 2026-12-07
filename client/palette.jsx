@@ -1,7 +1,7 @@
 /** Unified Cmd+K Command Palette (`shell.overlay`, 0 DOM when closed, Esc closes). */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { classifyAgent, sortAgents } from '../shared/attention.js'
-import { Ban, Btn, Card, cpText, Dot, DshMarkdown, Empty, ensureStyles, errText, Field, formatRelativeTime, Glyph, IconEngine, MRow, Pill, Pills, useObj } from './icons.jsx'
+import { Ban, Btn, Card, cleanAgentTitle, cpText, Dot, DshMarkdown, Empty, ensureStyles, errText, Field, formatRelativeTime, Glyph, IconEngine, MRow, Pill, Pills, Tabs, useObj } from './icons.jsx'
 import { useFleetStore } from './store.js'
 
 const TABS = [['jump', '快速跳转'], ['import', '导入历史'], ['handoff', '交接分叉'], ['create', '新建 Agent'], ['settings', '设置']]
@@ -29,31 +29,35 @@ function JumpView({ store, snap, getLayout }) {
   const [q, setQ] = useState(''), [idx, setIdx] = useState(0), sid = snap.palette.sessionId
   const items = useMemo(() => {
     const go = () => { store.closePalette(); getLayout?.()?.selectPanel?.('fleet') }
-    const out = sortAgents(snap.agents, snap.seenMap).map((a) => ({ id: `a:${a.uid}`, f: a.family, dot: classifyAgent(a, snap.seenMap), t: a.title || a.paneId, m: a.remote ? a.machineLabel : (a.workspaceName || 'Herdr'), run: () => { store.watchAgent(a.uid); go() } }))
+    const out = sortAgents(snap.agents, snap.seenMap).map((a) => ({ id: `a:${a.uid}`, g: '外部 Agent', f: a.family, dot: classifyAgent(a, snap.seenMap), t: cleanAgentTitle(a), m: a.remote ? a.machineLabel : (a.workspaceName || 'Herdr'), run: () => { store.watchAgent(a.uid); go() } }))
     if (sid) {
       const sw = (id, o) => () => { store.closePalette(); void store.switchEngine(sid, id, o).catch(() => {}) }
-      out.push({ id: 'e:dsh', f: 'dsh', t: '切到 DSH 原生', m: '0ms', run: sw('dsh-native') })
-      snap.presets.filter((x) => x.installed).forEach((p) => out.push({ id: `e:${p.id}`, f: p.family, t: `切到 ${p.label}`, m: 'ACP', run: sw(p.id, { preset: p }) }))
+      out.push({ id: 'e:dsh', g: '切换引擎', f: 'dsh', t: '切到 DSH 原生', m: '0ms', run: sw('dsh-native') })
+      snap.presets.filter((x) => x.installed).forEach((p) => out.push({ id: `e:${p.id}`, g: '切换引擎', f: p.family, t: `切到 ${p.label}`, m: 'ACP', run: sw(p.id, { preset: p }) }))
     }
-    out.push({ id: 'v:wb', f: 'shell', t: '外部 Agent 工作台', m: '工作台', run: go }, ...VIEWS.map(([v, f, t, m]) => ({ id: `v:${v}`, f, t, m, run: () => store.setPaletteView(v) })))
+    out.push({ id: 'v:wb', g: '快捷操作', f: 'shell', t: '外部 Agent 工作台', m: '工作台', run: go }, ...VIEWS.map(([v, f, t, m]) => ({ id: `v:${v}`, g: '快捷操作', f, t, m, run: () => store.setPaletteView(v) })))
     const term = q.trim().toLowerCase()
-    return term ? out.filter((x) => `${x.t} ${x.m}`.toLowerCase().includes(term)) : out
+    return term ? out.filter((x) => `${x.t} ${x.m} ${x.g}`.toLowerCase().includes(term)) : out
   }, [snap.agents, snap.seenMap, snap.presets, sid, q])
 
   useEffect(() => setIdx(0), [q])
   return (
-    <div className="f-c f-g">
+    <div className="f-c f-g f-ovh">
       <div className="f-bar"><Glyph name="search" size={14} />
         <input className="f-srch" autoFocus placeholder="跳转 Agent、切引擎或操作…" value={q} onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => e.key === 'ArrowDown' ? (e.preventDefault(), setIdx((i) => Math.min(items.length - 1, i + 1))) : e.key === 'ArrowUp' ? (e.preventDefault(), setIdx((i) => Math.max(0, i - 1))) : e.key === 'Enter' && items[idx] && (e.preventDefault(), items[idx].run())} />
       </div>
       <div className="f-sc f-p1" role="listbox">
         {!items.length ? <Empty s="无匹配项" /> : items.map((it, i) => (
-          <MRow key={it.id} role="option" aria-selected={i === idx} on={i === idx} onMouseEnter={() => setIdx(i)} onClick={it.run}>
-            {it.dot && <Dot s={it.dot} />}<IconEngine family={it.f} size={13} /><span className="f-tr f-g">{it.t}</span><span className="f-m">{it.m}</span>
-          </MRow>
+          <div key={it.id} className="f-c">
+            {(i === 0 || items[i - 1].g !== it.g) && <div className="f-jg">{it.g}</div>}
+            <MRow role="option" aria-selected={i === idx} on={i === idx} onMouseEnter={() => setIdx(i)} onClick={it.run}>
+              {it.dot && <Dot s={it.dot} />}<IconEngine family={it.f} size={13} /><span className="f-tr f-g">{it.t}</span><span className="f-m">{it.m}</span>
+            </MRow>
+          </div>
         ))}
       </div>
+      <div className="f-pkf"><span className="f-m">↑↓ 选择 · ↵ 执行 · Esc 关闭</span><span className="f-m">{items.length} 项</span></div>
     </div>
   )
 }
@@ -82,11 +86,11 @@ function ImportView({ store, snap, getUiWorkspace }) {
   const upload = (f) => f && !st.busy && (f.size > 2 * 1024 * 1024 ? up({ err: '文件超 2 MB' }) : void run('up', async () => openB(await sdk.uploadHistory({ filename: f.name, content: await f.text(), mode: 'continue', workspaceId, cwd }), store, getUiWorkspace)))
 
   return (
-    <div className="f-c f-g" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); upload(e.dataTransfer?.files?.[0]) }}>
+    <div className="f-c f-g f-ovh" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); upload(e.dataTransfer?.files?.[0]) }}>
       <div className="f-pkb">
         <Pills items={ENGS} value={st.eng} onChange={(eng) => up({ eng })} />
         <Field cls="f-g" autoFocus type="search" ph="搜索标题、目录或 ID…" v={st.q} set={(q) => up({ q })} />
-        {cwd && <Pill on={st.ws} onClick={() => up({ ws: !st.ws })}>仅当前工作区</Pill>}
+        {cwd && <Pill on={st.ws} onClick={() => up({ ws: !st.ws })}>当前工作区</Pill>}
         <input ref={fRef} type="file" accept=".json,.md,.jsonl,.txt" className="f-hid" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; upload(f) }} />
         <Btn disabled={!!st.busy} onClick={() => fRef.current?.click?.()}>{st.busy === 'up' ? '导入中…' : '导入文件'}</Btn>
         <Btn icon title="同步 ACP" disabled={st.loading} onClick={() => void load('1')}><Glyph name="refresh" size={13} /></Btn>
@@ -101,10 +105,13 @@ function ImportView({ store, snap, getUiWorkspace }) {
             </button>
           ))}
         </div>
-        <div className="f-c">
+        <div className="f-c f-ovh">
           {!sel ? <Empty s="选择会话预览" /> : (
             <>
-              <div className="f-c f-im"><strong className="f-tr">{sel.title}</strong><span className="f-cwd f-tr">{sel.cwd || '未记录目录'}</span></div>
+              <div className="f-c f-im">
+                <div className="f-r f-btw"><strong className="f-tr">{sel.title}</strong>{st.prev?.totalTurns > 0 && <span className="f-tag">{st.prev.totalTurns} 轮</span>}</div>
+                <span className="f-cwd f-tr">{sel.cwd || '未记录目录'}</span>
+              </div>
               <div className="f-sc f-c f-p2">
                 {!(st.prev?.turns || []).length ? <Empty s="暂无预览" /> : st.prev.turns.slice(-10).map((t, i) => (
                   <div key={i} className={`f-pt${t.role === 'user' ? ' u' : ''}`}><div className="f-m">{t.role === 'user' ? '用户' : sel.engineLabel}</div><div className="f-md"><DshMarkdown text={t.text} /></div></div>
@@ -189,7 +196,7 @@ function CreateView({ store, snap, getLayout }) {
   const up = (k) => (v) => setF({ [k]: v }), run = runBusy(setF)
 
   return (
-    <form className="f-sc f-c f-p2" onSubmit={(e) => {
+    <form className="f-c f-g f-ovh" onSubmit={(e) => {
       e.preventDefault(); if (f.busy) return
       void run(true, async () => {
         const r = await sdk.manageHerdr({ action: 'create-agent', machineId: f.m, kind: f.k, name: f.name, cwd: f.cwd, createWorktree: f.wt, branch: f.br, baseRef: f.base, initialPrompt: f.pr })
@@ -197,16 +204,18 @@ function CreateView({ store, snap, getLayout }) {
         await store.refreshHerdr(); store.closePalette(); getLayout?.()?.selectPanel?.('fleet')
       })
     }}>
-      <Ban err={f.err} />
-      <Card title="主机与类型"><Pills items={hostItems} value={f.m} onChange={up('m')} /><Pills items={KINDS} value={f.k} onChange={up('k')} /></Card>
-      <Card title="工作区 / Git Worktree">
-        <Pills items={[[false, '普通工作区'], [true, '新建 Git Worktree']]} value={f.wt} onChange={up('wt')} />
-        <Field ph={f.wt ? 'Git 仓库路径' : '工作目录（可选）'} v={f.cwd} set={up('cwd')} required={f.wt} />
-        {f.wt && <div className="f-g2"><Field ph="新分支名" v={f.br} set={up('br')} required /><Field ph="基准 Ref（默认 HEAD）" v={f.base} set={up('base')} /></div>}
-      </Card>
-      <Card title="名称与任务">
-        <div className="f-g2"><Field ph="名称（可选）" v={f.name} set={up('name')} />{f.k !== 'shell' && <Field ph="首条任务（可选）" v={f.pr} set={up('pr')} />}</div>
-      </Card>
+      <div className="f-sc f-c f-p2">
+        <Ban err={f.err} />
+        <Card title="主机与类型"><Pills items={hostItems} value={f.m} onChange={up('m')} /><Pills items={KINDS} value={f.k} onChange={up('k')} /></Card>
+        <Card title="工作区 / Git Worktree">
+          <Pills items={[[false, '普通工作区'], [true, '新建 Git Worktree']]} value={f.wt} onChange={up('wt')} />
+          <Field ph={f.wt ? 'Git 仓库路径' : '工作目录（可选）'} v={f.cwd} set={up('cwd')} required={f.wt} />
+          {f.wt && <div className="f-g2"><Field ph="新分支名" v={f.br} set={up('br')} required /><Field ph="基准 Ref（默认 HEAD）" v={f.base} set={up('base')} /></div>}
+        </Card>
+        <Card title="名称与任务">
+          <div className="f-g2"><Field ph="名称（可选）" v={f.name} set={up('name')} />{f.k !== 'shell' && <Field ph="首条任务（可选）" v={f.pr} set={up('pr')} />}</div>
+        </Card>
+      </div>
       <div className="f-pkf"><span className="f-m">Herdr 托管 · 零写入 DSH 会话库</span><Btn pri type="submit" disabled={!!f.busy}>{f.busy ? '创建中…' : '创建并启动'}</Btn></div>
     </form>
   )
@@ -234,11 +243,17 @@ function SettingsView({ store }) {
       </Card>
       {ints.length > 0 && (
         <Card title={`Herdr 集成自检（${ints.length} 项）`}>
-          {ints.map((it) => {
-            const id = it.id || it.target, s = it.status || it.state || 'missing', cur = s === 'current' || s === 'installed' || s === 'ok', old = s === 'outdated' || s === 'stale'
-            return <SRow key={id} t={it.label || id} sub={cur ? `已安装${it.version ? ` (${it.version})` : ''}` : old ? '可更新' : '未安装'}
-              right={!cur && <Btn disabled={!!busy || cfg?.writePolicy === 'read-only'} onClick={() => void run(`i:${id}`, async () => { const r = await sdk.installHerdrIntegration(id); if (r?.integrations) up({ ints: r.integrations }) })}>{busy === `i:${id}` ? '安装中…' : old ? '更新' : '安装'}</Btn>} />
-          })}
+          <div className="f-g2">
+            {ints.map((it) => {
+              const id = it.id || it.target, s = it.status || it.state || 'missing', cur = s === 'current' || s === 'installed' || s === 'ok', old = s === 'outdated' || s === 'stale'
+              return (
+                <div key={id} className="f-int">
+                  <div className="f-r f-g"><Dot s={cur ? 'running' : old ? 'needs-you' : 'idle'} /><strong className="f-tr">{it.label || id}</strong></div>
+                  {cur ? <span className="f-tag f-ok">已安装{it.version ? ` ${it.version}` : ''}</span> : <Btn disabled={!!busy || cfg?.writePolicy === 'read-only'} onClick={() => void run(`i:${id}`, async () => { const r = await sdk.installHerdrIntegration(id); if (r?.integrations) up({ ints: r.integrations }) })}>{busy === `i:${id}` ? '安装中…' : old ? '更新' : '安装'}</Btn>}
+                </div>
+              )
+            })}
+          </div>
         </Card>
       )}
       <Card title="SSH 远程宿主机">
@@ -279,7 +294,7 @@ export const createCommandPalette = ({ store, getUiWorkspace, getLayout }) => fu
     <div className="f-portal f-bg" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && store.closePalette()}>
       <div className="f-pal" role="dialog" aria-modal="true" aria-label="dsh-fleet 命令面板">
         <div className="f-bar p">
-          <Pills role="tablist" items={TABS} value={view} onChange={store.setPaletteView} />
+          <Tabs items={TABS} value={view} onChange={store.setPaletteView} />
           <Btn icon aria-label="关闭" onClick={store.closePalette}><Glyph name="close" size={15} /></Btn>
         </div>
         <Active store={store} snap={snap} getUiWorkspace={getUiWorkspace} getLayout={getLayout} />
