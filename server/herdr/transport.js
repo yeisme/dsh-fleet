@@ -1,0 +1,409 @@
+/**
+ * Unified Herdr v22 JSON-RPC transport for Local Unix Socket & SSH ControlMaster (`shell: false`).
+ * Strictly zero-write to DSH: NEVER touches DSH sessions or workspaces.
+ * Disabled or missing remote SSH hosts NEVER fall back to the local socket.
+ */
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import { ensureDir, fleetDataDir } from '../config.js'
+import { normalizeAgentFamily } from '../../shared/attention.js'
+
+const execFileAsync = promisify(execFile)
+const LOCAL_TIMEOUT_MS = 4000, SSH_TIMEOUT_MS = 6000, MAX_ACTION_TEXT_BYTES = 64 * 1024, MAX_PATCH_BYTES = 120 * 1024
+const ALLOWED_KEY_RE = /^(?:(?:ctrl|alt|shift|meta)\+)*[a-z0-9_+-]+$/i
+export const ALLOWED_INTEGRATIONS = Object.freeze(['antigravity-cli', 'claude', 'codex', 'opencode', 'pi', 'cursor'])
+export const ALLOWED_AGENT_KINDS = Object.freeze(['agy', 'claude', 'codex', 'pi', 'opencode', 'cursor', 'shell'])
+export const httpErr = (msg, statusCode, extra = null) => Object.assign(new Error(msg), statusCode ? { statusCode } : null, extra)
+
+const REMOTE_SOCKET_PY =
+  'import json,os,socket,sys\n' +
+  'e=json.loads(sys.stdin.read());s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\n' +
+  's.settimeout(float(e.get("timeout",6)));s.connect(os.path.expanduser("~/.config/herdr/herdr.sock"))\n' +
+  's.sendall((json.dumps(e["req"])+"\\n").encode());c=[]\n' +
+  'while True:\n d=s.recv(65536)\n if not d: break\n c.append(d)\n if b"\\n" in d: break\n' +
+  's.close();sys.stdout.write(b"".join(c).decode("utf-8","replace"))'
+
+const REMOTE_TAIL_PY =
+  'import json,os,sys\n' +
+  'a=json.loads(sys.stdin.read());rp=os.path.realpath(os.path.expanduser(str(a.get("path",""))))\n' +
+  'h=os.path.realpath(os.path.expanduser("~"))\n' +
+  'if not any(rp.startswith(os.path.join(h,d)+os.sep) for d in (".claude",".codex",".gemini",".pi")): raise SystemExit("forbidden")\n' +
+  'sz,mb=os.path.getsize(rp),int(a.get("maxBytes",262144))\n' +
+  'with open(rp,"rb") as f: f.seek(max(0,sz-mb));sys.stdout.write(f.read(mb).decode("utf-8","replace"))'
+
+const REMOTE_DIFF_PY =
+  'import json,subprocess,sys\n' +
+  'a=json.loads(sys.stdin.read());cwd,fp=str(a["cwd"]),str(a.get("file",""))\n' +
+  'r=lambda c,t=4: subprocess.run(["git","-C",cwd,*c],capture_output=True,text=True,timeout=t).stdout\n' +
+  'br,st,num=r(["rev-parse","--abbrev-ref","HEAD"],3).strip(),r(["status","--porcelain=v1"]),r(["diff","--numstat"])+"\\n"+r(["diff","--cached","--numstat"])\n' +
+  'p,sc="",False\n' +
+  'if fp:\n p=r(["diff","--",fp])[:120000]\n if not p: p=r(["diff","--cached","--",fp])[:120000];sc=bool(p)\n' +
+  'print(json.dumps({"branch":br,"status":st,"numstat":num,"patch":p,"stagedOnly":sc}))'
+
+export const resolveHerdrSocketPath = (env = process.env) => env?.HERDR_SOCKET?.trim() || path.join(os.homedir(), '.config/herdr/herdr.sock')
+export const isRemoteMachine = (m) => Boolean(m && (m.remote === true || (m.id && m.id !== 'local') || m.host))
+
+function resolveMachine(machine) {
+  if (machine === null) throw httpErr('Target Herdr machine is disabled or not configured', 404, { code: 'remote_disabled' })
+  if (!machine || !isRemoteMachine(machine)) {
+    return { id: 'local', label: machine?.label || '本机', remote: false, socketPath: machine?.socketPath || resolveHerdrSocketPath() }
+  }
+  if (machine.enabled === false || typeof machine.host !== 'string' || !machine.host.trim()) {
+    throw httpErr(`SSH host disabled or not configured: ${machine.id || machine.host || 'remote'}`, 404, { code: 'remote_disabled' })
+  }
+  return {
+    id: String(machine.id || machine.host), label: String(machine.label || machine.host), host: machine.host.trim(),
+    user: machine.user?.trim() || undefined, port: machine.port ? Number(machine.port) : undefined,
+    remote: true, enabled: true, dataDir: machine.dataDir || fleetDataDir(),
+  }
+}
+
+function runSshWithStdin(hostCfg, remoteCmd, stdinText = '', timeoutMs = SSH_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    const sshDir = ensureDir(path.join(hostCfg.dataDir || fleetDataDir(), 'ssh'))
+    const target = hostCfg.user ? `${hostCfg.user}@${hostCfg.host}` : hostCfg.host
+    const args = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'ServerAliveInterval=30', '-o', 'ControlMaster=auto', '-o', `ControlPath=${path.join(sshDir, 'cm-%r@%h:%p')}`, '-o', 'ControlPersist=120']
+    if (hostCfg.port) args.push('-p', String(hostCfg.port))
+    args.push(target, ...remoteCmd)
+    const child = execFile('ssh', args, { timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }, (err, out, stderr) => {
+      err ? reject(new Error((stderr || err.message || 'SSH failed').trim().slice(0, 220))) : resolve(out)
+    })
+    if (child.stdin) { if (stdinText) child.stdin.write(stdinText, 'utf8'); child.stdin.end() }
+  })
+}
+
+function callLocalSocket(method, params, socketPath, timeoutMs = LOCAL_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    if (!fs.existsSync(socketPath)) return reject(httpErr('Herdr daemon socket not found', 0, { code: 'HERDR_OFFLINE' }))
+    const conn = net.createConnection(socketPath)
+    let buf = '', settled = false
+    const done = (err, val) => { if (!settled) { settled = true; clearTimeout(timer); try { conn.destroy() } catch {}; err ? reject(err) : resolve(val) } }
+    const parse = (line) => {
+      try { const msg = JSON.parse(line); msg.error ? done(httpErr(msg.error.message || msg.error.code || 'Herdr RPC error', 0, { code: msg.error.code })) : done(null, msg.result) }
+      catch (err) { done(err) }
+    }
+    const timer = setTimeout(() => done(httpErr(`Herdr socket ${method} timed out`, 0, { code: 'HERDR_TIMEOUT' })), timeoutMs)
+    conn.on('connect', () => conn.write(`${JSON.stringify({ id: '1', method, params })}\n`, 'utf8'))
+    conn.on('data', (c) => { buf += c.toString('utf8'); const nl = buf.indexOf('\n'); if (nl !== -1) parse(buf.slice(0, nl).trim()) })
+    conn.on('end', () => { if (!settled) { const l = buf.trim().split('\n')[0]; l ? parse(l) : done(new Error('Empty response from Herdr socket')) } })
+    conn.on('error', (err) => done(err))
+  })
+}
+
+export async function callRpc(machine, method, params = {}, { timeoutMs } = {}) {
+  const m = resolveMachine(machine)
+  if (!m.remote) return callLocalSocket(method, params, m.socketPath, timeoutMs ?? LOCAL_TIMEOUT_MS)
+  const t = timeoutMs ?? SSH_TIMEOUT_MS
+  const out = await runSshWithStdin(m, ['python3', '-c', REMOTE_SOCKET_PY], JSON.stringify({ req: { id: '1', method, params }, timeout: Math.min(Math.max(4, t / 1000), 35) }), t)
+  const line = out.trim().split('\n')[0]
+  if (!line) throw new Error(`Empty response from remote Herdr (${m.host})`)
+  const msg = JSON.parse(line)
+  if (msg.error) throw httpErr(msg.error.message || msg.error.code || 'Remote Herdr RPC error', 0, { code: msg.error.code })
+  return msg.result
+}
+
+export function openLocalEventStream({ socketPath = resolveHerdrSocketPath(), subscriptions = [], onEvent, onReady, onError, onClose } = {}) {
+  if (!fs.existsSync(socketPath)) {
+    const err = httpErr('Herdr daemon socket not found', 0, { code: 'HERDR_OFFLINE' })
+    queueMicrotask(() => { onError?.(err); onClose?.(err) })
+    return { close() {} }
+  }
+  const conn = net.createConnection(socketPath)
+  let buf = '', closed = false, ready = false
+  const close = () => { if (!closed) { closed = true; try { conn.destroy() } catch {} } }
+  conn.on('connect', () => { if (!closed) conn.write(`${JSON.stringify({ id: 'sub-1', method: 'events.subscribe', params: { subscriptions } })}\n`, 'utf8') })
+  conn.on('data', (chunk) => {
+    if (closed) return
+    buf += chunk.toString('utf8')
+    let nl = buf.indexOf('\n')
+    while (nl !== -1) {
+      const line = buf.slice(0, nl).trim()
+      buf = buf.slice(nl + 1)
+      if (line) {
+        try {
+          const msg = JSON.parse(line)
+          if (!ready && msg.id === 'sub-1') {
+            if (msg.error) { onError?.(httpErr(msg.error.message || msg.error.code || 'events.subscribe failed', 0, { code: msg.error.code })); close(); return }
+            ready = true; onReady?.(msg.result)
+          } else onEvent?.(msg)
+        } catch {}
+      }
+      nl = buf.indexOf('\n')
+    }
+  })
+  conn.on('error', (err) => { if (!closed) onError?.(err) })
+  conn.on('close', () => { if (!closed) { closed = true; onClose?.() } })
+  return { close, conn }
+}
+
+export function normalizeSnapshotWorkspaces(snapshot, { machineId = 'local', machineLabel = '本机', remote = false } = {}) {
+  const s = snapshot?.snapshot || snapshot || {}
+  const prefix = remote ? `ssh:${machineId}` : 'local'
+  return (Array.isArray(s.workspaces) ? s.workspaces : []).filter((w) => w && (w.workspace_id || w.id)).map((w) => {
+    const workspaceId = String(w.workspace_id || w.id), wt = w.worktree && typeof w.worktree === 'object' ? w.worktree : null, raw = w.label || w.name || w.title || ''
+    return {
+      uid: `${prefix}:ws:${workspaceId}`, workspaceId, machineId, machineLabel, remote,
+      label: raw && raw !== workspaceId ? String(raw) : (wt?.repo_name || workspaceId),
+      number: Number(w.number ?? 0), focused: Boolean(w.focused), paneCount: Number(w.pane_count ?? 0), tabCount: Number(w.tab_count ?? 0), agentStatus: String(w.agent_status || 'unknown'),
+      worktree: wt ? { repoKey: String(wt.repo_key || ''), repoName: String(wt.repo_name || ''), repoRoot: String(wt.repo_root || ''), checkoutPath: String(wt.checkout_path || ''), isLinkedWorktree: Boolean(wt.is_linked_worktree) } : null,
+    }
+  })
+}
+
+export function normalizeSnapshotAgents(snapshot, { machineId = 'local', machineLabel = '本机', remote = false } = {}) {
+  const s = snapshot?.snapshot || snapshot || {}, wsInfo = new Map(), prefix = remote ? `ssh:${machineId}` : 'local', seen = new Set(), out = []
+  for (const w of Array.isArray(s.workspaces) ? s.workspaces : []) {
+    const id = w?.workspace_id || w?.id, lbl = w?.label || w?.name || w?.title || ''
+    if (id) wsInfo.set(id, { label: lbl && lbl !== id ? String(lbl) : '', worktree: w.worktree || null })
+  }
+  const mapRow = (row, isShell) => {
+    const paneId = String(row.pane_id), cwd = String(row.foreground_cwd || row.cwd || ''), dir = cwd ? path.basename(cwd.replace(/\/+$/, '')) || cwd : ''
+    const wi = wsInfo.get(row.workspace_id), terminalId = row.terminal_id ? String(row.terminal_id) : '', agentSession = isShell ? null : (row.agent_session || null)
+    const family = isShell ? 'custom' : normalizeAgentFamily(row.agent || row.display_agent), wt = wi?.worktree
+    return {
+      uid: `${prefix}:${paneId}`, paneId, terminalId, bindingKey: `${machineId}|${paneId}|${terminalId}|${agentSession?.value || ''}`,
+      machineId, machineLabel, remote, workspaceId: row.workspace_id || null, workspaceName: wi?.label || dir || paneId,
+      worktree: wt ? { repoName: String(wt.repo_name || ''), checkoutPath: String(wt.checkout_path || ''), isLinkedWorktree: Boolean(wt.is_linked_worktree) } : null,
+      tabId: row.tab_id || null, agent: isShell ? 'shell' : String(row.agent || family),
+      name: isShell ? (row.label ? String(row.label) : null) : (row.name ? String(row.name) : null), family,
+      title: String(isShell ? (row.label || row.terminal_title_stripped || `Shell · ${dir || paneId}`) : (row.name || row.display_agent || row.terminal_title_stripped || row.agent || paneId)).trim(),
+      status: isShell ? 'idle' : String(row.agent_status || 'idle'), cwd, revision: Number(row.revision ?? 0),
+      completionSeq: isShell ? 0 : Number(row.completion_seq ?? 0), stateChangeSeq: isShell ? 0 : Number(row.state_change_seq ?? 0),
+      focused: Boolean(row.focused), agentSession, isShell,
+    }
+  }
+  for (const a of Array.isArray(s.agents) ? s.agents : []) if (a?.pane_id) { seen.add(String(a.pane_id)); out.push(mapRow(a, false)) }
+  for (const p of Array.isArray(s.panes) ? s.panes : []) if (p?.pane_id && !seen.has(String(p.pane_id))) out.push(mapRow(p, true))
+  return out
+}
+
+export async function fetchSnapshot(machine, opts = {}) {
+  if (isRemoteMachine(machine) && (machine.enabled === false || !machine.host)) {
+    return { ok: false, machine: { id: machine.id || 'remote', label: machine.label || machine.host || 'remote', host: machine.host, user: machine.user, remote: true, online: false, agentCount: 0, error: 'disabled' }, agents: [], workspaces: [] }
+  }
+  const m = resolveMachine(machine)
+  const base = { id: m.id, label: m.label, ...(m.remote ? { host: m.host, user: m.user } : {}), remote: m.remote }
+  try {
+    const res = await callRpc(m, 'session.snapshot', {}, opts)
+    const meta = { machineId: m.id, machineLabel: m.label, remote: m.remote }
+    const agents = normalizeSnapshotAgents(res, meta)
+    return { ok: true, machine: { ...base, online: true, agentCount: agents.length, error: null }, agents, workspaces: normalizeSnapshotWorkspaces(res, meta) }
+  } catch (err) {
+    return { ok: false, machine: { ...base, online: false, agentCount: 0, error: String(err?.message ?? err) }, agents: [], workspaces: [] }
+  }
+}
+
+export async function readVisiblePane(machine, paneId, { lines = 140, source = 'visible', stripAnsi = false, timeoutMs } = {}) {
+  const safeSource = source === 'recent' || source === 'visible' || source === 'recent_unwrapped' ? source : 'visible'
+  const res = await callRpc(machine, 'pane.read', {
+    pane_id: paneId, source: safeSource, lines: Math.min(Math.max(10, Number(lines) || 140), 400),
+    strip_ansi: Boolean(stripAnsi), ...(stripAnsi ? {} : { format: 'ansi' }),
+  }, { timeoutMs })
+  const r = res?.read || res || {}
+  return { paneId, text: String(r.text ?? ''), revision: typeof r.revision === 'number' ? r.revision : null, source: String(r.source || safeSource), truncated: Boolean(r.truncated) }
+}
+
+export function validateActionPayload({ kind, text, keys }) {
+  if (!['prompt', 'answer', 'keys', 'text'].includes(kind)) throw httpErr(`Invalid action kind: ${kind}`, 400)
+  if (kind === 'prompt' || kind === 'text' || (kind === 'answer' && typeof text === 'string' && text.length > 0)) {
+    const str = String(text ?? '')
+    if (kind === 'prompt' && !str.trim()) throw httpErr('Empty action text', 400)
+    if (kind === 'text' && str.length === 0) throw httpErr('Empty keyboard text', 400)
+    if (Buffer.byteLength(str, 'utf8') > MAX_ACTION_TEXT_BYTES) throw httpErr('Action text exceeds 64KB cap', 413)
+  }
+  if (kind === 'keys' || (kind === 'answer' && Array.isArray(keys))) {
+    if (!Array.isArray(keys) || keys.length === 0 || keys.length > 16) throw httpErr('Invalid keys array', 400)
+    for (const k of keys) {
+      const s = String(k || '').trim()
+      if (!s || !ALLOWED_KEY_RE.test(s)) throw httpErr(`Unsafe key chord: ${s}`, 400)
+    }
+  }
+}
+
+export async function executeAction(machine, { paneId, kind, text, keys, expectRevision }) {
+  validateActionPayload({ kind, text, keys })
+  const m = resolveMachine(machine)
+  if (expectRevision !== undefined && expectRevision !== null) {
+    const snap = await fetchSnapshot(m)
+    if (!snap.ok) throw httpErr(snap.machine.error || 'Herdr unreachable', 503)
+    const target = snap.agents.find((a) => a.paneId === paneId)
+    if (!target) throw httpErr(`Pane not found: ${paneId}`, 404)
+    if (Number(expectRevision) !== target.revision) throw httpErr('Pane revision changed; refresh and retry', 409, { code: 'revision_conflict', currentRevision: target.revision })
+  }
+  // Strictly omit `wait` on `agent.prompt` per Herdr v22 schema
+  if (kind === 'prompt') await callRpc(m, 'agent.prompt', { target: paneId, text: String(text) })
+  else if (kind === 'text') await callRpc(m, 'pane.send_text', { pane_id: paneId, text: String(text) })
+  else if (kind === 'keys') await callRpc(m, 'pane.send_keys', { pane_id: paneId, keys: keys.map((k) => String(k).trim()) })
+  else if (Array.isArray(keys) && keys.length > 0) await callRpc(m, 'pane.send_keys', { pane_id: paneId, keys: keys.map((k) => String(k).trim()) })
+  else if (text) await callRpc(m, 'pane.send_input', { pane_id: paneId, text: String(text), keys: ['enter'] })
+  return { ok: true }
+}
+
+export function parseGitDiffOutput({ status = '', numstat = '', patch = '' }) {
+  const stats = new Map()
+  for (const line of String(numstat || '').split(/\r?\n/)) {
+    const p = line.split('\t')
+    if (p.length < 3) continue
+    const file = p.slice(2).join('\t').trim()
+    if (!file) continue
+    const cur = stats.get(file) || { added: 0, removed: 0 }
+    stats.set(file, { added: cur.added + (p[0] === '-' ? 0 : Number(p[0]) || 0), removed: cur.removed + (p[1] === '-' ? 0 : Number(p[1]) || 0) })
+  }
+  const files = []
+  for (const line of String(status || '').split(/\r?\n/)) {
+    if (!line || line.length < 4) continue
+    const code = line.slice(0, 2).trim() || 'M'
+    let file = line.slice(3).trim()
+    if (file.includes(' -> ')) file = file.split(' -> ').pop().trim()
+    if (!file) continue
+    const c = stats.get(file) || { added: 0, removed: 0 }
+    files.push({ path: file, status: code, added: c.added, removed: c.removed })
+  }
+  return { files, patch: String(patch || '').slice(0, MAX_PATCH_BYTES) }
+}
+
+export async function readGitDiff(machine, cwd, file = '') {
+  const empty = { ok: true, cwd: cwd || '', branch: '', files: [], patch: '', stagedOnly: false, clean: true }
+  if (!cwd) return empty
+  let m
+  try { m = resolveMachine(machine) } catch (err) { return { ...empty, ok: false, transportError: String(err.message) } }
+  if (m.remote) {
+    try {
+      const raw = JSON.parse(await runSshWithStdin(m, ['python3', '-c', REMOTE_DIFF_PY], JSON.stringify({ cwd, file }), SSH_TIMEOUT_MS))
+      const parsed = parseGitDiffOutput(raw)
+      return { ok: true, cwd, branch: raw.branch || '', stagedOnly: Boolean(raw.stagedOnly), clean: parsed.files.length === 0, ...parsed }
+    } catch (err) { return { ...empty, ok: false, transportError: String(err?.message ?? err) } }
+  }
+  if (!fs.existsSync(cwd)) return empty
+  try {
+    const git = (args, t = 3500) => execFileAsync('git', ['-C', cwd, ...args], { timeout: t, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }).catch(() => ({ stdout: '' }))
+    const [br, st, ns, nsc] = await Promise.all([git(['rev-parse', '--abbrev-ref', 'HEAD'], 2500), git(['status', '--porcelain=v1']), git(['diff', '--numstat']), git(['diff', '--cached', '--numstat'])])
+    let patch = '', stagedOnly = false
+    if (file) {
+      const safe = String(file).replace(/^\.\/+/, '')
+      patch = (await git(['diff', '--', safe], 4000)).stdout || ''
+      if (!patch) { patch = (await git(['diff', '--cached', '--', safe], 4000)).stdout || ''; stagedOnly = Boolean(patch) }
+    }
+    const parsed = parseGitDiffOutput({ status: st.stdout, numstat: `${ns.stdout}\n${nsc.stdout}`, patch })
+    return { ok: true, cwd, branch: br.stdout.trim(), stagedOnly, clean: parsed.files.length === 0, ...parsed }
+  } catch { return empty }
+}
+
+export function normalizeIntegrationItem(x) {
+  if (!x || typeof x !== 'object') return null
+  const id = String(x.label || x.id || x.name || x.target || '').trim().toLowerCase().replace(/_/g, '-')
+  if (!ALLOWED_INTEGRATIONS.includes(id)) return null
+  const rawState = String(x.state || x.status || 'unknown').trim().toLowerCase()
+  return { id, target: x.target ? String(x.target) : id.replace(/-/g, '_'), command: x.command ? String(x.command) : null, available: x.available !== false, status: rawState === 'not installed' ? 'not_installed' : rawState, version: x.version ? String(x.version) : null, path: x.path ? String(x.path) : null }
+}
+
+export async function listIntegrations(machine) {
+  const m = resolveMachine(machine)
+  try {
+    const res = await callRpc(m, 'integration.list', {})
+    const list = Array.isArray(res?.integrations) ? res.integrations : (Array.isArray(res) ? res : null)
+    const norm = list ? list.map(normalizeIntegrationItem).filter(Boolean) : []
+    if (norm.length > 0) return norm
+  } catch {}
+  if (m.remote) return []
+  try {
+    const { stdout } = await execFileAsync('herdr', ['integration', 'status'], { timeout: 4000, encoding: 'utf8' })
+    return stdout.split(/\r?\n/).map((line) => {
+      const hit = line.match(/^([a-z0-9-]+)(?:\s+\([^)]+\))?:\s+(current|outdated|not installed)(?:\s+\((v?\d+)\))?(?:\s+\(([^)]+)\))?/i)
+      return hit ? normalizeIntegrationItem({ id: hit[1], status: hit[2], version: hit[3], path: hit[4] }) : null
+    }).filter(Boolean)
+  } catch { return [] }
+}
+
+export async function installIntegration(machine, id) {
+  const m = resolveMachine(machine)
+  const clean = String(id || '').trim().toLowerCase().replace(/_/g, '-')
+  if (!ALLOWED_INTEGRATIONS.includes(clean)) throw httpErr(`Unsupported Herdr integration: ${clean}`, 400)
+  try {
+    const res = await callRpc(m, 'integration.install', { target: clean.replace(/-/g, '_') }, { timeoutMs: 15_000 })
+    return { ok: true, id: clean, output: String(res?.message || res?.status || 'installed').slice(0, 400) }
+  } catch (err) {
+    if (m.remote) throw err
+    const { stdout, stderr } = await execFileAsync('herdr', ['integration', 'install', clean], { timeout: 15_000, encoding: 'utf8' })
+    return { ok: true, id: clean, output: (stdout || stderr || '').trim().slice(0, 400) }
+  }
+}
+
+export async function managePane(machine, payload = {}) {
+  const m = resolveMachine(machine)
+  const { action, paneId, name = '', isAgent = true } = payload
+  if (action === 'rename') {
+    const clean = String(name || '').trim().slice(0, 64)
+    if (!clean) throw httpErr('Name cannot be empty', 400)
+    if (isAgent) { try { await callRpc(m, 'agent.rename', { target: paneId, name: clean }); return { ok: true } } catch {} }
+    await callRpc(m, 'pane.rename', { pane_id: paneId, label: clean })
+    return { ok: true }
+  }
+  if (action === 'focus') {
+    if (m.remote) return { ok: true, remote: true, attachCommand: `herdr --remote ${m.user ? `${m.user}@${m.host}` : m.host}` }
+    try { await callRpc(m, 'agent.focus', { target: paneId }) } catch { await callRpc(m, 'pane.focus', { pane_id: paneId }) }
+    return { ok: true }
+  }
+  if (action === 'close-pane') { await callRpc(m, 'pane.close', { pane_id: paneId }); return { ok: true } }
+  if (action === 'create' || action === 'create-agent' || action === 'split-spawn') {
+    const cleanKind = String(payload.kind || 'agy').toLowerCase()
+    if (!ALLOWED_AGENT_KINDS.includes(cleanKind)) throw httpErr(`Unsupported agent kind: ${cleanKind}`, 400)
+    const cwdVal = payload.cwd ? (m.remote ? String(payload.cwd) : path.resolve(payload.cwd)) : ''
+    const label = String(name || '').trim()
+    const steps = []
+    let method = 'workspace.create', params = { ...(cwdVal ? { cwd: cwdVal } : {}), ...(label ? { label } : {}), focus: false }, timeoutMs = 10_000
+    if (payload.createWorktree) {
+      if (!cwdVal || !String(payload.branch || '').trim()) throw httpErr('新建 Worktree 需要提供仓库路径与分支名', 400)
+      method = 'worktree.create'; timeoutMs = 15_000
+      params = { cwd: cwdVal, branch: String(payload.branch).trim(), ...(String(payload.baseRef || '').trim() ? { base: String(payload.baseRef).trim() } : {}), ...(label ? { label } : {}), focus: false }
+    } else if (payload.splitFromPaneId || action === 'split-spawn') {
+      method = 'pane.split'
+      params = { pane_id: payload.splitFromPaneId || paneId, direction: 'right', ...(cwdVal ? { cwd: cwdVal } : {}), focus: false }
+    }
+    const created = await callRpc(m, method, params, { timeoutMs })
+    const workspaceId = created?.workspace?.workspace_id || created?.workspace_id || payload.workspaceId || null
+    const targetPaneId = created?.root_pane?.pane_id || created?.pane?.pane_id || created?.pane_id || null
+    steps.push({ step: method, ok: true, ...(workspaceId ? { workspaceId } : {}), paneId: targetPaneId })
+    if (!targetPaneId) throw httpErr('Herdr 未返回新建窗格 ID', 500)
+    if (cleanKind === 'shell') return { ok: true, state: 'completed', workspaceId, paneId: targetPaneId, steps }
+    const settleMs = Number.isFinite(payload.settleMs) ? Math.max(0, payload.settleMs) : (m.remote ? 500 : 450)
+    if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs))
+    const agentName = (label || `${cleanKind}-${Date.now().toString(36).slice(-4)}`).replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 32)
+    try {
+      await callRpc(m, 'agent.start', { name: agentName, kind: cleanKind, pane_id: targetPaneId, timeout_ms: 25_000 }, { timeoutMs: 30_000 })
+      steps.push({ step: 'agent.start', ok: true, agentName, kind: cleanKind })
+    } catch (err) {
+      steps.push({ step: 'agent.start', ok: false, error: String(err?.message ?? err) })
+      return { ok: false, state: 'partial', workspaceId, paneId: targetPaneId, steps, error: `窗格已创建（${targetPaneId}），但启动 ${cleanKind} 失败：${String(err?.message ?? err)}` }
+    }
+    if (payload.initialPrompt && String(payload.initialPrompt).trim()) {
+      try { await callRpc(m, 'agent.prompt', { target: targetPaneId, text: String(payload.initialPrompt).trim() }, { timeoutMs: 10_000 }); steps.push({ step: 'agent.prompt', ok: true }) }
+      catch (err) { steps.push({ step: 'agent.prompt', ok: false, error: String(err?.message ?? err) }) }
+    }
+    return { ok: true, state: 'completed', workspaceId, paneId: targetPaneId, agentName, steps }
+  }
+  throw httpErr(`Unknown Herdr manage action: ${action}`, 400)
+}
+
+export async function readRemoteTranscriptTail(machine, remoteFilePath, { maxBytes = 256 * 1024 } = {}) {
+  if (!remoteFilePath) return ''
+  const m = resolveMachine(machine)
+  if (!m.remote) throw httpErr('readRemoteTranscriptTail requires a remote machine', 400)
+  return runSshWithStdin(m, ['python3', '-c', REMOTE_TAIL_PY], JSON.stringify({ path: remoteFilePath, maxBytes }), SSH_TIMEOUT_MS)
+}
+
+export async function discoverMachines() {
+  try {
+    const { stdout } = await execFileAsync('herdr', ['machine', 'list'], { timeout: 2500, encoding: 'utf8' })
+    return stdout.split(/\r?\n/).map((line) => {
+      const p = line.split('\t').map((s) => s.trim())
+      if (p.length < 3 || !p[1] || !p[2]) return null
+      const idx = p[2].indexOf('@')
+      return { id: p[1].toLowerCase().replace(/[^a-z0-9_.-]/g, '-'), label: p[1], host: idx >= 0 ? p[2].slice(idx + 1) : p[2], ...(idx >= 0 ? { user: p[2].slice(0, idx) } : {}), enabled: p[4] !== 'disabled', fromHerdr: true }
+    }).filter(Boolean)
+  } catch { return [] }
+}

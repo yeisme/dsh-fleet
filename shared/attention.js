@@ -30,6 +30,7 @@ export function normalizeAgentFamily(raw) {
   if (s.includes('opencode')) return 'opencode'
   if (s.includes('agy') || s.includes('antigravity') || s.includes('gemini')) return 'agy'
   if (s === 'pi' || s.includes('pi-')) return 'pi'
+  if (s.includes('cursor')) return 'cursor'
   return 'custom'
 }
 
