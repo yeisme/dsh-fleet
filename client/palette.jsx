@@ -321,20 +321,31 @@ function CreateView({ store, snap, getLayout }) {
   )
 }
 
-function SettingsView({ store, snap }) {
-  const { sdk } = store, [st, up] = useObj({ cfg: null, disc: [], ints: [], tel: null, tLoad: false, probed: {}, busy: '', err: '' })
+const DOC_ST = { pass: ['pass', 'done', '通过', 'f-ok'], warn: ['warn', 'needs-you', '需关注', 'f-wn'], fail: ['fail', 'err', '异常', 'f-er'] }
+const TIER_L = { pro: ['Pro', 'pro'], team: ['Team', 'team'] }
 
-  const loadTel = () => {
-    up({ tLoad: true })
-    return sdk.getTelemetry().then((tel) => up({ tel, tLoad: false })).catch(() => up({ tLoad: false }))
+function SettingsView({ store, snap }) {
+  const { sdk } = store, [st, up] = useObj({ cfg: null, disc: [], ints: [], tel: null, tLoad: false, dLoad: false, dErr: '', licKey: '', probed: {}, busy: '', err: '' })
+
+  const loadTel = () => { up({ tLoad: true }); return sdk.getTelemetry().then((tel) => up({ tel, tLoad: false })).catch(() => up({ tLoad: false })) }
+  const loadDoctor = (notify = false) => {
+    up({ dLoad: true, dErr: '' })
+    return store.refreshDoctor().then((r) => { up({ dLoad: false }); if (notify && r) store.toast(r.overall === 'pass' ? '环境体检全部通过' : '环境体检已完成', r.overall === 'fail' ? 'err' : 'ok') })
+      .catch((e) => { const m = errText(e); up({ dLoad: false, dErr: m }); if (notify) store.toast(m, 'err') })
   }
   useEffect(() => {
     sdk.getConfig().then((r) => up({ cfg: r?.config || { writePolicy: 'dsh-only', sshHosts: [], customAcp: [] }, disc: r?.discoveredMachines || [] })).catch((e) => up({ err: errText(e) }))
     sdk.getHerdrIntegrations().then((r) => up({ ints: r?.integrations || [] })).catch(() => {})
-    void loadTel()
+    void loadTel(); void loadDoctor(); void store.refreshLicense().catch(() => {})
   }, [store])
 
   const run = runBusy(up, store)
+  const copyFix = (fix) => void cpText(fix).then(() => store.toast('已复制修复命令', 'ok')).catch(() => store.toast('剪贴板写入失败', 'err'))
+  const activateLic = (e) => {
+    e.preventDefault(); const key = st.licKey.trim(); if (!key || st.busy) return
+    void run('lic', async () => { const r = await sdk.activateLicense(key); if (r?.license) store.setLicense(r.license); up({ licKey: '' }); void loadDoctor(); store.toast(`已激活 ${TIER_L[r?.license?.tier]?.[0] || '商业'} 授权`, 'ok') })
+  }
+  const clearLic = () => void run('lic-c', async () => { const r = await sdk.clearLicense(); store.setLicense(r?.license || { tier: 'community', status: 'community', valid: false, seats: 1, source: 'none' }); void loadDoctor(); store.toast('已清除商业授权', 'ok') })
   const patch = (p) => void run('s', async () => { const r = await sdk.updateConfig(p); if (r?.config) up({ cfg: r.config }); void store.refreshHerdr({ discover: '1' }); void store.refreshAcp(); store.toast('配置已更新', 'ok') })
   const flushPool = () => void run('flush', async () => {
     const r = await sdk.flushAcpPool()
@@ -346,14 +357,16 @@ function SettingsView({ store, snap }) {
     const r = await sdk.probeAcpPreset(p.id)
     if (r?.presets) store.setPresets(r.presets); else void store.refreshAcp()
     const ver = r?.result?.agentInfo?.version ? `v${r.result.agentInfo.version}` : '就绪'
-    up({ probed: { ...st.probed, [p.id]: ver } })
-    void loadTel()
-    store.toast(`${p.label} 探测成功（${ver}）`, 'ok')
+    up({ probed: { ...st.probed, [p.id]: ver } }); void loadTel(); store.toast(`${p.label} 探测成功（${ver}）`, 'ok')
   })
 
-  const { cfg, disc, ints, tel, tLoad, probed, busy, err } = st, setArr = (k, fn) => cfg && patch({ [k]: fn(cfg[k] || []) })
+  const { cfg, disc, ints, tel, tLoad, dLoad, dErr, licKey, probed, busy, err } = st, setArr = (k, fn) => cfg && patch({ [k]: fn(cfg[k] || []) })
   const unadded = disc.filter((m) => !(cfg?.sshHosts || []).some((h) => h.id === m.id))
   const pool = tel?.acp?.pool || {}, hist = tel?.acp?.history || {}, hTel = tel?.herdr || {}
+  const doc = snap.doctor, ovr = doc ? (DOC_ST[doc.overall] || DOC_ST.warn) : null
+  const lic = snap.license, tier = String(lic?.tier || 'community').toLowerCase(), [tLabel, tCls] = TIER_L[tier] || ['Community', '']
+  const lSt = String(lic?.status || 'community').toLowerCase(), lAct = !!lic?.valid || lSt === 'active', canClr = lAct || lSt === 'expired' || lSt === 'invalid' || lic?.source === 'file'
+  const expTs = lic?.expiresAt ? new Date(lic.expiresAt) : null, expD = expTs && !Number.isNaN(expTs.getTime()) ? expTs.toISOString().slice(0, 10) : ''
 
   return (
     <div className="f-sc f-c f-p2">
@@ -376,6 +389,34 @@ function SettingsView({ store, snap }) {
             <span className="f-m f-tr">{hist.indexedAt ? `索引于 ${formatRelativeTime(hist.indexedAt)}` : '增量 mtime 索引'}</span>
           </div>
         </div>
+      </Card>
+      <Card title="环境体检" right={<div className="f-r">{ovr && <span className={`f-pill f-pill--${ovr[0]}`}><Dot s={ovr[1]} />{ovr[2]}{doc.checks?.length ? ` ${doc.summary?.pass ?? 0}/${doc.checks.length}` : ''}</span>}<Btn disabled={dLoad} onClick={() => void loadDoctor(true)}><Glyph name="refresh" size={11} />{dLoad ? '体检中…' : '重新体检'}</Btn></div>}>
+        {dErr && !doc ? <span className="f-m f-er">{dErr}</span> : !doc ? <span className="f-m">{dLoad ? '正在体检运行环境…' : '点击重新体检以检测本地环境'}</span> : (
+          <div className="f-g2 f-doc-g">
+            {(doc.checks || []).map((c) => {
+              const [, dt, lb, cl] = DOC_ST[c.status] || DOC_ST.warn
+              return (
+                <div key={c.id} className={`f-dck${c.status === 'warn' ? ' f-dck--warn' : c.status === 'fail' ? ' f-dck--fail' : ''}`}>
+                  <div className="f-r f-btw"><span className="f-r f-g"><Dot s={dt} /><strong className="f-tr" title={c.label}>{c.label}</strong></span><span className={`f-m ${cl}`}>{lb}</span></div>
+                  <span className="f-m f-tr" title={c.detail}>{c.detail || '—'}</span>
+                  {c.status !== 'pass' && c.fix && <button type="button" className="f-fix" title={`复制修复命令：${c.fix}`} onClick={() => copyFix(c.fix)}><span className="f-tr">{c.fix}</span><Glyph name="copy" size={11} /></button>}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </Card>
+      <Card title="商业授权" right={<div className="f-r"><span className={`f-pill${tCls ? ` f-pill--${tCls}` : ''}`}>{tLabel}</span>{lSt === 'expired' && <span className="f-pill f-pill--warn">已过期</span>}{lSt === 'invalid' && <span className="f-pill f-pill--fail">无效</span>}{lic?.source === 'env' && <span className="f-tag">环境变量</span>}</div>}>
+        {lAct || lic?.org || lic?.maskedKey ? (
+          <div className="f-lic-m">
+            {lic.org && <div><span>组织 </span><strong>{lic.org}</strong></div>}{lic.seats > 0 && <div><span>席位 </span><strong>{lic.seats}</strong></div>}{expD && <div><span>到期 </span><strong className="f-cwd">{expD}</strong></div>}{lic.email && <div><span>邮箱 </span><strong>{lic.email}</strong></div>}{lic.maskedKey && <div><span>密钥 </span><strong className="f-cwd">{lic.maskedKey}</strong></div>}
+          </div>
+        ) : <span className="f-m">当前为 Community 免费版，本地核心编排与 ACP 对话无限制；可输入离线授权密钥激活 Pro / Team。</span>}
+        <form className="f-r f-w" onSubmit={activateLic}>
+          <Field cls="f-g sm" ph="输入授权密钥 DSHF1..." v={licKey} set={(v) => up({ licKey: v })} aria-label="授权密钥" />
+          <Btn pri type="submit" disabled={!!busy || !licKey.trim()}>{busy === 'lic' ? '激活中…' : '激活'}</Btn>
+          {canClr && <Btn err disabled={!!busy} onClick={clearLic}>{busy === 'lic-c' ? '清除中…' : '清除授权'}</Btn>}
+        </form>
       </Card>
       {snap.presets.length > 0 && (
         <Card title="ACP 引擎探测">
