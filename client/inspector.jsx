@@ -140,10 +140,10 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, isRO, onS
   const doPr = async () => {
     if (isRO || gbusy) return
     clearTimeout(armActRef.current)
-    const msg = cmsg.trim(), action = dirty ? 'commit-push-pr' : 'create-pr'
+    const msg = cmsg.trim(), action = dirty ? 'commit-push-pr' : 'create-pr', commitMsg = msg || (dirty ? `chore(${branch || 'fleet'}): update ${files.length} file${files.length > 1 ? 's' : ''}` : '')
     up({ armAct: '', gbusy: 'pr' })
     try {
-      const r = await sdk.gitAction({ uid, action, confirmed: true, ...(msg ? (dirty ? { message: msg, title: msg } : { title: msg }) : {}) })
+      const r = await sdk.gitAction({ uid, action, confirmed: true, ...(dirty ? { message: commitMsg } : {}), ...(msg ? { title: msg } : {}) })
       const nextPr = r?.result?.pr || r?.diff?.pr || null
       const nextDiff = r?.diff || (diff ? { ...diff, ...(nextPr ? { pr: nextPr } : {}) } : null)
       up({ ...(dirty ? { cmsg: '' } : {}), gbusy: '', ...(nextDiff ? { diff: nextDiff, file: nextDiff.files?.[0]?.path || '' } : {}) })

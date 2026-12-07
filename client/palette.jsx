@@ -362,7 +362,7 @@ function SettingsView({ store, snap }) {
           <div className="f-stat">
             <div className="f-r f-btw"><span className="f-r"><Dot s={hTel.pushConnected ? 'running' : 'idle'} /><span className="f-m">Herdr 推送</span></span><span className="f-tag">events.subscribe</span></div>
             <div className="f-stat-v">{tel ? (hTel.pushConnected ? '已连接' : '离线') : '—'}</div>
-            <span className="f-m f-tr">{hTel.eventCount ?? 0} 事件 · {hTel.activeWatchers ?? 0} 监听 · {hTel.activeLeases ?? 0} 视口</span>
+            <span className="f-m f-tr">{hTel.eventCount ?? 0} 事件 · {hTel.activeWatchers ?? 0} 监听 · {hTel.activeLeases ?? 0} 视口{hTel.activeRuns > 0 ? ` · ${hTel.activeRuns} 编排` : ''}</span>
           </div>
           <div className="f-stat">
             <div className="f-r f-btw"><span className="f-m">ACP 热进程池</span><Btn disabled={!!busy || !(pool.count > 0)} onClick={flushPool}>{busy === 'flush' ? '释放中…' : '释放'}</Btn></div>

@@ -17,7 +17,7 @@
 | **Single Multiplexed SSE** | One `/plugin/fleet/stream` channel for ACP snapshots, bindings, Herdr fleet state, parallel runs, and watched viewport frames | **1** SSE connection per tab (0 leases on close) |
 | **Push-Driven External Agents** | Native Herdr `events.subscribe` Unix socket push + byte-offset `fs.watch` transcript tailing (zero polling) | Real-time frame push + 30 ms burst coalescing |
 | **Live Diagnostics & Warm Pool** | 3-card runtime telemetry in `Cmd+K -> Settings` (Herdr push, ACP warm pool with 1-click flush, history index) + per-engine CLI probe | Sub-millisecond telemetry snapshot |
-| **Lean Client Footprint** | Zero `backdrop-filter`, zero native `<select>`, zero UI emoji, 100% Light & Obsidian Dark contrast parity | **`client.js` 116.7 KiB** · **`styles.css` 16.3 KiB** |
+| **Lean Client Footprint** | Zero `backdrop-filter`, zero native `<select>`, zero UI emoji, 100% Light & Obsidian Dark contrast parity | **`client.js` 117.0 KiB** · **`styles.css` 16.3 KiB** |
 
 ---
 
@@ -91,7 +91,7 @@ herdr integration status && ls ~/.config/herdr/herdr.sock
 
 ```text
 +-----------------------------------------------------------------------+
-| DSH Web / Desktop Client (client.js 116.7 KiB · Light & Dark Obsidian)|
+| DSH Web / Desktop Client (client.js 117.0 KiB · Light & Dark Obsidian)|
 | - Active-Engine Header Popover + 12px Sidebar Glyph (0 DOM on native) |
 | - Cindy Parallel Fleet Run Board (会话 | 编排 · Worktree · 1-Click PR)|
 | - T3 Code 3-Zone Workbench + Dual-Gutter Diff Drawer & Push/PR Flow   |

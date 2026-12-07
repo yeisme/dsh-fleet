@@ -465,7 +465,7 @@ function listSourceFiles(dir, exts) {
 
 test('v0.5.0 bundle, CSS, VM sandbox, client hygiene, server <= 4,400 LOC, and <= 6,600 total LOC budget gate', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.match(pkg.version, /^0\.(4\.1|5\.0)$/)
+  assert.equal(pkg.version, '0.5.0')
   assert.equal((pkg.dsh?.client?.inject || []).includes('@deepseek-ai/dsh-client-resources'), false, 'must remove legacy dsh-client-resources inject')
 
   for (const legacyDir of ['client/acp', 'client/companion', 'client/herdr', 'client/ui', 'client/sdk']) {

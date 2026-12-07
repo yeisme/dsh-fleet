@@ -31,9 +31,9 @@ function runStats(run) {
   const s = run?.summary || {}, ls = run?.lanes || []
   return {
     total: s.total ?? ls.length,
-    running: s.running ?? ls.filter((l) => l.attention === 'running' || l.state === 'running').length,
+    running: s.running ?? ls.filter((l) => l.attention === 'running' || l.status === 'running' || l.state === 'running').length,
     needsYou: s.needsYou ?? ls.filter((l) => l.attention === 'needs-you' || l.options?.length > 0).length,
-    done: s.done ?? ls.filter((l) => l.attention === 'done' || l.state === 'done').length,
+    done: s.done ?? ls.filter((l) => l.attention === 'done' || l.status === 'done' || l.state === 'done').length,
     changedFiles: s.changedFiles ?? ls.reduce((n, l) => n + (l.diffSummary?.changedCount ?? l.diffSummary?.files ?? 0), 0),
     added: s.added ?? ls.reduce((n, l) => n + (l.diffSummary?.added ?? 0), 0),
     removed: s.removed ?? ls.reduce((n, l) => n + (l.diffSummary?.removed ?? 0), 0),
@@ -41,7 +41,7 @@ function runStats(run) {
 }
 
 function laneVisual(lane, hasOpts) {
-  const att = String(lane?.attention || '').toLowerCase(), st = String(lane?.state || lane?.status || '').toLowerCase()
+  const att = String(lane?.attention || '').toLowerCase(), st = String(lane?.status || lane?.state || '').toLowerCase()
   if (hasOpts || att === 'needs-you' || st === 'waiting' || st === 'approval') return { dot: 'needs-you', cls: 'f-wn', label: '待审批', warn: true }
   if (lane?.error || st === 'error' || st === 'failed') return { dot: 'err', cls: 'f-er', label: '异常' }
   if (att === 'running' || st === 'running' || st === 'working' || st === 'creating' || st === 'pending') return { dot: 'running', cls: 'f-ok', label: st === 'creating' ? '启动中' : '运行中' }
@@ -129,7 +129,8 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
     if (!text || isRO || st.busy || run.archived) return
     void exec('broadcast', async () => {
       const r = await sdk.actRun(run.id, { action: 'broadcast', text })
-      if (r?.run) store.upsertRun(r.run); up({ bcast: '' }); store.toast(`已向 ${lanes.length} 条泳道广播指令`, 'ok')
+      const sent = Array.isArray(r?.results) ? r.results.filter((x) => x.ok).length : lanes.length
+      if (r?.run) store.upsertRun(r.run); up({ bcast: '' }); store.toast(sent ? `已向 ${sent} 条泳道广播指令` : '暂无在线泳道接收广播', sent ? 'ok' : 'info')
     })
   }
   const doInterrupt = () => !isRO && !st.busy && void exec('interrupt', async () => {
