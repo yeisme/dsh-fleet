@@ -44,16 +44,17 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
     switchEngine: (id, p) => post(s(id, 'switch-engine'), p),
     setModel: (id, modelId, reasoningEffort) => post(s(id, 'model'), { modelId, ...(reasoningEffort ? { reasoningEffort } : {}) }),
     setMode: (id, modeId) => post(s(id, 'mode'), { modeId }),
+    resetThread: (id) => post(s(id, 'reset-thread')),
     reconcileHandoff: (id, action) => post(s(id, 'handoff'), { action }),
     exportSession: (id) => api(s(id, 'export')),
     sendToAgy: (id, p) => post(s(id, 'send-agy'), p),
     previewHistory: (key) => api(`/acp/history/preview${qs({ key })}`),
     installHerdrIntegration: (id) => post('/herdr/integrations/install', { id }),
   }
-  for (const w of 'getConfig:/config getAcpPresets:/acp/presets getAcpBindings:/acp/bindings listHistory:/acp/history getHerdrState:/herdr/state getHerdrDiff:/herdr/diff getHerdrIntegrations:/herdr/integrations'.split(' ')) {
+  for (const w of 'getConfig:/config getTelemetry:/telemetry getAcpPresets:/acp/presets getAcpBindings:/acp/bindings listHistory:/acp/history getHerdrState:/herdr/state getHerdrDiff:/herdr/diff getHerdrIntegrations:/herdr/integrations'.split(' ')) {
     const [k, p] = w.split(':'); client[k] = (q) => api(q ? `${p}${qs(q)}` : p)
   }
-  for (const w of 'spawnAcpSession:/acp/sessions importHistory:/acp/history/import uploadHistory:/acp/history/upload forkSession:/acp/fork importHerdr:/acp/import-herdr actHerdr:/herdr/act manageHerdr:/herdr/manage'.split(' ')) {
+  for (const w of 'spawnAcpSession:/acp/sessions flushAcpPool:/acp/pool/flush importHistory:/acp/history/import uploadHistory:/acp/history/upload forkSession:/acp/fork importHerdr:/acp/import-herdr actHerdr:/herdr/act manageHerdr:/herdr/manage gitHerdr:/herdr/git'.split(' ')) {
     const [k, p] = w.split(':'); client[k] = (b) => post(p, b)
   }
   return Object.freeze(client)

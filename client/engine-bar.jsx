@@ -5,6 +5,32 @@ import { Btn, ensureStyles, errText, Glyph, IconEngine, inj, MRow, Pills } from 
 import { useFleetStore } from './store.js'
 
 const isAcp = (sid, store) => { const b = store.getBinding(sid); return b ? b.activeEngine !== 'dsh-native' : (typeof sid === 'string' && sid.startsWith('fleet-acp-')) }
+const WarmMark = ({ p, sel }) => <>{p?.warmReady && <span className="f-warm"><i className="f-wdot" />热池</span>}{sel ? <Glyph name="check" size={13} /> : !p?.warmReady ? <span className="f-m">就绪</span> : null}</>
+
+function switchOrSpawn({ store, getUiWorkspace, sessionId, target, preset, ws, onFail }) {
+  const fail = (e) => { const m = errText(e); store.toast(m, 'err'); onFail?.(m) }
+  const inplace = typeof sessionId === 'string' && !sessionId.startsWith('fleet-acp-')
+  if (target === 'dsh-native') {
+    if (inplace) void store.switchEngine(sessionId, 'dsh-native').then(() => store.toast('已切换至 DSH 原生', 'ok')).catch(fail)
+    else getUiWorkspace?.()?.startSession?.(ws?.workspaceId || undefined)
+    return
+  }
+  if (!preset?.installed) return
+  const spawn = () => store.sdk.spawnAcpSession({ presetId: preset.id, workspaceId: ws?.workspaceId || null, cwd: ws?.cwd || '' }).then((r) => {
+    if (!r?.binding) return
+    const sid = r.binding.sessionId
+    store.upsertBinding(r.binding); getUiWorkspace?.()?.openSession?.(sid)
+    store.toast(`已切换至 ${preset.label}`, 'ok', { label: '打开会话', run: () => getUiWorkspace?.()?.openSession?.(sid) })
+  }).catch(fail)
+  inplace ? void store.switchEngine(sessionId, preset.id, { preset }).then(() => store.toast(`已切换至 ${preset.label}`, 'ok')).catch((e) => (e?.code === 'inplace_disabled' || e?.code === 'agent_not_live' ? spawn() : fail(e))) : void spawn()
+}
+
+function applyMode({ store, binding, modeId, onFail }) {
+  if (!binding || !modeId) return
+  store.upsertBinding({ ...binding, currentModeId: modeId })
+  const lbl = (binding.modes || []).find((m) => m.id === modeId)?.name || modeId
+  void store.sdk.setMode(binding.sessionId, modeId).then((r) => { if (r?.binding) store.upsertBinding(r.binding); store.toast(`执行模式：${lbl}`, 'info') }).catch((e) => { const m = errText(e); store.toast(m, 'err'); onFail?.(m) })
+}
 
 export function buildDirectorySnapshot(b, pending = null, error = null) {
   const lay = !!(b?.hasConfigModel && b?.baseModels?.length), raw = lay ? b.baseModels : (b?.models || [])
@@ -96,20 +122,12 @@ export function createEngineModelOption({ store, getUiWorkspace }) {
 
     const openSub = () => { clearTimeout(tRef.current); setOpen(true) }
     const closeLater = () => { clearTimeout(tRef.current); tRef.current = setTimeout(() => setOpen(false), 180) }
-    const done = () => { setOpen(false); dismiss?.() }, fail = (e) => reportFailure?.(errText(e)), stop = (e) => { e.preventDefault(); e.stopPropagation() }
-    const isNative = !binding || binding.activeEngine === 'dsh-native', inplace = sessionId && !sessionId.startsWith('fleet-acp-')
+    const done = () => { setOpen(false); dismiss?.() }, stop = (e) => { e.preventDefault(); e.stopPropagation() }
+    const isNative = !binding || binding.activeEngine === 'dsh-native'
 
-    const pickNative = () => {
-      done()
-      if (!isNative) inplace ? void store.switchEngine(sessionId, 'dsh-native').catch(fail) : getUiWorkspace()?.startSession?.(resolveWs().workspaceId || undefined)
-    }
-    const pickPreset = (p) => {
-      if (!p?.installed) return
-      done()
-      const spawn = () => store.sdk.spawnAcpSession({ presetId: p.id, ...resolveWs() }).then((r) => r?.binding && (store.upsertBinding(r.binding), getUiWorkspace()?.openSession?.(r.binding.sessionId))).catch(fail)
-      inplace ? void store.switchEngine(sessionId, p.id, { preset: p }).catch((e) => (e?.code === 'inplace_disabled' || e?.code === 'agent_not_live' ? spawn() : fail(e))) : void spawn()
-    }
-    const pickMode = (id) => binding && id && (done(), store.upsertBinding({ ...binding, currentModeId: id }), void store.sdk.setMode(binding.sessionId, id).then((r) => r?.binding && store.upsertBinding(r.binding)).catch(fail))
+    const pickNative = () => { done(); if (!isNative) switchOrSpawn({ store, getUiWorkspace, sessionId, target: 'dsh-native', ws: resolveWs(), onFail: reportFailure }) }
+    const pickPreset = (p) => { if (!p?.installed) return; done(); switchOrSpawn({ store, getUiWorkspace, sessionId, target: p.id, preset: p, ws: resolveWs(), onFail: reportFailure }) }
+    const pickMode = (id) => { done(); applyMode({ store, binding, modeId: id, onFail: reportFailure }) }
 
     const inst = snap.presets.filter((p) => p.installed), miss = snap.presets.filter((p) => !p.installed)
     const modes = !isNative && !binding?.readonly && binding?.modes?.length ? binding.modes : []
@@ -126,7 +144,7 @@ export function createEngineModelOption({ store, getUiWorkspace }) {
           <div ref={subRef} className="f-portal f-menu" style={pos} role="menu" aria-label="选择运行引擎" onMouseEnter={() => clearTimeout(tRef.current)} onMouseLeave={closeLater}>
             <MRow sel={isNative} onClick={pickNative}><IconEngine family="dsh" size={14} /><span className="f-tr f-g">DSH 原生</span>{isNative && <Glyph name="check" size={13} />}</MRow>
             <div className="f-ms" /><div className="f-mg">ACP 智能体</div>
-            {inst.map((p) => { const sel = !isNative && binding?.presetId === p.id; return <MRow key={p.id} sel={sel} onClick={() => pickPreset(p)}><IconEngine family={p.family} size={14} /><span className="f-tr f-g">{p.label}</span>{sel ? <Glyph name="check" size={13} /> : <span className="f-m">就绪</span>}</MRow> })}
+            {inst.map((p) => { const sel = !isNative && binding?.presetId === p.id; return <MRow key={p.id} sel={sel} onClick={() => pickPreset(p)}><IconEngine family={p.family} size={14} /><span className="f-tr f-g">{p.label}</span><WarmMark p={p} sel={sel} /></MRow> })}
             {miss.map((p) => <div key={p.id} className="f-mr dis" aria-disabled="true"><IconEngine family={p.family} size={14} /><span className="f-tr f-g">{p.label}</span><span className="f-m">未安装</span></div>)}
             {modes.length > 0 && <><div className="f-ms" /><div className="f-mg">执行模式</div><div className="f-mp"><Pills items={modes.map((m) => [m.id, m.name])} value={binding?.currentModeId} onChange={pickMode} /></div></>}
             <div className="f-ms" />
@@ -138,16 +156,78 @@ export function createEngineModelOption({ store, getUiWorkspace }) {
   }
 }
 
-export const createHeaderBadge = ({ store }) => function AcpHeaderBadge({ sessionId }) {
+export const createHeaderBadge = ({ store, getUiWorkspace }) => function AcpHeaderBadge({ sessionId }) {
   const snap = useFleetStore(store)
+  const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [pos, setPos] = useState({ top: -9999, left: -9999 })
+  const btnRef = useRef(null), popRef = useRef(null)
+
   useEffect(() => { ensureStyles(); if (sessionId) store.setActiveSession(sessionId) }, [sessionId])
+  useEffect(() => { setOpen(false) }, [sessionId])
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e) => { if (!btnRef.current?.contains(e.target) && !popRef.current?.contains(e.target)) setOpen(false) }
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
+    window.addEventListener('mousedown', onDown); window.addEventListener('keydown', onKey)
+    return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey) }
+  }, [open])
+
   const b = sessionId ? snap.bindings.get(sessionId) : null
+  useLayoutEffect(() => {
+    if (!open || !btnRef.current || !popRef.current) return
+    const r = btnRef.current.getBoundingClientRect(), s = popRef.current.getBoundingClientRect(), p = 10
+    const top = Math.min(Math.max(p, window.innerHeight - s.height - p), r.bottom + 6)
+    const left = Math.max(p, Math.min(window.innerWidth - s.width - p, r.right - s.width))
+    if (Math.abs(top - pos.top) > 2 || Math.abs(left - pos.left) > 2) setPos({ top, left })
+  }, [open, pos.top, pos.left, b?.modes?.length, snap.presets.length])
+
   if (!b || b.activeEngine === 'dsh-native') return null
+  const inst = snap.presets.filter((p) => p.installed), activeP = inst.find((p) => p.id === b.presetId || p.id === b.activeEngine)
+  const modes = !b.readonly && b.modes?.length ? b.modes : [], wsCtx = { sessionId, workspaceId: b.workspaceId || null, cwd: b.cwd || '' }
+
+  const swNative = () => { setOpen(false); switchOrSpawn({ store, getUiWorkspace, sessionId, target: 'dsh-native', ws: wsCtx }) }
+  const swPreset = (p) => { setOpen(false); if (p?.installed && b.presetId !== p.id) switchOrSpawn({ store, getUiWorkspace, sessionId, target: p.id, preset: p, ws: wsCtx }) }
+  const swMode = (id) => applyMode({ store, binding: b, modeId: id })
+  const doReset = async () => {
+    if (busy || b.readonly) return
+    setBusy(true)
+    try {
+      const r = await store.sdk.resetThread(sessionId)
+      if (r?.binding) store.upsertBinding(r.binding)
+      setOpen(false); store.toast('已重置外部线程上下文', 'ok')
+    } catch (e) { store.toast(errText(e), 'err') } finally { setBusy(false) }
+  }
+
   return (
-    <button type="button" className="f-chip" title={`ACP：${b.engineLabel}`} onClick={() => store.openPalette({ view: 'handoff', sessionId, workspaceId: b.workspaceId, cwd: b.cwd || '' })}>
-      <IconEngine family={b.family} size={12} />{b.engineLabel}{b.readonly ? ' · 只读' : (b.status === 'error' || b.status === 'disconnected' ? ' · 异常' : '')}
-    </button>
+    <>
+      <button ref={btnRef} type="button" className={`f-chip${open ? ' on' : ''}`} aria-haspopup="menu" aria-expanded={open}
+        title={`ACP：${b.engineLabel}`} onClick={() => setOpen((x) => !x)}>
+        <IconEngine family={b.family} size={12} />
+        {activeP?.warmReady && <i className="f-wdot" />}
+        <span>{b.engineLabel}{b.readonly ? ' · 只读' : (b.status === 'error' || b.status === 'disconnected' ? ' · 异常' : '')}</span>
+        <span className="f-chev"><Glyph name="chevron" size={10} /></span>
+      </button>
+      {open && document?.body && createPortal(
+        <div ref={popRef} className="f-portal f-menu f-epop" style={pos} role="menu" aria-label="切换引擎与线程操作">
+          <div className="f-mg">切换运行引擎</div>
+          <MRow onClick={swNative}><IconEngine family="dsh" size={14} /><span className="f-tr f-g">DSH 原生</span></MRow>
+          {inst.map((p) => { const sel = b.presetId === p.id; return <MRow key={p.id} sel={sel} onClick={() => swPreset(p)}><IconEngine family={p.family} size={14} /><span className="f-tr f-g">{p.label}</span><WarmMark p={p} sel={sel} /></MRow> })}
+          {modes.length > 0 && <><div className="f-ms" /><div className="f-mg">执行模式</div><div className="f-mp"><Pills items={modes.map((m) => [m.id, m.name])} value={b.currentModeId} onChange={swMode} /></div></>}
+          <div className="f-ms" />
+          <MRow disabled={busy || b.readonly} onClick={() => void doReset()}><Glyph name="refresh" size={13} /><span className="f-tr f-g">{busy ? '重置中…' : '重置外部线程'}</span></MRow>
+          <MRow onClick={() => { setOpen(false); store.openPalette({ view: 'handoff', ...wsCtx }) }}><Glyph name="copy" size={13} /><span className="f-tr f-g">交接与分叉</span><span className="f-m">{snap.shortcutLabel}</span></MRow>
+          <MRow onClick={() => { setOpen(false); store.openPalette({ view: 'import', ...wsCtx }) }}><Glyph name="search" size={13} /><span className="f-tr f-g">导入历史</span><span className="f-m">{snap.shortcutLabel}</span></MRow>
+        </div>, document.body,
+      )}
+    </>
   )
+}
+
+export const createSidebarLeading = ({ store }) => function AcpSessionLeading({ sessionId, session }) {
+  const snap = useFleetStore(store), sid = sessionId || session?.id, b = sid ? snap.bindings.get(sid) : null
+  const active = Boolean(b && b.activeEngine !== 'dsh-native')
+  useEffect(() => { if (active) ensureStyles() }, [active])
+  if (!active) return null
+  return <span className="f-sico" title={`ACP：${b.engineLabel}`}><IconEngine family={b.family} size={12} /></span>
 }
 
 export const createInlineAlert = ({ store }) => function AcpInlineAlert({ sessionId }) {

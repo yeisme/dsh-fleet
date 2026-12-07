@@ -1,8 +1,8 @@
 {
   "name": "dsh-fleet",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
-  "description": "Minimal DSH plugin: T3 Code x Cindy ACP conversations + push-driven zero-write Herdr external agent workbench.",
+  "description": "Commercial DSH plugin: Cindy-grade 0ms ACP conversations, T3 Code external agent workbench, interactive Git Diff review/commit, and live diagnostics.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
