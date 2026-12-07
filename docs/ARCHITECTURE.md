@@ -32,11 +32,11 @@
 
 | 指标 | 硬上限 / 目标 | v0.4.0 基线 | v0.4.1 实测 |
 | --- | --- | --- | --- |
-| 总代码量 (`server/` + `client/` + `shared/`) | **≤ 6,000 行** | 4,906 行 | **5,566 行**（`server/` 3,760 + `client/` 1,606 + `shared/` 200） |
+| 总代码量 (`server/` + `client/` + `shared/`) | **≤ 6,000 行** | 4,906 行 | **5,567 行**（`server/` 3,760 + `client/` 1,607 + `shared/` 200） |
 | 服务端源码量 (`server/`) | **≤ 3,800 行** | 3,480 行 | **3,760 行（12 文件）** |
-| 前端源码量 (`client/`) | **≤ 1,750 行** | 1,226 行 | **1,606 行（9 文件）** |
-| `client.js` 打包体积 | **≤ 95 KB**（硬上限 256 KB） | 71,764 B | **93,502 B**（91.31 KiB，sha `f9a33f5e`） |
-| `client/styles.css` 体积 | **≤ 14.5 KB**（硬上限 18 KB） | 10,241 B | **13,846 B**（13.52 KiB） |
+| 前端源码量 (`client/`) | **≤ 1,750 行** | 1,226 行 | **1,607 行（9 文件）** |
+| `client.js` 打包体积 | **≤ 95 KB**（硬上限 256 KB） | 71,764 B | **93,526 B**（91.33 KiB，sha `4c165bac`） |
+| `client/styles.css` 体积 | **≤ 14.5 KB**（硬上限 18 KB） | 10,241 B | **13,870 B**（13.54 KiB） |
 | 每页 SSE 连接数 | **1 条**多路复用 | 1 条 | **1 条**（`/plugin/fleet/stream`） |
 | 切引擎响应 (`DSH ↔ AGY`) | **< 5 ms** 乐观切换 | 4.9 ms | **< 5 ms**（含热池状态标识） |
 | 100 条 AGY 历史查询 | **< 10 ms** 热查 | 1.51 ms 热 | **< 2 ms** 热查 |
@@ -46,7 +46,7 @@
 
 ```text
 index.js                  DSH Host 入口（转发至 server/index.js）
-client.js                 构建产物（93,502 B，唯一经典脚本工厂，exports: { inject, apply }）
+client.js                 构建产物（93,526 B，唯一经典脚本工厂，exports: { inject, apply }）
 README.md                 商业级产品文档（安装、快捷键、基准、安全与架构说明）
 scripts/build.mjs         确定性 Bun 打包器 + 体积 / Host Seed / JSX / CSS 守卫
 server/ (3,760 LOC)
@@ -55,7 +55,7 @@ server/ (3,760 LOC)
   acp/ (2,088 LOC)        adapter.js (735), history.js (320), pool.js (297), client.js (247),
                           handoff.js (217), transcript-decoder.js (187), discovery.js (85)
   herdr/ (1,164 LOC)      transport.js (559), hub.js (423), tailer.js (182)（严格零写入 DSH）
-client/ (1,606 LOC)
+client/ (1,607 LOC)
   main.js                 8 个宿主槽位、Toast Portal、上下文菜单、Cmd+K 快捷键、/fleet-* 路由 (125 LOC)
   sdk.js                  唯一 HTTP / 多路复用 SSE 客户端出口 (61 LOC)
   store.js                统一 useSyncExternalStore + 0ms 乐观状态 + Toast 队列 (116 LOC)
@@ -64,7 +64,7 @@ client/ (1,606 LOC)
   workbench.jsx           T3 Code 三段式工作台：Inbox 悬停快捷操作、离线引导卡、实时 Diff 胶囊与圆角输入框 (310 LOC)
   inspector.jsx           右侧滑出抽屉：双栏行号 Diff、逐文件两步还原、底部 Git Commit 栏与 ANSI SGR 渲染 (187 LOC)
   palette.jsx             统一 ⌘K 5 视图命令面板 + 系统运行态 3 卡片诊断 + 热池释放 + 逐引擎探测 (373 LOC)
-  styles.css              Light / Dark DSH 语义 Token 样式 (102 LOC / 13,846 B)
+  styles.css              Light / Dark DSH 语义 Token 样式 (103 LOC / 13,870 B)
 shared/ (200 LOC)         attention.js (123 LOC), approval-options.js (77 LOC)
 test/                     acp-unified.test.mjs, herdr-push.test.mjs,
                           history-handoff.test.mjs, server-hygiene.test.mjs
