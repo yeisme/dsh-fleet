@@ -124,13 +124,11 @@ export class AcpRuntime {
   }
 
   _persist() {
-    try {
-      const sessions = Object.fromEntries([...this.bindings.entries()].filter(([sid, e]) => !e.legacy && !sid.startsWith('fleet-acp-')))
-      writeJsonAtomic(this.storeFile, { version: 1, updatedAt: Date.now(), sessions })
-    } catch {}
+    clearImmediate(this._persistTimer); this._persistTimer = null
+    try { writeJsonAtomic(this.storeFile, { version: 1, updatedAt: Date.now(), sessions: Object.fromEntries([...this.bindings.entries()].filter(([sid, e]) => !e.legacy && !sid.startsWith('fleet-acp-'))) }) } catch {}
   }
 
-  _commit(sessionId) { this._persist(); const snap = this.getBinding(sessionId); this._notify('binding', snap); return snap }
+  _commit(sessionId) { if (!this._persistTimer) { this._persistTimer = setImmediate(() => this._persist()); this._persistTimer.unref?.() } const snap = this.getBinding(sessionId); this._notify('binding', snap); return snap }
 
   attachHostServices() {
     if (!this.ctx?.inject) return
@@ -181,16 +179,19 @@ export class AcpRuntime {
   subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn) }
   _notify(type, payload) { for (const fn of this.listeners) { try { fn({ type, payload, ts: Date.now() }) } catch {} } }
 
-  listPresets() {
-    return discoverPresets({ customAcp: this.configStore.load().customAcp, dataDir: this.dataDir })
-      .map((p) => { const c = this.pool.getCachedCatalog(p.id); return c ? { ...p, cachedCatalog: c } : p })
+  listPresets({ force = false } = {}) {
+    const customAcp = this.configStore.load().customAcp, key = JSON.stringify(customAcp), now = Date.now()
+    if (force || !this._presetCache || this._presetCache.key !== key || (now - this._presetCache.at) > 5000) {
+      this._presetCache = { key, at: now, list: discoverPresets({ customAcp, dataDir: this.dataDir }) }
+    }
+    return this._presetCache.list.map((p) => { const c = this.pool.getCachedCatalog(p.id); return c ? { ...p, cachedCatalog: c } : p })
   }
 
   async probePresetById(id) {
-    const preset = this.listPresets().find((p) => p.id === id)
+    const preset = this.listPresets({ force: true }).find((p) => p.id === id)
     if (!preset) throw httpErr(`Unknown ACP preset: ${id}`, 404)
     const res = await probePreset(preset, { dataDir: this.dataDir, pool: this.pool })
-    this._notify('presets', this.listPresets())
+    this._notify('presets', this.listPresets({ force: true }))
     return res
   }
 
@@ -243,6 +244,7 @@ export class AcpRuntime {
     const llm = this.hostServices.llm
     if (!llm || typeof llm.registerAdapter !== 'function') return
     const providers = this.listPresets().filter((p) => p.installed).map((p) => providerForPreset(p.id))
+    this._registeredProviders = new Set(providers)
     if (this.adapterHandle?.replace) { try { this.adapterHandle.replace(providers); return } catch {} }
     if (providers.length) try { this.adapterHandle = llm.registerAdapter(providers, this.createLlmAdapter()) } catch {}
   }
@@ -415,7 +417,7 @@ export class AcpRuntime {
 
     const preset = this.listPresets().find((p) => p.id === targetEngine && p.installed)
     if (!preset) throw httpErr(`目标 ACP 引擎未安装：${targetEngine}`, 400)
-    this.refreshAdapterRoutes()
+    if (!this._registeredProviders?.has(providerForPreset(preset.id))) this.refreshAdapterRoutes()
     const cat = this._bestCatalog(binding, preset.id)
     const { selectedModel, baseEntry, selectedEffort } = pickModelAndEffort(cat, preset.id, modelId, reasoningEffort)
     const nextSel = { provider: providerForPreset(preset.id), model: selectedModel, ...(selectedEffort ? { reasoningEffort: selectedEffort } : {}) }
@@ -628,6 +630,7 @@ export class AcpRuntime {
   }
 
   async disposeAll() {
+    if (this._persistTimer) this._persist()
     for (const fn of this.legacyCleanups.splice(0)) { try { fn() } catch {} }
     await this.pool.disposeAll()
   }
