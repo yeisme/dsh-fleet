@@ -129,8 +129,11 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
     if (!text || isRO || st.busy || run.archived) return
     void exec('broadcast', async () => {
       const r = await sdk.actRun(run.id, { action: 'broadcast', text })
-      const sent = Array.isArray(r?.results) ? r.results.filter((x) => x.ok).length : lanes.length
-      if (r?.run) store.upsertRun(r.run); up({ bcast: '' }); store.toast(sent ? `已向 ${sent} 条泳道广播指令` : '暂无在线泳道接收广播', sent ? 'ok' : 'info')
+      const res = Array.isArray(r?.results) ? r.results : []
+      const sent = res.filter((x) => x.ok).length, fail = res.find((x) => x && x.ok === false && x.error)
+      if (r?.run) store.upsertRun(r.run); up({ bcast: '' })
+      if (!sent && fail) { up({ err: fail.error }); store.toast(fail.error, 'err') }
+      else store.toast(sent ? `已向 ${sent} 条泳道广播指令${fail ? '（部分失败）' : ''}` : '暂无在线泳道接收广播', sent ? (fail ? 'info' : 'ok') : 'info')
     })
   }
   const doInterrupt = () => !isRO && !st.busy && void exec('interrupt', async () => {
@@ -139,9 +142,11 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
   })
   const doCleanup = () => !isRO && !st.busy && void exec('cleanup', async () => {
     const r = await sdk.actRun(run.id, { action: 'cleanup', confirmed: true, closePanes: true, removeWorktrees: st.rmWt })
+    const fail = (r?.results || []).find((x) => x && x.ok === false && x.error)
     if (r?.run) store.upsertRun(r.run); up({ cleanOpen: false, rmWt: false })
     void store.refreshHerdr(); void store.refreshRuns()
-    store.toast(st.rmWt ? '已清理编排窗格并移除关联 Worktree' : '已清理编排窗格', 'ok')
+    if (fail) { up({ err: fail.error }); store.toast(`清理失败：${fail.error}`, 'err') }
+    else store.toast(st.rmWt ? '已清理编排窗格并移除关联 Worktree' : '已清理编排窗格', 'ok')
   })
   const doDelete = () => !isRO && !st.busy && void exec('delete', async () => {
     await sdk.deleteRun(run.id); store.removeRun(run.id); store.toast('已删除编排记录', 'ok')
@@ -221,7 +226,7 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
               <article key={lane.id || lane.name} className={`f-lcard${vis.warn ? ' f-lcard--warn' : ''}${selDiff ? ' f-lcard--sel' : ''}`}>
                 <div className="f-r f-btw">
                   <div className="f-r f-hd-l"><Dot s={vis.dot} /><IconEngine family={lane.kind || live?.family || 'custom'} size={14} /><strong className="f-tr" title={lane.name}>{lane.name}</strong></div>
-                  <span className={vis.cls}>{vis.label}</span>
+                  <span className={`${vis.cls} f-hd-r`}>{vis.label}</span>
                 </div>
                 <div className="f-r f-w">
                   {isWt && <span className="f-wt">WT</span>}
@@ -239,8 +244,8 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
                   </div>
                 )}
                 <div className="f-lfoot">
-                  <span className="f-m f-tr" title={lane.cwd || live?.cwd || ''}>{live ? cleanAgentTitle(live) : (lane.title || shortPath(lane.cwd) || '等待分配窗格')}</span>
-                  <div className="f-r">
+                  <span className="f-m f-tr f-hd-l" title={lane.cwd || live?.cwd || ''}>{live ? cleanAgentTitle(live) : (lane.title || shortPath(lane.cwd) || '等待分配窗格')}</span>
+                  <div className="f-r f-hd-r">
                     <Btn disabled={!lane.uid} onClick={() => onOpenLane(lane)}>打开会话</Btn>
                     <Btn on={selDiff} disabled={!lane.uid} onClick={() => onDiffLane(lane)}><Glyph name="diff" size={11} />看 Diff{filesN > 0 ? ` · ${filesN}` : ''}</Btn>
                   </div>

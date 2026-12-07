@@ -8,7 +8,6 @@ import { useFleetStore } from './store.js'
 const TABS = [['jump', '快速跳转'], ['import', '导入历史'], ['handoff', '交接分叉'], ['create', '新建 Agent'], ['settings', '设置']]
 const ENGS = [['all', '全部'], ['agy', 'AGY'], ['claude', 'Claude'], ['codex', 'Codex']]
 const KINDS = [['agy', 'AGY'], ['claude', 'Claude'], ['codex', 'Codex'], ['pi', 'Pi'], ['opencode', 'OpenCode'], ['shell', 'Shell']]
-const LANE_KINDS = KINDS.slice(0, 5)
 const POLS = [['read-only', '只读观察', '仅查看，禁止写入'], ['dsh-only', '仅限 DSH', '仅允许 DSH 界面交互'], ['all', '全部放行', '允许界面与扩展控制']]
 const VIEWS = [['import', 'dsh', '导入历史对话', '导入'], ['handoff', 'agy', '交接与分叉', '交接'], ['create', 'codex', '新建 Agent / Worktree', '新建'], ['settings', 'custom', '设置与集成自检', '设置']]
 const dl = (n, t, m = 'text/markdown') => { const u = URL.createObjectURL(new Blob([t], { type: `${m};charset=utf-8` })), a = Object.assign(document.createElement('a'), { href: u, download: n }); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 999) }
@@ -298,10 +297,12 @@ function CreateView({ store, snap, getLayout }) {
             <Card title={`并行泳道（${p.lanes.length} / 6）`} right={<Btn disabled={p.lanes.length >= 6} onClick={addLane}><Glyph name="plus" size={11} />添加泳道</Btn>}>
               {p.lanes.map((l, i) => (
                 <div key={l._k} className="f-lrow">
-                  <div className="f-r f-btw f-w">
-                    <Field cls="sm f-lnm" ph={`泳道 ${i + 1}`} v={l.name} set={(name) => patchLane(i, { name })} required />
-                    <div className="f-ps sm">
-                      {LANE_KINDS.map(([id, lbl]) => <Pill key={id} on={l.kind === id} onClick={() => patchLane(i, { kind: id })}>{lbl}</Pill>)}
+                  <div className="f-r f-btw">
+                    <div className="f-r f-w f-g">
+                      <Field cls="sm f-lnm" ph={`泳道 ${i + 1}`} v={l.name} set={(name) => patchLane(i, { name })} required />
+                      <div className="f-ps sm">
+                        {KINDS.map(([id, lbl]) => <Pill key={id} on={l.kind === id} onClick={() => patchLane(i, { kind: id })}>{lbl}</Pill>)}
+                      </div>
                     </div>
                     <Btn icon xs title="移除泳道" disabled={p.lanes.length <= 1} onClick={() => rmLane(i)}><Glyph name="close" size={11} /></Btn>
                   </div>

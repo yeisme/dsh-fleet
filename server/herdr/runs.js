@@ -207,13 +207,17 @@ export class FleetRunManager {
         const isMainRepo = Boolean(run.repoCwd && checkoutPath && path.resolve(checkoutPath) === path.resolve(run.repoCwd))
         const isLinked = Boolean(lane.workspaceId) && !isMainRepo && (wt ? wt.isLinkedWorktree === true : Boolean(run.createWorktrees))
         const rec = { laneId: lane.id, uid: lane.uid, closed: false, worktreeRemoved: false, ok: true, error: null }
-        if (closePanes && agent && lane.uid) {
-          try { await this.hub.manage({ action: 'close-pane', uid: lane.uid, confirmed: true, origin: effOrigin, skipStateRefresh: true }); rec.closed = true }
-          catch (err) { rec.ok = false; rec.error = String(err?.message ?? err) }
+        if (removeWorktrees && isLinked) {
+          if (removedWorkspaces.has(lane.workspaceId)) { rec.worktreeRemoved = true; rec.closed = true }
+          else {
+            try {
+              await removeWorktree(machine, { workspaceId: lane.workspaceId, path: checkoutPath, force: true })
+              removedWorkspaces.add(lane.workspaceId); rec.worktreeRemoved = true; rec.closed = true
+            } catch (err) { rec.ok = false; rec.error = String(err?.message ?? err) }
+          }
         }
-        if (removeWorktrees && isLinked && !removedWorkspaces.has(lane.workspaceId)) {
-          removedWorkspaces.add(lane.workspaceId)
-          try { await removeWorktree(machine, { workspaceId: lane.workspaceId, path: checkoutPath }); rec.worktreeRemoved = true }
+        if (closePanes && !rec.worktreeRemoved && agent && lane.uid) {
+          try { await this.hub.manage({ action: 'close-pane', uid: lane.uid, confirmed: true, origin: effOrigin, skipStateRefresh: true }); rec.closed = true }
           catch (err) { rec.ok = false; rec.error = rec.error ? `${rec.error}; ${String(err?.message ?? err)}` : String(err?.message ?? err) }
         }
         results.push(rec)

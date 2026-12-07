@@ -102,11 +102,24 @@ function startMockHerdrRunServer(socketPath, state) {
           reply({ ok: true })
         } else if (req.method === 'pane.close') {
           const pid = req.params?.pane_id
+          const closedAg = state.snapshot.agents.find((a) => a.pane_id === pid) || (state.snapshot.panes || []).find((p) => p.pane_id === pid)
           state.snapshot.agents = state.snapshot.agents.filter((a) => a.pane_id !== pid)
+          if (Array.isArray(state.snapshot.panes)) state.snapshot.panes = state.snapshot.panes.filter((p) => p.pane_id !== pid)
+          if (closedAg?.workspace_id) {
+            const hasMore = state.snapshot.agents.some((a) => a.workspace_id === closedAg.workspace_id)
+              || (state.snapshot.panes || []).some((p) => p.workspace_id === closedAg.workspace_id)
+            if (!hasMore) state.snapshot.workspaces = state.snapshot.workspaces.filter((w) => w.workspace_id !== closedAg.workspace_id)
+          }
           reply({ ok: true })
         } else if (req.method === 'worktree.remove') {
           const wsId = req.params?.workspace_id
+          if (!state.snapshot.workspaces.some((w) => w.workspace_id === wsId)) {
+            fail('workspace_not_found', `workspace ${wsId} already closed`)
+            continue
+          }
           state.snapshot.workspaces = state.snapshot.workspaces.filter((w) => w.workspace_id !== wsId)
+          state.snapshot.agents = state.snapshot.agents.filter((a) => a.workspace_id !== wsId)
+          if (Array.isArray(state.snapshot.panes)) state.snapshot.panes = state.snapshot.panes.filter((p) => p.workspace_id !== wsId)
           reply({ ok: true })
         } else {
           reply({ ok: true })
@@ -382,12 +395,26 @@ test('FleetRunManager: parallel launch, partial receipts, atomic persistence, en
     state.snapshot.agents[0].completion_seq = 0
     await hub.getState()
 
-    // 5. broadcast sends agent.prompt to all live lanes; interrupt sends ctrl+c ONLY to running lanes
+    // 5. broadcast sends agent.prompt to agent lanes & pane.send_input to shell lanes; interrupt sends ctrl+c ONLY to running lanes
     mock.rpcLog.length = 0
     const bc = await mgr.runAction(run.id, { action: 'broadcast', text: 'Check lint now', origin: 'dsh' })
     assert.equal(bc.results.length, 2)
     assert.ok(bc.results.every((r) => r.ok === true))
     assert.equal(mock.rpcLog.filter((r) => r.method === 'agent.prompt' && r.params.text === 'Check lint now').length, 2)
+
+    // Verify shell lane (isShell: true in snapshot.panes) broadcasts via pane.send_input instead of agent.prompt
+    const savedAgent1 = state.snapshot.agents.pop()
+    state.snapshot.panes = [{ pane_id: savedAgent1.pane_id, workspace_id: savedAgent1.workspace_id, label: 'shell-lane', cwd: repoDir, revision: 4 }]
+    await hub.getState()
+    mock.rpcLog.length = 0
+    const bcShell = await mgr.runAction(run.id, { action: 'broadcast', text: 'echo hi', origin: 'dsh' })
+    assert.equal(bcShell.results.length, 2)
+    assert.ok(bcShell.results.every((r) => r.ok === true))
+    assert.equal(mock.rpcLog.filter((r) => r.method === 'agent.prompt' && r.params.target === lane0.paneId).length, 1)
+    assert.equal(mock.rpcLog.filter((r) => r.method === 'pane.send_input' && r.params.pane_id === lane1.paneId && r.params.text === 'echo hi' && r.params.keys?.[0] === 'enter').length, 1)
+    delete state.snapshot.panes
+    state.snapshot.agents.push(savedAgent1)
+    await hub.getState()
 
     mock.rpcLog.length = 0
     const intr = await mgr.runAction(run.id, { action: 'interrupt', origin: 'dsh' })
@@ -425,10 +452,19 @@ test('FleetRunManager: parallel launch, partial receipts, atomic persistence, en
     const cleaned = await mgr.runAction(run.id, { action: 'cleanup', confirmed: true, closePanes: true, removeWorktrees: true })
     assert.equal(cleaned.run.archived, true)
     assert.equal(mgr.getActiveRunCount(), 0)
-    assert.equal(mock.rpcLog.filter((r) => r.method === 'pane.close').length, 2)
+    assert.ok(cleaned.results.every((r) => r.ok === true), `cleanup results must all succeed: ${JSON.stringify(cleaned.results)}`)
+    assert.equal(cleaned.results[0].worktreeRemoved, true)
+    assert.equal(cleaned.results[0].closed, true)
+    assert.equal(cleaned.results[1].worktreeRemoved, false)
+    assert.equal(cleaned.results[1].closed, true)
     const wtRemoves = mock.rpcLog.filter((r) => r.method === 'worktree.remove')
+    const paneCloses = mock.rpcLog.filter((r) => r.method === 'pane.close')
     assert.equal(wtRemoves.length, 1, 'must remove ONLY the linked worktree, NEVER main repo')
     assert.equal(wtRemoves[0].params.workspace_id, lane0.workspaceId)
+    assert.equal(wtRemoves[0].params.force, true, 'worktree.remove must pass force:true so dirty worktrees are removed cleanly')
+    assert.equal(paneCloses.length, 1, 'pane.close must run only for non-worktree lane (worktree.remove closes its workspace)')
+    assert.equal(paneCloses[0].params.pane_id, lane1.paneId)
+    assert.ok(mock.rpcLog.indexOf(wtRemoves[0]) < mock.rpcLog.indexOf(paneCloses[0]), 'worktree.remove must execute before pane.close')
 
     // 9. deleteRun removes metadata cleanly
     const del = mgr.deleteRun(run.id)

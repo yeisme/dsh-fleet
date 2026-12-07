@@ -279,7 +279,7 @@ export function validateActionPayload({ kind, text, keys }) {
   }
 }
 
-export async function executeAction(machine, { paneId, kind, text, keys, expectRevision }) {
+export async function executeAction(machine, { paneId, kind, text, keys, expectRevision, isShell = false }) {
   validateActionPayload({ kind, text, keys })
   const m = resolveMachine(machine)
   if (expectRevision !== undefined && expectRevision !== null) {
@@ -289,8 +289,9 @@ export async function executeAction(machine, { paneId, kind, text, keys, expectR
     if (!target) throw httpErr(`Pane not found: ${paneId}`, 404)
     if (Number(expectRevision) !== target.revision) throw httpErr('Pane revision changed; refresh and retry', 409, { code: 'revision_conflict', currentRevision: target.revision })
   }
-  // Strictly omit `wait` on `agent.prompt` per Herdr v22 schema
-  if (kind === 'prompt') await callRpc(m, 'agent.prompt', { target: paneId, text: String(text) })
+  // Strictly omit `wait` on `agent.prompt` per Herdr v22 schema; shell panes use `pane.send_input`
+  if (kind === 'prompt' && isShell) await callRpc(m, 'pane.send_input', { pane_id: paneId, text: String(text), keys: ['enter'] })
+  else if (kind === 'prompt') await callRpc(m, 'agent.prompt', { target: paneId, text: String(text) })
   else if (kind === 'text') await callRpc(m, 'pane.send_text', { pane_id: paneId, text: String(text) })
   else if (kind === 'keys') await callRpc(m, 'pane.send_keys', { pane_id: paneId, keys: keys.map((k) => String(k).trim()) })
   else if (Array.isArray(keys) && keys.length > 0) await callRpc(m, 'pane.send_keys', { pane_id: paneId, keys: keys.map((k) => String(k).trim()) })

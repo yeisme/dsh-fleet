@@ -365,7 +365,7 @@ export class HerdrHub {
       const { agent, hostCfg } = this._findAgentAndHost(uid)
       if (!agent) throw httpErr(`External agent not found: ${uid}`, 404)
       if (agent.remote && !hostCfg) throw httpErr(`SSH host disabled or not configured: ${agent.machineId}`, 404, { code: 'remote_disabled' })
-      await executeAction(hostCfg, { paneId: agent.paneId, kind, text, keys, expectRevision })
+      await executeAction(hostCfg, { paneId: agent.paneId, kind, text, keys, expectRevision, isShell: Boolean(agent.isShell) })
     } catch (err) { if (err?.statusCode === 409) rollback(); throw err }
     this.frameMeta.delete(uid)
     if (this.watchedUids.has(uid)) {
