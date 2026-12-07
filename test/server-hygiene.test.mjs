@@ -1,0 +1,345 @@
+/**
+ * v0.4 Server Integration, Multiplexed SSE, Auth, Slash Command & Hygiene Gates.
+ */
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import http from 'node:http'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { createBindingStore, createConfigStore, readJsonFailClosed, writeJsonAtomic } from '../server/config.js'
+import { apply as applyHost, fleetDataDir, resolveDshHome } from '../server/index.js'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+}
+
+function startMockHerdrSocket(sockPath) {
+  let screenText = 'INITIAL_PANE_SCREEN'
+  let revision = 1
+  const eventSubscribers = new Set()
+
+  const server = net.createServer((conn) => {
+    let buf = ''
+    conn.on('data', (chunk) => {
+      buf += chunk.toString('utf8')
+      let idx
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim()
+        buf = buf.slice(idx + 1)
+        if (!line) continue
+        let req
+        try { req = JSON.parse(line) } catch { continue }
+        const { id, method, params } = req
+        const reply = (result) => conn.write(`${JSON.stringify({ id, result })}\n`)
+        if (method === 'session.snapshot') {
+          reply({
+            type: 'session_snapshot',
+            snapshot: {
+              workspaces: [{ workspace_id: 'w1', label: 'demo', cwd: '/tmp/demo' }],
+              agents: [{
+                pane_id: 'p1', workspace_id: 'w1', tab_id: 'w1:t1',
+                agent: 'codex', display_agent: 'codex · demo', agent_status: 'idle',
+                cwd: '/tmp/demo', revision, completion_seq: revision,
+              }],
+            },
+          })
+        } else if (method === 'pane.read') {
+          reply({
+            type: 'pane_read',
+            read: { pane_id: params?.pane_id || 'p1', text: screenText, revision, source: params?.source || 'visible', truncated: false },
+          })
+        } else if (method === 'events.subscribe') {
+          reply({ type: 'subscription_started' })
+          eventSubscribers.add(conn)
+          conn.on('close', () => eventSubscribers.delete(conn))
+        } else {
+          reply({ ok: true })
+        }
+      }
+    })
+  })
+
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(sockPath, () => resolve({
+      setScreen(nextText, nextRev) { screenText = nextText; revision = nextRev },
+      pushEvent(ev) {
+        const line = `${JSON.stringify(ev)}\n`
+        for (const c of eventSubscribers) { try { c.write(line) } catch {} }
+      },
+      async close() {
+        for (const c of eventSubscribers) { try { c.destroy() } catch {} }
+        await new Promise((r) => server.close(() => r()))
+        try { fs.unlinkSync(sockPath) } catch {}
+      },
+    }))
+  })
+}
+
+function connectSse(baseUrl, query = '') {
+  const events = []
+  const waiters = []
+  let buffer = ''
+  const req = http.get(`${baseUrl}/plugin/fleet/stream${query}`)
+
+  const notify = () => {
+    for (let i = waiters.length - 1; i >= 0; i -= 1) {
+      const w = waiters[i]
+      const found = events.find(w.pred)
+      if (found) { waiters.splice(i, 1); clearTimeout(w.timer); w.resolve(found) }
+    }
+  }
+
+  const connected = new Promise((resolve, reject) => {
+    req.on('error', reject)
+    req.on('response', (res) => {
+      resolve({ statusCode: res.statusCode, headers: res.headers })
+      res.setEncoding('utf8')
+      res.on('data', (chunk) => {
+        buffer += chunk
+        let idx
+        while ((idx = buffer.indexOf('\n\n')) >= 0) {
+          const block = buffer.slice(0, idx)
+          buffer = buffer.slice(idx + 2)
+          if (!block.trim() || block.startsWith(':')) continue
+          let event = 'message', dataStr = ''
+          for (const line of block.split('\n')) {
+            if (line.startsWith('event:')) event = line.slice(6).trim()
+            else if (line.startsWith('data:')) dataStr += line.slice(5).trim()
+          }
+          try { events.push({ event, data: JSON.parse(dataStr) }) } catch {}
+          notify()
+        }
+      })
+    })
+  })
+
+  return {
+    connected,
+    events,
+    waitFor(pred, timeoutMs = 2000) {
+      const hit = events.find(pred)
+      if (hit) return Promise.resolve(hit)
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const idx = waiters.indexOf(entry)
+          if (idx >= 0) waiters.splice(idx, 1)
+          reject(new Error(`Timed out waiting for SSE event (seen: ${events.map((e) => e.event).join(', ')})`))
+        }, timeoutMs)
+        const entry = { pred, resolve, timer }
+        waiters.push(entry)
+      })
+    },
+    close() { req.destroy() },
+  }
+}
+
+async function httpJson(baseUrl, method, urlPath, { body, headers = {} } = {}) {
+  const payload = body === undefined ? null : (typeof body === 'string' ? body : JSON.stringify(body))
+  return new Promise((resolve, reject) => {
+    const req = http.request(`${baseUrl}${urlPath}`, {
+      method,
+      headers: {
+        ...(payload !== null ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {}),
+        ...headers,
+      },
+    }, (res) => {
+      const chunks = []
+      res.on('data', (c) => chunks.push(c))
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8')
+        let json = null
+        try { json = JSON.parse(text) } catch {}
+        resolve({ status: res.statusCode, json, text })
+      })
+    })
+    req.on('error', reject)
+    if (payload !== null) req.write(payload)
+    req.end()
+  })
+}
+
+test('config & binding stores isolate DSH_HOME, write atomically, and fail closed with backup on corruption', () => {
+  assert.equal(resolveDshHome({ DSH_HOME: '/tmp/custom-dsh' }), '/tmp/custom-dsh')
+  assert.equal(fleetDataDir({ DSH_HOME: '/tmp/custom-dsh' }), '/tmp/custom-dsh/fleet-v2')
+
+  const dir = makeTempDir('df-v04-cfg-')
+  try {
+    const cfgStore = createConfigStore(dir)
+    const saved = cfgStore.update({ writePolicy: 'read-only', sshHosts: [{ id: 's1', host: 'box.internal', enabled: true }] })
+    assert.equal(saved.writePolicy, 'read-only')
+    assert.equal(saved.sshHosts.length, 1)
+
+    const bStore = createBindingStore(dir)
+    const map = new Map([['fleet-acp-1', { sessionId: 'fleet-acp-1', presetId: 'agy-acp' }]])
+    bStore.saveAll(map)
+    assert.equal(bStore.loadAll().get('fleet-acp-1')?.presetId, 'agy-acp')
+
+    const corruptPath = path.join(dir, 'corrupt.json')
+    writeJsonAtomic(corruptPath, { ok: true })
+    fs.writeFileSync(corruptPath, '{broken json', 'utf8')
+    const res = readJsonFailClosed(corruptPath, { ok: false })
+    assert.equal(res.ok, false)
+    assert.ok(res.backupPath && fs.existsSync(res.backupPath), 'corrupt file must be backed up before error')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('server/index.js enforces 403 auth, health 0.4.0, multiplexed SSE + watch isolation + 0 lease on close, and /fleet-* commands (zero /export)', async () => {
+  const dir = makeTempDir('df-v04-srv-')
+  const sockPath = path.join(dir, 'herdr.sock')
+  const prevHome = process.env.DSH_HOME
+  const prevSock = process.env.HERDR_SOCKET
+  process.env.DSH_HOME = dir
+  process.env.HERDR_SOCKET = sockPath
+
+  const mockHerdr = await startMockHerdrSocket(sockPath)
+  let registeredRoute = null
+  const cleanups = []
+  const registeredCommands = []
+
+  const fakeCtx = {
+    connection: { requestRejection: (req) => (req.headers?.['x-deny'] ? 'denied' : undefined) },
+    webServer: { register: (entry) => { registeredRoute = entry; return () => {} } },
+    effect: (fn) => { const c = fn(); if (typeof c === 'function') cleanups.push(c) },
+    inject(deps, fn) {
+      if (deps.includes('commands')) {
+        fn({
+          commands: { register(def) { registeredCommands.push(def.name); return () => {} } },
+          effect: (cb) => { const c = cb(); if (typeof c === 'function') cleanups.push(c) },
+        })
+      }
+    },
+    logger: { warn: () => {}, info: () => {} },
+  }
+
+  let server = null
+  let sseA = null
+  let sseB = null
+  try {
+    applyHost(fakeCtx)
+    assert.equal(registeredRoute?.kind, 'prefix')
+    assert.equal(registeredRoute?.path, '/plugin/fleet')
+
+    // Slash commands: strictly non-colliding
+    assert.ok(registeredCommands.includes('fleet-import'))
+    assert.ok(registeredCommands.includes('fleet-handoff'))
+    assert.ok(registeredCommands.includes('fleet-engine'))
+    assert.equal(registeredCommands.includes('export'), false, 'MUST NOT register /export')
+
+    server = http.createServer((req, res) => void registeredRoute.handler(req, res))
+    await new Promise((r) => server.listen(0, '127.0.0.1', r))
+    const { port } = server.address()
+    const baseUrl = `http://127.0.0.1:${port}`
+
+    // Auth guard 403 across endpoints
+    for (const p of ['/plugin/fleet/health', '/plugin/fleet/config', '/plugin/fleet/stream', '/plugin/fleet/acp/presets', '/plugin/fleet/herdr/state']) {
+      const denied = await httpJson(baseUrl, 'GET', p, { headers: { 'x-deny': '1' } })
+      assert.equal(denied.status, 403, `${p} must return 403 when connection rejects`)
+    }
+    const deniedWatch = await httpJson(baseUrl, 'POST', '/plugin/fleet/watch', { body: { clientId: 'x', uid: 'local:p1' }, headers: { 'x-deny': '1' } })
+    assert.equal(deniedWatch.status, 403)
+
+    // Health version 0.4.0 & 404
+    const health0 = await httpJson(baseUrl, 'GET', '/plugin/fleet/health')
+    assert.equal(health0.status, 200)
+    assert.equal(health0.json.ok, true)
+    assert.equal(health0.json.version, '0.4.0')
+    assert.equal(health0.json.activeViewports, 0)
+
+    const notFound = await httpJson(baseUrl, 'GET', '/plugin/fleet/does-not-exist')
+    assert.equal(notFound.status, 404)
+
+    // PUT /config updates config and returns presets
+    const putCfg = await httpJson(baseUrl, 'PUT', '/plugin/fleet/config', { body: { writePolicy: 'all' } })
+    assert.equal(putCfg.status, 200)
+    assert.equal(putCfg.json.config.writePolicy, 'all')
+    assert.ok(Array.isArray(putCfg.json.presets))
+
+    // Connect two multiplexed SSE streams (explicit clientId + auto-generated clientId)
+    sseA = connectSse(baseUrl, '?clientId=client-a')
+    sseB = connectSse(baseUrl, '')
+    assert.equal((await sseA.connected).statusCode, 200)
+    assert.equal((await sseB.connected).statusCode, 200)
+
+    const snapA = await sseA.waitFor((e) => e.event === 'acp:snapshot')
+    assert.ok(Array.isArray(snapA.data.presets) && Array.isArray(snapA.data.bindings))
+    const stateA = await sseA.waitFor((e) => e.event === 'herdr:state')
+    assert.equal(stateA.data.localOnline, true)
+    assert.equal(stateA.data.agents.length, 1)
+    assert.equal(stateA.data.agents[0].uid, 'local:p1')
+
+    await sseB.waitFor((e) => e.event === 'acp:snapshot')
+    await sseB.waitFor((e) => e.event === 'herdr:state')
+
+    // POST /watch for client-a -> immediate herdr:frame push + activeViewports = 1; client-b gets ZERO frames
+    const watchRes = await httpJson(baseUrl, 'POST', '/plugin/fleet/watch', { body: { clientId: 'client-a', uid: 'local:p1' } })
+    assert.equal(watchRes.status, 200)
+    assert.equal(watchRes.json.ok, true)
+    assert.equal(watchRes.json.frame.uid, 'local:p1')
+    assert.match(watchRes.json.frame.screen, /INITIAL_PANE_SCREEN/)
+
+    const frame1 = await sseA.waitFor((e) => e.event === 'herdr:frame' && /INITIAL_PANE_SCREEN/.test(e.data.screen))
+    assert.equal(frame1.data.uid, 'local:p1')
+    assert.equal((await httpJson(baseUrl, 'GET', '/plugin/fleet/health')).json.activeViewports, 1)
+
+    // Live Herdr push event reaches ONLY client-a (not client-b)
+    mockHerdr.setScreen('UPDATED_PUSH_SCREEN', 2)
+    mockHerdr.pushEvent({ type: 'pane.scroll_changed', pane_id: 'p1' })
+    const frame2 = await sseA.waitFor((e) => e.event === 'herdr:frame' && /UPDATED_PUSH_SCREEN/.test(e.data.screen))
+    assert.equal(frame2.data.revision, 2)
+    assert.equal(sseB.events.filter((e) => e.event === 'herdr:frame').length, 0, 'non-watching client must not receive herdr:frame')
+
+    // Disconnect client-a -> activeViewports strictly returns to 0
+    sseA.close()
+    sseA = null
+    let leases = -1
+    for (let i = 0; i < 40; i += 1) {
+      leases = (await httpJson(baseUrl, 'GET', '/plugin/fleet/health')).json.activeViewports
+      if (leases === 0) break
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    assert.equal(leases, 0, 'activeViewports must return to 0 immediately when watching SSE closes')
+
+    sseB.close()
+    sseB = null
+  } finally {
+    try { sseA?.close() } catch {}
+    try { sseB?.close() } catch {}
+    for (const c of cleanups.reverse()) { try { c() } catch {} }
+    if (server) await new Promise((r) => server.close(() => r()))
+    await mockHerdr.close()
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    if (prevSock === undefined) delete process.env.HERDR_SOCKET
+    else process.env.HERDR_SOCKET = prevSock
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('deleted v0.2/v0.3 legacy server modules are gone and server/herdr/* preserves zero-write invariant', () => {
+  const deleted = [
+    'server/acp/bridge.js',
+    'server/acp/llm-adapter.js',
+    'server/herdr/socket.js',
+    'server/herdr/ssh.js',
+    'server/herdr/manager.js',
+    'server/herdr/transcripts.js',
+  ]
+  for (const rel of deleted) {
+    assert.equal(fs.existsSync(path.join(ROOT, rel)), false, `${rel} must remain deleted`)
+  }
+
+  const herdrDir = path.join(ROOT, 'server/herdr')
+  for (const name of fs.readdirSync(herdrDir).filter((f) => f.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(herdrDir, name), 'utf8')
+    assert.equal(/acp\/(adapter|pool|client|history|handoff|bridge)/.test(src), false, `server/herdr/${name} must never import ACP`)
+    assert.equal(/sessionPersistence|workspaceRegistry|attachSession|sessions\.prepare/.test(src), false, `server/herdr/${name} must never touch DSH session/workspace stores`)
+  }
+})
