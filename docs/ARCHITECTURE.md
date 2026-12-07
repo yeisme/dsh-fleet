@@ -1,75 +1,115 @@
-# dsh-fleet v0.5.0 架构规范
+# dsh-fleet v0.6.0 架构
 
-## 1. 产品定位（统一 ACP 内核 · 并行 Fleet 编排 · 一键 Commit/Push/PR · Linear × T3 Code × Cindy 商业级体验）
+在 DSH 对话里切换引擎时，宿主继续持有会话并选择模型。在外部 Agent 工作台里切换窗格时，浏览器只更换 Herdr 观察租约。两条路径共享一次宿主鉴权和一条 SSE 连接，各自拥有独立的状态与写入边界。消息格式和错误处理见 [技术规格](SPEC.md)。
 
-1. **统一原生 ACP 轨道（`AcpRuntime` + `AcpProcessPool` + `HistoryIndex`）**：
-   - 收口至 DSH 官方 **`ctx.llm.registerAdapter` + `ctx.agents.create`**（`server/acp/adapter.js`），保留只读兼容垫片平滑承接历史 `fleet-acp-*` 会话；
-   - 内置四大 ACP 引擎：**Antigravity (`agy acp`)**、**Claude Code ACP**、**Codex ACP**、**OpenCode ACP** 及用户自定义 ACP 命令（显式排除 `dsh acp` 自递归，全部 `shell: false`）；
-   - **按需常驻热进程池 + 目录缓存（`server/acp/pool.js`）**：按 `${presetId}::${canonicalCwd}` 复用常驻子进程（上限 4 个、闲置 10 分钟回收），目录持久化至 `catalog-cache.json`；`acp:presets` 标注 `warmReady` 与 `hasCachedCatalog`；支持 **Cindy 式 `< 5ms` 乐观引擎热切**、一键释放热池（`POST /plugin/fleet/acp/pool/flush`）与重置外部线程上下文（`POST /plugin/fleet/acp/sessions/:id/reset-thread`）；
-   - 严格暴露 `LlmResolvedModelInfo`（`context: { contextWindow: 200_000 }`, `defaultMaxTokens: 16_384`, `inputModalities: ['text', 'image']`）、`maxAttempts: 1`、结构化工具审计行（严格置于 reasoning 块内，绝不发未执行 `tool-call`）、隔离辅助 `purpose`、权限审批桥接 DSH `ctx.approval`；
-   - **mtime 增量内存历史索引（`server/acp/history.js`）**：后台预热 AGY / Claude / Codex 本地记录，热查询 `< 2ms`，显式 `live=1` 合并 ACP `session/list`；
-   - **便携交接与分叉（`server/acp/handoff.js`）**：12 KiB Handoff 摘要、Delta 纠偏、便携 JSON (`dsh-fleet-chat.v1`) / Markdown 导出与 2 MiB 上传导入、本机 `agy acp` 派发及无冲突 `/fleet-import`、`/fleet-handoff`、`/fleet-engine` 命令。
+## 组件与数据流
 
-2. **推送驱动外部 Agent 轨道（`HerdrHub` + `TranscriptTailer` + 统一 `transport.js`）**：
-   - **事件推送取代轮询（`server/herdr/hub.js`）**：单条常驻本机 Unix Socket 订阅 Herdr v22 原生 `events.subscribe`（30ms 突发合并），远程 SSH 主机按需低频同步（禁用主机绝不回退本机）；
-   - **字节偏移增量尾读（`server/herdr/tailer.js`）**：强身份绑定（`realpathSync` 限定 `~/.claude|~/.codex|~/.gemini|~/.pi`）+ `fs.watch` 仅读追加字节，断开即释放 watcher；
-   - **交互式 Git Diff 审阅与一键 Commit / Push / PR（`server/herdr/transport.js` + `hub.js`）**：2 秒每 `cwd` 缓存 `diffSummary`（`{ branch, changedCount, added, removed, pr }`）随 `herdr:frame` 实时推送；`POST /plugin/fleet/herdr/git` 支持 `commit`、`revert-file`、`push`、`create-pr` 与 `commit-push-pr`（严格 `execFile` + `shell: false` + 相对路径越界校验 + `confirmed: true` 二次确认 + `writePolicy` 403 守卫）；
-   - **并行 Fleet Run 编排（`/plugin/fleet/herdr/runs`）**：支持创建 1–6 路带 Git Worktree 隔离的并行任务编排，提供 `broadcast` / `interrupt` / `archive` / `cleanup`（可选清理 Worktree）与 `DELETE /herdr/runs/:id`，并通过多路复用 SSE 事件 `herdr:runs` 实时推送各泳道进度、Diff、PR 与审批选项；
-   - **实时运行态遥测（`GET /plugin/fleet/telemetry`）**：返回 `{ ok, acp: { pool, history, activeBindings }, herdr: { pushConnected, eventCount, activeWatchers, activeLeases, remoteEnabledCount, activeRuns } }`；
-   - **严格零写入不变量**：`server/herdr/*` 绝不导入 ACP 模块或接触 DSH 会话/工作区存储（静态单测 + 运行时双重守卫）。
-
-3. **单条多路复用 SSE 与 Linear × T3 Code × Cindy 商业级前端**：
-   - **单连接多路复用**：`GET /plugin/fleet/stream?clientId=<id>` 统一推送 `acp:snapshot`、`acp:binding`、`herdr:state`、`herdr:frame`、`herdr:runs`，配合 `POST /plugin/fleet/watch` 动态切窗格，断连即归零租约；
-   - **全局轻量 Toast 反馈系统（`client/store.js` + `client/main.js`）**：`store.toast(msg, tone, action?)` 经右下角独立 Portal 渲染（空队列严格 0 DOM，支持「打开会话」「打开 PR」「复制命令」一键直达），贯通引擎切换、并行编排启动/广播/清理、Git 提交/推送/建 PR 与热池释放；
-   - **活跃引擎快捷浮层 & 侧栏引擎微标（`client/engine-bar.jsx`）**：点击顶栏 ACP 引擎徽章展开浮动 Popover（一键热切 `DSH 原生` 与带绿色 `热池` 指示的 ACP 引擎、紧凑执行模式切换、`重置外部线程`、`交接与分叉`、`导入历史`），同时在 `sidebar.session.row.leading` 仅对活跃 ACP 会话展示 12px 引擎图标——DSH 原生会话严格 0 DOM；
-   - **Cindy Orca 并行 Fleet 编排看板（`client/runs-view.jsx` + `client/workbench.jsx`）**：
-     - 左侧 Inbox 搜索栏下方内置极简分段切换 **`会话 | 编排 (N)`**；编排列表展示实时进度条 (`done/total`)、琥珀 `待确认` 计数、`+N -M` 变更徽标与 `+ 新建编排`；
-     - 主任务板提供 3 套一键模板启动卡（`前后端并行 (2 路)` / `实现 + 独立验证 (2 路)` / `三路并发开发 (3 路)`）、运行态统计胶囊、全泳道内联广播栏、`全部中断`、两步确认 `清理`（含可选删除关联 Worktree 勾选框），以及响应式并行泳道卡片网格（`>= 980px` 双列，窄屏单列，卡片内联一键审批按钮、`WT` 分支与可点击 `PR #N` 徽标、`打开会话` 与右侧同步滑出 `看 Diff`）；
-   - **T3 Code 三段式工作台 & 一键 Commit/Push/PR 审阅抽屉（`client/workbench.jsx` + `client/inspector.jsx`）**：
-     - 左侧 Inbox 行内悬停快捷操作（聚焦、行内改名、两步确认关闭）、`WT` / 分支胶囊、`running` 绿点呼吸动效与 `needs-you` 琥珀强调点；
-     - 右侧滑出抽屉顶栏在分支徽标旁渲染可点击 **`PR #N`**（`OPEN` 绿 / `DRAFT` 灰 / `MERGED` 紫），提供 `+N -M` 文件列表、两步确认逐文件 `还原`、`@@` 双栏行号差异视图，底部内联 `提交` 栏配 4 秒自动撤防的两步确认 **`Push`** 与 **`一键提交并建 PR` / `创建 PR`**；
-   - **统一 `⌘K` 命令面板与多路并行编排启动器（`client/palette.jsx`）**：保留 5 视图顶栏，`新建 Agent` 内置 **`单个 Agent | 多路并行编排`** 切换，支持 3 套预设模板、1–6 路动态泳道编排（泳道名 + 引擎胶囊 + 专属指令）与默认开启的 Git Worktree 自动隔离；设置页内置 3 卡片运行态诊断与逐引擎探测；
-   - 共注册 8 个精准宿主槽位，100% Light & Obsidian Dark DSH 语义 Token 继承，零 `backdrop-filter`、零原生 `<select>`、零 UI Emoji、零 `client/sdk.js` 外部裸 `fetch`/`EventSource`。
-
-## 2. 工程底线与 v0.5.0 合流实测指标
-
-| 指标 | 硬上限 / 目标 | v0.4.1 基线 | v0.5.0 合流实测 |
-| --- | --- | --- | --- |
-| 总源码量 (`server/` + `client/` + `shared/`) | **≤ 6,600 行** | 5,451 行（23 文件） | **6,546 行（25 文件）** |
-| 后端源码量 (`server/`) | **≤ 4,400 行** | 3,644 行（12 文件） | **4,253 行（13 文件）**（`server/acp/` 2,088 · `server/herdr/` 1,624） |
-| 前端源码量 (`client/`) | **≤ 2,150 行** | 1,607 行（9 文件） | **2,093 行（10 文件）** |
-| `client.js` 打包体积 | **≤ 125 KB**（硬上限 256 KB） | 93,526 B | **120,139 B**（117.32 KiB，sha `c8f4e5fa`） |
-| `client/styles.css` 体积 | **≤ 16.8 KB**（硬上限 18 KB） | 13,870 B | **16,753 B**（16.36 KiB） |
-| 每页 SSE 连接数 | **1 条**多路复用 | 1 条 | **1 条**（`/plugin/fleet/stream`，含 `herdr:runs`） |
-| 切引擎响应 (`DSH ↔ AGY`) | **< 5 ms** 乐观切换 | < 5 ms | **< 5 ms**（含热池状态标识） |
-| 100 条 AGY 历史查询 | **< 10 ms** 热查 | < 2 ms | **< 2 ms** 热查 |
-| 视觉与安全卫生 | 零 `backdrop-filter` / `<select>` / Emoji / 裸 `fetch` / `shell: false` | 通过 | **全部守卫通过 + 25/25 单测通过 + Light/Dark Obsidian 对比度校验** |
-
-## 3. 源码结构（25 源文件 · 6,546 LOC）
-
-```text
-index.js                  DSH Host 入口（转发至 server/index.js）
-client.js                 构建产物（120,139 B，唯一经典脚本工厂，exports: { inject, apply }）
-README.md                 商业级产品文档（并行 Fleet 编排、一键 PR、安装、快捷键与基准）
-scripts/build.mjs         确定性 Bun 打包器 + 体积 / Host Seed / JSX / CSS 守卫
-server/ (4,253 LOC)
-  config.js               DSH_HOME 隔离、原子持久化与损坏备份 (147 LOC)
-  index.js                Auth 守卫、单连接多路复用 SSE、REST 路由与 /fleet-* 命令 (394 LOC)
-  acp/ (2,088 LOC)        adapter.js (735), history.js (320), pool.js (297),
-                          client.js (247), handoff.js (217), transcript-decoder.js (187), discovery.js (85)
-  herdr/ (1,624 LOC)      transport.js (754), hub.js (445), runs.js (243), tailer.js (182)
-client/ (2,093 LOC)
-  main.js                 8 个宿主槽位、Toast Portal、上下文菜单、Cmd+K 快捷键、/fleet-* 路由 (125 LOC)
-  sdk.js                  唯一 HTTP / 多路复用 SSE 客户端出口（含 herdr:runs 与 runs/git REST）(64 LOC)
-  store.js                统一 useSyncExternalStore + runs/wbMode 状态 + 0ms 乐观切引擎 + Toast 队列 (136 LOC)
-  icons.jsx               单路径 SVG、PrBadge、DSH MarkdownText 适配与共享原语 (98 LOC)
-  engine-bar.jsx          Cindy 式 0ms 引擎菜单、顶栏活跃引擎浮层、侧栏 12px 引擎图标与双层模型桥 (250 LOC)
-  workbench.jsx           T3 Code 三段式工作台：会话/编排模式切换、Inbox 快捷操作、离线引导卡与画布 (338 LOC)
-  runs-view.jsx           Cindy Orca 并行 Fleet 编排看板：左侧 Run 轨道、模板引导、广播/清理、泳道卡片与内联审批 (260 LOC)
-  inspector.jsx           右侧滑出抽屉：PR 状态胶囊、双栏行号 Diff、逐文件还原、Commit + 两步 Push/PR (241 LOC)
-  palette.jsx             统一 ⌘K 5 视图命令面板：单 Agent / 多路并行编排启动器 + 运行态诊断 + 引擎探测 (464 LOC)
-  styles.css              Light & Obsidian Dark 语义 Token 样式 (117 LOC / 16,753 B)
-shared/ (200 LOC)         attention.js (123 LOC), approval-options.js (77 LOC)
-test/                     acp-unified.test.mjs, herdr-push.test.mjs, herdr-runs-pr.test.mjs,
-                          history-handoff.test.mjs, server-hygiene.test.mjs
+```mermaid
+flowchart LR
+    UI["DSH Web / Desktop"] --> SDK["client/sdk.js"]
+    SDK -->|"REST + one SSE"| HTTP["DSH guard / server/index.js"]
+    HTTP --> ACP["AcpRuntime"]
+    ACP --> Host["DSH model adapter and agent registry"]
+    ACP --> Pool["AcpProcessPool"]
+    Pool -->|"stdio JSON-RPC"| Engines["AGY / Claude / Codex / OpenCode"]
+    HTTP --> Runs["FleetRunManager"]
+    Runs --> Hub["HerdrHub"]
+    HTTP --> Hub
+    Hub --> Tail["TranscriptTailer"]
+    Hub --> Transport["Herdr transport"]
+    Transport -->|"Unix socket / SSH"| Panes["Herdr daemon and panes"]
+    Transport --> Repo["Git checkout and gh"]
+    HTTP --> Ops["Doctor / license verifier"]
+    CLI["dsh-fleet CLI"] --> Ops
+    CLI --> Profile["DSH profile manifest"]
+    ACP --> Data["DSH_HOME/fleet-v2"]
+    Runs --> Data
+    Ops --> Data
 ```
+
+`server/index.js` 负责连接鉴权、JSON/SSE 封装、观察者生命周期及跨轨道的显式导入。Herdr 只读 DSH 会话边界对运行态生效。外部窗格、Git checkout 和 Fleet 自身的 `fleet-runs.json` 都有明确的写操作。只有用户调用 `/acp/import-herdr`，入口才把当前 frame 交给 ACP 在 DSH 创建会话。
+
+## 从选中窗格到收到更新
+
+```mermaid
+sequenceDiagram
+    participant Tab as Fleet SDK
+    participant API as Fleet HTTP
+    participant Hub as HerdrHub
+    participant Daemon as Herdr daemon
+    Tab->>API: GET stream with clientId
+    API-->>Tab: acp:snapshot
+    API->>Hub: getState
+    API-->>Tab: herdr:state and herdr:runs
+    API->>Hub: subscribe to updates
+    Hub->>Daemon: events.subscribe
+    Tab->>API: POST watch with clientId and uid
+    API->>Hub: setClientWatch and readViewportFrame
+    Hub->>Daemon: pane.read
+    Daemon-->>Hub: screen and revision
+    API-->>Tab: watch response with frame
+    Daemon-->>Hub: pane event
+    Hub-->>API: updated frame after coalescing
+    API-->>Tab: herdr:frame for watched uid
+    Tab->>API: POST watch with null uid
+    API->>Hub: release this viewport
+```
+
+初始 frame 也可能先从 SSE 到达。Store 先核对 UID 再渲染。左侧列表与看板消费全局快照，带屏幕内容的 frame 只发给选中该窗格的客户端。同一 UID 的多个观察者共享本地文件 watcher，最后一个租约释放后关闭 watcher。连接中断后 SDK 重新取快照、登记当前 watch。服务端不会重放断线期间的事件。
+
+宿主的模型选择器读取 ACP 的两层模型目录。切引擎时先乐观更新 UI，经服务端验证后落到当前 agent 的 `model.select`；失败则恢复旧 binding。外部引擎冷启动和首个模型回复有各自的延迟。多个引擎会话可以复用同一个进程，具体线程仍按 DSH 会话和引擎映射。Delta 的未知投递由用户核对。
+
+## 模块图谱
+
+下表以 `5e61ddd` 为运行时基线。「v0.6」标识本次发行合约新增的交付物；CLI、doctor、license 与发行检查的实现见 `5fcd4f1`。
+
+| 路径 | 职责 |
+| --- | --- |
+| `package.json`, `index.js`, `cordis.patch.yml`, `icon.svg` | 包入口与 Host 元数据、服务端转发、Cordis bundle 注册、图标。 |
+| `client.js` | 确定性构建的经典脚本；由 DSH ModuleLoader 提供 React 和宿主依赖。 |
+| `bin/dsh-fleet.mjs`（v0.6） | npm bin 入口。安装修改指定 profile，doctor 和 license 复用服务端逻辑。 |
+| `server/index.js`, `server/config.js` | HTTP/SSE 路由、斜杠命令、资源释放；home 解析、原子 JSON 和损坏备份。 |
+| `server/doctor.js`, `server/license.js`（v0.6） | 八项本地诊断；离线 Ed25519 验签、授权状态归一化及持久化。 |
+| `server/acp/adapter.js` | Host LLM adapter、会话创建、导入与分叉、切换和旧会话只读兼容。 |
+| `server/acp/client.js` | 子进程 stdio JSON-RPC、权限请求、会话更新、取消与超时。 |
+| `server/acp/discovery.js`, `server/acp/pool.js` | 查找内置和自定义执行文件；探测能力、复用进程、恢复线程及缓存模型目录。 |
+| `server/acp/history.js`, `server/acp/transcript-decoder.js`, `server/acp/handoff.js` | 索引 AGY/Claude/Codex 历史、解码 transcript；生成便携 JSON/Markdown、交接摘要和 AGY 回执。 |
+| `server/herdr/hub.js`, `server/herdr/transport.js` | 维持状态与租约；本机 v22 socket 订阅、远端 SSH、Git/gh、integration 和 pane RPC。 |
+| `server/herdr/tailer.js`, `server/herdr/runs.js` | 按身份增量读取 transcript；保存 run、创建 1–6 路工作区、逐路报告与清理。 |
+| `client/main.js`, `client/sdk.js`, `client/store.js` | 注册宿主槽位、快捷键、上下文菜单与 Toast；集中 HTTP/SSE、重连及可订阅的 UI 状态。 |
+| `client/engine-bar.jsx`, `client/palette.jsx` | 引擎/模型选择、会话徽标、切换提示；搜索、导入、交接、新建和设置。 |
+| `client/workbench.jsx`, `client/runs-view.jsx`, `client/inspector.jsx` | Inbox、聊天/终端视口、并行泳道与审批、Git diff/PR 侧栏。 |
+| `client/icons.jsx`, `client/styles.css` | 图标和共享 UI 原语、宿主 Markdown 渲染适配、Light/Obsidian Dark 样式。 |
+| `shared/attention.js`, `shared/approval-options.js` | 归类 Agent 注意状态、从屏幕解释审批选项。 |
+| `scripts/build.mjs` | Bun 打包、宿主 seed 白名单、JSX 与大小守卫、产物新鲜度检查。 |
+| `scripts/gen-license.mjs`, `scripts/release-check.mjs`（v0.6） | 卖方离线发证工具；检查发行包、测试、CLI 版本与隔离诊断。 |
+| `site/`（v0.6） | 独立静态站与 `assets/` 真机截图，单独提供源码预览。 |
+| `docs/`, `README.md`, `CHANGELOG.md` | 产品入口、接口规格、架构、运维与版本记录。 |
+| `test/acp-unified.test.mjs`, `test/history-handoff.test.mjs` | 宿主 adapter、进程池、双层模型、Delta、历史、导入导出与派发。 |
+| `test/herdr-push.test.mjs`, `test/herdr-runs-pr.test.mjs`, `test/server-hygiene.test.mjs` | 订阅、输入、工作树与 Git 路径、认证、租约、bundle 与静态隔离守卫。 |
+| `test/cli-doctor-license.test.mjs`（v0.6） | 检查签发和验签、授权文件权限、安装备份、卸载与八项诊断。 |
+
+## 存储与故障边界
+
+| 状态所有者 | 数据与恢复 |
+| --- | --- |
+| DSH 宿主 | Agent 持有当前模型与会话日志。Fleet 经宿主 API 创建、恢复和选择，Herdr 观察者没有会话写入接口。 |
+| Fleet dataDir | `config.json` 保存策略、SSH 与自定义引擎；`shared-sessions.json` 保存原生绑定，`bindings.json` 提供旧版只读记录。 |
+| ACP | `catalog-cache.json` 保存模型目录，`acp-capabilities.json` 保存探测结果。实际进程、活动连接、历史索引与操作回执在内存中。目录命中不代表进程在线。 |
+| Herdr | `fleet-runs.json` 保存编排和外部 ID。实时状态由 daemon 提供；diff/PR 和审批取决于可用的缓存或 frame。重启后可见的 run 可能有离线泳道。 |
+| Commercial | `license.json` 以 `0600` 原子保存。读取时校验签名和时间。缺失或到期时回到 Community。 |
+
+本机 push 合并窗口为 30 ms。远端启用且存在订阅时按 4 s 同步状态，远端观察租约按 2 s 刷新 frame。输入前的 revision 快照能拒绝已过期的画面，用户收到 409 后应重新观察再作决定。原子 JSON 替换和 Git/Herdr 的多步骤操作具有不同的失败边界，后者需要检查逐步回执。
+
+## 实测基线与发行预算
+
+| 项目 | 已记录或可复核的基线 | v0.6 验收 |
+| --- | --- | --- |
+| `client.js` | `5e61ddd` 为 **120,139 B**，SHA-256 前缀 `c8f4e5fa` | ≤ 140,000 B，构建硬上限 256,000 B |
+| `client/styles.css` | `5e61ddd` 为 **16,753 B** | 目标 ≤ 18,000 B，硬上限 18,432 B |
+| 核心源码 | `5e61ddd` 共 **6,546 行**，其中 server 4,253、client 2,093、shared 200 | 加入 bin 后总量 ≤ 7,800 行 |
+| 乐观引擎切换 | `a4e08be` 记录 DSH ↔ AGY **4.9 ms** | 核对绑定响应和冷目录后台回填 |
+| 历史查询 | `a4e08be` 记录 100 条 AGY 会话 **冷查 3.79 ms，热查 1.51 ms** | 保留同样本的冷热测量 |
+| 连接生命周期 | 每个已连接客户端 1 条复用流，每个客户端最多 1 个 viewport 租约 | 切换、重连并关闭后回到初始租约数 |
+
+在对应 revision 运行 `bun run check` 可复核 bundle 字节及摘要，`wc -c client/styles.css` 可复核 CSS。耗时引用历史基准，发布候选版需单独记录实测值。其余工程门槛见 [验证矩阵](SPEC.md#verification-gate-matrix)。
