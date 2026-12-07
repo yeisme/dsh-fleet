@@ -9,6 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 import { createBindingStore, createConfigStore, readJsonFailClosed, writeJsonAtomic } from '../server/config.js'
 import { apply as applyHost, fleetDataDir, resolveDshHome } from '../server/index.js'
 
@@ -342,4 +343,90 @@ test('deleted v0.2/v0.3 legacy server modules are gone and server/herdr/* preser
     assert.equal(/acp\/(adapter|pool|client|history|handoff|bridge)/.test(src), false, `server/herdr/${name} must never import ACP`)
     assert.equal(/sessionPersistence|workspaceRegistry|attachSession|sessions\.prepare/.test(src), false, `server/herdr/${name} must never touch DSH session/workspace stores`)
   }
+})
+
+function listSourceFiles(dir, exts) {
+  const out = []
+  if (!fs.existsSync(dir)) return out
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name)
+    if (ent.isDirectory()) out.push(...listSourceFiles(full, exts))
+    else if (ent.isFile() && exts.some((e) => ent.name.endsWith(e))) out.push(full)
+  }
+  return out
+}
+
+test('v0.4 bundle, CSS, VM sandbox, client hygiene, and <= 6,000 total LOC budget gate', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+  assert.equal(pkg.version, '0.4.0')
+  assert.equal((pkg.dsh?.client?.inject || []).includes('@deepseek-ai/dsh-client-resources'), false, 'must remove legacy dsh-client-resources inject')
+
+  for (const legacyDir of ['client/acp', 'client/companion', 'client/herdr', 'client/ui', 'client/sdk']) {
+    assert.equal(fs.existsSync(path.join(ROOT, legacyDir)), false, `legacy ${legacyDir} must be deleted`)
+  }
+
+  const clientBundlePath = path.join(ROOT, 'client.js')
+  const cssPath = path.join(ROOT, 'client/styles.css')
+  const code = fs.readFileSync(clientBundlePath, 'utf8')
+  const css = fs.readFileSync(cssPath, 'utf8')
+
+  assert.ok(Buffer.byteLength(code, 'utf8') <= 256_000, `client.js exceeded 256,000 B: ${Buffer.byteLength(code, 'utf8')}`)
+  assert.ok(fs.statSync(cssPath).size <= 18_432, `client/styles.css exceeded 18,432 B: ${fs.statSync(cssPath).size}`)
+  assert.equal(code.includes('jsx-dev-runtime'), false, 'zero jsx-dev-runtime in client.js')
+  assert.equal(code.includes('backdrop-filter'), false, 'zero backdrop-filter in client.js')
+  assert.equal(css.includes('backdrop-filter'), false, 'zero backdrop-filter in client/styles.css')
+  assert.equal(/<select\b/i.test(code), false, 'zero native <select> in client.js')
+
+  const clientFiles = listSourceFiles(path.join(ROOT, 'client'), ['.js', '.jsx', '.css'])
+  for (const fp of clientFiles) {
+    const rel = path.relative(ROOT, fp)
+    const src = fs.readFileSync(fp, 'utf8')
+    assert.equal(/backdrop-filter/i.test(src), false, `${rel} must not use backdrop-filter`)
+    if (!rel.endsWith('.css')) {
+      assert.equal(/<select\b/i.test(src), false, `${rel} must not use native <select>`)
+      if (rel !== 'client/sdk.js') {
+        assert.equal(/\bfetch\s*\(/.test(src), false, `${rel} must not call raw fetch() outside client/sdk.js`)
+        assert.equal(/\bEventSource\b/.test(src), false, `${rel} must not reference EventSource outside client/sdk.js`)
+      }
+    }
+  }
+
+  // Classic VM sandbox load check for built client.js
+  let loaded = null
+  const sandbox = { window: { __ModuleLoader__: { load: (m) => { loaded = m } } } }
+  vm.createContext(sandbox)
+  new vm.Script(code, { filename: 'client.js' }).runInContext(sandbox)
+  assert.equal(loaded?.id, 'dsh-fleet')
+  assert.equal(typeof loaded?.factory, 'function')
+  const seeds = {
+    react: {
+      Component: class {},
+      useEffect: () => {},
+      useLayoutEffect: () => {},
+      useState: (v) => [v, () => {}],
+      useRef: (v) => ({ current: v }),
+      useMemo: (fn) => fn(),
+      useCallback: (fn) => fn,
+      useSyncExternalStore: (_s, get) => get(),
+      default: { Component: class {} },
+    },
+    'react/jsx-runtime': { jsx: (t, p) => ({ t, p }), jsxs: (t, p) => ({ t, p }), Fragment: Symbol('f') },
+    'react-dom': { createPortal: (n) => n },
+    '@deepseek-ai/dsh-client-ui-primitives': { MarkdownText: () => null },
+  }
+  const plugin = loaded.factory((spec) => {
+    if (Object.hasOwn(seeds, spec)) return seeds[spec]
+    throw new Error(`unexpected non-seed require("${spec}")`)
+  })
+  assert.deepEqual(Object.keys(plugin).sort(), ['apply', 'inject'])
+  assert.equal(typeof plugin.apply, 'function')
+
+  // Total server/ + client/ + shared/ LOC <= 6,000 (>=50% reduction vs v0.3.1's 11,984 LOC)
+  const allSrc = [
+    ...listSourceFiles(path.join(ROOT, 'server'), ['.js']),
+    ...clientFiles,
+    ...listSourceFiles(path.join(ROOT, 'shared'), ['.js']),
+  ]
+  const totalLoc = allSrc.reduce((sum, fp) => sum + fs.readFileSync(fp, 'utf8').split('\n').length - (fs.readFileSync(fp, 'utf8').endsWith('\n') ? 1 : 0), 0)
+  assert.ok(totalLoc <= 6000, `total server/ + client/ + shared/ LOC (${totalLoc}) must stay <= 6,000`)
 })
