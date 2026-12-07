@@ -1,0 +1,495 @@
+<!doctype html>
+<html lang="zh-CN" data-type="software" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dsh-fleet — 在一个窗口里驾驭所有本地 Coding Agent</title>
+  <meta name="description" content="dsh-fleet 是面向 DeepSeek Shell Host (DSH) 的商业级多 Agent 控制面：4.9 ms 本地 ACP 引擎热切、2–6 路 Git Worktree 并行编排、双栏 Diff 一键建 PR 与零写入隔离。">
+  <meta name="page-type" content="software">
+  <meta name="site-kind" content="software">
+  <meta name="theme-color" content="#0c0d10">
+  <meta property="og:title" content="dsh-fleet — Unified Local Coding Agent Control Plane for DSH">
+  <meta property="og:description" content="4.9 ms ACP engine switching, 2–6 lane Git Worktree orchestration, dual-gutter Diff to PR, and offline Ed25519 licensing.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="./assets/board-diff-dark.png">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='14' rx='3'/%3E%3Cpath d='M8 10h2M14 10h2M9 14c1.5 1 4.5 1 6 0M9 20h6'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip">跳至正文</a>
+
+  <header class="site-nav" id="top">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#top" aria-label="dsh-fleet">
+        <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="14" rx="3"/>
+          <path d="M8 10h2M14 10h2M9 14c1.5 1 4.5 1 6 0M9 20h6"/>
+        </svg>
+        <span class="brand-name">dsh-fleet</span>
+        <span class="brand-ver">v0.6</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#capabilities" data-i18n="nav.capabilities">能力</a>
+        <a href="#benchmarks" data-i18n="nav.benchmarks">性能基准</a>
+        <a href="#cli" data-i18n="nav.cli">CLI 安装</a>
+        <a href="#pricing" data-i18n="nav.pricing">定价</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button type="button" class="icon-btn lang-btn" id="langToggle" aria-label="Switch language">中 / EN</button>
+        <button type="button" class="icon-btn theme-btn" id="themeToggle" aria-label="切换浅色主题" title="切换浅色 / 深色主题">
+          <svg class="ico-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>
+          </svg>
+          <svg class="ico-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>
+          </svg>
+        </button>
+        <a class="btn btn-primary nav-cta" href="#cli" data-i18n="nav.install">立即安装</a>
+        <button type="button" class="icon-btn menu-btn" id="menuToggle" aria-expanded="false" aria-controls="mobileNav" aria-label="打开导航菜单">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="mobile-nav" id="mobileNav" hidden>
+      <div class="wrap mobile-nav-inner">
+        <a href="#capabilities" data-i18n="nav.capabilities">能力</a>
+        <a href="#benchmarks" data-i18n="nav.benchmarks">性能基准</a>
+        <a href="#cli" data-i18n="nav.cli">CLI 安装</a>
+        <a href="#pricing" data-i18n="nav.pricing">定价</a>
+        <a class="btn btn-primary" href="#cli" data-i18n="nav.install">立即安装</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- 1. HERO (1 Screen, data-enter) -->
+    <section class="hero" data-enter>
+      <div class="wrap hero-inner">
+        <div class="hero-head">
+          <div class="eyebrow enter-1">
+            <span class="status-dot"></span>
+            <span data-i18n="hero.eyebrow">DSH 原生插件 · 4.9 ms 热切引擎 · MIT 核心</span>
+          </div>
+          <h1 class="hero-title enter-2" data-i18n="hero.title">在一个窗口里，同时驾驭所有本地 Coding Agent</h1>
+          <p class="hero-sub enter-3" data-i18n="hero.sub">为 DeepSeek Shell Host 打造：在 AGY、Claude Code、Codex 与 OpenCode 间毫秒切换，用 2–6 路隔离 Git Worktree 并行推进并通过双栏 Diff 一键建 PR。</p>
+
+          <div class="hero-actions enter-4">
+            <div class="cmd-pill">
+              <span class="cmd-prompt" aria-hidden="true">$</span>
+              <code id="heroCmd">npx dsh-fleet install</code>
+              <button type="button" class="copy-btn" data-copy="npx dsh-fleet install" aria-label="复制安装命令">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="11" height="11" rx="2"/>
+                  <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
+                </svg>
+                <span data-i18n="hero.copy">复制</span>
+              </button>
+            </div>
+            <a class="btn btn-ghost" href="#cli" data-i18n="hero.docs">查看文档</a>
+          </div>
+        </div>
+
+        <div class="showcase enter-5">
+          <div class="surface-tabs" role="tablist" aria-label="产品界面切换">
+            <button type="button" class="surface-tab is-active" role="tab" aria-selected="true" data-surface="board" data-i18n="hero.tab.board">并行编排 &amp; Diff</button>
+            <button type="button" class="surface-tab" role="tab" aria-selected="false" data-surface="engine" data-i18n="hero.tab.engine">0ms 引擎热切</button>
+            <button type="button" class="surface-tab" role="tab" aria-selected="false" data-surface="launcher" data-i18n="hero.tab.launcher">多路 Worktree 启动</button>
+            <button type="button" class="surface-tab" role="tab" aria-selected="false" data-surface="telemetry" data-i18n="hero.tab.telemetry">实时诊断与自检</button>
+          </div>
+
+          <div class="app-frame">
+            <img
+              id="heroShot"
+              src="./assets/board-diff-dark.png"
+              width="1440"
+              height="900"
+              alt="dsh-fleet 并行编排任务板与双栏代码 Diff 抽屉界面"
+              decoding="async"
+              fetchpriority="high"
+            >
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. CORE ARCHITECTURE & CAPABILITIES (3 Focused Chapters) -->
+    <section class="section" id="capabilities">
+      <div class="wrap">
+        <div class="section-head arch-head">
+          <div>
+            <p class="kicker" data-i18n="arch.kicker">双轨隔离架构</p>
+            <h2 class="section-title" data-i18n="arch.title">一条多路复用 SSE，连通本地热进程池与外部工作树</h2>
+            <p class="section-lead" data-i18n="arch.lead">Track 1 负责 DSH 原生会话的 ACP 适配与热池复用，Track 2 监听 Herdr 推送与增量转录，两轨在服务端严格解耦且绝不污染 DSH 数据库。</p>
+          </div>
+          <div class="arch-controls">
+            <div class="seg-group" role="tablist" aria-label="架构通道聚焦">
+              <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" data-track="all" data-i18n="arch.filter.all">全部通路</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-track="acp" data-i18n="arch.filter.acp">Track 1 · ACP 热池</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" data-track="herdr" data-i18n="arch.filter.herdr">Track 2 · Herdr 零写入</button>
+            </div>
+            <button type="button" class="btn btn-subtle btn-sm" id="pulseToggle" aria-pressed="false" data-i18n="arch.pause">暂停脉冲</button>
+          </div>
+        </div>
+
+        <!-- Dealt Interactive Moment: Animated Architecture Flow Diagram -->
+        <div class="arch-stage" id="archStage" data-track-focus="all">
+          <div class="arch-grid">
+            <div class="arch-col arch-col-client">
+              <div class="arch-node arch-node-primary" data-node-track="both">
+                <div class="node-top">
+                  <span class="node-tag">DSH CLIENT</span>
+                  <span class="node-metric">117 KiB</span>
+                </div>
+                <strong data-i18n="arch.node.client">DSH 8 槽位客户端</strong>
+                <ul class="node-list">
+                  <li data-i18n="arch.node.c1">顶部引擎快切气泡 · 0 DOM 静默</li>
+                  <li data-i18n="arch.node.c2">⌘K 统一面板 · 体检与商业授权</li>
+                  <li data-i18n="arch.node.c3">双栏 Diff 抽屉 · 4s 确认防误推</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="arch-wires arch-wires-left" aria-hidden="true">
+              <svg viewBox="0 0 78 260" width="78" height="260">
+                <path class="wire wire-both" d="M 0 130 L 78 130"/>
+                <circle class="pulse pulse-blue" r="3.5">
+                  <animateMotion dur="2.6s" repeatCount="indefinite" path="M 0 130 L 78 130"/>
+                </circle>
+                <circle class="pulse pulse-green" r="3.5">
+                  <animateMotion dur="3.1s" repeatCount="indefinite" path="M 78 130 L 0 130"/>
+                </circle>
+              </svg>
+            </div>
+
+            <div class="arch-col arch-col-hub">
+              <div class="arch-node arch-node-hub" data-node-track="both">
+                <div class="node-top">
+                  <span class="node-tag node-tag-accent">MULTIPLEXED SSE</span>
+                  <span class="node-metric">1 / tab</span>
+                </div>
+                <strong>/plugin/fleet/stream</strong>
+                <ul class="node-list">
+                  <li data-i18n="arch.node.h1">宿主鉴权守卫（未授权 403）</li>
+                  <li data-i18n="arch.node.h2">视口租约隔离（关闭即归 0）</li>
+                  <li data-i18n="arch.node.h3">acp:* · herdr:state · herdr:runs</li>
+                </ul>
+              </div>
+            </div>
+
+            <div class="arch-wires arch-wires-right" aria-hidden="true">
+              <svg viewBox="0 0 96 260" width="96" height="260">
+                <path class="wire wire-acp" d="M 0 130 C 42 130, 44 62, 96 62"/>
+                <path class="wire wire-herdr" d="M 0 130 C 42 130, 44 198, 96 198"/>
+                <circle class="pulse pulse-blue wire-acp-pulse" r="3.5">
+                  <animateMotion dur="2.8s" repeatCount="indefinite" path="M 0 130 C 42 130, 44 62, 96 62"/>
+                </circle>
+                <circle class="pulse pulse-green wire-herdr-pulse" r="3.5">
+                  <animateMotion dur="3.0s" repeatCount="indefinite" path="M 96 198 C 44 198, 42 130, 0 130"/>
+                </circle>
+              </svg>
+            </div>
+
+            <div class="arch-col arch-col-tracks">
+              <div class="arch-node arch-node-acp" data-node-track="acp">
+                <div class="node-top">
+                  <span class="node-tag node-tag-accent">TRACK 1 · ACP CORE</span>
+                  <span class="node-metric">≤ 4 PIDs</span>
+                </div>
+                <strong>AcpProcessPool + HistoryIndex</strong>
+                <div class="engine-pills">
+                  <span class="eng-pill"><i class="eng-dot eng-agy"></i>AGY</span>
+                  <span class="eng-pill"><i class="eng-dot eng-claude"></i>Claude Code</span>
+                  <span class="eng-pill"><i class="eng-dot eng-codex"></i>Codex</span>
+                  <span class="eng-pill"><i class="eng-dot eng-oc"></i>OpenCode</span>
+                </div>
+                <p class="node-sub" data-i18n="arch.node.acpSub">10 分钟空闲回收 · 磁盘目录缓存 · 1.51 ms 百条历史索引</p>
+              </div>
+
+              <div class="arch-node arch-node-herdr" data-node-track="herdr">
+                <div class="node-top">
+                  <span class="node-tag node-tag-green">TRACK 2 · HERDR PUSH</span>
+                  <span class="node-metric">ZERO-WRITE</span>
+                </div>
+                <strong>HerdrHub + FleetRuns + Tailer</strong>
+                <div class="engine-pills">
+                  <span class="eng-pill">events.subscribe</span>
+                  <span class="eng-pill">Worktree 2–6</span>
+                  <span class="eng-pill">fs.watch</span>
+                  <span class="eng-pill">SSH ControlMaster</span>
+                </div>
+                <p class="node-sub" data-i18n="arch.node.herdrSub">Unix Socket 实时事件流 · 30 ms 抖动合并 · 严禁触碰 DSH 会话库</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 2: Workbench & Dual-Gutter Diff -->
+    <section class="section section-alt">
+      <div class="wrap split-feature">
+        <div class="split-copy">
+          <p class="kicker" data-i18n="ch2.kicker">工作台与代码审查</p>
+          <h2 class="section-title" data-i18n="ch2.title">双栏行号 Diff，直接完成提交与建 PR</h2>
+          <p class="section-lead" data-i18n="ch2.lead">无需在终端、浏览器和 IDE 之间来回切换。在外部 Agent 工作台右侧直接检视每路 Worktree 的真实变更，确认后一键推送分支并生成 Pull Request。</p>
+
+          <dl class="spec-list">
+            <div class="spec-row">
+              <dt data-i18n="ch2.s1.t">双栏 Diff 与单文件回退</dt>
+              <dd data-i18n="ch2.s1.d">旧/新行号对齐渲染，二次点击安全还原任意改动文件，严格限制在仓库根目录内。</dd>
+            </div>
+            <div class="spec-row">
+              <dt data-i18n="ch2.s2.t">PR 实时状态胶囊</dt>
+              <dd data-i18n="ch2.s2.d">自动识别 OPEN / DRAFT / MERGED 状态并附带直达链接，30 秒缓存避免重复调用 gh。</dd>
+            </div>
+            <div class="spec-row">
+              <dt data-i18n="ch2.s3.t">零 Shell 注入护栏</dt>
+              <dd data-i18n="ch2.s3.d">全部 Git、SSH 与 Herdr 子进程使用参数数组与 shell: false 执行，推送与清理均需二次确认。</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="split-media">
+          <div class="app-frame">
+            <img
+              src="./assets/workbench-diff-dark.png"
+              width="1440"
+              height="900"
+              alt="dsh-fleet 外部 Agent 工作台与右侧双栏代码 Diff 面板"
+              decoding="async"
+            >
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 3: Thread Stream & Zero-Write Isolation -->
+    <section class="section">
+      <div class="wrap split-feature split-reverse">
+        <div class="split-copy">
+          <p class="kicker" data-i18n="ch3.kicker">居中会话流与便携交接</p>
+          <h2 class="section-title" data-i18n="ch3.title">增量字节追踪外部对话，12 KiB 跨引擎分叉</h2>
+          <p class="section-lead" data-i18n="ch3.lead">外部终端里的 AGY、Claude Code、Codex 与 Pi 会话以原生排版居中呈现，工具调用与思考过程清晰折叠，随时导出摘要或分叉到另一引擎继续推进。</p>
+
+          <dl class="spec-list">
+            <div class="spec-row">
+              <dt data-i18n="ch3.s1.t">增量字节偏移读取</dt>
+              <dd data-i18n="ch3.s1.d">基于 fs.watch 仅读取追加字节，realpathSync 锁定本地转录路径，绝不猜测 cwd。</dd>
+            </div>
+            <div class="spec-row">
+              <dt data-i18n="ch3.s2.t">便携交接包与分叉</dt>
+              <dd data-i18n="ch3.s2.d">导出 12 KiB 精简上下文、Markdown 或 dsh-fleet-chat.v1 JSON，一键派发本机 AGY。</dd>
+            </div>
+            <div class="spec-row">
+              <dt data-i18n="ch3.s3.t">细粒度写入策略</dt>
+              <dd data-i18n="ch3.s3.d">随时切换 read-only、dsh-only 与 all 三档策略，只读模式下自动拦截全部写接口。</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="split-media">
+          <div class="app-frame app-frame-light">
+            <img
+              src="./assets/thread-light.png"
+              width="1440"
+              height="900"
+              alt="dsh-fleet 浅色模式下的居中外部 Agent 对话流与底部输入框"
+              decoding="async"
+            >
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. MEASURED BENCHMARKS BAND -->
+    <section class="section section-band" id="benchmarks">
+      <div class="wrap">
+        <div class="section-head compact-head">
+          <div>
+            <p class="kicker" data-i18n="bench.kicker">实测数据</p>
+            <h2 class="section-title" data-i18n="bench.title">不靠口号，用可复现的毫秒级开销说话</h2>
+          </div>
+          <p class="bench-note" data-i18n="bench.note">基于 dsh-fleet 自动化回归套件与真实 3082 沙箱环境实测。</p>
+        </div>
+
+        <div class="metrics-strip">
+          <div class="metric-cell">
+            <div class="metric-val">4.9 <span class="metric-unit">ms</span></div>
+            <div class="metric-label" data-i18n="bench.m1.l">引擎热切</div>
+            <p class="metric-desc" data-i18n="bench.m1.d">缓存模型目录与常驻 ACP 进程池支撑即时切换。</p>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-val">1.51 <span class="metric-unit">ms</span></div>
+            <div class="metric-label" data-i18n="bench.m2.l">百条历史检索</div>
+            <p class="metric-desc" data-i18n="bench.m2.d">基于 mtime 增量内存索引，冷启动仅 3.79 ms。</p>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-val">1</div>
+            <div class="metric-label" data-i18n="bench.m3.l">条多路复用 SSE</div>
+            <p class="metric-desc" data-i18n="bench.m3.d">每标签页单一连接承载快照、编排与视口推送。</p>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-val">0</div>
+            <div class="metric-label" data-i18n="bench.m4.l">DSH 数据库侵入</div>
+            <p class="metric-desc" data-i18n="bench.m4.d">Herdr 轨道静态隔离测试锁死，绝不写入宿主存储。</p>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-val">117 <span class="metric-unit">KiB</span></div>
+            <div class="metric-label" data-i18n="bench.m5.l">前端零重依赖</div>
+            <p class="metric-desc" data-i18n="bench.m5.d">复用宿主 React 种子，零 backdrop-filter 与原生 select。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 1-MINUTE CLI & DOCTOR INTERACTIVE PREVIEW -->
+    <section class="section" id="cli">
+      <div class="wrap">
+        <div class="section-head compact-head">
+          <div>
+            <p class="kicker" data-i18n="cli.kicker">命令行与环境自检</p>
+            <h2 class="section-title" data-i18n="cli.title">一条命令注册到 DSH，八项只读体检即时排障</h2>
+          </div>
+          <p class="bench-note" data-i18n="cli.note">支持 --dry-run 预演、自动时间戳备份与离线 Ed25519 授权验证。</p>
+        </div>
+
+        <div class="terminal-shell">
+          <div class="term-bar">
+            <div class="term-tabs" role="tablist" aria-label="CLI 命令预览">
+              <button type="button" class="term-tab is-active" role="tab" aria-selected="true" data-cli="install">npx dsh-fleet install</button>
+              <button type="button" class="term-tab" role="tab" aria-selected="false" data-cli="doctor">npx dsh-fleet doctor</button>
+              <button type="button" class="term-tab" role="tab" aria-selected="false" data-cli="license">npx dsh-fleet license activate</button>
+            </div>
+            <button type="button" class="copy-btn term-copy" id="cliCopyBtn" data-copy="npx dsh-fleet install" aria-label="复制当前 CLI 命令">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="11" height="11" rx="2"/>
+                <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
+              </svg>
+              <span data-i18n="cli.copy">复制命令</span>
+            </button>
+          </div>
+
+          <pre class="term-body" id="termOutput" aria-live="polite"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. TRANSPARENT COMMERCIAL PRICING -->
+    <section class="section section-alt" id="pricing">
+      <div class="wrap">
+        <div class="section-head pricing-head">
+          <div>
+            <p class="kicker" data-i18n="pricing.kicker">商业授权</p>
+            <h2 class="section-title" data-i18n="pricing.title">MIT 本地核心永久免费，按团队需要启用离线商业授权</h2>
+            <p class="section-lead" data-i18n="pricing.lead">采用纯本地 Ed25519 签名令牌（DSHF1），无需联网上报。密钥缺失或过期自动平滑回退至 Community，绝不锁死正在进行的研发工作。</p>
+          </div>
+
+          <div class="billing-toggle" role="group" aria-label="计费周期">
+            <button type="button" class="bill-btn is-active" data-bill="monthly" data-i18n="pricing.monthly">按月</button>
+            <button type="button" class="bill-btn" data-bill="yearly" data-i18n="pricing.yearly">按年 · 省 35%</button>
+          </div>
+        </div>
+
+        <div class="pricing-grid">
+          <article class="price-card">
+            <div class="price-top">
+              <span class="tier-pill">Community</span>
+              <div class="price-num">$0 <span class="price-unit" data-i18n="pricing.forever">/ 永久</span></div>
+              <p class="price-sub" data-i18n="pricing.c.sub">个人开发者本地多 Agent 编排与日常交付的完整能力。</p>
+            </div>
+            <ul class="price-list">
+              <li data-i18n="pricing.c.f1">本地 ACP 4.9 ms 引擎热切（AGY / Claude / Codex / OpenCode）</li>
+              <li data-i18n="pricing.c.f2">2–6 路 Git Worktree 并行任务板与双栏 Diff 建 PR</li>
+              <li data-i18n="pricing.c.f3">Herdr 实时推送工作台、12 KiB 交接导出与 8 项体检</li>
+              <li data-i18n="pricing.c.f4">MIT 协议核心代码，零遥测零联网依赖</li>
+            </ul>
+            <button type="button" class="btn btn-ghost price-cta" data-copy="npx dsh-fleet install" data-i18n="pricing.c.cta">复制安装命令</button>
+          </article>
+
+          <article class="price-card price-card-featured">
+            <div class="price-top">
+              <div class="tier-row">
+                <span class="tier-pill tier-pro">Pro</span>
+                <span class="tier-note" data-i18n="pricing.popular">最受欢迎</span>
+              </div>
+              <div class="price-num">
+                <span id="proPrice">$19</span>
+                <span class="price-unit" id="proUnit" data-i18n="pricing.perMonth">/ 月</span>
+              </div>
+              <p class="price-alt" id="proAlt" data-i18n="pricing.proAlt">年付 $149 / 年，离线签名令牌即时激活</p>
+              <p class="price-sub" data-i18n="pricing.p.sub">面向高频跨机协作与重度并行研发工程师。</p>
+            </div>
+            <ul class="price-list">
+              <li data-i18n="pricing.p.f1">包含 Community 全部本地编排与工作台能力</li>
+              <li data-i18n="pricing.p.f2">无限制 SSH 远程宿主机 ControlMaster 托管</li>
+              <li data-i18n="pricing.p.f3">团队并行预设模板与优先版本更新通道</li>
+              <li data-i18n="pricing.p.f4">离线 Ed25519 DSHF1 商业授权，支持 CLI 与 ⌘K 一键激活</li>
+            </ul>
+            <a class="btn btn-primary price-cta" href="mailto:sales@dsh-fleet.example?subject=dsh-fleet%20Pro%20License" data-i18n="pricing.p.cta">获取 Pro 授权</a>
+          </article>
+
+          <article class="price-card">
+            <div class="price-top">
+              <span class="tier-pill tier-team">Team</span>
+              <div class="price-num">$49 <span class="price-unit" data-i18n="pricing.perSeat">/ 席位 / 月</span></div>
+              <p class="price-sub" data-i18n="pricing.t.sub">适合工程团队统一部署、离线多席位治理与专属支持。</p>
+            </div>
+            <ul class="price-list">
+              <li data-i18n="pricing.t.f1">包含 Pro 全部功能与无限制远程主机</li>
+              <li data-i18n="pricing.t.f2">多席位离线组织授权（组织标识与席位元数据）</li>
+              <li data-i18n="pricing.t.f3">结构化审计导出与只读/写入策略基线指引</li>
+              <li data-i18n="pricing.t.f4">专属技术支持与内网私有化部署协助</li>
+            </ul>
+            <a class="btn btn-ghost price-cta" href="mailto:sales@dsh-fleet.example?subject=dsh-fleet%20Team%20License" data-i18n="pricing.t.cta">联系企业团队</a>
+          </article>
+        </div>
+
+        <p class="pricing-footnote">
+          <span data-i18n="pricing.foot">软授权策略：授权密钥保存在本地 dataDir（权限 0600），支持环境变量覆盖。采购与批量席位请联系</span>
+          <a href="mailto:sales@dsh-fleet.example">sales@dsh-fleet.example</a>
+        </p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer" id="docs">
+    <div class="wrap footer-inner">
+      <div class="footer-top">
+        <div class="footer-brand">
+          <a class="brand" href="#top" aria-label="dsh-fleet">
+            <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="14" rx="3"/>
+              <path d="M8 10h2M14 10h2M9 14c1.5 1 4.5 1 6 0M9 20h6"/>
+            </svg>
+            <span class="brand-name">dsh-fleet</span>
+          </a>
+          <p class="footer-desc" data-i18n="footer.desc">DeepSeek Shell Host 多 Agent 控制面插件：原生 ACP 对话、并行 Worktree 编排与一键建 PR。</p>
+        </div>
+
+        <div class="footer-links" aria-label="Documentation">
+          <a href="https://github.com/yeisme/dsh-fleet/blob/main/README.md" target="_blank" rel="noopener noreferrer">README</a>
+          <a href="https://github.com/yeisme/dsh-fleet/blob/main/docs/SPEC.md" target="_blank" rel="noopener noreferrer">SPEC</a>
+          <a href="https://github.com/yeisme/dsh-fleet/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">ARCHITECTURE</a>
+          <a href="https://github.com/yeisme/dsh-fleet/blob/main/docs/DEPLOYMENT.md" target="_blank" rel="noopener noreferrer">DEPLOYMENT</a>
+          <a href="https://github.com/yeisme/dsh-fleet/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG</a>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>MIT License · dsh-fleet v0.6.0</span>
+        <span data-i18n="footer.credit">界面图像均直接截取自 DeepSeek Shell Host 实时运行的 dsh-fleet 实例。</span>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast-host" id="toastHost" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

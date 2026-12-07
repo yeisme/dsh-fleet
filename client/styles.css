@@ -12,11 +12,11 @@
 }
 .f-root *,.f-portal *{box-sizing:border-box}.f-hid{display:none}.f-rel,.f-it,.f-tm{position:relative}.f-ovh,.f-pal,.f-tl,.f-wb,.f-cv,.f-insp,.f-lcard{overflow:hidden}.f-pre,.f-bub,.f-an{white-space:pre-wrap;word-break:break-word}
 :is(.f-root,.f-portal,.f-dock,.f-chip) svg,.f-bar,.f-ban,.f-if,.f-ap,.f-comp,.f-insp,.f-dfs,.f-pkf,.f-dot,.f-wdot,.f-sico,.f-warm,.f-wt,.f-onb-ic,.f-cmit,.f-tl code,.f-card,.f-im,.f-pt,.f-sr,.f-it,.f-sec,.f-tbar,.f-hd-r,.f-int,.f-jg,.f-ib,.f-cbtn,.f-df>.f-r,.f-pr,.f-modebar,.f-rsub,.f-cleanbar,.f-gfoot{flex:0 0 auto}
-.f-r,.f-ps,.f-bar,.f-sw,.f-etrg,.f-mr,.f-dock,.f-if,.f-shd,.f-is,.f-df,.f-pkb,.f-pkf,.f-sr,.f-bg,.f-tbar,.f-int,.f-cfoot,.f-tabs,.f-cmit,.f-cmd,.f-toast,.f-onb-ul li,.f-bcast,.f-cleanbar,.f-lfoot,.f-gacts{display:flex;align-items:center}
-.f-r,.f-ps,.f-tabs,.f-warm,.f-sico,.f-onb-ic,.f-pr,.f-chk{display:inline-flex;gap:5px;min-width:0}.f-ps,.f-w,.f-cleanbar,.f-gacts{flex-wrap:wrap}.f-btw,.f-bar,.f-etrg,.f-if,.f-shd,.f-is,.f-pkf,.f-sr,.f-tbar,.f-int,.f-cfoot,.f-cleanbar,.f-lfoot{justify-content:space-between}
-.f-btw,.f-etrg,.f-mr,.f-it,.f-it-top,.f-in,.f-dock,.f-comp,.f-cbox,.f-cin,.f-modebar .f-tabs,.f-run-new,.f-rprog{width:100%}
-.f-c,.f-card,.f-inb,.f-cv,.f-insp,.f-pal,.f-msg,.f-it,.f-st,.f-fb,.f-ap,.f-tm,.f-dfs,.f-em,.f-sec,.f-cbox,.f-onb,.f-onb-ul,.f-stat,.f-toasts,.f-rsub,.f-lcard,.f-lap,.f-tpl,.f-gfoot,.f-lrow{display:flex;flex-direction:column;min-height:0;min-width:0}
-.f-c,.f-stat{gap:4px}.f-g,.f-sc,.f-cv,.f-sw,.f-srch,.f-itt,.f-an,.f-pa,.f-ig,.f-tm,.f-modebar .f-tab,.f-prog,.f-gacts .f-b{flex:1 1 auto;min-width:0;min-height:0}.f-hd-l{flex:1 1 0;min-width:0;overflow:hidden}.f-sc,.f-an,.f-dfs,.f-menu,.f-pop{overflow-y:auto}
+.f-r,.f-ps,.f-bar,.f-sw,.f-etrg,.f-mr,.f-dock,.f-if,.f-shd,.f-is,.f-df,.f-pkb,.f-pkf,.f-sr,.f-bg,.f-tbar,.f-int,.f-cfoot,.f-tabs,.f-cmit,.f-cmd,.f-toast,.f-onb-ul li,.f-bcast,.f-cleanbar,.f-lfoot,.f-gacts,.f-fix,.f-lic-m{display:flex;align-items:center}
+.f-r,.f-ps,.f-tabs,.f-warm,.f-sico,.f-onb-ic,.f-pr,.f-chk{display:inline-flex;gap:5px;min-width:0}.f-ps,.f-w,.f-cleanbar,.f-gacts,.f-lic-m{flex-wrap:wrap}.f-btw,.f-bar,.f-etrg,.f-if,.f-shd,.f-is,.f-pkf,.f-sr,.f-tbar,.f-int,.f-cfoot,.f-cleanbar,.f-lfoot,.f-fix{justify-content:space-between}
+.f-btw,.f-etrg,.f-mr,.f-it,.f-it-top,.f-in,.f-dock,.f-comp,.f-cbox,.f-cin,.f-modebar .f-tabs,.f-run-new,.f-rprog,.f-fix{width:100%}
+.f-c,.f-card,.f-inb,.f-cv,.f-insp,.f-pal,.f-msg,.f-it,.f-st,.f-fb,.f-ap,.f-tm,.f-dfs,.f-em,.f-sec,.f-cbox,.f-onb,.f-onb-ul,.f-stat,.f-toasts,.f-rsub,.f-lcard,.f-lap,.f-tpl,.f-gfoot,.f-lrow,.f-dck{display:flex;flex-direction:column;min-height:0;min-width:0}
+.f-c,.f-stat,.f-dck{gap:4px}.f-g,.f-sc,.f-cv,.f-sw,.f-srch,.f-itt,.f-an,.f-pa,.f-ig,.f-tm,.f-modebar .f-tab,.f-prog,.f-gacts .f-b{flex:1 1 auto;min-width:0;min-height:0}.f-hd-l{flex:1 1 0;min-width:0;overflow:hidden}.f-sc,.f-an,.f-dfs,.f-menu,.f-pop{overflow-y:auto}
 .f-tr{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.f-g2,.f-g3,.f-diag,.f-lgrid,.f-tpls{display:grid;gap:7px}.f-g2{grid-template-columns:1fr 1fr}.f-g3{grid-template-columns:1fr 1.2fr 1.3fr}.f-diag,.f-tpls{grid-template-columns:repeat(3,minmax(0,1fr))}.f-diag{gap:8px}.f-lgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-content:start}
 .f-m,.f-cwd,.f-k,.f-mg,.f-if,.f-shd,.f-is,.f-tag,.f-fb,.f-df,.f-chip,.f-pa,.f-tact{font-size:11px}.f-cwd,.f-k,.f-tag,.f-tl,.f-an,.f-pa,.f-dpill,.f-wt,.f-br,.f-stat-v,.f-pr{font-family:var(--fo)}
 .f-m,.f-cwd,.f-p,.f-k,.f-ib,.f-sw,.f-tag,.f-em,.f-ban,.f-mg,.f-if,.f-shd,.f-is,.f-fold,.f-tab,.f-jg,.f-onb-p,.f-lpr{color:var(--fm)}
@@ -25,19 +25,19 @@
 @keyframes f-pulse{0%{box-shadow:0 0 0 0 #16a34a66}70%{box-shadow:0 0 0 5px #16a34a00}100%{box-shadow:0 0 0 0 #16a34a00}}
 @keyframes f-tin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.f-dot--running,.f-toast{animation:none}}
-.f-b,.f-p,.f-k,.f-in,.f-sw,.f-tag,.f-menu,.f-pop,.f-chip,.f-bub,.f-pa,.f-dfs,.f-pal,.f-pt,.f-card,.f-sr,.f-tbar,.f-int,.f-tabs,.f-onb,.f-cmd,.f-stat,.f-toast,.f-lcard,.f-tpl,.f-lrow{border:1px solid var(--fb)}
+.f-b,.f-p,.f-k,.f-in,.f-sw,.f-tag,.f-menu,.f-pop,.f-chip,.f-bub,.f-pa,.f-dfs,.f-pal,.f-pt,.f-card,.f-sr,.f-tbar,.f-int,.f-tabs,.f-onb,.f-cmd,.f-stat,.f-toast,.f-lcard,.f-tpl,.f-lrow,.f-pill,.f-dck,.f-fix,.f-lic-m{border:1px solid var(--fb)}
 .f-in,.f-sw,.f-b,.f-p,.f-cbox,.f-tpl{border-color:var(--fbi)}
 .f-bar,.f-ban,.f-pkb,.f-im,.f-modebar,.f-rsub{border-bottom:1px solid var(--fb)}.f-if,.f-pkf,.f-cmit,.f-lfoot,.f-gfoot{border-top:1px solid var(--fb)}
-.f-p,.f-tag,.f-chip,.f-dpill,.f-warm,.f-pr,.f-prog,.f-prog-f{border-radius:999px}.f-b,.f-in,.f-sw,.f-ib,.f-etrg,.f-mr,.f-it,.f-dfs,.f-sr,.f-k,.f-df,.f-tab,.f-tbar,.f-int,.f-tact{border-radius:6px}
+.f-p,.f-tag,.f-chip,.f-dpill,.f-warm,.f-pr,.f-prog,.f-prog-f,.f-pill{border-radius:999px}.f-b,.f-in,.f-sw,.f-ib,.f-etrg,.f-mr,.f-it,.f-dfs,.f-sr,.f-k,.f-df,.f-tab,.f-tbar,.f-int,.f-tact,.f-dck,.f-lic-m{border-radius:6px}
 .f-an,.f-pa,.f-pt,.f-card,.f-dock,.f-ap,.f-menu,.f-pop,.f-tabs,.f-cmd,.f-stat,.f-lap,.f-tpl,.f-lrow{border-radius:8px}
-.f-b,.f-p,.f-k,.f-ib,.f-chip,.f-etrg,.f-mr,.f-it,.f-df,.f-tab,.f-cbtn,.f-tact,.f-fold summary,.f-chk,.f-tpl{cursor:pointer}
-.f-b,.f-p,.f-k,.f-ib,.f-chip,.f-tag,.f-tab,.f-cbtn,.f-tact,.f-df>.f-r,.f-pr{white-space:nowrap}.f-b,.f-p,.f-k,.f-ib,.f-chip,.f-tab,.f-sico,.f-onb-ic{display:inline-flex;align-items:center;justify-content:center;gap:4px}
+.f-b,.f-p,.f-k,.f-ib,.f-chip,.f-etrg,.f-mr,.f-it,.f-df,.f-tab,.f-cbtn,.f-tact,.f-fold summary,.f-chk,.f-tpl,.f-fix{cursor:pointer}
+.f-b,.f-p,.f-k,.f-ib,.f-chip,.f-tag,.f-tab,.f-cbtn,.f-tact,.f-df>.f-r,.f-pr,.f-pill{white-space:nowrap}.f-b,.f-p,.f-k,.f-ib,.f-chip,.f-tab,.f-sico,.f-onb-ic,.f-pill{display:inline-flex;align-items:center;justify-content:center;gap:4px}
 .f-ib,.f-srch,.f-etrg,.f-mr,.f-ks,.f-tab,.f-cin,.f-tact{border:0;background:0}.f-in,.f-srch,.f-cin{outline:0}
-.f-b,.f-p,.f-k,.f-in,.f-sw,.f-sr,.f-wb,.f-cv,.f-insp,.f-pal,.f-pt.u,.f-int,.f-cbox,.f-bar.p,.f-cmd,.f-stat,.f-tpl,.f-lrow{background:var(--f0)}
-.f-b,.f-in,.f-srch,.f-sr,.f-chip,.f-mr,.f-it,.f-cin,.f-em strong,.f-dock>span,.f-tl code,.f-int strong,.f-onb-t,.f-onb-ul,.f-stat-v,.f-toast,.f-chk,.f-tpl{color:var(--fg)}
-.f-tag,.f-ban,.f-chip,.f-dock,.f-inb,.f-bub,.f-ap,.f-pa,.f-dfs,.f-pkb,.f-pkf,.f-im,.f-pt,.f-card,.f-tbar,.f-tabs,.f-onb,.f-rsub{background:var(--f1)}
-.f-b,.f-p,.f-tab,.f-ib,.f-it,.f-in,.f-cbox,.f-lcard,.f-tpl{transition:background .12s,border-color .12s,color .12s,box-shadow .12s}
-:is(.f-it,.f-b,.f-p,.f-tab,.f-ib,.f-chip,.f-cbtn,.f-tact,.f-pr,.f-tpl):focus{outline:none}:is(.f-it,.f-b,.f-p,.f-tab,.f-ib,.f-chip,.f-cbtn,.f-tact,.f-pr,.f-tpl):focus-visible{outline:2px solid var(--fc);outline-offset:-1px}
+.f-b,.f-p,.f-k,.f-in,.f-sw,.f-sr,.f-wb,.f-cv,.f-insp,.f-pal,.f-pt.u,.f-int,.f-cbox,.f-bar.p,.f-cmd,.f-stat,.f-tpl,.f-lrow,.f-pill,.f-dck,.f-lic-m{background:var(--f0)}
+.f-b,.f-in,.f-srch,.f-sr,.f-chip,.f-mr,.f-it,.f-cin,.f-em strong,.f-dock>span,.f-tl code,.f-int strong,.f-onb-t,.f-onb-ul,.f-stat-v,.f-toast,.f-chk,.f-tpl,.f-fix,.f-lic-m strong{color:var(--fg)}
+.f-tag,.f-ban,.f-chip,.f-dock,.f-inb,.f-bub,.f-ap,.f-pa,.f-dfs,.f-pkb,.f-pkf,.f-im,.f-pt,.f-card,.f-tbar,.f-tabs,.f-onb,.f-rsub,.f-fix{background:var(--f1)}
+.f-b,.f-p,.f-tab,.f-ib,.f-it,.f-in,.f-cbox,.f-lcard,.f-tpl,.f-fix{transition:background .12s,border-color .12s,color .12s,box-shadow .12s}
+:is(.f-it,.f-b,.f-p,.f-tab,.f-ib,.f-chip,.f-cbtn,.f-tact,.f-pr,.f-tpl,.f-fix):focus{outline:none}:is(.f-it,.f-b,.f-p,.f-tab,.f-ib,.f-chip,.f-cbtn,.f-tact,.f-pr,.f-tpl,.f-fix):focus-visible{outline:2px solid var(--fc);outline-offset:-1px}
 .f-tabs{gap:2px;padding:2px}.f-tab{height:24px;padding:0 10px;font-weight:500}.f-tab:hover{color:var(--fg)}.f-tab.on{background:var(--f0);color:var(--fg);box-shadow:0 1px 2px #0000001c}
 :is(body[data-ds-dark-theme],:root[data-theme="dark"]) .f-tab.on{background:var(--f2);box-shadow:0 1px 2px #00000059}
 :is(body[data-ds-dark-theme],:root[data-theme="dark"]) .f-b.pri{background:#2563eb}
@@ -111,7 +111,9 @@
 .f-lap{padding:7px 9px;border:1px solid #d9770659;background:#d9770612}.f-lfoot{padding-top:7px;margin-top:auto}
 .f-onb--wide{width:min(540px,calc(100% - 32px))}.f-tpl{align-items:flex-start;gap:3px;padding:9px 10px;text-align:left}.f-tpl:hover:not(:disabled){border-color:var(--fc);background:var(--fa)}
 .f-gfoot{padding-top:8px}.f-gfoot .f-cmit{padding-top:0;border-top:0}.f-lrow{padding:8px 9px}.f-lnm{width:116px;flex:0 0 116px}.f-ps.sm .f-p{height:22px;padding:0 7px;font-size:11px}
+.f-pill{height:20px;padding:0 7px;color:var(--fm);font-size:11px;font-weight:600}.f-pill--pass,.f-pill--team{color:var(--fk);border-color:#16a34a4d;background:#16a34a18}.f-pill--warn{color:var(--fw);border-color:#d9770652;background:#d9770618}.f-pill--fail{color:var(--fe);border-color:#dc262652;background:#dc262616}.f-pill--pro{color:var(--fc);border-color:#2563eb4d;background:var(--fa)}
+.f-dck,.f-lic-m{padding:7px 9px}.f-dck--warn{border-color:#d977064d}.f-dck--fail{border-color:#dc262652}.f-fix{gap:6px;padding:3px 6px;border-radius:5px;font:10.5px/1.35 var(--fo);text-align:left}.f-fix:hover{border-color:var(--fc);background:var(--fa)}.f-lic-m{gap:6px 14px;font-size:11.5px}.f-lic-m span{color:var(--fm)}.f-lic-m strong{font-weight:500}
 @media (max-width:1620px){.f-lgrid.has-d{grid-template-columns:1fr}}
 @media (max-width:1380px){.f-inb{width:216px;flex-basis:216px}.f-insp{width:clamp(268px,28vw,340px)}.f-cv>.f-bar .f-cwd{display:none}}
 @media (max-width:979px){.f-lgrid{grid-template-columns:1fr}}
-@media (max-width:720px){.f-diag,.f-tpls{grid-template-columns:1fr}}
+@media (max-width:720px){.f-diag,.f-tpls,.f-doc-g{grid-template-columns:1fr}}

@@ -12,7 +12,7 @@ export function createFleetStore(sdk) {
     runs: [], runsLoaded: false, activeRunId: null, wbMode: 'threads',
     writePolicy: 'dsh-only', localOnline: false, updatedAt: 0, herdrLoaded: false, herdrError: null,
     seenMap: loadSeen(), selectedUid: null, watchedUid: null, activeFrame: null, frameLoading: false,
-    shortcutLabel: '⌘K', toasts: [],
+    doctor: null, license: null, shortcutLabel: '⌘K', toasts: [],
     palette: { open: false, view: 'jump', sessionId: null, workspaceId: null, cwd: '', query: '', createMode: 'single', template: null },
   }
   let ctx = { sessionId: null, workspaceId: null, cwd: '' }, stopStream = null, tSeq = 0
@@ -78,6 +78,8 @@ export function createFleetStore(sdk) {
   const refreshAcp = () => Promise.all([sdk.getAcpPresets(), sdk.getAcpBindings()]).then(([p, b]) => onSnap({ presets: p?.presets, bindings: b?.bindings })).catch(() => {})
   const refreshHerdr = (p) => sdk.getHerdrState(p).then((r) => (onHerdr(r), r)).catch((e) => (pub({ herdrLoaded: true, herdrError: String(e?.message ?? e) }), null))
   const refreshRuns = () => sdk.getRuns().then((r) => (onRuns(r), r)).catch(() => (pub({ runsLoaded: true }), null))
+  const refreshDoctor = () => sdk.getDoctor().then((doctor) => (pub({ doctor }), doctor))
+  const refreshLicense = () => sdk.getLicense().then((r) => { const license = r?.license || null; pub({ license }); return license })
 
   const start = () => {
     if (stopStream) return stopStream
@@ -118,7 +120,8 @@ export function createFleetStore(sdk) {
   const closePalette = () => state.palette.open && pub({ palette: { ...state.palette, open: false, query: '', template: null } })
 
   return {
-    sdk, start, upsertBinding, refreshAcp, refreshHerdr, refreshRuns, upsertRun, removeRun, watchAgent, switchEngine, openPalette, closePalette, toast, dismissToast,
+    sdk, start, upsertBinding, refreshAcp, refreshHerdr, refreshRuns, refreshDoctor, refreshLicense, upsertRun, removeRun, watchAgent, switchEngine, openPalette, closePalette, toast, dismissToast,
+    setLicense: (license) => pub({ license: license || null }),
     setWbMode: (wbMode) => pub({ wbMode: wbMode === 'runs' ? 'runs' : 'threads' }),
     selectRun: (activeRunId) => pub({ activeRunId: activeRunId || null }),
     refreshFrame: (uid) => uid && sdk.setWatch(uid).then((r) => r?.frame && onFrame(r.frame)).catch(() => {}),

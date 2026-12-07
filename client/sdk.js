@@ -53,8 +53,10 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
     actRun: (id, b) => post(`/herdr/runs/${e(id)}/action`, b),
     deleteRun: (id) => api(`/herdr/runs/${e(id)}`, { method: 'DELETE' }),
     gitAction: (b) => post('/herdr/git', b),
+    activateLicense: (key) => post('/license', { key }),
+    clearLicense: () => post('/license', { action: 'clear' }),
   }
-  for (const w of 'getConfig:/config getTelemetry:/telemetry getAcpPresets:/acp/presets getAcpBindings:/acp/bindings listHistory:/acp/history getHerdrState:/herdr/state getHerdrDiff:/herdr/diff getHerdrIntegrations:/herdr/integrations getRuns:/herdr/runs'.split(' ')) {
+  for (const w of 'getConfig:/config getTelemetry:/telemetry getDoctor:/doctor getLicense:/license getAcpPresets:/acp/presets getAcpBindings:/acp/bindings listHistory:/acp/history getHerdrState:/herdr/state getHerdrDiff:/herdr/diff getHerdrIntegrations:/herdr/integrations getRuns:/herdr/runs'.split(' ')) {
     const [k, p] = w.split(':'); client[k] = (q) => api(q ? `${p}${qs(q)}` : p)
   }
   for (const w of 'spawnAcpSession:/acp/sessions flushAcpPool:/acp/pool/flush importHistory:/acp/history/import uploadHistory:/acp/history/upload forkSession:/acp/fork importHerdr:/acp/import-herdr actHerdr:/herdr/act manageHerdr:/herdr/manage gitHerdr:/herdr/git createRun:/herdr/runs'.split(' ')) {
