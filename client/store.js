@@ -11,12 +11,27 @@ export function createFleetStore(sdk) {
     machines: [], workspaces: [], agents: [], discoveredMachines: [],
     writePolicy: 'dsh-only', localOnline: false, updatedAt: 0, herdrLoaded: false, herdrError: null,
     seenMap: loadSeen(), selectedUid: null, watchedUid: null, activeFrame: null, frameLoading: false,
-    shortcutLabel: '⌘K',
+    shortcutLabel: '⌘K', toasts: [],
     palette: { open: false, view: 'jump', sessionId: null, workspaceId: null, cwd: '', query: '' },
   }
-  let ctx = { sessionId: null, workspaceId: null, cwd: '' }, stopStream = null
-  const ls = new Set()
+  let ctx = { sessionId: null, workspaceId: null, cwd: '' }, stopStream = null, tSeq = 0
+  const ls = new Set(), tTimers = new Map()
   const pub = (p) => { state = { ...state, ...p }; ls.forEach((f) => { try { f() } catch {} }) }
+
+  const dismissToast = (id) => {
+    const tm = tTimers.get(id); if (tm) { clearTimeout(tm); tTimers.delete(id) }
+    if (state.toasts.some((t) => t.id === id)) pub({ toasts: state.toasts.filter((t) => t.id !== id) })
+  }
+  const toast = (msg, tone = 'info', action = null) => {
+    const text = String(msg || '').trim()
+    if (!text) return null
+    const id = ++tSeq, act = action && typeof action.run === 'function' ? { label: String(action.label || '查看'), run: action.run } : null
+    const next = [...state.toasts, { id, msg: text, tone: tone === 'ok' || tone === 'err' ? tone : 'info', action: act }]
+    while (next.length > 3) { const drop = next.shift(); const tm = tTimers.get(drop.id); if (tm) { clearTimeout(tm); tTimers.delete(drop.id) } }
+    pub({ toasts: next })
+    tTimers.set(id, setTimeout(() => dismissToast(id), 2800))
+    return id
+  }
 
   const onSnap = (d) => {
     if (!d) return
@@ -50,7 +65,7 @@ export function createFleetStore(sdk) {
     if (stopStream) return stopStream
     const stop = sdk.connectStream({ onAcpSnapshot: onSnap, onAcpBinding: upsertBinding, onHerdrState: onHerdr, onHerdrFrame: onFrame })
     const fb = setTimeout(() => { if (!state.acpLoaded) void refreshAcp(); if (!state.herdrLoaded) void refreshHerdr() }, 600)
-    return (stopStream = () => { clearTimeout(fb); stop(); stopStream = null })
+    return (stopStream = () => { clearTimeout(fb); tTimers.forEach((t) => clearTimeout(t)); tTimers.clear(); stop(); stopStream = null })
   }
 
   const watchAgent = (uid) => {
@@ -85,7 +100,9 @@ export function createFleetStore(sdk) {
   const closePalette = () => state.palette.open && pub({ palette: { ...state.palette, open: false, query: '' } })
 
   return {
-    sdk, start, upsertBinding, refreshAcp, refreshHerdr, watchAgent, switchEngine, openPalette, closePalette,
+    sdk, start, upsertBinding, refreshAcp, refreshHerdr, watchAgent, switchEngine, openPalette, closePalette, toast, dismissToast,
+    refreshFrame: (uid) => uid && sdk.setWatch(uid).then((r) => r?.frame && onFrame(r.frame)).catch(() => {}),
+    setPresets: (presets) => Array.isArray(presets) && pub({ presets, acpLoaded: true }),
     setPaletteView: (view) => pub({ palette: { ...state.palette, view } }),
     togglePalette: (o = {}) => (state.palette.open && (!o.view || state.palette.view === o.view) ? closePalette() : openPalette(o)),
     setShortcutLabel: (shortcutLabel) => pub({ shortcutLabel }),

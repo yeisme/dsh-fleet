@@ -1,13 +1,35 @@
-/** dsh-fleet v0.4 client entry: 6 host slots, Cmd+K palette, conflict-free shortcuts & `/fleet-*` commands. */
+/** dsh-fleet v0.4.1 client entry: 8 host slots, Cmd+K palette, toast portal, shortcuts & `/fleet-*` commands. */
 import { useEffect } from 'react'
-import { createEngineModelOption, createHeaderBadge, createInlineAlert, installModelBridge } from './engine-bar.jsx'
-import { ensureStyles, Glyph, inj, SafeBoundary } from './icons.jsx'
+import { createPortal } from 'react-dom'
+import { createEngineModelOption, createHeaderBadge, createInlineAlert, createSidebarLeading, installModelBridge } from './engine-bar.jsx'
+import { Btn, Dot, ensureStyles, errText, Glyph, inj, SafeBoundary } from './icons.jsx'
 import { createCommandPalette } from './palette.jsx'
 import { createFleetClient } from './sdk.js'
-import { createFleetStore } from './store.js'
+import { createFleetStore, useFleetStore } from './store.js'
 import { FleetWorkbench } from './workbench.jsx'
 
 export const inject = []
+
+const createToastHost = ({ store }) => function FleetToasts() {
+  const snap = useFleetStore(store)
+  useEffect(() => { if (snap.toasts.length) ensureStyles() }, [snap.toasts.length > 0])
+  if (!snap.toasts.length || !globalThis.document?.body) return null
+  return createPortal(
+    <div className="f-portal f-toasts" role="status" aria-live="polite">
+      {snap.toasts.map((t) => (
+        <div key={t.id} className={`f-toast f-toast--${t.tone}`}>
+          {t.tone === 'ok' ? <span className="f-ok"><Glyph name="check" size={13} /></span>
+            : t.tone === 'err' ? <span className="f-er"><Glyph name="alert" size={13} /></span>
+              : <Dot s="unread-done" />}
+          <span className="f-tr f-g">{t.msg}</span>
+          {t.action && <button type="button" className="f-tact" onClick={() => { store.dismissToast(t.id); t.action.run() }}>{t.action.label}</button>}
+          <Btn icon xs aria-label="关闭提示" onClick={() => store.dismissToast(t.id)}><Glyph name="close" size={11} /></Btn>
+        </div>
+      ))}
+    </div>,
+    document.body,
+  )
+}
 
 const WEB_KEYS = [
   { code: 'KeyK', modifiers: ['primary', 'shift'] },
@@ -69,11 +91,11 @@ export function apply(ctx) {
       else if (cmd === 'fleet-engine' && sid) {
         const t = (txt.match(/引擎指令：(\S+)/)?.[1] || '').toLowerCase()
         if (!t) return store.openPalette({ view: 'handoff', ...base })
-        if (t === 'dsh' || t === 'native') return !sid.startsWith('fleet-acp-') ? void store.switchEngine(sid, 'dsh-native').catch(() => {}) : getWs()?.startSession?.(b?.workspaceId || undefined)
+        if (t === 'dsh' || t === 'native') return !sid.startsWith('fleet-acp-') ? void store.switchEngine(sid, 'dsh-native').then(() => store.toast('已切换至 DSH 原生', 'ok')).catch((e) => store.toast(errText(e), 'err')) : getWs()?.startSession?.(b?.workspaceId || undefined)
         const p = store.getSnapshot().presets.find((x) => x.installed && (x.id === t || x.family === t || x.id.startsWith(`${t}-`)))
         if (!p) return
-        const fork = () => sdk.forkSession({ sourceSessionId: sid, targetPresetId: p.id, workspaceId: base.workspaceId, cwd: base.cwd }).then((r) => r?.binding && (store.upsertBinding(r.binding), getWs()?.openSession?.(r.binding.sessionId))).catch(() => {})
-        !sid.startsWith('fleet-acp-') ? void store.switchEngine(sid, p.id, { preset: p }).catch(fork) : void fork()
+        const fork = () => sdk.forkSession({ sourceSessionId: sid, targetPresetId: p.id, workspaceId: base.workspaceId, cwd: base.cwd }).then((r) => { if (r?.binding) { store.upsertBinding(r.binding); getWs()?.openSession?.(r.binding.sessionId); store.toast(`已分叉至 ${p.label}`, 'ok') } }).catch((e) => store.toast(errText(e), 'err'))
+        !sid.startsWith('fleet-acp-') ? void store.switchEngine(sid, p.id, { preset: p }).then(() => store.toast(`已切换至 ${p.label}`, 'ok')).catch(fork) : void fork()
       }
     })
   } catch {}
@@ -94,8 +116,10 @@ export function apply(ctx) {
       ['main', { key: 'fleet' }, MainPanel],
       ['conversation.input.model.options', { id: 'dsh-fleet-engine', order: 90 }, createEngineModelOption({ store, getUiWorkspace: getWs })],
       ['conversation.input.dock', { id: 'dsh-fleet-acp-alert', order: 20 }, createInlineAlert({ store })],
-      ['conversation.session.header.actions', { id: 'dsh-fleet-acp-badge', order: 30 }, createHeaderBadge({ store })],
+      ['conversation.session.header.actions', { id: 'dsh-fleet-acp-badge', order: 30 }, createHeaderBadge({ store, getUiWorkspace: getWs })],
+      ['sidebar.session.row.leading', { id: 'dsh-fleet-acp-leading', order: 10 }, createSidebarLeading({ store })],
       ['shell.overlay', { id: 'dsh-fleet-palette', order: 60 }, createCommandPalette({ store, getUiWorkspace: getWs, getLayout })],
+      ['shell.overlay', { id: 'dsh-fleet-toasts', order: 70 }, createToastHost({ store })],
     ]) fx(s, () => s.slots.inject(name, () => s.slots.register({ name, ...meta }, comp)))
   })
 }

@@ -1,6 +1,6 @@
-/** On-demand right slide-out Inspector Drawer (0 DOM when closed) + pure-JS ANSI SGR renderer. */
-import { useEffect, useMemo } from 'react'
-import { Btn, cpText, Empty, errText, Glyph, Tabs, useObj } from './icons.jsx'
+/** On-demand right slide-out Inspector Drawer (0 DOM when closed), dual-gutter Diff & Commit, + ANSI SGR renderer. */
+import { useEffect, useMemo, useRef } from 'react'
+import { Btn, cpText, Empty, errText, Field, Glyph, Tabs, useObj } from './icons.jsx'
 
 const C16 = ['#6b7280', '#e5534b', '#2da44e', '#d29922', '#3b82f6', '#a371f7', '#2bc4cc', '#9ca3af', '#8b949e', '#ff7b72', '#3fb950', '#e3b341', '#58a6ff', '#bc8cff', '#56d4dd', '#e5e7eb']
 const c256 = (n) => n < 16 ? C16[n] : n >= 232 ? `rgb(${8 + (n - 232) * 10},${8 + (n - 232) * 10},${8 + (n - 232) * 10})` : ((i, v) => `rgb(${v(Math.floor(i / 36))},${v(Math.floor((i % 36) / 6))},${v(i % 6)})`)(n - 16, (x) => (x ? 55 + x * 40 : 0))
@@ -38,8 +38,30 @@ export const AnsiScreen = ({ text }) => {
   return text ? <pre className="f-an">{segs.map((s, i) => (s.style ? <span key={i} style={s.style}>{s.text}</span> : s.text))}</pre> : <Empty s="等待终端输出…" />
 }
 
-export function InspectorDrawer({ mode, uid, agent, frame, sdk, onSwitchMode, onClose, onFocusOrAttach }) {
-  const [st, up] = useObj({ diff: null, loading: false, file: '', cp: '' })
+export function parseDiffRows(patch) {
+  if (!patch) return []
+  const rows = []
+  let oldLn = 0, newLn = 0, inHunk = false
+  for (const text of String(patch).split('\n')) {
+    const hm = text.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/)
+    if (hm) { oldLn = Number(hm[1]); newLn = Number(hm[2]); inHunk = true; rows.push({ k: 'hunk', o: '', n: '', t: text }); continue }
+    if (!inHunk) {
+      if (text.startsWith('diff --git') || text.startsWith('index ') || text.startsWith('--- ') || text.startsWith('+++ ')) rows.push({ k: 'meta', o: '', n: '', t: text })
+      else if (text) rows.push({ k: 'ctx', o: '', n: '', t: text })
+      continue
+    }
+    if (text[0] === '+' && !text.startsWith('+++')) rows.push({ k: 'add', o: '', n: String(newLn++), t: text })
+    else if (text[0] === '-' && !text.startsWith('---')) rows.push({ k: 'del', o: String(oldLn++), n: '', t: text })
+    else if (text[0] === '\\') rows.push({ k: 'meta', o: '', n: '', t: text })
+    else rows.push({ k: 'ctx', o: String(oldLn++), n: String(newLn++), t: text })
+  }
+  return rows
+}
+
+export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, isRO, onSwitchMode, onClose, onFocusOrAttach }) {
+  const [st, up] = useObj({ diff: null, loading: false, file: '', cp: '', arm: '', cmsg: '', gbusy: '' })
+  const armRef = useRef(null)
+
   const load = async (target = '') => {
     if (!uid) return
     up({ loading: true })
@@ -49,9 +71,51 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, onSwitchMode, on
       up({ diff: r, file, loading: false })
     } catch (e) { up({ diff: { files: [], patch: '', transportError: errText(e) }, loading: false }) }
   }
-  useEffect(() => { up({ diff: null, loading: false, file: '', cp: '' }); if (mode === 'diff' && uid) void load('') }, [mode, uid])
-  const { diff, loading, file, cp } = st, lines = useMemo(() => (diff?.patch ? diff.patch.split('\n') : []), [diff?.patch])
+  useEffect(() => {
+    clearTimeout(armRef.current)
+    up({ diff: null, loading: false, file: '', cp: '', arm: '', cmsg: '', gbusy: '' })
+    if (mode === 'diff' && uid) void load('')
+    return () => clearTimeout(armRef.current)
+  }, [mode, uid])
+
+  const { diff, loading, file, cp, arm, cmsg, gbusy } = st
+  const rows = useMemo(() => parseDiffRows(diff?.patch), [diff?.patch])
   if (!mode || !uid) return null
+
+  const armRevert = (path) => {
+    clearTimeout(armRef.current)
+    up({ arm: path })
+    armRef.current = setTimeout(() => up({ arm: '' }), 3500)
+  }
+  const doRevert = async (path) => {
+    if (isRO || gbusy) return
+    clearTimeout(armRef.current)
+    up({ arm: '', gbusy: `rev:${path}` })
+    try {
+      const r = await sdk.gitHerdr({ uid, action: 'revert-file', file: path, confirmed: true })
+      const nextFiles = r?.diff?.files || []
+      const nextFile = nextFiles.some((x) => x.path === file) ? file : (nextFiles[0]?.path || '')
+      up({ gbusy: '' })
+      if (!nextFiles.length && r?.diff) up({ diff: r.diff, file: '' })
+      else await load(nextFile)
+      void store?.refreshFrame?.(uid)
+      store?.toast?.(`已还原 ${path.split('/').pop() || path}`, 'ok')
+    } catch (e) { up({ gbusy: '' }); store?.toast?.(errText(e), 'err') }
+  }
+  const doCommit = async (e) => {
+    e.preventDefault()
+    const message = cmsg.trim(), n = diff?.files?.length || 0
+    if (isRO || gbusy || !message || !n) return
+    up({ gbusy: 'commit' })
+    try {
+      const r = await sdk.gitHerdr({ uid, action: 'commit', message })
+      const sha = r?.result?.shortHash || r?.result?.commit || ''
+      up({ cmsg: '', gbusy: '', ...(r?.diff ? { diff: r.diff, file: r.diff.files?.[0]?.path || '' } : {}) })
+      if (!r?.diff) await load('')
+      void store?.refreshFrame?.(uid)
+      store?.toast?.(`已提交 ${n} 个文件${sha ? ` (${String(sha).slice(0, 7)})` : ''}`, 'ok')
+    } catch (e2) { up({ gbusy: '' }); store?.toast?.(errText(e2), 'err') }
+  }
 
   return (
     <aside className="f-insp" aria-label="审阅抽屉">
@@ -78,18 +142,40 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, onSwitchMode, on
                     {diff.branch && <span className="f-tag">{diff.branch}</span>}
                   </div>
                   <div className="f-dfs">
-                    {diff.files.map((f) => (
-                      <div key={f.path} role="button" tabIndex={0} className={`f-df${file === f.path ? ' on' : ''}`}
-                        onClick={() => void load(f.path)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), void load(f.path))}>
-                        <span className="f-cwd f-tr f-g" title={f.path}>{f.path}</span>
-                        <span className="f-r f-cwd">{f.added > 0 && <span className="f-ok">+{f.added}</span>}{f.removed > 0 && <span className="f-er">-{f.removed}</span>}</span>
-                        <Btn icon xs title="复制路径" onClick={(ev) => { ev.stopPropagation(); void cpText(f.path).then(() => { up({ cp: f.path }); setTimeout(() => up({ cp: '' }), 1400) }).catch(() => {}) }}>
-                          <Glyph name={cp === f.path ? 'check' : 'copy'} size={11} />
-                        </Btn>
-                      </div>
-                    ))}
+                    {diff.files.map((f) => {
+                      const armed = arm === f.path, revBusy = gbusy === `rev:${f.path}`
+                      return (
+                        <div key={f.path} role="button" tabIndex={0} className={`f-df${file === f.path ? ' on' : ''}`}
+                          onClick={() => void load(f.path)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), void load(f.path))}>
+                          <span className="f-cwd f-tr f-g" title={f.path}>{f.path}</span>
+                          <span className="f-r f-cwd">{f.added > 0 && <span className="f-ok">+{f.added}</span>}{f.removed > 0 && <span className="f-er">-{f.removed}</span>}</span>
+                          <Btn icon xs title="复制路径" onClick={(ev) => { ev.stopPropagation(); void cpText(f.path).then(() => { up({ cp: f.path }); store?.toast?.('已复制文件路径', 'info'); setTimeout(() => up({ cp: '' }), 1400) }).catch(() => store?.toast?.('剪贴板写入失败', 'err')) }}>
+                            <Glyph name={cp === f.path ? 'check' : 'copy'} size={11} />
+                          </Btn>
+                          {!isRO && (armed
+                            ? <button type="button" className="f-cbtn" disabled={!!gbusy} onClick={(ev) => { ev.stopPropagation(); void doRevert(f.path) }}>{revBusy ? '还原中' : '确认还原'}</button>
+                            : <Btn icon xs title="还原文件变更" disabled={!!gbusy} onClick={(ev) => { ev.stopPropagation(); armRevert(f.path) }}><Glyph name="undo" size={11} /></Btn>)}
+                        </div>
+                      )
+                    })}
                   </div>
-                  <pre className="f-pa">{loading ? '加载补丁…' : !lines.length ? '无文本差异' : lines.map((l, i) => <div key={i} className={l[0] === '+' && !l.startsWith('+++') ? 'f-da' : l[0] === '-' && !l.startsWith('---') ? 'f-dd' : l.startsWith('@@') ? 'f-dh' : ''}>{l || ' '}</div>)}</pre>
+                  <div className="f-pa" role="region" aria-label="代码差异">
+                    {loading ? <div className="f-pa-em f-m">加载补丁…</div>
+                      : !rows.length ? <div className="f-pa-em f-m">无文本差异</div>
+                        : rows.map((r, i) => (
+                          <div key={i} className={`f-dl f-dl--${r.k}`}>
+                            <span className="f-ln">{r.o}</span>
+                            <span className="f-ln">{r.n}</span>
+                            <span className="f-dc">{r.t || ' '}</span>
+                          </div>
+                        ))}
+                  </div>
+                  {!isRO ? (
+                    <form className="f-cmit" onSubmit={(e) => void doCommit(e)}>
+                      <Field cls="sm f-g" ph="输入提交信息…" v={cmsg} set={(v) => up({ cmsg: v })} disabled={!!gbusy} />
+                      <Btn pri type="submit" disabled={!!gbusy || !cmsg.trim()}>{gbusy === 'commit' ? '提交中…' : `提交 ${diff.files.length} 个文件`}</Btn>
+                    </form>
+                  ) : <div className="f-m">只读策略下已禁用还原与提交</div>}
                 </>
               )
         ) : (

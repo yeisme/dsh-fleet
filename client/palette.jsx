@@ -12,8 +12,13 @@ const VIEWS = [['import', 'dsh', '导入历史对话', '导入'], ['handoff', 'a
 const dl = (n, t, m = 'text/markdown') => { const u = URL.createObjectURL(new Blob([t], { type: `${m};charset=utf-8` })), a = Object.assign(document.createElement('a'), { href: u, download: n }); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 999) }
 const SRow = ({ t, sub, mono, right }) => <div className="f-sr"><div className="f-c"><strong className="f-tr">{t}</strong><span className={`${mono ? 'f-cwd' : 'f-m'} f-tr`}>{sub}</span></div>{right}</div>
 const upsertArr = (arr, item) => [...arr.filter((x) => x.id !== item.id), item]
-const openB = (r, store, getWs) => r?.binding && (store.upsertBinding(r.binding), store.closePalette(), getWs?.()?.openSession?.(r.binding.sessionId))
-const runBusy = (up) => async (k, fn) => { up({ busy: k, err: '' }); try { return await fn() } catch (e) { up({ err: errText(e) }) } finally { up({ busy: '' }) } }
+const openB = (r, store, getWs, msg) => {
+  if (!r?.binding) return
+  const sid = r.binding.sessionId
+  store.upsertBinding(r.binding); store.closePalette(); getWs?.()?.openSession?.(sid)
+  if (msg) store.toast(msg, 'ok', { label: '打开会话', run: () => getWs?.()?.openSession?.(sid) })
+}
+const runBusy = (up, store) => async (k, fn) => { up({ busy: k, err: '' }); try { return await fn() } catch (e) { const m = errText(e); up({ err: m }); store?.toast?.(m, 'err') } finally { up({ busy: '' }) } }
 
 function TriForm({ ph, busy, onAdd }) {
   const [v, setV] = useState(['', '', '']), set = (i) => (x) => setV((a) => a.map((c, j) => (j === i ? x : c)))
@@ -31,9 +36,9 @@ function JumpView({ store, snap, getLayout }) {
     const go = () => { store.closePalette(); getLayout?.()?.selectPanel?.('fleet') }
     const out = sortAgents(snap.agents, snap.seenMap).map((a) => ({ id: `a:${a.uid}`, g: '外部 Agent', f: a.family, dot: classifyAgent(a, snap.seenMap), t: cleanAgentTitle(a), m: a.remote ? a.machineLabel : (a.workspaceName || 'Herdr'), run: () => { store.watchAgent(a.uid); go() } }))
     if (sid) {
-      const sw = (id, o) => () => { store.closePalette(); void store.switchEngine(sid, id, o).catch(() => {}) }
-      out.push({ id: 'e:dsh', g: '切换引擎', f: 'dsh', t: '切到 DSH 原生', m: '0ms', run: sw('dsh-native') })
-      snap.presets.filter((x) => x.installed).forEach((p) => out.push({ id: `e:${p.id}`, g: '切换引擎', f: p.family, t: `切到 ${p.label}`, m: 'ACP', run: sw(p.id, { preset: p }) }))
+      const sw = (id, lbl, o) => () => { store.closePalette(); void store.switchEngine(sid, id, o).then(() => store.toast(`已切换至 ${lbl}`, 'ok')).catch((e) => store.toast(errText(e), 'err')) }
+      out.push({ id: 'e:dsh', g: '切换引擎', f: 'dsh', t: '切到 DSH 原生', m: '0ms', run: sw('dsh-native', 'DSH 原生') })
+      snap.presets.filter((x) => x.installed).forEach((p) => out.push({ id: `e:${p.id}`, g: '切换引擎', f: p.family, t: `切到 ${p.label}`, m: p.warmReady ? '热池' : 'ACP', warm: !!p.warmReady, run: sw(p.id, p.label, { preset: p }) }))
     }
     out.push({ id: 'v:wb', g: '快捷操作', f: 'shell', t: '外部 Agent 工作台', m: '工作台', run: go }, ...VIEWS.map(([v, f, t, m]) => ({ id: `v:${v}`, g: '快捷操作', f, t, m, run: () => store.setPaletteView(v) })))
     const term = q.trim().toLowerCase()
@@ -52,7 +57,8 @@ function JumpView({ store, snap, getLayout }) {
           <div key={it.id} className="f-c">
             {(i === 0 || items[i - 1].g !== it.g) && <div className="f-jg">{it.g}</div>}
             <MRow role="option" aria-selected={i === idx} on={i === idx} onMouseEnter={() => setIdx(i)} onClick={it.run}>
-              {it.dot && <Dot s={it.dot} />}<IconEngine family={it.f} size={13} /><span className="f-tr f-g">{it.t}</span><span className="f-m">{it.m}</span>
+              {it.dot && <Dot s={it.dot} />}<IconEngine family={it.f} size={13} /><span className="f-tr f-g">{it.t}</span>
+              {it.warm ? <span className="f-warm"><i className="f-wdot" />热池</span> : <span className="f-m">{it.m}</span>}
             </MRow>
           </div>
         ))}
@@ -81,9 +87,9 @@ function ImportView({ store, snap, getUiWorkspace }) {
     return () => { dead = true }
   }, [st.sel])
 
-  const sel = st.items.find((x) => x.key === st.sel), run = runBusy(up)
-  const imp = (mode) => sel && void run(mode, async () => openB(await sdk.importHistory({ key: sel.key, mode, workspaceId, cwd: cwd || sel.cwd || '' }), store, getUiWorkspace))
-  const upload = (f) => f && !st.busy && (f.size > 2 * 1024 * 1024 ? up({ err: '文件超 2 MB' }) : void run('up', async () => openB(await sdk.uploadHistory({ filename: f.name, content: await f.text(), mode: 'continue', workspaceId, cwd }), store, getUiWorkspace)))
+  const sel = st.items.find((x) => x.key === st.sel), run = runBusy(up, store)
+  const imp = (mode) => sel && void run(mode, async () => openB(await sdk.importHistory({ key: sel.key, mode, workspaceId, cwd: cwd || sel.cwd || '' }), store, getUiWorkspace, mode === 'readonly' ? '已导入只读副本' : '已导入并续聊'))
+  const upload = (f) => f && !st.busy && (f.size > 2 * 1024 * 1024 ? (up({ err: '文件超 2 MB' }), store.toast('文件超过 2 MB 上限', 'err')) : void run('up', async () => openB(await sdk.uploadHistory({ filename: f.name, content: await f.text(), mode: 'continue', workspaceId, cwd }), store, getUiWorkspace, `已导入文件 ${f.name}`)))
 
   return (
     <div className="f-c f-g f-ovh" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); upload(e.dataTransfer?.files?.[0]) }}>
@@ -148,7 +154,7 @@ function HandoffView({ store, snap, getUiWorkspace }) {
   const { data, loading, busy, msg, err, task, now, rec } = st
   const presets = snap.presets.filter((p) => p.installed), hasAgy = presets.some((p) => p.id === 'agy-acp' || p.family === 'agy')
   const slug = String(data?.title || 'chat').replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-').slice(0, 40) || 'chat'
-  const copy = (t, l) => void cpText(t).then(() => up({ msg: `已复制 ${l}`, err: '' })).catch(() => up({ err: '剪贴板失败' })), run = runBusy(up)
+  const copy = (t, l) => void cpText(t).then(() => { up({ msg: `已复制 ${l}`, err: '' }); store.toast(`已复制 ${l}`, 'ok') }).catch(() => { up({ err: '剪贴板失败' }); store.toast('剪贴板写入失败', 'err') }), run = runBusy(up, store)
 
   return (
     <div className="f-sc f-c f-p2">
@@ -157,7 +163,7 @@ function HandoffView({ store, snap, getUiWorkspace }) {
         <>
           <Card title="便携导出" right={data.handoff && <span className="f-tag">{data.handoff.turnCount} 轮 · {(data.handoff.byteLength / 1024).toFixed(1)} KB</span>}>
             <div className="f-r f-w">
-              {[['复制交接摘要', 1, () => copy(data.handoff?.text || '', '12 KiB 交接包')], ['复制 Markdown', 0, () => copy(data.markdown || '', 'Markdown')], ['下载 .md', 0, () => dl(`${slug}.md`, data.markdown || '')], ['下载便携 JSON', 0, () => dl(`${slug}.dsh-chat.json`, JSON.stringify(data.bundle, null, 2), 'application/json')]].map(([l, pri, fn]) => (
+              {[['复制交接摘要', 1, () => copy(data.handoff?.text || '', '12 KiB 交接包')], ['复制 Markdown', 0, () => copy(data.markdown || '', 'Markdown')], ['下载 .md', 0, () => { dl(`${slug}.md`, data.markdown || ''); store.toast('已导出 Markdown 文件', 'info') }], ['下载便携 JSON', 0, () => { dl(`${slug}.dsh-chat.json`, JSON.stringify(data.bundle, null, 2), 'application/json'); store.toast('已导出便携 JSON 文件', 'info') }]].map(([l, pri, fn]) => (
                 <Btn key={l} pri={!!pri} onClick={fn}>{l}</Btn>
               ))}
             </div>
@@ -165,7 +171,7 @@ function HandoffView({ store, snap, getUiWorkspace }) {
           {presets.length > 0 && (
             <Card title="一键分叉到引擎">
               <div className="f-r f-w">{presets.map((p) => (
-                <Btn key={p.id} disabled={!!busy} onClick={() => void run(`f:${p.id}`, async () => openB(await sdk.forkSession({ sourceSessionId: sid, targetPresetId: p.id, workspaceId, cwd: cwd || data.cwd || '' }), store, getUiWorkspace))}>
+                <Btn key={p.id} disabled={!!busy} onClick={() => void run(`f:${p.id}`, async () => openB(await sdk.forkSession({ sourceSessionId: sid, targetPresetId: p.id, workspaceId, cwd: cwd || data.cwd || '' }), store, getUiWorkspace, `已分叉至 ${p.label}`))}>
                   <IconEngine family={p.family} size={12} />{busy === `f:${p.id}` ? '分叉中…' : p.label}
                 </Btn>
               ))}</div>
@@ -178,7 +184,9 @@ function HandoffView({ store, snap, getUiWorkspace }) {
                 <Pill on={now} onClick={() => up({ now: !now })}>{now ? '发送并立即运行' : '仅创建 AGY 会话'}</Pill>
                 <Btn pri disabled={!!busy} onClick={() => void run('agy', async () => {
                   const r = await sdk.sendToAgy(sid, { task, taskPrompt: task, submitNow: now, cwd: cwd || data.cwd || '' })
-                  up({ rec: r?.receipt || null, msg: now ? '已发往本机 AGY' : '已创建 AGY 会话' })
+                  const nextRec = r?.receipt || null
+                  up({ rec: nextRec, msg: now ? '已发往本机 AGY' : '已创建 AGY 会话' })
+                  store.toast(now ? '已派发至本机 AGY 并启动' : '已创建本机 AGY 会话', 'ok', nextRec?.cliCommand ? { label: '复制命令', run: () => copy(nextRec.cliCommand, 'AGY 命令') } : null)
                 })}>{busy === 'agy' ? '提交中…' : '发送到本机 AGY'}</Btn>
               </div>
               {rec && <SRow t={`${rec.state} · ${rec.conversationId?.slice(0, 12)}`} sub={rec.cliCommand} mono right={<Btn onClick={() => copy(rec.cliCommand, 'AGY 命令')}>复制</Btn>} />}
@@ -193,7 +201,7 @@ function HandoffView({ store, snap, getUiWorkspace }) {
 function CreateView({ store, snap, getLayout }) {
   const { sdk } = store, hosts = snap.machines.filter((m) => m.online), hostItems = (hosts.length ? hosts : [{ id: 'local', label: '本机' }]).map((m) => [m.id, m.label])
   const [f, setF] = useObj({ m: hostItems[0][0], k: 'agy', wt: false, cwd: snap.workspaces.find((w) => w.worktree?.repoRoot)?.worktree?.repoRoot || snap.palette.cwd || '', br: '', base: '', name: '', pr: '', busy: false, err: '' })
-  const up = (k) => (v) => setF({ [k]: v }), run = runBusy(setF)
+  const up = (k) => (v) => setF({ [k]: v }), run = runBusy(setF, store)
 
   return (
     <form className="f-c f-g f-ovh" onSubmit={(e) => {
@@ -202,6 +210,7 @@ function CreateView({ store, snap, getLayout }) {
         const r = await sdk.manageHerdr({ action: 'create-agent', machineId: f.m, kind: f.k, name: f.name, cwd: f.cwd, createWorktree: f.wt, branch: f.br, baseRef: f.base, initialPrompt: f.pr })
         if (r?.ok === false) throw new Error(r.error || '创建失败')
         await store.refreshHerdr(); store.closePalette(); getLayout?.()?.selectPanel?.('fleet')
+        store.toast(`已创建${f.wt ? ' Worktree ' : ' '}外部 Agent`, 'ok')
       })
     }}>
       <div className="f-sc f-c f-p2">
@@ -221,22 +230,82 @@ function CreateView({ store, snap, getLayout }) {
   )
 }
 
-function SettingsView({ store }) {
-  const { sdk } = store, [st, up] = useObj({ cfg: null, disc: [], ints: [], busy: '', err: '' })
+function SettingsView({ store, snap }) {
+  const { sdk } = store, [st, up] = useObj({ cfg: null, disc: [], ints: [], tel: null, tLoad: false, probed: {}, busy: '', err: '' })
 
+  const loadTel = () => {
+    up({ tLoad: true })
+    return sdk.getTelemetry().then((tel) => up({ tel, tLoad: false })).catch(() => up({ tLoad: false }))
+  }
   useEffect(() => {
     sdk.getConfig().then((r) => up({ cfg: r?.config || { writePolicy: 'dsh-only', sshHosts: [], customAcp: [] }, disc: r?.discoveredMachines || [] })).catch((e) => up({ err: errText(e) }))
     sdk.getHerdrIntegrations().then((r) => up({ ints: r?.integrations || [] })).catch(() => {})
+    void loadTel()
   }, [store])
 
-  const run = runBusy(up)
-  const patch = (p) => void run('s', async () => { const r = await sdk.updateConfig(p); if (r?.config) up({ cfg: r.config }); void store.refreshHerdr({ discover: '1' }); void store.refreshAcp() })
-  const { cfg, disc, ints, busy, err } = st, setArr = (k, fn) => cfg && patch({ [k]: fn(cfg[k] || []) })
+  const run = runBusy(up, store)
+  const patch = (p) => void run('s', async () => { const r = await sdk.updateConfig(p); if (r?.config) up({ cfg: r.config }); void store.refreshHerdr({ discover: '1' }); void store.refreshAcp(); store.toast('配置已更新', 'ok') })
+  const flushPool = () => void run('flush', async () => {
+    const r = await sdk.flushAcpPool()
+    if (r?.pool && st.tel?.acp) up({ tel: { ...st.tel, acp: { ...st.tel.acp, pool: r.pool } } })
+    void loadTel(); void store.refreshAcp()
+    store.toast(r?.flushed > 0 ? `已释放 ${r.flushed} 个热池进程` : '热进程池已为空', 'ok')
+  })
+  const probePreset = (p) => void run(`p:${p.id}`, async () => {
+    const r = await sdk.probeAcpPreset(p.id)
+    if (r?.presets) store.setPresets(r.presets); else void store.refreshAcp()
+    const ver = r?.result?.agentInfo?.version ? `v${r.result.agentInfo.version}` : '就绪'
+    up({ probed: { ...st.probed, [p.id]: ver } })
+    void loadTel()
+    store.toast(`${p.label} 探测成功（${ver}）`, 'ok')
+  })
+
+  const { cfg, disc, ints, tel, tLoad, probed, busy, err } = st, setArr = (k, fn) => cfg && patch({ [k]: fn(cfg[k] || []) })
   const unadded = disc.filter((m) => !(cfg?.sshHosts || []).some((h) => h.id === m.id))
+  const pool = tel?.acp?.pool || {}, hist = tel?.acp?.history || {}, hTel = tel?.herdr || {}
 
   return (
     <div className="f-sc f-c f-p2">
       <Ban err={err} />
+      <Card title="系统运行态" right={<Btn icon xs title="刷新运行态" disabled={tLoad} onClick={() => void loadTel()}><Glyph name="refresh" size={12} /></Btn>}>
+        <div className="f-diag">
+          <div className="f-stat">
+            <div className="f-r f-btw"><span className="f-r"><Dot s={hTel.pushConnected ? 'running' : 'idle'} /><span className="f-m">Herdr 推送</span></span><span className="f-tag">events.subscribe</span></div>
+            <div className="f-stat-v">{tel ? (hTel.pushConnected ? '已连接' : '离线') : '—'}</div>
+            <span className="f-m f-tr">{hTel.eventCount ?? 0} 事件 · {hTel.activeWatchers ?? 0} 监听 · {hTel.activeLeases ?? 0} 视口</span>
+          </div>
+          <div className="f-stat">
+            <div className="f-r f-btw"><span className="f-m">ACP 热进程池</span><Btn disabled={!!busy || !(pool.count > 0)} onClick={flushPool}>{busy === 'flush' ? '释放中…' : '释放'}</Btn></div>
+            <div className="f-stat-v">{pool.count ?? 0} / {pool.maxProcesses ?? 4}</div>
+            <span className="f-m f-tr">{tel?.acp?.activeBindings ?? 0} 活跃绑定{pool.entries?.length ? ` · ${pool.entries.map((e) => e.presetId).slice(0, 2).join(', ')}` : ''}</span>
+          </div>
+          <div className="f-stat">
+            <div className="f-r f-btw"><span className="f-m">历史内存索引</span><span className="f-tag f-ok">&lt;2ms</span></div>
+            <div className="f-stat-v">{hist.count ?? 0} 条</div>
+            <span className="f-m f-tr">{hist.indexedAt ? `索引于 ${formatRelativeTime(hist.indexedAt)}` : '增量 mtime 索引'}</span>
+          </div>
+        </div>
+      </Card>
+      {snap.presets.length > 0 && (
+        <Card title="ACP 引擎探测">
+          <div className="f-g2">
+            {snap.presets.map((p) => (
+              <div key={p.id} className="f-int">
+                <div className="f-r f-g">
+                  <IconEngine family={p.family} size={13} />
+                  <strong className="f-tr">{p.label}</strong>
+                  {p.warmReady && <span className="f-warm"><i className="f-wdot" />热池</span>}
+                  {!p.warmReady && p.hasCachedCatalog && <span className="f-tag">缓存</span>}
+                  {probed[p.id] && <span className="f-tag f-ok">{probed[p.id]}</span>}
+                </div>
+                {p.installed
+                  ? <Btn disabled={!!busy} onClick={() => probePreset(p)}>{busy === `p:${p.id}` ? '探测中…' : '探测'}</Btn>
+                  : <span className="f-tag">未安装</span>}
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
       <Card title="写入策略">
         <Pills items={POLS.map(([id, l]) => [id, l])} value={cfg?.writePolicy} disabled={!cfg || !!busy} onChange={(v) => patch({ writePolicy: v })} />
         <span className="f-m">{POLS.find((p) => p[0] === cfg?.writePolicy)?.[2] || ''}</span>
@@ -249,7 +318,7 @@ function SettingsView({ store }) {
               return (
                 <div key={id} className="f-int">
                   <div className="f-r f-g"><Dot s={cur ? 'running' : old ? 'needs-you' : 'idle'} /><strong className="f-tr">{it.label || id}</strong></div>
-                  {cur ? <span className="f-tag f-ok">已安装{it.version ? ` ${it.version}` : ''}</span> : <Btn disabled={!!busy || cfg?.writePolicy === 'read-only'} onClick={() => void run(`i:${id}`, async () => { const r = await sdk.installHerdrIntegration(id); if (r?.integrations) up({ ints: r.integrations }) })}>{busy === `i:${id}` ? '安装中…' : old ? '更新' : '安装'}</Btn>}
+                  {cur ? <span className="f-tag f-ok">已安装{it.version ? ` ${it.version}` : ''}</span> : <Btn disabled={!!busy || cfg?.writePolicy === 'read-only'} onClick={() => void run(`i:${id}`, async () => { const r = await sdk.installHerdrIntegration(id); if (r?.integrations) up({ ints: r.integrations }); store.toast(`已${old ? '更新' : '安装'} ${it.label || id} 集成`, 'ok') })}>{busy === `i:${id}` ? '安装中…' : old ? '更新' : '安装'}</Btn>}
                 </div>
               )
             })}
