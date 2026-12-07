@@ -1,5 +1,5 @@
 /**
- * dsh-fleet v0.5 host plugin entry.
+ * dsh-fleet host plugin entry.
  * Wires unified `AcpRuntime` + push-driven `HerdrHub` + `FleetRunManager` over a single multiplexed SSE channel
  * (`/plugin/fleet/stream`) and lean authenticated REST endpoints (`/plugin/fleet/*`).
  */
@@ -11,6 +11,9 @@ import {
 } from './acp/handoff.js'
 import { listHistory, parseTranscriptTurnsWithMeta, resolveHistoryItem } from './acp/history.js'
 import { createConfigStore, fleetDataDir, resolveDshHome } from './config.js'
+import { runDoctor } from './doctor.js'
+import { createLicenseStore } from './license.js'
+import manifest from '../package.json' with { type: 'json' }
 import { HerdrHub } from './herdr/hub.js'
 import { FleetRunManager } from './herdr/runs.js'
 
@@ -18,7 +21,7 @@ export const name = 'dsh-fleet'
 export const inject = ['webServer', 'connection']
 export { fleetDataDir, resolveDshHome }
 
-const VERSION = '0.5.0'
+const VERSION = manifest.version
 const MAX_BODY_BYTES = 64 * 1024
 
 export function sendJson(res, status, payload) {
@@ -91,7 +94,9 @@ function registerSlashCommands(ctx) {
 
 export function apply(ctx) {
   const startedAt = Date.now()
+  const dshHome = resolveDshHome()
   const dataDir = fleetDataDir()
+  const licenseStore = createLicenseStore(dataDir)
   const configStore = createConfigStore(dataDir)
   const acp = new AcpRuntime({ ctx, configStore, dataDir, logger: ctx.logger })
   acp.attachHostServices()
@@ -172,7 +177,9 @@ export function apply(ctx) {
   }, 'dsh-fleet: cleanup')
 
   async function handleRequest(req, res) {
-    if (ctx.connection?.requestRejection?.(req) !== undefined) return sendJson(res, 403, { ok: false, reason: 'forbidden' })
+    if (typeof ctx.connection?.requestRejection !== 'function' || ctx.connection.requestRejection(req) !== undefined) {
+      return sendJson(res, 403, { ok: false, reason: 'forbidden' })
+    }
 
     const method = String(req.method ?? 'GET').toUpperCase()
     const url = new URL(req.url ?? '/', 'http://localhost')
@@ -185,6 +192,17 @@ export function apply(ctx) {
         ok: true, version: VERSION, uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
         dataDir, activeViewports: herdr.getActiveLeaseCount(),
       })
+    }
+    if (method === 'GET' && p === '/plugin/fleet/doctor') {
+      return sendJson(res, 200, await runDoctor({ dshHome, dataDir, herdr, licenseStore }))
+    }
+    if (method === 'GET' && p === '/plugin/fleet/license') {
+      return sendJson(res, 200, { ok: true, license: licenseStore.getStatus() })
+    }
+    if (method === 'POST' && p === '/plugin/fleet/license') {
+      const body = await readJsonBody(req)
+      const license = body?.action === 'clear' ? licenseStore.clear() : licenseStore.activate(body?.key)
+      return sendJson(res, 200, { ok: true, license })
     }
     if (method === 'GET' && p === '/plugin/fleet/telemetry') {
       return sendJson(res, 200, { ok: true, acp: acp.getTelemetry(), herdr: { ...herdr.getTelemetry(), activeRuns: runs.getActiveRunCount() } })

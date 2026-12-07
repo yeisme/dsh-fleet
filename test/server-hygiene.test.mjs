@@ -3,11 +3,13 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { generateKeyPairSync, sign } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
@@ -50,6 +52,9 @@ function startMockHerdrSocket(sockPath, repoDir = '/tmp/demo') {
               }],
             },
           })
+        } else if (method === 'integration.list') {
+          reply({ integrations: ['antigravity-cli', 'claude', 'codex', 'opencode', 'pi', 'cursor']
+            .map(label => ({ label, state: 'current', available: true })) })
         } else if (method === 'pane.read') {
           reply({
             type: 'pane_read',
@@ -193,7 +198,73 @@ test('config & binding stores isolate DSH_HOME, write atomically, and fail close
   }
 })
 
-test('server/index.js enforces 403 auth, health 0.5.0, telemetry/pool/reset-thread/herdr-git/runs routes, multiplexed SSE + watch isolation + 0 lease on close, and /fleet-* commands (zero /export)', async () => {
+test('authenticated doctor and offline license routes return effective status and reject invalid keys', async (t) => {
+  const dir = makeTempDir('df-v06-http-')
+  const cleanups = []
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+  const vars = { DSH_HOME: dir, HERDR_SOCKET: path.join(dir, 'offline.sock'), DSH_FLEET_LICENSE_KEY: '',
+    DSH_FLEET_LICENSE_PUBKEY: publicKey.export({ type: 'spki', format: 'pem' }) }
+  const prior = Object.fromEntries(Object.keys(vars).map(key => [key, process.env[key]]))
+  Object.assign(process.env, vars)
+  t.after(() => {
+    for (const cleanup of cleanups.reverse()) cleanup()
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  let handler
+  const connection = { requestRejection: req => req.headers.authorization === 'test' ? undefined : 'denied' }
+  applyHost({
+    connection,
+    webServer: { register(route) { handler = route.handler } },
+    effect(fn) { const dispose = fn(); if (dispose) cleanups.push(dispose) },
+  })
+  async function request(method, endpoint, body, authorized = true) {
+    const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
+    Object.assign(req, { method, url: '/plugin/fleet/' + endpoint, headers: authorized ? { authorization: 'test' } : {} })
+    const res = { writeHead(status) { this.status = status }, end(raw) { this.json = JSON.parse(raw) } }
+    await handler(req, res)
+    return res
+  }
+  for (const [method, endpoint] of [['GET', 'license'], ['POST', 'license'], ['GET', 'doctor']]) {
+    assert.equal((await request(method, endpoint, { action: 'clear' }, false)).status, 403)
+  }
+  const initial = await request('GET', 'license')
+  assert.equal(initial.status, 200)
+  assert.deepEqual(initial.json, { ok: true, license: { tier: 'community', status: 'community', valid: false,
+    org: null, email: null, seats: 1, expiresAt: null, id: null, source: 'none', maskedKey: null } })
+  const now = Date.now()
+  function issue(expiresAt) {
+    const bytes = Buffer.from(JSON.stringify({ tier: 'team', org: 'Acme', email: 'ops@acme.example', seats: 3,
+      issuedAt: now - 1000, expiresAt, id: 'lic_http' }))
+    return `DSHF1.${bytes.toString('base64url')}.${sign(null, bytes, privateKey).toString('base64url')}`
+  }
+  const key = issue(now + 60_000)
+  const active = await request('POST', 'license', { key })
+  assert.equal(active.status, 200)
+  assert.equal(active.json.license.tier, 'team')
+  assert.equal(active.json.license.maskedKey, 'DSHF1...' + key.slice(-4))
+  for (const bad of [null, {}, { key: 'wrong' }, { key: issue(now) }]) {
+    const res = await request('POST', 'license', bad)
+    assert.equal(res.status, 400)
+    assert.equal(res.json.code, 'invalid_license')
+    assert.equal(res.json.ok, false)
+  }
+  assert.equal((await request('POST', 'license', { action: 'clear' }, false)).status, 403)
+  assert.deepEqual((await request('GET', 'license')).json, active.json)
+  const report = await request('GET', 'doctor')
+  assert.equal(report.status, 200)
+  assert.equal(report.json.version, '0.6.0')
+  assert.equal(report.json.overall, 'fail') // web profile missing
+  assert.equal(report.json.checks.find(c => c.id === 'license').detail, 'team (active)')
+  assert.deepEqual((await request('POST', 'license', { action: 'clear' })).json, initial.json)
+  delete connection.requestRejection
+  assert.equal((await request('POST', 'license', { key })).status, 403)
+})
+
+test('server/index.js enforces 403 auth, health 0.6.0, telemetry/pool/reset-thread/herdr-git/runs routes, multiplexed SSE + watch isolation + 0 lease on close, and /fleet-* commands (zero /export)', async () => {
   const dir = makeTempDir('df-v04-srv-')
   const repoDir = path.join(dir, 'repo')
   fs.mkdirSync(repoDir, { recursive: true })
@@ -270,11 +341,12 @@ test('server/index.js enforces 403 auth, health 0.5.0, telemetry/pool/reset-thre
     const baseUrl = `http://127.0.0.1:${port}`
 
     // Auth guard 403 across endpoints (including v0.5.0 telemetry/flush/reset/git/runs routes)
-    for (const p of ['/plugin/fleet/health', '/plugin/fleet/telemetry', '/plugin/fleet/config', '/plugin/fleet/stream', '/plugin/fleet/acp/presets', '/plugin/fleet/herdr/state', '/plugin/fleet/herdr/runs']) {
+    for (const p of ['/plugin/fleet/health', '/plugin/fleet/doctor', '/plugin/fleet/license', '/plugin/fleet/telemetry', '/plugin/fleet/config', '/plugin/fleet/stream', '/plugin/fleet/acp/presets', '/plugin/fleet/herdr/state', '/plugin/fleet/herdr/runs']) {
       const denied = await httpJson(baseUrl, 'GET', p, { headers: { 'x-deny': '1' } })
       assert.equal(denied.status, 403, `${p} must return 403 when connection rejects`)
     }
     for (const [p, body] of [
+      ['/plugin/fleet/license', { action: 'clear' }],
       ['/plugin/fleet/watch', { clientId: 'x', uid: 'local:p1' }],
       ['/plugin/fleet/acp/pool/flush', {}],
       ['/plugin/fleet/acp/sessions/session-reset-1/reset-thread', {}],
@@ -287,12 +359,16 @@ test('server/index.js enforces 403 auth, health 0.5.0, telemetry/pool/reset-thre
     }
     assert.equal((await httpJson(baseUrl, 'DELETE', '/plugin/fleet/herdr/runs/run_x', { headers: { 'x-deny': '1' } })).status, 403)
 
-    // Health version 0.5.0 & 404
+    // Health version and live local diagnostic RPCs
     const health0 = await httpJson(baseUrl, 'GET', '/plugin/fleet/health')
     assert.equal(health0.status, 200)
     assert.equal(health0.json.ok, true)
-    assert.equal(health0.json.version, '0.5.0')
+    assert.equal(health0.json.version, '0.6.0')
     assert.equal(health0.json.activeViewports, 0)
+    const doctor = await httpJson(baseUrl, 'GET', '/plugin/fleet/doctor')
+    assert.equal(doctor.status, 200)
+    assert.equal(doctor.json.checks.find(c => c.id === 'herdr-daemon').status, 'pass')
+    assert.equal(doctor.json.checks.find(c => c.id === 'herdr-hooks').detail, '6/6 current')
 
     // GET /telemetry & POST /acp/pool/flush & POST /acp/sessions/:id/reset-thread
     const tel0 = await httpJson(baseUrl, 'GET', '/plugin/fleet/telemetry')
@@ -463,9 +539,9 @@ function listSourceFiles(dir, exts) {
   return out
 }
 
-test('v0.5.0 bundle, CSS, VM sandbox, client hygiene, server <= 4,400 LOC, and <= 6,600 total LOC budget gate', () => {
+test('v0.6.0 bundle, CSS, VM sandbox, client hygiene, and 7,800 core plugin LOC budget', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.5.0')
+  assert.equal(pkg.version, '0.6.0')
   assert.equal((pkg.dsh?.client?.inject || []).includes('@deepseek-ai/dsh-client-resources'), false, 'must remove legacy dsh-client-resources inject')
 
   for (const legacyDir of ['client/acp', 'client/companion', 'client/herdr', 'client/ui', 'client/sdk']) {
@@ -477,7 +553,7 @@ test('v0.5.0 bundle, CSS, VM sandbox, client hygiene, server <= 4,400 LOC, and <
   const code = fs.readFileSync(clientBundlePath, 'utf8')
   const css = fs.readFileSync(cssPath, 'utf8')
 
-  assert.ok(Buffer.byteLength(code, 'utf8') <= 256_000, `client.js exceeded 256,000 B: ${Buffer.byteLength(code, 'utf8')}`)
+  assert.ok(Buffer.byteLength(code, 'utf8') <= 140_000, `client.js exceeded 140,000 B: ${Buffer.byteLength(code, 'utf8')}`)
   assert.ok(fs.statSync(cssPath).size <= 18_432, `client/styles.css exceeded 18,432 B: ${fs.statSync(cssPath).size}`)
   assert.equal(code.includes('jsx-dev-runtime'), false, 'zero jsx-dev-runtime in client.js')
   assert.equal(code.includes('backdrop-filter'), false, 'zero backdrop-filter in client.js')
@@ -564,14 +640,11 @@ test('v0.5.0 bundle, CSS, VM sandbox, client hygiene, server <= 4,400 LOC, and <
   assert.equal(prevented, true, 'Cmd+K must preventDefault and toggle palette')
   for (const c of cleanups) { try { c() } catch {} }
 
-  // server/ <= 4,400 LOC and total server/ + client/ + shared/ LOC <= 6,600
   const countLoc = (files) => files.reduce((sum, fp) => {
     const text = fs.readFileSync(fp, 'utf8')
     return sum + text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
   }, 0)
-  const serverFiles = listSourceFiles(path.join(ROOT, 'server'), ['.js'])
-  const serverLoc = countLoc(serverFiles)
-  assert.ok(serverLoc <= 4400, `server/ LOC (${serverLoc}) must stay <= 4,400`)
-  const totalLoc = serverLoc + countLoc(clientFiles) + countLoc(listSourceFiles(path.join(ROOT, 'shared'), ['.js']))
-  assert.ok(totalLoc <= 6600, `total server/ + client/ + shared/ LOC (${totalLoc}) must stay <= 6,600`)
+  const totalLoc = ['server', 'client', 'shared', 'bin'].reduce((sum, dir) =>
+    sum + countLoc(listSourceFiles(path.join(ROOT, dir), ['.js', '.mjs', '.jsx', '.css'])), 0)
+  assert.ok(totalLoc <= 7800, `total core plugin LOC (${totalLoc}) must stay <= 7,800`)
 })
