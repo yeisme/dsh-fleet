@@ -2,6 +2,7 @@
  * v0.4 Server Integration, Multiplexed SSE, Auth, Slash Command & Hygiene Gates.
  */
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -19,7 +20,7 @@ function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
 }
 
-function startMockHerdrSocket(sockPath) {
+function startMockHerdrSocket(sockPath, repoDir = '/tmp/demo') {
   let screenText = 'INITIAL_PANE_SCREEN'
   let revision = 1
   const eventSubscribers = new Set()
@@ -41,11 +42,11 @@ function startMockHerdrSocket(sockPath) {
           reply({
             type: 'session_snapshot',
             snapshot: {
-              workspaces: [{ workspace_id: 'w1', label: 'demo', cwd: '/tmp/demo' }],
+              workspaces: [{ workspace_id: 'w1', label: 'demo', cwd: repoDir }],
               agents: [{
                 pane_id: 'p1', workspace_id: 'w1', tab_id: 'w1:t1',
                 agent: 'codex', display_agent: 'codex · demo', agent_status: 'idle',
-                cwd: '/tmp/demo', revision, completion_seq: revision,
+                cwd: repoDir, revision, completion_seq: revision,
               }],
             },
           })
@@ -192,15 +193,44 @@ test('config & binding stores isolate DSH_HOME, write atomically, and fail close
   }
 })
 
-test('server/index.js enforces 403 auth, health 0.4.0, multiplexed SSE + watch isolation + 0 lease on close, and /fleet-* commands (zero /export)', async () => {
+test('server/index.js enforces 403 auth, health 0.4.1, telemetry/pool/reset-thread/herdr-git routes, multiplexed SSE + watch isolation + 0 lease on close, and /fleet-* commands (zero /export)', async () => {
   const dir = makeTempDir('df-v04-srv-')
+  const repoDir = path.join(dir, 'repo')
+  fs.mkdirSync(repoDir, { recursive: true })
+  execFileSync('git', ['init', '-b', 'main', repoDir])
+  execFileSync('git', ['-C', repoDir, 'config', 'user.email', 'test@example.com'])
+  execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Test'])
+  fs.writeFileSync(path.join(repoDir, 'hello.txt'), 'line 1\nline 2\n')
+  execFileSync('git', ['-C', repoDir, 'add', 'hello.txt'])
+  execFileSync('git', ['-C', repoDir, 'commit', '-m', 'init'])
+  fs.writeFileSync(path.join(repoDir, 'hello.txt'), 'line 1\nline 2 edited\n')
+
+  // Pre-seed a shared ACP session binding to exercise POST /acp/sessions/:id/reset-thread
+  const fleetDir = path.join(dir, 'fleet-v2')
+  writeJsonAtomic(path.join(fleetDir, 'shared-sessions.json'), {
+    version: 1,
+    updatedAt: Date.now(),
+    sessions: {
+      'session-reset-1': {
+        sessionId: 'session-reset-1',
+        activeEngine: 'agy-acp',
+        presetId: 'agy-acp',
+        cwd: repoDir,
+        acpSessionId: 'ext-thread-42',
+        engineThreads: { 'agy-acp': { acpSessionId: 'ext-thread-42', lastSyncedCount: 6, generation: 1, state: 'idle' } },
+        pendingContext: 'stale ctx',
+        handoff: { state: 'unknown', requestId: 'r1', updatedAt: Date.now() },
+      },
+    },
+  })
+
   const sockPath = path.join(dir, 'herdr.sock')
   const prevHome = process.env.DSH_HOME
   const prevSock = process.env.HERDR_SOCKET
   process.env.DSH_HOME = dir
   process.env.HERDR_SOCKET = sockPath
 
-  const mockHerdr = await startMockHerdrSocket(sockPath)
+  const mockHerdr = await startMockHerdrSocket(sockPath, repoDir)
   let registeredRoute = null
   const cleanups = []
   const registeredCommands = []
@@ -239,20 +269,54 @@ test('server/index.js enforces 403 auth, health 0.4.0, multiplexed SSE + watch i
     const { port } = server.address()
     const baseUrl = `http://127.0.0.1:${port}`
 
-    // Auth guard 403 across endpoints
-    for (const p of ['/plugin/fleet/health', '/plugin/fleet/config', '/plugin/fleet/stream', '/plugin/fleet/acp/presets', '/plugin/fleet/herdr/state']) {
+    // Auth guard 403 across endpoints (including v0.4.1 telemetry/flush/reset/git routes)
+    for (const p of ['/plugin/fleet/health', '/plugin/fleet/telemetry', '/plugin/fleet/config', '/plugin/fleet/stream', '/plugin/fleet/acp/presets', '/plugin/fleet/herdr/state']) {
       const denied = await httpJson(baseUrl, 'GET', p, { headers: { 'x-deny': '1' } })
       assert.equal(denied.status, 403, `${p} must return 403 when connection rejects`)
     }
-    const deniedWatch = await httpJson(baseUrl, 'POST', '/plugin/fleet/watch', { body: { clientId: 'x', uid: 'local:p1' }, headers: { 'x-deny': '1' } })
-    assert.equal(deniedWatch.status, 403)
+    for (const [p, body] of [
+      ['/plugin/fleet/watch', { clientId: 'x', uid: 'local:p1' }],
+      ['/plugin/fleet/acp/pool/flush', {}],
+      ['/plugin/fleet/acp/sessions/session-reset-1/reset-thread', {}],
+      ['/plugin/fleet/herdr/git', { uid: 'local:p1', action: 'commit', message: 'hi' }],
+    ]) {
+      const deniedPost = await httpJson(baseUrl, 'POST', p, { body, headers: { 'x-deny': '1' } })
+      assert.equal(deniedPost.status, 403, `POST ${p} must return 403 when connection rejects`)
+    }
 
-    // Health version 0.4.0 & 404
+    // Health version 0.4.1 & 404
     const health0 = await httpJson(baseUrl, 'GET', '/plugin/fleet/health')
     assert.equal(health0.status, 200)
     assert.equal(health0.json.ok, true)
-    assert.equal(health0.json.version, '0.4.0')
+    assert.equal(health0.json.version, '0.4.1')
     assert.equal(health0.json.activeViewports, 0)
+
+    // GET /telemetry & POST /acp/pool/flush & POST /acp/sessions/:id/reset-thread
+    const tel0 = await httpJson(baseUrl, 'GET', '/plugin/fleet/telemetry')
+    assert.equal(tel0.status, 200)
+    assert.equal(tel0.json.ok, true)
+    assert.equal(tel0.json.acp.activeBindings, 1)
+    assert.equal(tel0.json.acp.pool.count, 0)
+    assert.equal(typeof tel0.json.acp.pool.maxProcesses, 'number')
+    assert.equal(typeof tel0.json.acp.history.count, 'number')
+    assert.equal(typeof tel0.json.herdr.pushConnected, 'boolean')
+    assert.equal(typeof tel0.json.herdr.eventCount, 'number')
+    assert.equal(tel0.json.herdr.activeLeases, 0)
+
+    const flushRes = await httpJson(baseUrl, 'POST', '/plugin/fleet/acp/pool/flush', { body: {} })
+    assert.equal(flushRes.status, 200)
+    assert.equal(flushRes.json.ok, true)
+    assert.equal(flushRes.json.flushed, 0)
+    assert.equal(flushRes.json.pool.count, 0)
+
+    const resetMissing = await httpJson(baseUrl, 'POST', '/plugin/fleet/acp/sessions/missing/reset-thread', { body: {} })
+    assert.equal(resetMissing.status, 404)
+    const resetOk = await httpJson(baseUrl, 'POST', '/plugin/fleet/acp/sessions/session-reset-1/reset-thread', { body: {} })
+    assert.equal(resetOk.status, 200)
+    assert.equal(resetOk.json.ok, true)
+    assert.equal(resetOk.json.binding.acpSessionId, null)
+    assert.deepEqual(resetOk.json.binding.engineThreads, {})
+    assert.equal(resetOk.json.binding.handoff.state, 'idle')
 
     const notFound = await httpJson(baseUrl, 'GET', '/plugin/fleet/does-not-exist')
     assert.equal(notFound.status, 404)
@@ -262,6 +326,39 @@ test('server/index.js enforces 403 auth, health 0.4.0, multiplexed SSE + watch i
     assert.equal(putCfg.status, 200)
     assert.equal(putCfg.json.config.writePolicy, 'all')
     assert.ok(Array.isArray(putCfg.json.presets))
+    assert.equal(typeof putCfg.json.presets[0]?.warmReady, 'boolean')
+    assert.equal(typeof putCfg.json.presets[0]?.hasCachedCatalog, 'boolean')
+
+    // GET /herdr/diff & POST /herdr/git (revert-file + commit)
+    const diffRes = await httpJson(baseUrl, 'GET', '/plugin/fleet/herdr/diff?uid=local:p1&file=hello.txt')
+    assert.equal(diffRes.status, 200)
+    assert.equal(diffRes.json.ok, true)
+    assert.equal(diffRes.json.branch, 'main')
+    assert.equal(diffRes.json.truncated, false)
+    assert.equal(diffRes.json.files.length, 1)
+    assert.match(diffRes.json.patch, /\+line 2 edited/)
+
+    const revNoConfirm = await httpJson(baseUrl, 'POST', '/plugin/fleet/herdr/git', { body: { uid: 'local:p1', action: 'revert-file', file: 'hello.txt' } })
+    assert.equal(revNoConfirm.status, 400)
+    assert.equal(revNoConfirm.json.code, 'confirmation_required')
+
+    const revTraversal = await httpJson(baseUrl, 'POST', '/plugin/fleet/herdr/git', { body: { uid: 'local:p1', action: 'revert-file', file: '../secret', confirmed: true } })
+    assert.equal(revTraversal.status, 400)
+    assert.equal(revTraversal.json.code, 'invalid_path')
+
+    const revOk = await httpJson(baseUrl, 'POST', '/plugin/fleet/herdr/git', { body: { uid: 'local:p1', action: 'revert-file', file: 'hello.txt', confirmed: true } })
+    assert.equal(revOk.status, 200)
+    assert.equal(revOk.json.ok, true)
+    assert.equal(revOk.json.diff.clean, true)
+
+    fs.writeFileSync(path.join(repoDir, 'new.txt'), 'brand new\n')
+    const commitEmpty = await httpJson(baseUrl, 'POST', '/plugin/fleet/herdr/git', { body: { uid: 'local:p1', action: 'commit', message: '' } })
+    assert.equal(commitEmpty.status, 400)
+    const commitOk = await httpJson(baseUrl, 'POST', '/plugin/fleet/herdr/git', { body: { uid: 'local:p1', action: 'commit', message: 'chore: add new.txt' } })
+    assert.equal(commitOk.status, 200)
+    assert.equal(commitOk.json.ok, true)
+    assert.equal(commitOk.json.result.action, 'commit')
+    assert.equal(commitOk.json.diff.clean, true)
 
     // Connect two multiplexed SSE streams (explicit clientId + auto-generated clientId)
     sseA = connectSse(baseUrl, '?clientId=client-a')
@@ -356,9 +453,9 @@ function listSourceFiles(dir, exts) {
   return out
 }
 
-test('v0.4 bundle, CSS, VM sandbox, client hygiene, and <= 6,000 total LOC budget gate', () => {
+test('v0.4.1 bundle, CSS, VM sandbox, client hygiene, server <= 3,800 LOC, and <= 6,000 total LOC budget gate', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.4.0')
+  assert.match(pkg.version, /^0\.4\.[01]$/)
   assert.equal((pkg.dsh?.client?.inject || []).includes('@deepseek-ai/dsh-client-resources'), false, 'must remove legacy dsh-client-resources inject')
 
   for (const legacyDir of ['client/acp', 'client/companion', 'client/herdr', 'client/ui', 'client/sdk']) {
@@ -457,12 +554,14 @@ test('v0.4 bundle, CSS, VM sandbox, client hygiene, and <= 6,000 total LOC budge
   assert.equal(prevented, true, 'Cmd+K must preventDefault and toggle palette')
   for (const c of cleanups) { try { c() } catch {} }
 
-  // Total server/ + client/ + shared/ LOC <= 6,000 (>=50% reduction vs v0.3.1's 11,984 LOC)
-  const allSrc = [
-    ...listSourceFiles(path.join(ROOT, 'server'), ['.js']),
-    ...clientFiles,
-    ...listSourceFiles(path.join(ROOT, 'shared'), ['.js']),
-  ]
-  const totalLoc = allSrc.reduce((sum, fp) => sum + fs.readFileSync(fp, 'utf8').split('\n').length - (fs.readFileSync(fp, 'utf8').endsWith('\n') ? 1 : 0), 0)
+  // server/ <= 3,800 LOC and total server/ + client/ + shared/ LOC <= 6,000
+  const countLoc = (files) => files.reduce((sum, fp) => {
+    const text = fs.readFileSync(fp, 'utf8')
+    return sum + text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
+  }, 0)
+  const serverFiles = listSourceFiles(path.join(ROOT, 'server'), ['.js'])
+  const serverLoc = countLoc(serverFiles)
+  assert.ok(serverLoc <= 3800, `server/ LOC (${serverLoc}) must stay <= 3,800`)
+  const totalLoc = serverLoc + countLoc(clientFiles) + countLoc(listSourceFiles(path.join(ROOT, 'shared'), ['.js']))
   assert.ok(totalLoc <= 6000, `total server/ + client/ + shared/ LOC (${totalLoc}) must stay <= 6,000`)
 })

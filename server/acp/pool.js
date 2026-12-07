@@ -160,6 +160,10 @@ export class AcpProcessPool {
 
   poolKey(presetId, cwd) { return `${presetId}::${canonicalizeCwd(cwd)}` }
   getAliveClient(presetId, cwd) { const e = this.entries.get(this.poolKey(presetId, cwd)); return e?.client?.alive ? e.client : null }
+  hasAlivePreset(presetId) {
+    for (const e of this.entries.values()) if (e.presetId === presetId && e.client?.alive) return true
+    return false
+  }
 
   _armIdleTimer(entry) {
     if (entry.idleTimer) clearTimeout(entry.idleTimer)
@@ -260,6 +264,29 @@ export class AcpProcessPool {
   }
 
   stats() { return { warmProcesses: this.entries.size, keys: [...this.entries.keys()], cachedPresets: [...this.catalogCache.keys()] } }
+
+  getStats() {
+    const now = Date.now()
+    return {
+      count: this.entries.size,
+      maxProcesses: this.maxProcesses,
+      entries: [...this.entries.values()].map((e) => ({
+        key: e.key, presetId: e.presetId, cwd: e.cwd,
+        idleSec: Math.max(0, Math.floor((now - (e.lastUsedAt || now)) / 1000)),
+        alive: Boolean(e.client?.alive),
+      })),
+    }
+  }
+
+  async flushIdle() {
+    const idle = [...this.entries.values()].filter((e) => e.activeTurns === 0)
+    for (const e of idle) {
+      this.entries.delete(e.key)
+      if (e.idleTimer) clearTimeout(e.idleTimer)
+    }
+    await Promise.all(idle.map((e) => e.client.close().catch(() => {})))
+    return { flushed: idle.length }
+  }
 
   async disposeAll() {
     const list = [...this.entries.values()]

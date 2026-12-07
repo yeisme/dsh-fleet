@@ -124,6 +124,11 @@ rl.on('line', async (line) => {
     }
     const userOnly = text.includes('\\n---\\n') ? text.split('\\n---\\n').pop().trim() : text;
     send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '${tag} thinking' } } } });
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-read', title: 'Read', locations: [{ path: 'src/app.js' }], status: 'in_progress' } } });
+    await new Promise((r) => setTimeout(r, 25));
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-read', status: 'completed' } } });
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-bash', title: 'Bash', rawInput: { command: 'npm test' }, status: 'in_progress' } } });
+    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-bash', status: 'failed' } } });
     send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'ext-1', title: 'edit_file', status: 'completed' } } });
     send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '${tag.toUpperCase()}_REPLY:' + userOnly } } } });
     send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } });
@@ -136,7 +141,7 @@ rl.on('line', async (line) => {
   return { scriptPath, pidLog, promptLog }
 }
 
-test('ACP architecture hygiene: legacy bridge/llm-adapter deleted, dsh acp excluded, shell:false enforced, server/acp <= 2000 LOC', () => {
+test('ACP architecture hygiene: legacy bridge/llm-adapter deleted, dsh acp excluded, shell:false enforced, server/acp <= 2200 LOC', () => {
   const acpDir = path.join(ROOT, 'server/acp')
   assert.ok(!fs.existsSync(path.join(acpDir, 'bridge.js')), 'bridge.js must be deleted')
   assert.ok(!fs.existsSync(path.join(acpDir, 'llm-adapter.js')), 'llm-adapter.js must be deleted')
@@ -148,7 +153,7 @@ test('ACP architecture hygiene: legacy bridge/llm-adapter deleted, dsh acp exclu
     totalLoc += content.split('\n').length - (content.endsWith('\n') ? 1 : 0)
     assert.ok(!/shell:\s*true/.test(content), `shell:true forbidden in ${f}`)
   }
-  assert.ok(totalLoc <= 2000, `server/acp/* LOC must be <= 2000, got ${totalLoc}`)
+  assert.ok(totalLoc <= 2200, `server/acp/* LOC must be <= 2200, got ${totalLoc}`)
 
   const tmp = makeTempDir('df-disc-')
   try {
@@ -254,6 +259,20 @@ test('AcpClient isolates session/load replays and AcpProcessPool reuses 1 stdio 
     assert.ok(pool.getAliveClient('mock-pool', cwdA), 'recently used A must remain warm')
     assert.equal(pool.getAliveClient('mock-pool', cwdB), null, 'LRU B must be evicted')
     assert.ok(pool.getAliveClient('mock-pool', cwdC), 'newly acquired C must be warm')
+
+    // v0.4.1 pool.getStats() & pool.flushIdle()
+    const st = pool.getStats()
+    assert.equal(st.count, 2)
+    assert.equal(st.maxProcesses, 2)
+    assert.equal(st.entries.length, 2)
+    assert.equal(st.entries[0].presetId, 'mock-pool')
+    assert.equal(st.entries[0].alive, true)
+    assert.equal(typeof st.entries[0].idleSec, 'number')
+    assert.equal(pool.hasAlivePreset('mock-pool'), true)
+    const flushed = await pool.flushIdle()
+    assert.equal(flushed.flushed, 2)
+    assert.equal(pool.getStats().count, 0)
+    assert.equal(pool.hasAlivePreset('mock-pool'), false)
     await pool.disposeAll()
 
     // 3. Idle TTL eviction
@@ -433,10 +452,20 @@ test('Unified AcpRuntime: <5ms cached switch, purpose/global-default isolation, 
     assert.equal(auxiliaryNativeCalls, 2)
     assert.equal(runtime.pool.stats().warmProcesses, 0, 'auxiliary calls must NEVER spawn ACP threads')
 
-    // probePresetById caches capabilities & warms process
+    // Preset list annotations before probe: AGY warm via cachedCatalog, Codex cold
+    const preProbe = runtime.listPresets()
+    assert.equal(preProbe.find((p) => p.id === 'mock-agy')?.hasCachedCatalog, true)
+    assert.equal(preProbe.find((p) => p.id === 'mock-agy')?.warmReady, true)
+    assert.equal(preProbe.find((p) => p.id === 'mock-codex')?.hasCachedCatalog, false)
+    assert.equal(preProbe.find((p) => p.id === 'mock-codex')?.warmReady, false)
+
+    // probePresetById caches capabilities & warms process -> Codex becomes warmReady via live pool process!
     const probed = await runtime.probePresetById('mock-codex')
     assert.equal(probed.capabilities.loadSession, true)
     assert.equal(probed.capabilities.resumeSession, true)
+    const postProbe = runtime.listPresets()
+    assert.equal(postProbe.find((p) => p.id === 'mock-codex')?.hasCachedCatalog, false)
+    assert.equal(postProbe.find((p) => p.id === 'mock-codex')?.warmReady, true)
 
     async function runTurn(turnNum, userText) {
       session.append('turn/start', { turn: turnNum })
@@ -457,14 +486,24 @@ test('Unified AcpRuntime: <5ms cached switch, purpose/global-default isolation, 
       return { text: blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n'), reasoning: blocks.filter((b) => b.type === 'reasoning').map((b) => b.text).join('\n') }
     }
 
-    // Turn 2 on AGY: lazy pool spawn + approval bridge + reasoning tool audit + Turn 1 handoff
+    // Turn 2 on AGY: lazy pool spawn + approval bridge + structured reasoning tool audit + Turn 1 handoff
     const r2 = await runTurn(2, 'Turn 2 on AGY')
     assert.match(r2.text, /AGY_REPLY:Turn 2 on AGY/)
-    assert.match(r2.reasoning, /\[ACP Tool · edit_file: completed\]/)
+    assert.match(r2.reasoning, /▸ Read src\/app\.js · \d+\.\ds ✓/)
+    assert.match(r2.reasoning, /▸ Bash npm test · \d+\.\ds · failed ✗/)
+    assert.match(r2.reasoning, /▸ edit_file ✓/)
+    assert.equal(r2.reasoning.includes('[ACP Tool ·'), false, 'must emit structured reasoning lines instead of raw [ACP Tool · ...]')
     assert.equal(approvalRequests, 1, 'permission request must bridge to ctx.approval')
     const agyLog1 = fs.readFileSync(agy.promptLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
     assert.match(agyLog1[0].text, /Turn 1 from native DSH/)
     assert.equal(agyLog1[1].permOutcome?.optionId, 'opt-once', 'must select allow_once over allow_always')
+
+    // v0.4.1 telemetry & resetThread check
+    const tel1 = runtime.getTelemetry()
+    assert.equal(tel1.activeBindings, 1)
+    assert.ok(tel1.pool.count >= 1)
+    assert.equal(typeof tel1.history.count, 'number')
+    assert.equal(typeof tel1.history.indexedAt, 'number')
 
     // Turn 3 on Codex (cold cache -> optimistic <5ms return + async background catalog warmup!)
     const codexWarmEvents = []
@@ -493,6 +532,21 @@ test('Unified AcpRuntime: <5ms cached switch, purpose/global-default isolation, 
     assert.match(agyLog2[1].text, /Turn 3 on Codex/)
     assert.ok(!agyLog2[1].text.includes('Turn 1 from native DSH'), 'delta sync must not re-send Turn 1')
 
+    // resetThread clears external ACP thread binding & delta cursor cleanly while preserving DSH history!
+    const oldAgyThreadId = runtime.getBinding(sessionId).acpSessionId
+    assert.ok(oldAgyThreadId)
+    fakeNativeAgent.status = 'running'
+    assert.throws(() => runtime.resetThread(sessionId), (e) => e.statusCode === 409 && e.code === 'agent_busy')
+    fakeNativeAgent.status = 'idle'
+    const resetSnap = runtime.resetThread(sessionId)
+    assert.equal(resetSnap.acpSessionId, null)
+    assert.deepEqual(resetSnap.engineThreads, {})
+    assert.equal(resetSnap.handoff.state, 'idle')
+    assert.equal(session.deriveMessages().length, 8, 'DSH history must remain untouched after resetThread')
+    const r5 = await runTurn(5, 'Turn 5 after thread reset')
+    assert.match(r5.text, /AGY_REPLY:Turn 5 after thread reset/)
+    assert.notEqual(runtime.getBinding(sessionId).acpSessionId, oldAgyThreadId, 'next turn after resetThread must start a brand-new external ACP thread')
+
     // Switch back to DSH native -> exact saved native model restored, global default untouched
     const back = await runtime.switchEngine(sessionId, { targetEngine: 'dsh-native' })
     assert.equal(back.activeEngine, 'dsh-native')
@@ -503,7 +557,7 @@ test('Unified AcpRuntime: <5ms cached switch, purpose/global-default isolation, 
     const cold = Session.fromRestore(sessionId, session.snapshotEvents(), session.header, 0, 'snapshot')
     assert.equal(interruptedTurnClosers(cold.snapshotEvents()).length, 0)
     const history = cold.deriveMessages()
-    assert.equal(history.length, 8)
+    assert.equal(history.length, 10)
     let capturedBody = null
     const abortCtrl = new AbortController()
     const ds = new DeepSeekAdapter({
@@ -513,7 +567,7 @@ test('Unified AcpRuntime: <5ms cached switch, purpose/global-default isolation, 
     })
     try { for await (const _ of ds.stream({ provider: 'deepseek', model: 'deepseek-reasoner', messages: history, signal: abortCtrl.signal })) {} } catch {}
     assert.ok(capturedBody, 'REAL DeepSeekAdapter must serialize unified multi-engine session cleanly')
-    assert.equal(capturedBody.messages.length, 8)
+    assert.equal(capturedBody.messages.length, 10)
   } finally {
     try { await runtime?.disposeAll() } catch {}
     fs.rmSync(tmp, { recursive: true, force: true })

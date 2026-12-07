@@ -13,9 +13,9 @@ import { parseApprovalOptions } from '../../shared/approval-options.js'
 import { fleetDataDir } from '../config.js'
 import { parseTranscriptLines, resolveTranscriptPath, TranscriptTailer } from './tailer.js'
 import {
-  discoverMachines, executeAction, fetchSnapshot, httpErr,
-  installIntegration as runInstallIntegration, listIntegrations as runListIntegrations,
-  managePane, openLocalEventStream, readGitDiff, readRemoteTranscriptTail, readVisiblePane, resolveHerdrSocketPath,
+  discoverMachines, executeAction, executeGitAction, fetchSnapshot, httpErr,
+  installIntegration as runInstallIntegration, invalidateGitSummaryCache, listIntegrations as runListIntegrations,
+  managePane, openLocalEventStream, readGitDiff, readGitSummary, readRemoteTranscriptTail, readVisiblePane, resolveHerdrSocketPath,
 } from './transport.js'
 
 const EVENT_COALESCE_MS = 30, REMOTE_STATE_POLL_MS = 4000, REMOTE_FRAME_POLL_MS = 2000
@@ -29,7 +29,8 @@ const GLOBAL_EVENT_TYPES = Object.freeze([
 function computeFrameSignature(f) {
   const last = f.turns?.[f.turns.length - 1]
   const lastSig = last ? `${last.role}:${(last.text || '').length}:${(last.text || '').slice(-80)}:${(last.tools || []).length}` : ''
-  return `${f.ok ? 1 : 0}|${f.agent?.bindingKey || ''}|${f.agent?.revision ?? ''}|${f.agent?.status ?? ''}|${f.revision ?? ''}|${f.transcriptBound ? 1 : 0}|${f.screen.length}|${f.screen.slice(-240)}|${f.turns.length}|${lastSig}|${f.options?.length || 0}`
+  const ds = f.diffSummary ? `${f.diffSummary.branch}:${f.diffSummary.changedCount}:${f.diffSummary.added}:${f.diffSummary.removed}` : ''
+  return `${f.ok ? 1 : 0}|${f.agent?.bindingKey || ''}|${f.agent?.revision ?? ''}|${f.agent?.status ?? ''}|${f.revision ?? ''}|${f.transcriptBound ? 1 : 0}|${f.screen.length}|${f.screen.slice(-240)}|${f.turns.length}|${lastSig}|${f.options?.length || 0}|${ds}`
 }
 
 export class HerdrHub {
@@ -38,7 +39,7 @@ export class HerdrHub {
       configStore, dataDir, logger, socketPath, homeDir, tailer: new TranscriptTailer({ homeDir }), disposed: false,
       state: { machines: [], workspaces: [], agents: [], discoveredMachines: [], updatedAt: 0, localOnline: false, error: null },
       listeners: new Set(), clientWatches: new Map(), watchedUids: new Map(), rateBuckets: new Map(), discoveredCacheAt: 0,
-      _eventStream: null, _reconnectTimer: null, _reconnectDelayMs: RECONNECT_MIN_MS, _paneScopedRequiresPaneId: false,
+      _eventStream: null, _pushConnected: false, _eventCount: 0, _reconnectTimer: null, _reconnectDelayMs: RECONNECT_MIN_MS, _paneScopedRequiresPaneId: false,
       _subscribedHasBarePaneEvents: false, _subscribedPaneIds: new Set(), _coalesceTimer: null, _pendingStateRefresh: false,
       _pendingFrameUids: new Set(), _remoteStateTimer: null, _remoteFrameTimer: null,
     })
@@ -49,6 +50,15 @@ export class HerdrHub {
   _emit(ev) { for (const fn of this.listeners) { try { fn(ev) } catch {} } }
   _needsBackground() { return !this.disposed && (this.listeners.size > 0 || this.clientWatches.size > 0) }
   getActiveLeaseCount() { return this.clientWatches.size }
+  getTelemetry() {
+    return {
+      pushConnected: Boolean(this._pushConnected && this._eventStream),
+      eventCount: this._eventCount,
+      activeWatchers: this.tailer.getActiveWatcherCount(),
+      activeLeases: this.getActiveLeaseCount(),
+      remoteEnabledCount: this._getEnabledSshHosts().length,
+    }
+  }
 
   _getEnabledSshHosts() {
     return (this.configStore.load().sshHosts || [])
@@ -125,7 +135,7 @@ export class HerdrHub {
     this._subscribedHasBarePaneEvents = barePaneEvents
     const stream = openLocalEventStream({
       socketPath: this.socketPath, subscriptions: subs,
-      onReady: () => { this._reconnectDelayMs = RECONNECT_MIN_MS },
+      onReady: () => { if (this._eventStream === stream) { this._pushConnected = true; this._reconnectDelayMs = RECONNECT_MIN_MS } },
       onEvent: (msg) => this._onPushEvent(msg),
       onError: (err) => {
         if (this._eventStream !== stream) return
@@ -135,7 +145,7 @@ export class HerdrHub {
       },
       onClose: () => {
         if (this._eventStream !== stream) return
-        this._eventStream = null
+        this._eventStream = null; this._pushConnected = false
         if (!this._needsBackground()) return
         const delay = this._reconnectDelayMs
         this._reconnectDelayMs = Math.min(delay * 2, RECONNECT_MAX_MS)
@@ -149,6 +159,7 @@ export class HerdrHub {
   _closePushStream() {
     clearTimeout(this._reconnectTimer); this._reconnectTimer = null
     clearTimeout(this._coalesceTimer); this._coalesceTimer = null
+    this._pushConnected = false
     if (this._eventStream) { const s = this._eventStream; this._eventStream = null; s.close() }
   }
 
@@ -163,6 +174,7 @@ export class HerdrHub {
 
   _onPushEvent(msg) {
     if (!msg || typeof msg !== 'object') return
+    this._eventCount += 1
     const ev = String(msg.event || msg.type || msg.data?.type || '').toLowerCase()
     const paneId = msg.pane_id || msg.data?.pane_id || msg.data?.pane?.pane_id || null
     if (ev !== 'pane.scroll_changed' && ev !== 'pane_scroll_changed' && ev !== 'pane_output_changed') this._pendingStateRefresh = true
@@ -264,10 +276,11 @@ export class HerdrHub {
     if (agent.remote && !hostCfg) return empty(`远程主机「${agent.machineLabel || agent.machineId}」已停用或不可用`, agent)
 
     let screen = '', screenRevision = null, truncated = false
-    try {
-      const s = await readVisiblePane(hostCfg, agent.paneId, { lines: 140, source: 'visible', stripAnsi: false })
-      screen = s.text || ''; screenRevision = s.revision ?? null; truncated = Boolean(s.truncated)
-    } catch {}
+    const [paneRes, diffSummary] = await Promise.all([
+      readVisiblePane(hostCfg, agent.paneId, { lines: 140, source: 'visible', stripAnsi: false }).catch(() => null),
+      agent.cwd ? readGitSummary(hostCfg, agent.cwd).catch(() => null) : Promise.resolve(null),
+    ])
+    if (paneRes) { screen = paneRes.text || ''; screenRevision = paneRes.revision ?? null; truncated = Boolean(paneRes.truncated) }
 
     let turns = [], transcriptBound = false
     try {
@@ -287,7 +300,7 @@ export class HerdrHub {
       ok: true, uid, found: true,
       agent: { ...agent, hasApprovalPrompt: Boolean(approval), transcriptBound, attachCommand },
       screen, revision: screenRevision ?? agent.revision ?? null, screenRevision, truncated,
-      turns, transcriptBound, approval, options: approval?.options || [], diffSummary: null, ts: Date.now(),
+      turns, transcriptBound, approval, options: approval?.options || [], diffSummary, ts: Date.now(),
     }
   }
 
@@ -346,9 +359,25 @@ export class HerdrHub {
     if (this.state.agents.length === 0) await this.getState().catch(() => {})
     const { agent, hostCfg } = this._findAgentAndHost(uid)
     if (!agent) throw httpErr(`External agent not found: ${uid}`, 404)
-    if (!agent.cwd) return { ok: true, cwd: '', branch: '', files: [], patch: '', stagedOnly: false, clean: true }
-    if (agent.remote && !hostCfg) return { ok: false, cwd: agent.cwd, branch: '', files: [], patch: '', stagedOnly: false, clean: true, transportError: '远程主机已停用' }
+    if (!agent.cwd) return { ok: true, cwd: '', branch: '', files: [], patch: '', truncated: false, stagedOnly: false, clean: true }
+    if (agent.remote && !hostCfg) return { ok: false, cwd: agent.cwd, branch: '', files: [], patch: '', truncated: false, stagedOnly: false, clean: true, transportError: '远程主机已停用' }
     return readGitDiff(hostCfg, agent.cwd, file)
+  }
+
+  async gitAction({ uid, action, message = '', file = '', confirmed = false, origin = 'dsh-ui' } = {}) {
+    this._assertWritable(origin)
+    if (action !== 'commit' && action !== 'revert-file') throw httpErr(`Unsupported git action: ${action}`, 400, { code: 'invalid_action' })
+    if (action === 'revert-file' && confirmed !== true) throw httpErr('还原文件需要显式二次确认（confirmed: true）', 400, { code: 'confirmation_required' })
+    if (this.state.agents.length === 0) await this.getState().catch(() => {})
+    const { agent, hostCfg } = this._findAgentAndHost(uid)
+    if (!agent) throw httpErr(`External agent not found: ${uid}`, 404)
+    if (agent.remote && !hostCfg) throw httpErr(`SSH host disabled or not configured: ${agent.machineId}`, 404, { code: 'remote_disabled' })
+    if (!agent.cwd) throw httpErr('Target agent has no working directory', 400)
+    const result = await executeGitAction(hostCfg, { cwd: agent.cwd, action, message, file })
+    invalidateGitSummaryCache(agent.cwd, hostCfg)
+    const diff = await readGitDiff(hostCfg, agent.cwd, '')
+    if (this.watchedUids.has(uid)) void this._pushFrameForUid(uid, { force: true }).catch(() => {})
+    return { ok: true, result, diff }
   }
 
   listIntegrations() { return runListIntegrations(this._localMachine()) }

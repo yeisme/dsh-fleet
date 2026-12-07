@@ -150,6 +150,7 @@ export class HistoryIndex {
 
   invalidate() { this.initialized = false; this.lastScanAt = 0 }
   getByKey(key) { return key ? (this.byKey.get(key) || null) : null }
+  getStats() { return { count: this.byKey.size, indexedAt: this.lastScanAt, initialized: this.initialized, cachedPreviews: this.turnsCache.size } }
 
   refreshLocal({ agyInstalled = false } = {}) {
     const candidates = collectLocalCandidates(this.homeDir), seen = new Set()

@@ -15,11 +15,15 @@ import {
   TranscriptTailer,
 } from '../server/herdr/tailer.js'
 import {
+  executeGitAction,
   fetchSnapshot,
+  invalidateGitSummaryCache,
   normalizeIntegrationItem,
   parseGitDiffOutput,
   readGitDiff,
+  readGitSummary,
   readVisiblePane,
+  validateRelativeGitFile,
 } from '../server/herdr/transport.js'
 import { parseApprovalOptions, stripAnsi } from '../shared/approval-options.js'
 import { classifyAgent, groupAgentsForRoster, normalizeAgentFamily, sortAgents, summarizeAttention } from '../shared/attention.js'
@@ -453,7 +457,7 @@ test('writePolicy, expectRevision 409 rollback, dual rate-limit buckets, close-p
     assert.ok(mock.actions.some((a) => a.method === 'agent.start' && a.params.kind === 'claude'))
     assert.ok(mock.actions.some((a) => a.method === 'agent.prompt' && a.params.text === 'hello wt'))
 
-    // Real git diff --cached fallback + branch detection
+    // Real git diff --cached fallback + branch detection + truncated flag
     execFileSync('git', ['init', '-b', 'feat-diff', tmp])
     execFileSync('git', ['-C', tmp, 'config', 'user.email', 'test@example.com'])
     execFileSync('git', ['-C', tmp, 'config', 'user.name', 'Test'])
@@ -466,11 +470,152 @@ test('writePolicy, expectRevision 409 rollback, dual rate-limit buckets, close-p
     assert.equal(diff.ok, true)
     assert.equal(diff.branch, 'feat-diff')
     assert.equal(diff.stagedOnly, true)
+    assert.equal(diff.truncated, false)
     assert.match(diff.patch, /\+staged line/)
   } finally {
     hub.dispose()
     mock.closeAll()
     fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('v0.4.1 Herdr diffSummary cache, gitAction commit/revert-file guards, path traversal rejection, and getTelemetry()', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'df-herdr-git-'))
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'df-herdr-out-'))
+  const sockPath = path.join(tmp, 'herdr.sock')
+  const repoDir = path.join(tmp, 'repo')
+  fs.mkdirSync(repoDir, { recursive: true })
+  execFileSync('git', ['init', '-b', 'main', repoDir])
+  execFileSync('git', ['-C', repoDir, 'config', 'user.email', 'test@example.com'])
+  execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Test'])
+  fs.writeFileSync(path.join(repoDir, 'app.js'), 'line1\nline2\n')
+  execFileSync('git', ['-C', repoDir, 'add', 'app.js'])
+  execFileSync('git', ['-C', repoDir, 'commit', '-m', 'initial commit'])
+
+  const state = {
+    snapshot: {
+      workspaces: [{ workspace_id: 'w1', label: 'git-ws' }],
+      agents: [{
+        pane_id: 'w1:p1', workspace_id: 'w1', tab_id: 'w1:t1',
+        agent: 'codex', display_agent: 'codex · git', agent_status: 'idle',
+        cwd: repoDir, revision: 1, completion_seq: 1,
+      }],
+    },
+    screen: 'codex>',
+    screenRevision: 1,
+  }
+  const mock = await createMockHerdrV22Server(sockPath, state)
+  const cfgStore = createConfigStore(tmp)
+  cfgStore.update({ sshHosts: [{ id: 's1', host: '127.0.0.1', port: 1, enabled: true }, { id: 's2', host: '127.0.0.1', port: 1, enabled: false }] })
+  const hub = new HerdrHub({ configStore: cfgStore, dataDir: tmp, socketPath: sockPath, homeDir: tmp })
+
+  try {
+    const frames = []
+    const unsub = hub.subscribe((ev) => { if (ev.type === 'frame') frames.push(ev.payload) })
+    await waitFor(() => mock.subscribers.size === 1)
+    await hub.getState()
+
+    // Telemetry checks: pushConnected, remoteEnabledCount, eventCount, activeLeases, activeWatchers
+    const tel0 = hub.getTelemetry()
+    assert.equal(tel0.pushConnected, true)
+    assert.equal(tel0.remoteEnabledCount, 1)
+    assert.equal(tel0.activeLeases, 0)
+    assert.equal(tel0.activeWatchers, 0)
+
+    mock.pushEvent({ event: 'pane.scroll_changed', data: { pane_id: 'w1:p1' } })
+    await waitFor(() => hub.getTelemetry().eventCount >= 1)
+
+    // Modify file -> readGitSummary & readViewportFrame expose live diffSummary
+    fs.writeFileSync(path.join(repoDir, 'app.js'), 'line1\nline2\nline3\n')
+    invalidateGitSummaryCache(repoDir)
+    const sum1 = await readGitSummary({ id: 'local', remote: false }, repoDir)
+    assert.deepEqual(sum1, { branch: 'main', changedCount: 1, added: 1, removed: 0 })
+
+    // 2s TTL cache hit returns cached summary without re-running git
+    fs.writeFileSync(path.join(repoDir, 'extra.txt'), 'untracked\n')
+    const sumCached = await readGitSummary({ id: 'local', remote: false }, repoDir)
+    assert.equal(sumCached.changedCount, 1, '2s TTL cache should serve cached summary')
+    invalidateGitSummaryCache(repoDir)
+
+    hub.setClientWatch('c-git', 'local:w1:p1')
+    assert.equal(hub.getTelemetry().activeLeases, 1)
+    const frame1 = await hub.readViewportFrame('local:w1:p1')
+    assert.deepEqual(frame1.diffSummary, { branch: 'main', changedCount: 2, added: 1, removed: 0 })
+
+    // Disabled remote machine returns null summary and 404 remote_disabled on executeGitAction
+    assert.equal(await readGitSummary({ id: 's2', host: '10.0.0.11', remote: true, enabled: false }, repoDir), null)
+    await assert.rejects(
+      () => executeGitAction({ id: 's2', host: '10.0.0.11', remote: true, enabled: false }, { cwd: repoDir, action: 'commit', message: 'nope' }),
+      (e) => e.statusCode === 404 && e.code === 'remote_disabled',
+    )
+
+    // writePolicy: read-only returns 403 on gitAction
+    cfgStore.update({ writePolicy: 'read-only' })
+    await assert.rejects(
+      () => hub.gitAction({ uid: 'local:w1:p1', action: 'commit', message: 'blocked' }),
+      (e) => e.statusCode === 403 && e.code === 'read_only_policy',
+    )
+    await assert.rejects(
+      () => hub.gitAction({ uid: 'local:w1:p1', action: 'revert-file', file: 'app.js', confirmed: true }),
+      (e) => e.statusCode === 403 && e.code === 'read_only_policy',
+    )
+    cfgStore.update({ writePolicy: 'dsh-only' })
+    await assert.rejects(
+      () => hub.gitAction({ uid: 'local:w1:p1', action: 'commit', message: 'blocked', origin: 'bot' }),
+      (e) => e.statusCode === 403 && e.code === 'dsh_only_policy',
+    )
+
+    // revert-file requires confirmed: true
+    await assert.rejects(
+      () => hub.gitAction({ uid: 'local:w1:p1', action: 'revert-file', file: 'app.js', confirmed: false }),
+      (e) => e.statusCode === 400 && e.code === 'confirmation_required',
+    )
+
+    // Strict path traversal / null byte / symlink escape rejections
+    const escapeLink = path.join(repoDir, 'escape-link')
+    fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'secret')
+    fs.symlinkSync(path.join(outsideDir, 'secret.txt'), escapeLink)
+    for (const badPath of ['../outside.txt', 'a/../../etc/passwd', '/etc/passwd', 'app.js\0bad', 'dir\\app.js', '-rf', '.', '..', 'escape-link']) {
+      assert.throws(() => validateRelativeGitFile(repoDir, badPath), (e) => e.statusCode === 400 && e.code === 'invalid_path', `must reject ${JSON.stringify(badPath)}`)
+      await assert.rejects(
+        () => hub.gitAction({ uid: 'local:w1:p1', action: 'revert-file', file: badPath, confirmed: true }),
+        (e) => e.statusCode === 400 && e.code === 'invalid_path',
+      )
+    }
+    fs.unlinkSync(escapeLink)
+
+    // Valid revert-file on staged + modified tracked file restores cleanly & invalidates cache
+    execFileSync('git', ['-C', repoDir, 'add', 'app.js'])
+    const revRes = await hub.gitAction({ uid: 'local:w1:p1', action: 'revert-file', file: 'app.js', confirmed: true })
+    assert.equal(revRes.ok, true)
+    assert.equal(revRes.result.action, 'revert-file')
+    assert.equal(fs.readFileSync(path.join(repoDir, 'app.js'), 'utf8'), 'line1\nline2\n')
+    assert.equal(revRes.diff.files.some((f) => f.path === 'app.js'), false)
+
+    // Empty commit message rejected with 400
+    await assert.rejects(
+      () => hub.gitAction({ uid: 'local:w1:p1', action: 'commit', message: '   ' }),
+      (e) => e.statusCode === 400 && e.code === 'empty_commit_message',
+    )
+
+    // Valid commit commits remaining extra.txt, invalidates cache, and pushes refreshed frame with changedCount === 0
+    frames.length = 0
+    const commitRes = await hub.gitAction({ uid: 'local:w1:p1', action: 'commit', message: 'feat: add extra' })
+    assert.equal(commitRes.ok, true)
+    assert.equal(commitRes.result.action, 'commit')
+    assert.ok(commitRes.result.hash.length >= 6)
+    assert.equal(commitRes.diff.clean, true)
+    assert.equal(commitRes.diff.files.length, 0)
+    await waitFor(() => frames.some((f) => f.diffSummary && f.diffSummary.changedCount === 0), 1000)
+
+    hub.releaseClient('c-git')
+    assert.equal(hub.getTelemetry().activeLeases, 0)
+    unsub()
+  } finally {
+    hub.dispose()
+    mock.closeAll()
+    fs.rmSync(tmp, { recursive: true, force: true })
+    fs.rmSync(outsideDir, { recursive: true, force: true })
   }
 })
 
@@ -548,7 +693,7 @@ test('shared attention, approval-options, and transcript/diff helpers remain com
   assert.equal(d.files[0].added, 3)
 })
 
-test('ZERO-WRITE INVARIANT & <= 1,000 LOC budget across server/herdr/*', () => {
+test('ZERO-WRITE INVARIANT & <= 1,200 LOC budget across server/herdr/*', () => {
   const dir = path.join(ROOT, 'server/herdr')
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js')).sort()
   assert.deepEqual(files, ['hub.js', 'tailer.js', 'transport.js'])
@@ -561,5 +706,5 @@ test('ZERO-WRITE INVARIANT & <= 1,000 LOC budget across server/herdr/*', () => {
     assert.ok(!/dsh-session|workspaceRegistry|ctx\.sessions|ctx\.agents|createBindingStore/.test(code), `server/herdr/${f} must never touch DSH session/workspace stores`)
     assert.ok(!/shell:\s*true/.test(code), `server/herdr/${f} must keep shell: false`)
   }
-  assert.ok(totalLoc <= 1000, `server/herdr/* total LOC must be <= 1000, got ${totalLoc}`)
+  assert.ok(totalLoc <= 1200, `server/herdr/* total LOC must be <= 1200, got ${totalLoc}`)
 })

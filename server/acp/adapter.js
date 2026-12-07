@@ -9,7 +9,7 @@ import path from 'node:path'
 import { createBindingStore, fleetDataDir, readJsonFailClosed, writeJsonAtomic } from '../config.js'
 import { discoverPresets, probePreset } from './discovery.js'
 import { buildHandoffPayload, hashHandoffDigest, parseImportedUpload, readSessionExportData, recordOperationReceipt } from './handoff.js'
-import { buildSummaryContext, parseTranscriptTurnsFull, resolveHistoryItem, warmHistoryIndex } from './history.js'
+import { buildSummaryContext, getHistoryIndex, parseTranscriptTurnsFull, resolveHistoryItem, warmHistoryIndex } from './history.js'
 import { AcpProcessPool, canonicalizeCwd, isAuthError, normalizeSessionCatalog, selectPermissionOptions } from './pool.js'
 
 export const ACP_PROVIDER_PREFIX = 'fleet-acp:'
@@ -18,6 +18,23 @@ export const presetIdFromProvider = (p) => (typeof p === 'string' && p.startsWit
 
 const httpErr = (msg, statusCode = 400, code) => Object.assign(new Error(msg), { statusCode, ...(code ? { code } : {}) })
 const isInternalUser = (m) => m?.role === 'user' && (m.source?.kind === 'model-selection' || m.source?.kind === 'runtime-context')
+
+function extractToolTarget(upd) {
+  const loc = Array.isArray(upd?.locations) && upd.locations[0]?.path ? String(upd.locations[0].path) : ''
+  const inp = upd?.rawInput && typeof upd.rawInput === 'object' ? upd.rawInput : null
+  const raw = loc || inp?.path || inp?.file_path || inp?.filePath || inp?.command || inp?.cmd || ''
+  return String(raw || '').trim().replace(/\s+/g, ' ').slice(0, 60)
+}
+
+function formatToolAuditLine(upd, rec) {
+  const base = String(upd?.title || rec?.title || upd?.kind || rec?.kind || upd?.toolCallId || 'tool').trim()
+  const target = extractToolTarget(upd) || rec?.target || ''
+  const label = (target && !base.includes(target) ? `${base} ${target}` : base).slice(0, 88)
+  const dur = rec?.startedAt ? `${Math.max(0, (Date.now() - rec.startedAt) / 1000).toFixed(1)}s` : ''
+  return upd?.status === 'failed'
+    ? `▸ ${label}${dur ? ` · ${dur}` : ''} · failed ✗`
+    : `▸ ${label}${dur ? ` · ${dur}` : ''} ✓`
+}
 
 function extractMessagesForDelta(messages) {
   const turns = []
@@ -184,7 +201,19 @@ export class AcpRuntime {
     if (force || !this._presetCache || this._presetCache.key !== key || (now - this._presetCache.at) > 5000) {
       this._presetCache = { key, at: now, list: discoverPresets({ customAcp, dataDir: this.dataDir }) }
     }
-    return this._presetCache.list.map((p) => { const c = this.pool.getCachedCatalog(p.id); return c ? { ...p, cachedCatalog: c } : p })
+    return this._presetCache.list.map((p) => {
+      const c = this.pool.getCachedCatalog(p.id), hasCachedCatalog = Boolean(c)
+      const warmReady = Boolean(p.installed && (this.pool.hasAlivePreset(p.id) || hasCachedCatalog))
+      return { ...p, ...(c ? { cachedCatalog: c } : {}), hasCachedCatalog, warmReady }
+    })
+  }
+
+  getTelemetry() {
+    const hist = getHistoryIndex()
+    const history = hist.getStats?.() || { count: hist.byKey?.size || 0, indexedAt: hist.lastScanAt || 0 }
+    let activeBindings = 0
+    for (const b of this.bindings.values()) if (!b.legacy && b.activeEngine && b.activeEngine !== 'dsh-native') activeBindings += 1
+    return { pool: this.pool.getStats(), history, activeBindings }
   }
 
   async probePresetById(id) {
@@ -359,12 +388,27 @@ export class AcpRuntime {
       }
       return { outcome: rejectOpt ? { outcome: 'selected', optionId: rejectOpt.optionId } : { outcome: 'cancelled' } }
     })
+    const toolRuns = new Map()
     const unsubUpdate = thread.client.onSessionUpdate(thread.acpSessionId, (params) => {
       const upd = params?.update || params, kind = upd?.sessionUpdate
       if (kind === 'agent_thought_chunk' && upd.content?.text) emitDelta('reasoning', upd.content.text)
       else if (kind === 'agent_message_chunk' && upd.content?.text) emitDelta('text', upd.content.text)
-      else if (kind === 'tool_call_update' && (upd.status === 'completed' || upd.status === 'failed')) emitDelta('reasoning', `\n[ACP Tool · ${upd.title || upd.kind || upd.toolCallId || 'tool'}: ${upd.status}]\n`)
-      else if (kind === 'config_option_update' && Array.isArray(upd.configOptions)) {
+      else if (kind === 'tool_call' || kind === 'tool_call_update') {
+        const tid = upd.toolCallId ? String(upd.toolCallId) : ''
+        const prev = tid ? toolRuns.get(tid) : null
+        const rec = prev || { startedAt: Date.now(), title: '', kind: '', target: '', done: false }
+        if (upd.title && !rec.title) rec.title = String(upd.title)
+        if (upd.kind && !rec.kind) rec.kind = String(upd.kind)
+        const target = extractToolTarget(upd)
+        if (target && !rec.target) rec.target = target
+        if (tid && !prev) toolRuns.set(tid, rec)
+        if ((upd.status === 'completed' || upd.status === 'failed') && !rec.done) {
+          rec.done = true
+          const line = formatToolAuditLine(upd, prev)
+          const prefix = openBlock?.type === 'reasoning' && openBlock.text && !openBlock.text.endsWith('\n') ? '\n' : ''
+          emitDelta('reasoning', `${prefix}${line}\n`)
+        }
+      } else if (kind === 'config_option_update' && Array.isArray(upd.configOptions)) {
         const nextCat = normalizeSessionCatalog({ configOptions: upd.configOptions }, activeBinding.catalogByEngine?.[preset.id] || {})
         activeBinding.catalogByEngine[preset.id] = nextCat; this.pool.updateCatalogCache(preset.id, nextCat)
         if (activeBinding.activeEngine === preset.id) Object.assign(activeBinding, nextCat)
@@ -502,6 +546,23 @@ export class AcpRuntime {
         Object.assign(tm, { state: 'confirmed', pendingRequestId: null, pendingSyncedCount: null })
       }
     }
+    b.updatedAt = Date.now()
+    return this._commit(sessionId)
+  }
+
+  resetThread(sessionId) {
+    const b = this.bindings.get(sessionId)
+    if (!b) throw httpErr(`Unknown ACP session: ${sessionId}`, 404)
+    if (b.legacy || b.readonly) throw httpErr('只读会话不支持重置外部线程', 400, 'readonly_session')
+    const live = this.hostServices.agents?.get?.(sessionId)
+    if (live && live.status !== 'idle') throw httpErr('当前轮次仍在运行，请等待空闲后再重置外部线程', 409, 'agent_busy')
+    b.engineThreads = {}
+    b.acpSessionId = null
+    b.pendingContext = null
+    b.handoff = { state: 'idle', requestId: null, updatedAt: Date.now() }
+    b.resumedVia = 'new'
+    b.status = 'ready'
+    b.error = null
     b.updatedAt = Date.now()
     return this._commit(sessionId)
   }

@@ -17,7 +17,7 @@ export const name = 'dsh-fleet'
 export const inject = ['webServer', 'connection']
 export { fleetDataDir, resolveDshHome }
 
-const VERSION = '0.4.0'
+const VERSION = '0.4.1'
 const MAX_BODY_BYTES = 64 * 1024
 
 export function sendJson(res, status, payload) {
@@ -165,12 +165,15 @@ export function apply(ctx) {
     const p = url.pathname.replace(/\/+$/, '') || '/'
     let m
 
-    // Health & Config
+    // Health, Telemetry & Config
     if (method === 'GET' && p === '/plugin/fleet/health') {
       return sendJson(res, 200, {
         ok: true, version: VERSION, uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
         dataDir, activeViewports: herdr.getActiveLeaseCount(),
       })
+    }
+    if (method === 'GET' && p === '/plugin/fleet/telemetry') {
+      return sendJson(res, 200, { ok: true, acp: acp.getTelemetry(), herdr: herdr.getTelemetry() })
     }
     if (method === 'GET' && p === '/plugin/fleet/config') {
       const discoveredMachines = await herdr.getDiscoveredMachines(false).catch(() => [])
@@ -229,6 +232,11 @@ export function apply(ctx) {
 
     // Track 1: Unified ACP Runtime
     if (method === 'GET' && p === '/plugin/fleet/acp/presets') return sendJson(res, 200, { ok: true, presets: acp.listPresets() })
+    if (method === 'POST' && p === '/plugin/fleet/acp/pool/flush') {
+      const { flushed } = await acp.pool.flushIdle()
+      broadcastSse('acp:snapshot', { presets: acp.listPresets(), bindings: acp.listBindings() })
+      return sendJson(res, 200, { ok: true, flushed, pool: acp.pool.getStats() })
+    }
     if (method === 'POST' && (m = p.match(/^\/plugin\/fleet\/acp\/presets\/([^/]+)\/probe$/))) {
       const result = await acp.probePresetById(decodeURIComponent(m[1]))
       return sendJson(res, 200, { ok: true, result, presets: acp.listPresets() })
@@ -237,13 +245,14 @@ export function apply(ctx) {
     if (method === 'POST' && p === '/plugin/fleet/acp/sessions') {
       return sendJson(res, 200, { ok: true, binding: await acp.spawnSession(await readJsonBody(req)) })
     }
-    if (method === 'POST' && (m = p.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/(switch-engine|model|mode|handoff)$/))) {
+    if (method === 'POST' && (m = p.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/(switch-engine|model|mode|handoff|reset-thread)$/))) {
       const sid = decodeURIComponent(m[1]), action = m[2], body = await readJsonBody(req)
       const binding = action === 'switch-engine'
         ? await acp.switchEngine(sid, { targetEngine: body.targetEngine, modelId: body.modelId, reasoningEffort: body.reasoningEffort })
         : action === 'model' ? await acp.setModel(sid, body.modelId, body.reasoningEffort)
           : action === 'mode' ? await acp.setMode(sid, body.modeId)
-            : acp.reconcileHandoff(sid, body?.action)
+            : action === 'reset-thread' ? acp.resetThread(sid)
+              : acp.reconcileHandoff(sid, body?.action)
       return sendJson(res, 200, { ok: true, binding })
     }
     if (method === 'GET' && (m = p.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/export$/))) {
@@ -311,6 +320,9 @@ export function apply(ctx) {
     }
     if (method === 'GET' && p === '/plugin/fleet/herdr/diff') {
       return sendJson(res, 200, await herdr.readDiff({ uid: url.searchParams.get('uid') || '', file: url.searchParams.get('file') || '' }))
+    }
+    if (method === 'POST' && p === '/plugin/fleet/herdr/git') {
+      return sendJson(res, 200, await herdr.gitAction({ ...(await readJsonBody(req)), origin: 'dsh-ui' }))
     }
     if (method === 'GET' && p === '/plugin/fleet/herdr/integrations') {
       return sendJson(res, 200, { ok: true, integrations: await herdr.listIntegrations() })

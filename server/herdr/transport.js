@@ -14,6 +14,8 @@ import { normalizeAgentFamily } from '../../shared/attention.js'
 
 const execFileAsync = promisify(execFile)
 const LOCAL_TIMEOUT_MS = 4000, SSH_TIMEOUT_MS = 6000, MAX_ACTION_TEXT_BYTES = 64 * 1024, MAX_PATCH_BYTES = 120 * 1024
+const GIT_SUMMARY_TTL_MS = 2000, MAX_COMMIT_MSG_BYTES = 4096
+const gitSummaryCache = new Map()
 const ALLOWED_KEY_RE = /^(?:(?:ctrl|alt|shift|meta)\+)*[a-z0-9_+-]+$/i
 export const ALLOWED_INTEGRATIONS = Object.freeze(['antigravity-cli', 'claude', 'codex', 'opencode', 'pi', 'cursor'])
 export const ALLOWED_AGENT_KINDS = Object.freeze(['agy', 'claude', 'codex', 'pi', 'opencode', 'cursor', 'shell'])
@@ -41,8 +43,27 @@ const REMOTE_DIFF_PY =
   'r=lambda c,t=4: subprocess.run(["git","-C",cwd,*c],capture_output=True,text=True,timeout=t).stdout\n' +
   'br,st,num=r(["rev-parse","--abbrev-ref","HEAD"],3).strip(),r(["status","--porcelain=v1"]),r(["diff","--numstat"])+"\\n"+r(["diff","--cached","--numstat"])\n' +
   'p,sc="",False\n' +
-  'if fp:\n p=r(["diff","--",fp])[:120000]\n if not p: p=r(["diff","--cached","--",fp])[:120000];sc=bool(p)\n' +
+  'if fp:\n p=r(["diff","--",fp])[:120001]\n if not p: p=r(["diff","--cached","--",fp])[:120001];sc=bool(p)\n' +
   'print(json.dumps({"branch":br,"status":st,"numstat":num,"patch":p,"stagedOnly":sc}))'
+
+const REMOTE_GIT_ACTION_PY =
+  'import json,os,subprocess,sys\n' +
+  'a=json.loads(sys.stdin.read());cwd,act=str(a["cwd"]),str(a["action"])\n' +
+  'run=lambda c,t=10: subprocess.run(["git","-C",cwd,*c],capture_output=True,text=True,timeout=t)\n' +
+  'if act=="commit":\n' +
+  ' r1=run(["add","-A"])\n if r1.returncode: raise SystemExit(r1.stderr.strip() or "git add failed")\n' +
+  ' r2=run(["commit","-m",str(a["message"])])\n if r2.returncode: raise SystemExit((r2.stderr or r2.stdout).strip() or "git commit failed")\n' +
+  ' print(json.dumps({"ok":True,"action":"commit","hash":run(["rev-parse","--short","HEAD"],3).stdout.strip(),"output":(r2.stdout or "").strip()[:400]}))\n' +
+  'elif act=="revert-file":\n' +
+  ' fp=str(a.get("file",""))\n' +
+  ' if not fp or "\\x00" in fp or ".." in fp or fp.startswith("/") or fp.startswith("\\\\") or fp.startswith("-"): raise SystemExit("invalid_path")\n' +
+  ' rc=os.path.realpath(cwd); tp=os.path.realpath(os.path.join(rc,fp))\n' +
+  ' if tp!=rc and not tp.startswith(rc+os.sep): raise SystemExit("invalid_path")\n' +
+  ' un=bool(run(["diff","--cached","--name-only","--",fp],3).stdout.strip()) and run(["restore","--staged","--",fp],6).returncode==0\n' +
+  ' r=run(["checkout","--",fp],6)\n' +
+  ' if r.returncode and not un and run(["restore","--staged","--",fp],6).returncode: raise SystemExit((r.stderr or r.stdout).strip() or "git checkout failed")\n' +
+  ' print(json.dumps({"ok":True,"action":"revert-file","file":fp}))\n' +
+  'else: raise SystemExit("unknown_action")'
 
 export const resolveHerdrSocketPath = (env = process.env) => env?.HERDR_SOCKET?.trim() || path.join(os.homedir(), '.config/herdr/herdr.sock')
 export const isRemoteMachine = (m) => Boolean(m && (m.remote === true || (m.id && m.id !== 'local') || m.host))
@@ -263,11 +284,92 @@ export function parseGitDiffOutput({ status = '', numstat = '', patch = '' }) {
     const c = stats.get(file) || { added: 0, removed: 0 }
     files.push({ path: file, status: code, added: c.added, removed: c.removed })
   }
-  return { files, patch: String(patch || '').slice(0, MAX_PATCH_BYTES) }
+  const rawPatch = String(patch || '')
+  return { files, patch: rawPatch.slice(0, MAX_PATCH_BYTES), truncated: rawPatch.length > MAX_PATCH_BYTES }
+}
+
+const gitCacheKey = (m, cwd) => `${m?.remote ? `ssh:${m.id}` : 'local'}::${cwd}`
+function summaryFromDiff(branch, files) {
+  let added = 0, removed = 0
+  for (const f of files || []) { added += Number(f.added) || 0; removed += Number(f.removed) || 0 }
+  return { branch: String(branch || ''), changedCount: (files || []).length, added, removed }
+}
+function cacheGitSummary(m, cwd, value) {
+  if (gitSummaryCache.size >= 64) gitSummaryCache.delete(gitSummaryCache.keys().next().value)
+  gitSummaryCache.set(gitCacheKey(m, cwd), { at: Date.now(), value, pending: null })
+}
+
+export function invalidateGitSummaryCache(cwd, machine = null) {
+  if (!cwd) { gitSummaryCache.clear(); return }
+  if (machine) { try { gitSummaryCache.delete(gitCacheKey(resolveMachine(machine), cwd)); return } catch {} }
+  const suffix = `::${cwd}`
+  for (const k of [...gitSummaryCache.keys()]) if (k.endsWith(suffix)) gitSummaryCache.delete(k)
+}
+
+export function validateRelativeGitFile(cwd, file) {
+  if (typeof file !== 'string') throw httpErr('File path must be a non-empty relative string', 400, { code: 'invalid_path' })
+  const raw = file.trim()
+  if (!raw || raw.includes('\0') || raw.includes('..') || raw.includes('\\') || path.isAbsolute(raw) || raw.startsWith('/') || raw.startsWith('-') || /^[a-zA-Z]:/.test(raw)) {
+    throw httpErr('Invalid relative git file path', 400, { code: 'invalid_path' })
+  }
+  const norm = path.posix.normalize(raw).replace(/^\.\//, '')
+  if (!norm || norm === '.' || norm.startsWith('..') || norm.startsWith('/') || norm.includes('..')) {
+    throw httpErr('Invalid relative git file path', 400, { code: 'invalid_path' })
+  }
+  if (cwd) {
+    const baseReal = fs.existsSync(cwd) ? fs.realpathSync(cwd) : path.resolve(cwd)
+    const abs = path.resolve(baseReal, norm)
+    if (abs !== baseReal && !abs.startsWith(baseReal + path.sep)) throw httpErr('File path escapes repository root', 400, { code: 'invalid_path' })
+    try {
+      if (fs.lstatSync(abs).isSymbolicLink()) {
+        const target = path.resolve(path.dirname(abs), fs.readlinkSync(abs))
+        if (target !== baseReal && !target.startsWith(baseReal + path.sep)) throw httpErr('File symlink escapes repository root', 400, { code: 'invalid_path' })
+      }
+    } catch (err) { if (err?.statusCode) throw err }
+    let probe = abs
+    while (probe && probe !== baseReal && !fs.existsSync(probe)) { const parent = path.dirname(probe); if (parent === probe) break; probe = parent }
+    if (probe && fs.existsSync(probe)) {
+      const real = fs.realpathSync(probe)
+      if (real !== baseReal && !real.startsWith(baseReal + path.sep)) throw httpErr('File symlink escapes repository root', 400, { code: 'invalid_path' })
+    }
+  }
+  return norm
+}
+
+const runGitLocal = (cwd, args, t = 3500) => execFileAsync('git', ['-C', cwd, ...args], { timeout: t, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8', shell: false })
+
+async function readLocalGitStatus(cwd, t = 2500) {
+  const safeGit = (args, ms = t) => runGitLocal(cwd, args, ms).catch(() => ({ stdout: '' }))
+  const [br, st, ns, nsc] = await Promise.all([safeGit(['rev-parse', '--abbrev-ref', 'HEAD']), safeGit(['status', '--porcelain=v1']), safeGit(['diff', '--numstat']), safeGit(['diff', '--cached', '--numstat'])])
+  return { branch: br.stdout.trim(), status: st.stdout, numstat: `${ns.stdout}\n${nsc.stdout}` }
+}
+
+export async function readGitSummary(machine, cwd, { force = false } = {}) {
+  if (!cwd) return null
+  let m
+  try { m = resolveMachine(machine) } catch { return null }
+  const key = gitCacheKey(m, cwd), now = Date.now(), cached = gitSummaryCache.get(key)
+  if (!force && cached) {
+    if (cached.value !== undefined && (now - cached.at) < GIT_SUMMARY_TTL_MS) return cached.value
+    if (cached.pending) return cached.pending
+  }
+  if (!m.remote && !fs.existsSync(cwd)) { cacheGitSummary(m, cwd, null); return null }
+  const pending = (async () => {
+    try {
+      const raw = m.remote
+        ? JSON.parse(await runSshWithStdin(m, ['python3', '-c', REMOTE_DIFF_PY], JSON.stringify({ cwd, file: '' }), 4000))
+        : await readLocalGitStatus(cwd, 1500)
+      const value = summaryFromDiff(raw.branch, parseGitDiffOutput(raw).files)
+      cacheGitSummary(m, cwd, value)
+      return value
+    } catch { cacheGitSummary(m, cwd, null); return null }
+  })()
+  gitSummaryCache.set(key, { at: cached?.at || 0, value: cached?.value, pending })
+  return pending
 }
 
 export async function readGitDiff(machine, cwd, file = '') {
-  const empty = { ok: true, cwd: cwd || '', branch: '', files: [], patch: '', stagedOnly: false, clean: true }
+  const empty = { ok: true, cwd: cwd || '', branch: '', files: [], patch: '', truncated: false, stagedOnly: false, clean: true }
   if (!cwd) return empty
   let m
   try { m = resolveMachine(machine) } catch (err) { return { ...empty, ok: false, transportError: String(err.message) } }
@@ -275,22 +377,70 @@ export async function readGitDiff(machine, cwd, file = '') {
     try {
       const raw = JSON.parse(await runSshWithStdin(m, ['python3', '-c', REMOTE_DIFF_PY], JSON.stringify({ cwd, file }), SSH_TIMEOUT_MS))
       const parsed = parseGitDiffOutput(raw)
+      cacheGitSummary(m, cwd, summaryFromDiff(raw.branch, parsed.files))
       return { ok: true, cwd, branch: raw.branch || '', stagedOnly: Boolean(raw.stagedOnly), clean: parsed.files.length === 0, ...parsed }
     } catch (err) { return { ...empty, ok: false, transportError: String(err?.message ?? err) } }
   }
   if (!fs.existsSync(cwd)) return empty
   try {
-    const git = (args, t = 3500) => execFileAsync('git', ['-C', cwd, ...args], { timeout: t, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }).catch(() => ({ stdout: '' }))
-    const [br, st, ns, nsc] = await Promise.all([git(['rev-parse', '--abbrev-ref', 'HEAD'], 2500), git(['status', '--porcelain=v1']), git(['diff', '--numstat']), git(['diff', '--cached', '--numstat'])])
+    const raw = await readLocalGitStatus(cwd, 3500)
     let patch = '', stagedOnly = false
     if (file) {
       const safe = String(file).replace(/^\.\/+/, '')
-      patch = (await git(['diff', '--', safe], 4000)).stdout || ''
-      if (!patch) { patch = (await git(['diff', '--cached', '--', safe], 4000)).stdout || ''; stagedOnly = Boolean(patch) }
+      if (!safe.includes('\0') && !safe.includes('..')) {
+        patch = (await runGitLocal(cwd, ['diff', '--', safe], 4000).catch(() => ({ stdout: '' }))).stdout || ''
+        if (!patch) { patch = (await runGitLocal(cwd, ['diff', '--cached', '--', safe], 4000).catch(() => ({ stdout: '' }))).stdout || ''; stagedOnly = Boolean(patch) }
+      }
     }
-    const parsed = parseGitDiffOutput({ status: st.stdout, numstat: `${ns.stdout}\n${nsc.stdout}`, patch })
-    return { ok: true, cwd, branch: br.stdout.trim(), stagedOnly, clean: parsed.files.length === 0, ...parsed }
+    const parsed = parseGitDiffOutput({ ...raw, patch })
+    cacheGitSummary(m, cwd, summaryFromDiff(raw.branch, parsed.files))
+    return { ok: true, cwd, branch: raw.branch, stagedOnly, clean: parsed.files.length === 0, ...parsed }
   } catch { return empty }
+}
+
+export async function executeGitAction(machine, { cwd, action, message = '', file = '' } = {}) {
+  if (!cwd || typeof cwd !== 'string') throw httpErr('Missing working directory', 400)
+  const m = resolveMachine(machine)
+  if (action !== 'commit' && action !== 'revert-file') throw httpErr(`Unsupported git action: ${action}`, 400, { code: 'invalid_action' })
+  let msg = '', rel = ''
+  if (action === 'commit') {
+    msg = String(message ?? '').trim()
+    if (!msg) throw httpErr('Commit message cannot be empty', 400, { code: 'empty_commit_message' })
+    if (msg.includes('\0') || Buffer.byteLength(msg, 'utf8') > MAX_COMMIT_MSG_BYTES) throw httpErr('Invalid commit message', 400, { code: 'invalid_commit_message' })
+  } else rel = validateRelativeGitFile(m.remote ? '' : cwd, file)
+  if (m.remote) {
+    const out = await runSshWithStdin(m, ['python3', '-c', REMOTE_GIT_ACTION_PY], JSON.stringify({ cwd, action, message: msg, file: rel }), 15_000)
+    invalidateGitSummaryCache(cwd, m)
+    return JSON.parse(out.trim().split('\n')[0])
+  }
+  if (!fs.existsSync(cwd)) throw httpErr('Working directory not found', 404)
+  const runGit = (args, t = 10_000) => runGitLocal(cwd, args, t)
+  if (action === 'commit') {
+    try {
+      await runGit(['add', '-A'])
+      const res = await runGit(['commit', '-m', msg])
+      const hash = (await runGit(['rev-parse', '--short', 'HEAD'], 2500).catch(() => ({ stdout: '' }))).stdout.trim()
+      invalidateGitSummaryCache(cwd, m)
+      return { ok: true, action: 'commit', hash, message: msg, output: (res.stdout || '').trim().slice(0, 400) }
+    } catch (err) {
+      throw httpErr((err?.stderr || err?.stdout || err?.message || 'git commit failed').trim().slice(0, 240), 400, { code: 'git_commit_failed' })
+    }
+  }
+  let unstaged = false
+  try {
+    const staged = await runGit(['diff', '--cached', '--name-only', '--', rel], 2500)
+    if (staged.stdout.trim()) { await runGit(['restore', '--staged', '--', rel], 6000); unstaged = true }
+  } catch {}
+  try {
+    await runGit(['checkout', '--', rel], 6000)
+  } catch (err) {
+    if (!unstaged) {
+      try { await runGit(['restore', '--staged', '--', rel], 6000); unstaged = true }
+      catch { throw httpErr((err?.stderr || err?.stdout || err?.message || 'git checkout failed').trim().slice(0, 240), 400, { code: 'git_revert_failed' }) }
+    }
+  }
+  invalidateGitSummaryCache(cwd, m)
+  return { ok: true, action: 'revert-file', file: rel }
 }
 
 export function normalizeIntegrationItem(x) {
