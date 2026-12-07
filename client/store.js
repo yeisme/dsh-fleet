@@ -9,10 +9,11 @@ export function createFleetStore(sdk) {
   let state = {
     presets: [], bindings: new Map(), acpLoaded: false,
     machines: [], workspaces: [], agents: [], discoveredMachines: [],
+    runs: [], runsLoaded: false, activeRunId: null, wbMode: 'threads',
     writePolicy: 'dsh-only', localOnline: false, updatedAt: 0, herdrLoaded: false, herdrError: null,
     seenMap: loadSeen(), selectedUid: null, watchedUid: null, activeFrame: null, frameLoading: false,
     shortcutLabel: '⌘K', toasts: [],
-    palette: { open: false, view: 'jump', sessionId: null, workspaceId: null, cwd: '', query: '' },
+    palette: { open: false, view: 'jump', sessionId: null, workspaceId: null, cwd: '', query: '', createMode: 'single', template: null },
   }
   let ctx = { sessionId: null, workspaceId: null, cwd: '' }, stopStream = null, tSeq = 0
   const ls = new Set(), tTimers = new Map()
@@ -29,7 +30,7 @@ export function createFleetStore(sdk) {
     const next = [...state.toasts, { id, msg: text, tone: tone === 'ok' || tone === 'err' ? tone : 'info', action: act }]
     while (next.length > 3) { const drop = next.shift(); const tm = tTimers.get(drop.id); if (tm) { clearTimeout(tm); tTimers.delete(drop.id) } }
     pub({ toasts: next })
-    tTimers.set(id, setTimeout(() => dismissToast(id), 2800))
+    tTimers.set(id, setTimeout(() => dismissToast(id), act ? 4600 : 2800))
     return id
   }
 
@@ -57,14 +58,31 @@ export function createFleetStore(sdk) {
     const m = { ...state.seenMap, [uid]: seq }; saveSeen(m); return m
   }
   const onFrame = (f) => f && (!state.watchedUid || !f.uid || f.uid === state.watchedUid) && pub({ activeFrame: f, frameLoading: false, seenMap: seenOf(f.uid, f.agent?.completionSeq) })
+  const onRuns = (d) => {
+    const runs = Array.isArray(d?.runs) ? d.runs : (Array.isArray(d) ? d : null)
+    if (!runs) return
+    const activeRunId = state.activeRunId && runs.some((r) => r.id === state.activeRunId) ? state.activeRunId : (runs.find((r) => !r.archived)?.id || runs[0]?.id || null)
+    pub({ runs, runsLoaded: true, activeRunId })
+  }
+  const upsertRun = (run, select = false) => {
+    if (!run?.id) return
+    const exists = state.runs.some((r) => r.id === run.id)
+    const runs = exists ? state.runs.map((r) => (r.id === run.id ? run : r)) : [run, ...state.runs]
+    pub({ runs, runsLoaded: true, activeRunId: select || !state.activeRunId ? run.id : state.activeRunId })
+  }
+  const removeRun = (id) => {
+    const runs = state.runs.filter((r) => r.id !== id)
+    pub({ runs, activeRunId: state.activeRunId === id ? (runs.find((r) => !r.archived)?.id || runs[0]?.id || null) : state.activeRunId })
+  }
 
   const refreshAcp = () => Promise.all([sdk.getAcpPresets(), sdk.getAcpBindings()]).then(([p, b]) => onSnap({ presets: p?.presets, bindings: b?.bindings })).catch(() => {})
   const refreshHerdr = (p) => sdk.getHerdrState(p).then((r) => (onHerdr(r), r)).catch((e) => (pub({ herdrLoaded: true, herdrError: String(e?.message ?? e) }), null))
+  const refreshRuns = () => sdk.getRuns().then((r) => (onRuns(r), r)).catch(() => (pub({ runsLoaded: true }), null))
 
   const start = () => {
     if (stopStream) return stopStream
-    const stop = sdk.connectStream({ onAcpSnapshot: onSnap, onAcpBinding: upsertBinding, onHerdrState: onHerdr, onHerdrFrame: onFrame })
-    const fb = setTimeout(() => { if (!state.acpLoaded) void refreshAcp(); if (!state.herdrLoaded) void refreshHerdr() }, 600)
+    const stop = sdk.connectStream({ onAcpSnapshot: onSnap, onAcpBinding: upsertBinding, onHerdrState: onHerdr, onHerdrFrame: onFrame, onHerdrRuns: onRuns })
+    const fb = setTimeout(() => { if (!state.acpLoaded) void refreshAcp(); if (!state.herdrLoaded) void refreshHerdr(); if (!state.runsLoaded) void refreshRuns() }, 600)
     return (stopStream = () => { clearTimeout(fb); tTimers.forEach((t) => clearTimeout(t)); tTimers.clear(); stop(); stopStream = null })
   }
 
@@ -95,12 +113,14 @@ export function createFleetStore(sdk) {
 
   const openPalette = (o = {}) => {
     const sid = o.sessionId !== undefined ? o.sessionId : ctx.sessionId, b = sid ? state.bindings.get(sid) : null
-    pub({ palette: { open: true, view: o.view || 'jump', sessionId: sid || null, workspaceId: o.workspaceId !== undefined ? o.workspaceId : (b?.workspaceId || ctx.workspaceId || null), cwd: o.cwd !== undefined ? o.cwd : (b?.cwd || ctx.cwd || ''), query: o.query ?? '' } })
+    pub({ palette: { open: true, view: o.view || 'jump', sessionId: sid || null, workspaceId: o.workspaceId !== undefined ? o.workspaceId : (b?.workspaceId || ctx.workspaceId || null), cwd: o.cwd !== undefined ? o.cwd : (b?.cwd || ctx.cwd || ''), query: o.query ?? '', createMode: o.createMode || (o.template ? 'parallel' : 'single'), template: o.template || null } })
   }
-  const closePalette = () => state.palette.open && pub({ palette: { ...state.palette, open: false, query: '' } })
+  const closePalette = () => state.palette.open && pub({ palette: { ...state.palette, open: false, query: '', template: null } })
 
   return {
-    sdk, start, upsertBinding, refreshAcp, refreshHerdr, watchAgent, switchEngine, openPalette, closePalette, toast, dismissToast,
+    sdk, start, upsertBinding, refreshAcp, refreshHerdr, refreshRuns, upsertRun, removeRun, watchAgent, switchEngine, openPalette, closePalette, toast, dismissToast,
+    setWbMode: (wbMode) => pub({ wbMode: wbMode === 'runs' ? 'runs' : 'threads' }),
+    selectRun: (activeRunId) => pub({ activeRunId: activeRunId || null }),
     refreshFrame: (uid) => uid && sdk.setWatch(uid).then((r) => r?.frame && onFrame(r.frame)).catch(() => {}),
     setPresets: (presets) => Array.isArray(presets) && pub({ presets, acpLoaded: true }),
     setPaletteView: (view) => pub({ palette: { ...state.palette, view } }),

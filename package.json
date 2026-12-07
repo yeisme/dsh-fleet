@@ -1,8 +1,8 @@
 {
   "name": "dsh-fleet",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "type": "module",
-  "description": "Commercial DSH plugin: Cindy-grade 0ms ACP conversations, T3 Code external agent workbench, interactive Git Diff review/commit, and live diagnostics.",
+  "description": "Commercial DSH plugin: Cindy-grade 0ms ACP conversations, parallel multi-lane Worktree Fleet Run Board, T3 Code Git Diff review with one-click Commit/Push/PR, and live diagnostics.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

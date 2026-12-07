@@ -20,6 +20,7 @@ export const formatRelativeTime = (ts) => {
   const m = Math.floor(Math.max(0, Date.now() - Number(ts)) / 60_000)
   return m < 1 ? '刚刚' : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : m < 43200 ? `${Math.floor(m / 1440)}d` : new Date(ts).toLocaleDateString()
 }
+export const shortPath = (p) => { const s = String(p || '').replace(/\/+$/, '').split('/').filter(Boolean); return s.length <= 2 ? (p || '') : s.slice(-2).join('/') }
 export const cleanAgentTitle = (a) => {
   const raw = String(a?.title || a?.paneId || '').trim()
   const cleaned = raw.replace(/\s*(?:·\s*)?(?:agy\s+)?--conversation=[0-9a-f-]{6,}.*$/i, '').replace(/\s*·\s*$/, '').trim()
@@ -55,6 +56,12 @@ const G = {
   focus: 'M14 4h6v6M10 14 20 4M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
   undo: 'M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
   settings: 'M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM12 2v3M12 19v3M5 5l2 2M17 17l2 2M2 12h3M19 12h3M5 19l2-2M17 7l2-2',
+  layers: 'M12 2 2 7l10 5 10-5-10-5ZM2 12l10 5 10-5M2 17l10 5 10-5',
+  pr: 'M6 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM6 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM18 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM6 8v8M18 16v-5a3 3 0 0 0-3-3h-3',
+  push: 'M12 16V4M7 9l5-5 5 5M5 20h14',
+  stop: 'M6 6h12v12H6Z',
+  send: 'M22 2 11 13M22 2l-7 20-4-9-9-4Z',
+  trash: 'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14',
 }
 const E = {
   dsh: ['#3b82f6', 'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0ZM8.5 13q3.5-3 7 0M9.5 10h.01M14.5 10h.01'],
@@ -67,7 +74,16 @@ const Svg = ({ d, s = 14, c = 'currentColor', w = 1.9 }) => <svg width={s} heigh
 export const Glyph = ({ name, size = 14 }) => <Svg d={G[name] || HEX} s={size} w={name === 'more' ? 3 : 1.9} />
 export const IconEngine = ({ family = 'dsh', size = 14 }) => { const f = String(family || '').toLowerCase(), [c, d] = E[f === 'gemini' ? 'agy' : f] || ['currentColor', HEX]; return <Svg d={d} s={size} c={c} w={1.95} /> }
 export const Dot = ({ s }) => <span className={`f-dot f-dot--${s}`} />
-export const Btn = ({ pri, err, on, icon, xs, ...r }) => <button type="button" className={icon ? `f-ib${xs ? ' xs' : ''}` : `f-b${pri ? ' pri' : ''}${err ? ' err' : ''}${on ? ' on' : ''}`} {...r} />
+export const Btn = ({ pri, err, warn, on, icon, xs, ...r }) => <button type="button" className={icon ? `f-ib${xs ? ' xs' : ''}` : `f-b${pri ? ' pri' : ''}${err ? ' err' : ''}${warn ? ' warn' : ''}${on ? ' on' : ''}`} {...r} />
+export const PrBadge = ({ pr }) => {
+  if (!pr?.number) return null
+  const st = pr.isDraft ? 'draft' : String(pr.state || 'OPEN').toLowerCase()
+  const cls = st === 'merged' ? 'm' : st === 'draft' ? 'd' : st === 'closed' ? 'c' : 'o'
+  const lbl = pr.isDraft ? 'DRAFT' : st === 'merged' ? 'MERGED' : st === 'closed' ? 'CLOSED' : 'OPEN'
+  const title = `${pr.title ? `${pr.title} · ` : ''}PR #${pr.number} (${lbl})`
+  const body = <><Glyph name="pr" size={10} />PR #{pr.number}<span>{lbl}</span></>
+  return pr.url ? <a className={`f-pr f-pr--${cls}`} href={pr.url} target="_blank" rel="noopener noreferrer" title={title} onClick={(e) => e.stopPropagation()}>{body}</a> : <span className={`f-pr f-pr--${cls}`} title={title}>{body}</span>
+}
 export const Pill = ({ on, ...r }) => <button type="button" className={`f-p${on ? ' on' : ''}`} {...r} />
 export const MRow = ({ on, sel, err, ...r }) => <button type="button" role="menuitem" className={`f-mr${on ? ' on' : ''}${sel ? ' sel' : ''}${err ? ' f-er' : ''}`} {...r} />
 export const Field = ({ v, set, ph, cls = '', ...r }) => <input className={`f-in${cls ? ` ${cls}` : ''}`} placeholder={ph} value={v} onChange={(e) => set(e.target.value)} {...r} />

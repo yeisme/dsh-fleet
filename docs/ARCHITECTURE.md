@@ -1,6 +1,6 @@
-# dsh-fleet v0.4.1 架构规范
+# dsh-fleet v0.5.0 架构规范
 
-## 1. 产品定位（统一 ACP 内核 · 推送驱动 Herdr · Linear × T3 Code × Cindy 商业级体验）
+## 1. 产品定位（统一 ACP 内核 · 并行 Fleet 编排 · 一键 Commit/Push/PR · Linear × T3 Code × Cindy 商业级体验）
 
 1. **统一原生 ACP 轨道（`AcpRuntime` + `AcpProcessPool` + `HistoryIndex`）**：
    - 收口至 DSH 官方 **`ctx.llm.registerAdapter` + `ctx.agents.create`**（`server/acp/adapter.js`），保留只读兼容垫片平滑承接历史 `fleet-acp-*` 会话；
@@ -13,58 +13,55 @@
 2. **推送驱动外部 Agent 轨道（`HerdrHub` + `TranscriptTailer` + 统一 `transport.js`）**：
    - **事件推送取代轮询（`server/herdr/hub.js`）**：单条常驻本机 Unix Socket 订阅 Herdr v22 原生 `events.subscribe`（30ms 突发合并），远程 SSH 主机按需低频同步（禁用主机绝不回退本机）；
    - **字节偏移增量尾读（`server/herdr/tailer.js`）**：强身份绑定（`realpathSync` 限定 `~/.claude|~/.codex|~/.gemini|~/.pi`）+ `fs.watch` 仅读追加字节，断开即释放 watcher；
-   - **交互式 Git Diff 审阅与提交（`server/herdr/transport.js` + `hub.js`）**：2 秒每 `cwd` 缓存 `diffSummary`（`{ branch, changedCount, added, removed }`）随 `herdr:frame` 实时推送；`POST /plugin/fleet/herdr/git` 支持 `commit` 与 `revert-file`（严格 `execFile('git', ...)` + `shell: false` + 相对路径越界校验 + `confirmed: true` 二次确认 + `writePolicy` 403 守卫）；
+   - **交互式 Git Diff 审阅与一键 Commit / Push / PR（`server/herdr/transport.js` + `hub.js`）**：2 秒每 `cwd` 缓存 `diffSummary`（`{ branch, changedCount, added, removed, pr }`）随 `herdr:frame` 实时推送；`POST /plugin/fleet/herdr/git` 支持 `commit`、`revert-file`、`push`、`create-pr` 与 `commit-push-pr`（严格 `execFile` + `shell: false` + 相对路径越界校验 + `confirmed: true` 二次确认 + `writePolicy` 403 守卫）；
+   - **并行 Fleet Run 编排（`/plugin/fleet/herdr/runs`）**：支持创建 1–6 路带 Git Worktree 隔离的并行任务编排，提供 `broadcast` / `interrupt` / `archive` / `cleanup`（可选清理 Worktree）与 `DELETE /herdr/runs/:id`，并通过多路复用 SSE 事件 `herdr:runs` 实时推送各泳道进度、Diff、PR 与审批选项；
    - **实时运行态遥测（`GET /plugin/fleet/telemetry`）**：返回 `{ ok, acp: { pool, history, activeBindings }, herdr: { pushConnected, eventCount, activeWatchers, activeLeases, remoteEnabledCount } }`；
    - **严格零写入不变量**：`server/herdr/*` 绝不导入 ACP 模块或接触 DSH 会话/工作区存储（静态单测 + 运行时双重守卫）。
 
 3. **单条多路复用 SSE 与 Linear × T3 Code × Cindy 商业级前端**：
-   - **单连接多路复用**：`GET /plugin/fleet/stream?clientId=<id>` 统一推送 `acp:snapshot`、`acp:binding`、`herdr:state`、`herdr:frame`，配合 `POST /plugin/fleet/watch` 动态切窗格，断连即归零租约；
-   - **全局轻量 Toast 反馈系统（`client/store.js` + `client/main.js`）**：`store.toast(msg, tone, action?)` 经右下角独立 Portal 渲染（空队列严格 0 DOM，2.8s 自动消失，支持「打开会话」「复制命令」一键直达），贯通引擎切换、交接复制、AGY 派发、Git 提交/还原、Herdr 导入、集成安装与热池释放；
+   - **单连接多路复用**：`GET /plugin/fleet/stream?clientId=<id>` 统一推送 `acp:snapshot`、`acp:binding`、`herdr:state`、`herdr:frame`、`herdr:runs`，配合 `POST /plugin/fleet/watch` 动态切窗格，断连即归零租约；
+   - **全局轻量 Toast 反馈系统（`client/store.js` + `client/main.js`）**：`store.toast(msg, tone, action?)` 经右下角独立 Portal 渲染（空队列严格 0 DOM，支持「打开会话」「打开 PR」「复制命令」一键直达），贯通引擎切换、并行编排启动/广播/清理、Git 提交/推送/建 PR 与热池释放；
    - **活跃引擎快捷浮层 & 侧栏引擎微标（`client/engine-bar.jsx`）**：点击顶栏 ACP 引擎徽章展开浮动 Popover（一键热切 `DSH 原生` 与带绿色 `热池` 指示的 ACP 引擎、紧凑执行模式切换、`重置外部线程`、`交接与分叉`、`导入历史`），同时在 `sidebar.session.row.leading` 仅对活跃 ACP 会话展示 12px 引擎图标——DSH 原生会话严格 0 DOM；
-   - **T3 Code 三段式工作台 & 双栏 Diff 审阅提交（`client/workbench.jsx` + `client/inspector.jsx`）**：
+   - **Cindy Orca 并行 Fleet 编排看板（`client/runs-view.jsx` + `client/workbench.jsx`）**：
+     - 左侧 Inbox 搜索栏下方内置极简分段切换 **`会话 | 编排 (N)`**；编排列表展示实时进度条 (`done/total`)、琥珀 `待确认` 计数、`+N -M` 变更徽标与 `+ 新建编排`；
+     - 主任务板提供 3 套一键模板启动卡（`前后端并行 (2 路)` / `实现 + 独立验证 (2 路)` / `三路并发开发 (3 路)`）、运行态统计胶囊、全泳道内联广播栏、`全部中断`、两步确认 `清理`（含可选删除关联 Worktree 勾选框），以及响应式并行泳道卡片网格（`>= 980px` 双列，窄屏单列，卡片内联一键审批按钮、`WT` 分支与可点击 `PR #N` 徽标、`打开会话` 与右侧同步滑出 `看 Diff`）；
+   - **T3 Code 三段式工作台 & 一键 Commit/Push/PR 审阅抽屉（`client/workbench.jsx` + `client/inspector.jsx`）**：
      - 左侧 Inbox 行内悬停快捷操作（聚焦、行内改名、两步确认关闭）、`WT` / 分支胶囊、`running` 绿点呼吸动效与 `needs-you` 琥珀强调点；
-     - 离线/首次使用展示商业级引导卡片（价值主张、可一键复制的 Herdr 检测命令、`重新连接` + `打开设置 ⌘K`）；
-     - 顶栏 `Diff` 按钮实时显示 `Diff · N` 强调胶囊；右侧滑出抽屉提供 `+N -M` 文件列表、一键复制路径、两步确认逐文件 `还原`、`@@` 双栏行号（`old | new`）代码差异视图与底部内联 `Git Commit` 提交栏；
-   - **统一 `⌘K` 命令面板与实时诊断（`client/palette.jsx`）**：设置页顶部内置 3 卡片 **系统运行态** 面板（`Herdr 推送`、`ACP 热进程池` 含一键 `释放`、`历史内存索引 <2ms`）及逐引擎一键 `探测` 按钮；
-   - 共注册 8 个精准宿主槽位，100% Light & Dark DSH 语义 Token 继承，零 `backdrop-filter`、零原生 `<select>`、零 UI Emoji、零 `client/sdk.js` 外部裸 `fetch`/`EventSource`。
+     - 右侧滑出抽屉顶栏在分支徽标旁渲染可点击 **`PR #N`**（`OPEN` 绿 / `DRAFT` 灰 / `MERGED` 紫），提供 `+N -M` 文件列表、两步确认逐文件 `还原`、`@@` 双栏行号差异视图，底部内联 `提交` 栏配 4 秒自动撤防的两步确认 **`Push`** 与 **`一键提交并建 PR` / `创建 PR`**；
+   - **统一 `⌘K` 命令面板与多路并行编排启动器（`client/palette.jsx`）**：保留 5 视图顶栏，`新建 Agent` 内置 **`单个 Agent | 多路并行编排`** 切换，支持 3 套预设模板、1–6 路动态泳道编排（泳道名 + 引擎胶囊 + 专属指令）与默认开启的 Git Worktree 自动隔离；设置页内置 3 卡片运行态诊断与逐引擎探测；
+   - 共注册 8 个精准宿主槽位，100% Light & Obsidian Dark DSH 语义 Token 继承，零 `backdrop-filter`、零原生 `<select>`、零 UI Emoji、零 `client/sdk.js` 外部裸 `fetch`/`EventSource`。
 
-## 2. 工程底线与 v0.4.1 实测指标
+## 2. 工程底线与 v0.5.0 前端实测指标
 
-| 指标 | 硬上限 / 目标 | v0.4.0 基线 | v0.4.1 实测 |
+| 指标 | 硬上限 / 目标 | v0.4.1 基线 | v0.5.0 实测 |
 | --- | --- | --- | --- |
-| 总代码量 (`server/` + `client/` + `shared/`) | **≤ 6,000 行** | 4,906 行 | **5,567 行**（`server/` 3,760 + `client/` 1,607 + `shared/` 200） |
-| 服务端源码量 (`server/`) | **≤ 3,800 行** | 3,480 行 | **3,760 行（12 文件）** |
-| 前端源码量 (`client/`) | **≤ 1,750 行** | 1,226 行 | **1,607 行（9 文件）** |
-| `client.js` 打包体积 | **≤ 95 KB**（硬上限 256 KB） | 71,764 B | **93,526 B**（91.33 KiB，sha `4c165bac`） |
-| `client/styles.css` 体积 | **≤ 14.5 KB**（硬上限 18 KB） | 10,241 B | **13,870 B**（13.54 KiB） |
-| 每页 SSE 连接数 | **1 条**多路复用 | 1 条 | **1 条**（`/plugin/fleet/stream`） |
-| 切引擎响应 (`DSH ↔ AGY`) | **< 5 ms** 乐观切换 | 4.9 ms | **< 5 ms**（含热池状态标识） |
-| 100 条 AGY 历史查询 | **< 10 ms** 热查 | 1.51 ms 热 | **< 2 ms** 热查 |
-| 视觉与安全卫生 | 零 `backdrop-filter` / `<select>` / Emoji / 裸 `fetch` / `shell: false` | 通过 | **全部守卫通过 + `npm pack` 含 `README.md`** |
+| 前端源码量 (`client/`) | **≤ 2,150 行** | 1,607 行（9 文件） | **2,085 行（10 文件）** |
+| `client.js` 打包体积 | **≤ 125 KB**（硬上限 256 KB） | 93,526 B | **119,521 B**（116.72 KiB，sha `ce2f984b`） |
+| `client/styles.css` 体积 | **≤ 16.8 KB**（硬上限 18 KB） | 13,870 B | **16,720 B**（16.33 KiB） |
+| 每页 SSE 连接数 | **1 条**多路复用 | 1 条 | **1 条**（`/plugin/fleet/stream`，含 `herdr:runs`） |
+| 切引擎响应 (`DSH ↔ AGY`) | **< 5 ms** 乐观切换 | < 5 ms | **< 5 ms**（含热池状态标识） |
+| 100 条 AGY 历史查询 | **< 10 ms** 热查 | < 2 ms | **< 2 ms** 热查 |
+| 视觉与安全卫生 | 零 `backdrop-filter` / `<select>` / Emoji / 裸 `fetch` / `shell: false` | 通过 | **全部守卫通过 + Light/Dark Obsidian 对比度校验** |
 
-## 3. 目录结构（23 个源码文件）
+## 3. 前端源码结构（`client/` 10 文件 · 2,085 LOC）
 
 ```text
 index.js                  DSH Host 入口（转发至 server/index.js）
-client.js                 构建产物（93,526 B，唯一经典脚本工厂，exports: { inject, apply }）
-README.md                 商业级产品文档（安装、快捷键、基准、安全与架构说明）
+client.js                 构建产物（119,521 B，唯一经典脚本工厂，exports: { inject, apply }）
+README.md                 商业级产品文档（并行 Fleet 编排、一键 PR、安装、快捷键与基准）
 scripts/build.mjs         确定性 Bun 打包器 + 体积 / Host Seed / JSX / CSS 守卫
-server/ (3,760 LOC)
-  index.js                单条多路复用 SSE (/plugin/fleet/stream) + REST + /telemetry + /herdr/git + /fleet-* 命令 (361 LOC)
-  config.js               原子落盘 fail-closed config / bindings (147 LOC)
-  acp/ (2,088 LOC)        adapter.js (735), history.js (320), pool.js (297), client.js (247),
-                          handoff.js (217), transcript-decoder.js (187), discovery.js (85)
-  herdr/ (1,164 LOC)      transport.js (559), hub.js (423), tailer.js (182)（严格零写入 DSH）
-client/ (1,607 LOC)
+server/                   ACP Core + Push-Driven Herdr Hub + Fleet Runs + Git Push/PR
+client/ (2,085 LOC)
   main.js                 8 个宿主槽位、Toast Portal、上下文菜单、Cmd+K 快捷键、/fleet-* 路由 (125 LOC)
-  sdk.js                  唯一 HTTP / 多路复用 SSE 客户端出口 (61 LOC)
-  store.js                统一 useSyncExternalStore + 0ms 乐观状态 + Toast 队列 (116 LOC)
-  icons.jsx               单路径 SVG、DSH MarkdownText 适配与共享原语 (82 LOC)
+  sdk.js                  唯一 HTTP / 多路复用 SSE 客户端出口（含 herdr:runs 与 runs/git REST）(64 LOC)
+  store.js                统一 useSyncExternalStore + runs/wbMode 状态 + 0ms 乐观切引擎 + Toast 队列 (136 LOC)
+  icons.jsx               单路径 SVG、PrBadge、DSH MarkdownText 适配与共享原语 (98 LOC)
   engine-bar.jsx          Cindy 式 0ms 引擎菜单、顶栏活跃引擎浮层、侧栏 12px 引擎图标与双层模型桥 (250 LOC)
-  workbench.jsx           T3 Code 三段式工作台：Inbox 悬停快捷操作、离线引导卡、实时 Diff 胶囊与圆角输入框 (310 LOC)
-  inspector.jsx           右侧滑出抽屉：双栏行号 Diff、逐文件两步还原、底部 Git Commit 栏与 ANSI SGR 渲染 (187 LOC)
-  palette.jsx             统一 ⌘K 5 视图命令面板 + 系统运行态 3 卡片诊断 + 热池释放 + 逐引擎探测 (373 LOC)
-  styles.css              Light / Dark DSH 语义 Token 样式 (103 LOC / 13,870 B)
+  workbench.jsx           T3 Code 三段式工作台：会话/编排模式切换、Inbox 快捷操作、离线引导卡与画布 (338 LOC)
+  runs-view.jsx           Cindy Orca 并行 Fleet 编排看板：左侧 Run 轨道、模板引导、广播/清理、泳道卡片与内联审批 (254 LOC)
+  inspector.jsx           右侧滑出抽屉：PR 状态胶囊、双栏行号 Diff、逐文件还原、Commit + 两步 Push/PR (241 LOC)
+  palette.jsx             统一 ⌘K 5 视图命令面板：单 Agent / 多路并行编排启动器 + 运行态诊断 + 引擎探测 (463 LOC)
+  styles.css              Light & Obsidian Dark 语义 Token 样式 (116 LOC / 16,720 B)
 shared/ (200 LOC)         attention.js (123 LOC), approval-options.js (77 LOC)
 test/                     acp-unified.test.mjs, herdr-push.test.mjs,
                           history-handoff.test.mjs, server-hygiene.test.mjs

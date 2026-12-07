@@ -1,4 +1,4 @@
-/** Single HTTP/SSE client for dsh-fleet v0.4 (zero fetch/EventSource outside this file). */
+/** Single HTTP/SSE client for dsh-fleet v0.5 (zero fetch/EventSource outside this file). */
 const uidGen = () => globalThis.crypto?.randomUUID?.() || `f-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`
 const qs = (p) => { const s = new URLSearchParams(Object.entries(p || {}).filter(([, v]) => v !== undefined && v !== null && v !== '').map(([k, v]) => [k, String(v)])).toString(); return s ? `?${s}` : '' }
 
@@ -26,7 +26,7 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
     const open = () => {
       if (closed) return
       es = new ES(`${base}/stream${qs({ clientId })}`, { withCredentials: true })
-      for (const [ev, fn] of [['acp:snapshot', h.onAcpSnapshot], ['acp:binding', h.onAcpBinding], ['herdr:state', h.onHerdrState], ['herdr:frame', h.onHerdrFrame]]) {
+      for (const [ev, fn] of [['acp:snapshot', h.onAcpSnapshot], ['acp:binding', h.onAcpBinding], ['herdr:state', h.onHerdrState], ['herdr:frame', h.onHerdrFrame], ['herdr:runs', h.onHerdrRuns]]) {
         if (fn) es.addEventListener(ev, (ev2) => { try { fn(JSON.parse(ev2.data)) } catch {} })
       }
       es.onopen = () => { delay = 1500; if (watchedUid) void post('/watch', { clientId, uid: watchedUid }).catch(() => {}) }
@@ -50,11 +50,14 @@ export function createFleetClient({ baseUrl = '/plugin/fleet', fetchImpl = globa
     sendToAgy: (id, p) => post(s(id, 'send-agy'), p),
     previewHistory: (key) => api(`/acp/history/preview${qs({ key })}`),
     installHerdrIntegration: (id) => post('/herdr/integrations/install', { id }),
+    actRun: (id, b) => post(`/herdr/runs/${e(id)}/action`, b),
+    deleteRun: (id) => api(`/herdr/runs/${e(id)}`, { method: 'DELETE' }),
+    gitAction: (b) => post('/herdr/git', b),
   }
-  for (const w of 'getConfig:/config getTelemetry:/telemetry getAcpPresets:/acp/presets getAcpBindings:/acp/bindings listHistory:/acp/history getHerdrState:/herdr/state getHerdrDiff:/herdr/diff getHerdrIntegrations:/herdr/integrations'.split(' ')) {
+  for (const w of 'getConfig:/config getTelemetry:/telemetry getAcpPresets:/acp/presets getAcpBindings:/acp/bindings listHistory:/acp/history getHerdrState:/herdr/state getHerdrDiff:/herdr/diff getHerdrIntegrations:/herdr/integrations getRuns:/herdr/runs'.split(' ')) {
     const [k, p] = w.split(':'); client[k] = (q) => api(q ? `${p}${qs(q)}` : p)
   }
-  for (const w of 'spawnAcpSession:/acp/sessions flushAcpPool:/acp/pool/flush importHistory:/acp/history/import uploadHistory:/acp/history/upload forkSession:/acp/fork importHerdr:/acp/import-herdr actHerdr:/herdr/act manageHerdr:/herdr/manage gitHerdr:/herdr/git'.split(' ')) {
+  for (const w of 'spawnAcpSession:/acp/sessions flushAcpPool:/acp/pool/flush importHistory:/acp/history/import uploadHistory:/acp/history/upload forkSession:/acp/fork importHerdr:/acp/import-herdr actHerdr:/herdr/act manageHerdr:/herdr/manage gitHerdr:/herdr/git createRun:/herdr/runs'.split(' ')) {
     const [k, p] = w.split(':'); client[k] = (b) => post(p, b)
   }
   return Object.freeze(client)

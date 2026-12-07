@@ -2,11 +2,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { classifyAgent, sortAgents } from '../shared/attention.js'
 import { Ban, Btn, Card, cleanAgentTitle, cpText, Dot, DshMarkdown, Empty, ensureStyles, errText, Field, formatRelativeTime, Glyph, IconEngine, MRow, Pill, Pills, Tabs, useObj } from './icons.jsx'
+import { RUN_TEMPLATES } from './runs-view.jsx'
 import { useFleetStore } from './store.js'
 
 const TABS = [['jump', '快速跳转'], ['import', '导入历史'], ['handoff', '交接分叉'], ['create', '新建 Agent'], ['settings', '设置']]
 const ENGS = [['all', '全部'], ['agy', 'AGY'], ['claude', 'Claude'], ['codex', 'Codex']]
 const KINDS = [['agy', 'AGY'], ['claude', 'Claude'], ['codex', 'Codex'], ['pi', 'Pi'], ['opencode', 'OpenCode'], ['shell', 'Shell']]
+const LANE_KINDS = KINDS.slice(0, 5)
 const POLS = [['read-only', '只读观察', '仅查看，禁止写入'], ['dsh-only', '仅限 DSH', '仅允许 DSH 界面交互'], ['all', '全部放行', '允许界面与扩展控制']]
 const VIEWS = [['import', 'dsh', '导入历史对话', '导入'], ['handoff', 'agy', '交接与分叉', '交接'], ['create', 'codex', '新建 Agent / Worktree', '新建'], ['settings', 'custom', '设置与集成自检', '设置']]
 const dl = (n, t, m = 'text/markdown') => { const u = URL.createObjectURL(new Blob([t], { type: `${m};charset=utf-8` })), a = Object.assign(document.createElement('a'), { href: u, download: n }); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 999) }
@@ -34,16 +36,23 @@ function JumpView({ store, snap, getLayout }) {
   const [q, setQ] = useState(''), [idx, setIdx] = useState(0), sid = snap.palette.sessionId
   const items = useMemo(() => {
     const go = () => { store.closePalette(); getLayout?.()?.selectPanel?.('fleet') }
-    const out = sortAgents(snap.agents, snap.seenMap).map((a) => ({ id: `a:${a.uid}`, g: '外部 Agent', f: a.family, dot: classifyAgent(a, snap.seenMap), t: cleanAgentTitle(a), m: a.remote ? a.machineLabel : (a.workspaceName || 'Herdr'), run: () => { store.watchAgent(a.uid); go() } }))
+    const out = [
+      ...snap.runs.filter((r) => !r.archived).map((r) => ({ id: `r:${r.id}`, g: '并行编排', f: 'agy', dot: r.summary?.needsYou > 0 ? 'needs-you' : r.summary?.running > 0 ? 'running' : 'idle', t: r.title || '未命名编排', m: `${r.summary?.done ?? 0}/${r.summary?.total ?? (r.lanes?.length || 0)} 泳道`, run: () => { store.selectRun(r.id); store.setWbMode('runs'); go() } })),
+      ...sortAgents(snap.agents, snap.seenMap).map((a) => ({ id: `a:${a.uid}`, g: '外部 Agent', f: a.family, dot: classifyAgent(a, snap.seenMap), t: cleanAgentTitle(a), m: a.remote ? a.machineLabel : (a.workspaceName || 'Herdr'), run: () => { store.watchAgent(a.uid); store.setWbMode('threads'); go() } })),
+    ]
     if (sid) {
       const sw = (id, lbl, o) => () => { store.closePalette(); void store.switchEngine(sid, id, o).then(() => store.toast(`已切换至 ${lbl}`, 'ok')).catch((e) => store.toast(errText(e), 'err')) }
       out.push({ id: 'e:dsh', g: '切换引擎', f: 'dsh', t: '切到 DSH 原生', m: '0ms', run: sw('dsh-native', 'DSH 原生') })
       snap.presets.filter((x) => x.installed).forEach((p) => out.push({ id: `e:${p.id}`, g: '切换引擎', f: p.family, t: `切到 ${p.label}`, m: p.warmReady ? '热池' : 'ACP', warm: !!p.warmReady, run: sw(p.id, p.label, { preset: p }) }))
     }
-    out.push({ id: 'v:wb', g: '快捷操作', f: 'shell', t: '外部 Agent 工作台', m: '工作台', run: go }, ...VIEWS.map(([v, f, t, m]) => ({ id: `v:${v}`, g: '快捷操作', f, t, m, run: () => store.setPaletteView(v) })))
+    out.push(
+      { id: 'v:wb', g: '快捷操作', f: 'shell', t: '外部 Agent 工作台', m: '工作台', run: go },
+      { id: 'v:par', g: '快捷操作', f: 'agy', t: '启动多路并行编排', m: '编排', run: () => store.openPalette({ view: 'create', createMode: 'parallel' }) },
+      ...VIEWS.map(([v, f, t, m]) => ({ id: `v:${v}`, g: '快捷操作', f, t, m, run: () => store.setPaletteView(v) })),
+    )
     const term = q.trim().toLowerCase()
     return term ? out.filter((x) => `${x.t} ${x.m} ${x.g}`.toLowerCase().includes(term)) : out
-  }, [snap.agents, snap.seenMap, snap.presets, sid, q])
+  }, [snap.runs, snap.agents, snap.seenMap, snap.presets, sid, q])
 
   useEffect(() => setIdx(0), [q])
   return (
@@ -200,32 +209,113 @@ function HandoffView({ store, snap, getUiWorkspace }) {
 
 function CreateView({ store, snap, getLayout }) {
   const { sdk } = store, hosts = snap.machines.filter((m) => m.online), hostItems = (hosts.length ? hosts : [{ id: 'local', label: '本机' }]).map((m) => [m.id, m.label])
-  const [f, setF] = useObj({ m: hostItems[0][0], k: 'agy', wt: false, cwd: snap.workspaces.find((w) => w.worktree?.repoRoot)?.worktree?.repoRoot || snap.palette.cwd || '', br: '', base: '', name: '', pr: '', busy: false, err: '' })
-  const up = (k) => (v) => setF({ [k]: v }), run = runBusy(setF, store)
+  const defCwd = snap.workspaces.find((w) => w.worktree?.repoRoot)?.worktree?.repoRoot || snap.palette.cwd || ''
+  const initTpl = RUN_TEMPLATES.find((t) => t.id === snap.palette.template) || RUN_TEMPLATES[0]
+  const cloneLanes = (tpl) => tpl.lanes.map((l, i) => ({ ...l, _k: `${tpl.id}-${i}-${Math.random().toString(36).slice(2, 6)}` }))
+
+  const [mode, setMode] = useState(snap.palette.createMode === 'parallel' || snap.palette.template ? 'parallel' : 'single')
+  const [f, setF] = useObj({ m: hostItems[0][0], k: 'agy', wt: false, cwd: defCwd, br: '', base: '', name: '', pr: '', busy: false, err: '' })
+  const [p, setP] = useObj({ m: hostItems[0][0], title: initTpl.title, cwd: defCwd, base: 'main', wt: true, tpl: initTpl.id, lanes: cloneLanes(initTpl), busy: false, err: '' })
+
+  useEffect(() => {
+    setMode(snap.palette.createMode === 'parallel' || snap.palette.template ? 'parallel' : 'single')
+    if (snap.palette.template) {
+      const t = RUN_TEMPLATES.find((x) => x.id === snap.palette.template)
+      if (t) setP({ title: t.title, tpl: t.id, lanes: cloneLanes(t), err: '' })
+    }
+  }, [snap.palette.createMode, snap.palette.template])
+
+  const up = (k) => (v) => setF({ [k]: v }), runSingle = runBusy(setF, store), runPar = runBusy(setP, store)
+  const applyTpl = (t) => setP({ title: t.title, tpl: t.id, lanes: cloneLanes(t), err: '' })
+  const patchLane = (idx, patch) => setP({ tpl: '', lanes: p.lanes.map((l, i) => (i === idx ? { ...l, ...patch } : l)) })
+  const addLane = () => p.lanes.length < 6 && setP({ tpl: '', lanes: [...p.lanes, { name: `lane-${p.lanes.length + 1}`, kind: 'codex', prompt: '', _k: `l-${Date.now()}` }] })
+  const rmLane = (idx) => p.lanes.length > 1 && setP({ tpl: '', lanes: p.lanes.filter((_, i) => i !== idx) })
+
+  const submitSingle = (e) => {
+    e.preventDefault(); if (f.busy) return
+    void runSingle(true, async () => {
+      const r = await sdk.manageHerdr({ action: 'create-agent', machineId: f.m, kind: f.k, name: f.name, cwd: f.cwd, createWorktree: f.wt, branch: f.br, baseRef: f.base, initialPrompt: f.pr })
+      if (r?.ok === false) throw new Error(r.error || '创建失败')
+      await store.refreshHerdr(); store.setWbMode('threads'); store.closePalette(); getLayout?.()?.selectPanel?.('fleet')
+      store.toast(`已创建${f.wt ? ' Worktree ' : ' '}外部 Agent`, 'ok')
+    })
+  }
+  const submitParallel = (e) => {
+    e.preventDefault(); if (p.busy || !p.cwd.trim() || !p.lanes.length) return
+    void runPar(true, async () => {
+      const lanes = p.lanes.map((l, i) => ({ name: l.name.trim() || `lane-${i + 1}`, kind: l.kind, ...(l.prompt.trim() ? { prompt: l.prompt.trim() } : {}) }))
+      const r = await sdk.createRun({ title: p.title.trim() || `${lanes.length} 路并行编排`, repoCwd: p.cwd.trim(), baseRef: p.base.trim() || 'main', machineId: p.m, createWorktrees: p.wt, lanes })
+      if (r?.ok === false) throw new Error(r.error || '启动编排失败')
+      if (r?.run) store.upsertRun(r.run, true)
+      store.setWbMode('runs'); void store.refreshHerdr(); void store.refreshRuns()
+      store.closePalette(); getLayout?.()?.selectPanel?.('fleet')
+      store.toast(`已启动 ${lanes.length} 路并行编排`, 'ok')
+    })
+  }
 
   return (
-    <form className="f-c f-g f-ovh" onSubmit={(e) => {
-      e.preventDefault(); if (f.busy) return
-      void run(true, async () => {
-        const r = await sdk.manageHerdr({ action: 'create-agent', machineId: f.m, kind: f.k, name: f.name, cwd: f.cwd, createWorktree: f.wt, branch: f.br, baseRef: f.base, initialPrompt: f.pr })
-        if (r?.ok === false) throw new Error(r.error || '创建失败')
-        await store.refreshHerdr(); store.closePalette(); getLayout?.()?.selectPanel?.('fleet')
-        store.toast(`已创建${f.wt ? ' Worktree ' : ' '}外部 Agent`, 'ok')
-      })
-    }}>
-      <div className="f-sc f-c f-p2">
-        <Ban err={f.err} />
-        <Card title="主机与类型"><Pills items={hostItems} value={f.m} onChange={up('m')} /><Pills items={KINDS} value={f.k} onChange={up('k')} /></Card>
-        <Card title="工作区 / Git Worktree">
-          <Pills items={[[false, '普通工作区'], [true, '新建 Git Worktree']]} value={f.wt} onChange={up('wt')} />
-          <Field ph={f.wt ? 'Git 仓库路径' : '工作目录（可选）'} v={f.cwd} set={up('cwd')} required={f.wt} />
-          {f.wt && <div className="f-g2"><Field ph="新分支名" v={f.br} set={up('br')} required /><Field ph="基准 Ref（默认 HEAD）" v={f.base} set={up('base')} /></div>}
-        </Card>
-        <Card title="名称与任务">
-          <div className="f-g2"><Field ph="名称（可选）" v={f.name} set={up('name')} />{f.k !== 'shell' && <Field ph="首条任务（可选）" v={f.pr} set={up('pr')} />}</div>
-        </Card>
+    <form className="f-c f-g f-ovh" onSubmit={mode === 'parallel' ? submitParallel : submitSingle}>
+      <div className="f-pkb f-btw">
+        <Tabs items={[['single', '单个 Agent'], ['parallel', '多路并行编排']]} value={mode} onChange={setMode} />
+        {mode === 'parallel' && (
+          <div className="f-r">
+            <span className="f-m">预设：</span>
+            <div className="f-ps sm">{RUN_TEMPLATES.map((t) => <Pill key={t.id} on={p.tpl === t.id} onClick={() => applyTpl(t)}>{t.chip}</Pill>)}</div>
+          </div>
+        )}
       </div>
-      <div className="f-pkf"><span className="f-m">Herdr 托管 · 零写入 DSH 会话库</span><Btn pri type="submit" disabled={!!f.busy}>{f.busy ? '创建中…' : '创建并启动'}</Btn></div>
+
+      {mode === 'single' ? (
+        <>
+          <div className="f-sc f-c f-p2">
+            <Ban err={f.err} />
+            <Card title="主机与类型"><Pills items={hostItems} value={f.m} onChange={up('m')} /><Pills items={KINDS} value={f.k} onChange={up('k')} /></Card>
+            <Card title="工作区 / Git Worktree">
+              <Pills items={[[false, '普通工作区'], [true, '新建 Git Worktree']]} value={f.wt} onChange={up('wt')} />
+              <Field ph={f.wt ? 'Git 仓库路径' : '工作目录（可选）'} v={f.cwd} set={up('cwd')} required={f.wt} />
+              {f.wt && <div className="f-g2"><Field ph="新分支名" v={f.br} set={up('br')} required /><Field ph="基准 Ref（默认 HEAD）" v={f.base} set={up('base')} /></div>}
+            </Card>
+            <Card title="名称与任务">
+              <div className="f-g2"><Field ph="名称（可选）" v={f.name} set={up('name')} />{f.k !== 'shell' && <Field ph="首条任务（可选）" v={f.pr} set={up('pr')} />}</div>
+            </Card>
+          </div>
+          <div className="f-pkf"><span className="f-m">Herdr 托管 · 零写入 DSH 会话库</span><Btn pri type="submit" disabled={!!f.busy}>{f.busy ? '创建中…' : '创建并启动'}</Btn></div>
+        </>
+      ) : (
+        <>
+          <div className="f-sc f-c f-p2">
+            <Ban err={p.err} />
+            <Card title="编排任务与仓库" right={hostItems.length > 1 ? <Pills items={hostItems} value={p.m} onChange={(m) => setP({ m })} /> : null}>
+              <div className="f-g2">
+                <Field ph="任务标题（如：v0.5 并行交付）" v={p.title} set={(title) => setP({ title })} required />
+                <Field ph="基准分支（默认 main）" v={p.base} set={(base) => setP({ base })} />
+              </div>
+              <div className="f-r f-w">
+                <Field cls="f-g" ph="Git 仓库路径" v={p.cwd} set={(cwd) => setP({ cwd })} required />
+                <Pill on={p.wt} onClick={() => setP({ wt: !p.wt })}><Glyph name={p.wt ? 'check' : 'layers'} size={11} />自动为每路隔离 Git Worktree</Pill>
+              </div>
+            </Card>
+            <Card title={`并行泳道（${p.lanes.length} / 6）`} right={<Btn disabled={p.lanes.length >= 6} onClick={addLane}><Glyph name="plus" size={11} />添加泳道</Btn>}>
+              {p.lanes.map((l, i) => (
+                <div key={l._k} className="f-lrow">
+                  <div className="f-r f-btw f-w">
+                    <Field cls="sm f-lnm" ph={`泳道 ${i + 1}`} v={l.name} set={(name) => patchLane(i, { name })} required />
+                    <div className="f-ps sm">
+                      {LANE_KINDS.map(([id, lbl]) => <Pill key={id} on={l.kind === id} onClick={() => patchLane(i, { kind: id })}>{lbl}</Pill>)}
+                    </div>
+                    <Btn icon xs title="移除泳道" disabled={p.lanes.length <= 1} onClick={() => rmLane(i)}><Glyph name="close" size={11} /></Btn>
+                  </div>
+                  <Field cls="sm" ph="专属任务指令（可选，启动后自动派发）" v={l.prompt} set={(prompt) => patchLane(i, { prompt })} />
+                </div>
+              ))}
+            </Card>
+          </div>
+          <div className="f-pkf">
+            <span className="f-m">Herdr 并行编排 · {p.wt ? '自动隔离 Git Worktree' : '共享仓库目录'}</span>
+            <Btn pri type="submit" disabled={!!p.busy || !p.cwd.trim() || !p.lanes.length}>{p.busy ? '启动中…' : `启动 ${p.lanes.length} 路并行编排`}</Btn>
+          </div>
+        </>
+      )}
     </form>
   )
 }
