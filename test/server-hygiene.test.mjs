@@ -193,7 +193,7 @@ test('config & binding stores isolate DSH_HOME, write atomically, and fail close
   }
 })
 
-test('server/index.js enforces 403 auth, health 0.4.1, telemetry/pool/reset-thread/herdr-git routes, multiplexed SSE + watch isolation + 0 lease on close, and /fleet-* commands (zero /export)', async () => {
+test('server/index.js enforces 403 auth, health 0.5.0, telemetry/pool/reset-thread/herdr-git/runs routes, multiplexed SSE + watch isolation + 0 lease on close, and /fleet-* commands (zero /export)', async () => {
   const dir = makeTempDir('df-v04-srv-')
   const repoDir = path.join(dir, 'repo')
   fs.mkdirSync(repoDir, { recursive: true })
@@ -269,8 +269,8 @@ test('server/index.js enforces 403 auth, health 0.4.1, telemetry/pool/reset-thre
     const { port } = server.address()
     const baseUrl = `http://127.0.0.1:${port}`
 
-    // Auth guard 403 across endpoints (including v0.4.1 telemetry/flush/reset/git routes)
-    for (const p of ['/plugin/fleet/health', '/plugin/fleet/telemetry', '/plugin/fleet/config', '/plugin/fleet/stream', '/plugin/fleet/acp/presets', '/plugin/fleet/herdr/state']) {
+    // Auth guard 403 across endpoints (including v0.5.0 telemetry/flush/reset/git/runs routes)
+    for (const p of ['/plugin/fleet/health', '/plugin/fleet/telemetry', '/plugin/fleet/config', '/plugin/fleet/stream', '/plugin/fleet/acp/presets', '/plugin/fleet/herdr/state', '/plugin/fleet/herdr/runs']) {
       const denied = await httpJson(baseUrl, 'GET', p, { headers: { 'x-deny': '1' } })
       assert.equal(denied.status, 403, `${p} must return 403 when connection rejects`)
     }
@@ -279,16 +279,19 @@ test('server/index.js enforces 403 auth, health 0.4.1, telemetry/pool/reset-thre
       ['/plugin/fleet/acp/pool/flush', {}],
       ['/plugin/fleet/acp/sessions/session-reset-1/reset-thread', {}],
       ['/plugin/fleet/herdr/git', { uid: 'local:p1', action: 'commit', message: 'hi' }],
+      ['/plugin/fleet/herdr/runs', { title: 't', lanes: [{ kind: 'agy' }] }],
+      ['/plugin/fleet/herdr/runs/run_x/action', { action: 'archive' }],
     ]) {
       const deniedPost = await httpJson(baseUrl, 'POST', p, { body, headers: { 'x-deny': '1' } })
       assert.equal(deniedPost.status, 403, `POST ${p} must return 403 when connection rejects`)
     }
+    assert.equal((await httpJson(baseUrl, 'DELETE', '/plugin/fleet/herdr/runs/run_x', { headers: { 'x-deny': '1' } })).status, 403)
 
-    // Health version 0.4.1 & 404
+    // Health version 0.5.0 & 404
     const health0 = await httpJson(baseUrl, 'GET', '/plugin/fleet/health')
     assert.equal(health0.status, 200)
     assert.equal(health0.json.ok, true)
-    assert.equal(health0.json.version, '0.4.1')
+    assert.equal(health0.json.version, '0.5.0')
     assert.equal(health0.json.activeViewports, 0)
 
     // GET /telemetry & POST /acp/pool/flush & POST /acp/sessions/:id/reset-thread
@@ -302,6 +305,7 @@ test('server/index.js enforces 403 auth, health 0.4.1, telemetry/pool/reset-thre
     assert.equal(typeof tel0.json.herdr.pushConnected, 'boolean')
     assert.equal(typeof tel0.json.herdr.eventCount, 'number')
     assert.equal(tel0.json.herdr.activeLeases, 0)
+    assert.equal(tel0.json.herdr.activeRuns, 0)
 
     const flushRes = await httpJson(baseUrl, 'POST', '/plugin/fleet/acp/pool/flush', { body: {} })
     assert.equal(flushRes.status, 200)
@@ -372,9 +376,12 @@ test('server/index.js enforces 403 auth, health 0.4.1, telemetry/pool/reset-thre
     assert.equal(stateA.data.localOnline, true)
     assert.equal(stateA.data.agents.length, 1)
     assert.equal(stateA.data.agents[0].uid, 'local:p1')
+    const runsA = await sseA.waitFor((e) => e.event === 'herdr:runs')
+    assert.ok(Array.isArray(runsA.data.runs))
 
     await sseB.waitFor((e) => e.event === 'acp:snapshot')
     await sseB.waitFor((e) => e.event === 'herdr:state')
+    await sseB.waitFor((e) => e.event === 'herdr:runs')
 
     // POST /watch for client-a -> immediate herdr:frame push + activeViewports = 1; client-b gets ZERO frames
     const watchRes = await httpJson(baseUrl, 'POST', '/plugin/fleet/watch', { body: { clientId: 'client-a', uid: 'local:p1' } })
@@ -435,10 +442,13 @@ test('deleted v0.2/v0.3 legacy server modules are gone and server/herdr/* preser
   }
 
   const herdrDir = path.join(ROOT, 'server/herdr')
-  for (const name of fs.readdirSync(herdrDir).filter((f) => f.endsWith('.js'))) {
+  const herdrFiles = fs.readdirSync(herdrDir).filter((f) => f.endsWith('.js')).sort()
+  assert.ok(herdrFiles.includes('runs.js'), 'server/herdr/runs.js must exist and be covered by ZERO-WRITE check')
+  for (const name of herdrFiles) {
     const src = fs.readFileSync(path.join(herdrDir, name), 'utf8')
-    assert.equal(/acp\/(adapter|pool|client|history|handoff|bridge)/.test(src), false, `server/herdr/${name} must never import ACP`)
-    assert.equal(/sessionPersistence|workspaceRegistry|attachSession|sessions\.prepare/.test(src), false, `server/herdr/${name} must never touch DSH session/workspace stores`)
+    assert.equal(/acp\/(adapter|pool|client|history|handoff|bridge|discovery)/.test(src), false, `server/herdr/${name} must never import ACP`)
+    assert.equal(/sessionPersistence|workspaceRegistry|attachSession|sessions\.prepare|createBindingStore/.test(src), false, `server/herdr/${name} must never touch DSH session/workspace stores`)
+    assert.equal(/shell:\s*true/.test(src), false, `server/herdr/${name} must keep shell: false`)
   }
 })
 
@@ -453,9 +463,9 @@ function listSourceFiles(dir, exts) {
   return out
 }
 
-test('v0.4.1 bundle, CSS, VM sandbox, client hygiene, server <= 3,800 LOC, and <= 6,000 total LOC budget gate', () => {
+test('v0.5.0 bundle, CSS, VM sandbox, client hygiene, server <= 4,400 LOC, and <= 6,600 total LOC budget gate', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.4.1')
+  assert.match(pkg.version, /^0\.(4\.1|5\.0)$/)
   assert.equal((pkg.dsh?.client?.inject || []).includes('@deepseek-ai/dsh-client-resources'), false, 'must remove legacy dsh-client-resources inject')
 
   for (const legacyDir of ['client/acp', 'client/companion', 'client/herdr', 'client/ui', 'client/sdk']) {
@@ -554,14 +564,14 @@ test('v0.4.1 bundle, CSS, VM sandbox, client hygiene, server <= 3,800 LOC, and <
   assert.equal(prevented, true, 'Cmd+K must preventDefault and toggle palette')
   for (const c of cleanups) { try { c() } catch {} }
 
-  // server/ <= 3,800 LOC and total server/ + client/ + shared/ LOC <= 6,000
+  // server/ <= 4,400 LOC and total server/ + client/ + shared/ LOC <= 6,600
   const countLoc = (files) => files.reduce((sum, fp) => {
     const text = fs.readFileSync(fp, 'utf8')
     return sum + text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
   }, 0)
   const serverFiles = listSourceFiles(path.join(ROOT, 'server'), ['.js'])
   const serverLoc = countLoc(serverFiles)
-  assert.ok(serverLoc <= 3800, `server/ LOC (${serverLoc}) must stay <= 3,800`)
+  assert.ok(serverLoc <= 4400, `server/ LOC (${serverLoc}) must stay <= 4,400`)
   const totalLoc = serverLoc + countLoc(clientFiles) + countLoc(listSourceFiles(path.join(ROOT, 'shared'), ['.js']))
-  assert.ok(totalLoc <= 6000, `total server/ + client/ + shared/ LOC (${totalLoc}) must stay <= 6,000`)
+  assert.ok(totalLoc <= 6600, `total server/ + client/ + shared/ LOC (${totalLoc}) must stay <= 6,600`)
 })

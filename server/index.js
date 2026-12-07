@@ -1,6 +1,6 @@
 /**
- * dsh-fleet v0.4 host plugin entry.
- * Wires unified `AcpRuntime` + push-driven `HerdrHub` over a single multiplexed SSE channel
+ * dsh-fleet v0.5 host plugin entry.
+ * Wires unified `AcpRuntime` + push-driven `HerdrHub` + `FleetRunManager` over a single multiplexed SSE channel
  * (`/plugin/fleet/stream`) and lean authenticated REST endpoints (`/plugin/fleet/*`).
  */
 import { randomUUID } from 'node:crypto'
@@ -12,12 +12,13 @@ import {
 import { listHistory, parseTranscriptTurnsWithMeta, resolveHistoryItem } from './acp/history.js'
 import { createConfigStore, fleetDataDir, resolveDshHome } from './config.js'
 import { HerdrHub } from './herdr/hub.js'
+import { FleetRunManager } from './herdr/runs.js'
 
 export const name = 'dsh-fleet'
 export const inject = ['webServer', 'connection']
 export { fleetDataDir, resolveDshHome }
 
-const VERSION = '0.4.1'
+const VERSION = '0.5.0'
 const MAX_BODY_BYTES = 64 * 1024
 
 export function sendJson(res, status, payload) {
@@ -95,6 +96,7 @@ export function apply(ctx) {
   const acp = new AcpRuntime({ ctx, configStore, dataDir, logger: ctx.logger })
   acp.attachHostServices()
   const herdr = new HerdrHub({ configStore, dataDir, logger: ctx.logger })
+  const runs = new FleetRunManager({ hub: herdr, dataDir, logger: ctx.logger })
   registerSlashCommands(ctx)
 
   const sseClients = new Map()
@@ -127,17 +129,28 @@ export function apply(ctx) {
   }
 
   const broadcastSse = (event, payload) => sendToClients(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
+  const pushRunsSse = (st = null) => sendToClients(
+    `event: herdr:runs\ndata: ${JSON.stringify({ runs: runs.listRunsEnriched(st || herdr._statePayload()) })}\n\n`,
+    null,
+    (c) => { c.hasHerdrRuns = true },
+  )
 
   function ensureHerdrSub() {
     if (unsubHerdr) return
     unsubHerdr = herdr.subscribe((ev) => {
       if (ev.type === 'state') {
         sendToClients(`event: herdr:state\ndata: ${JSON.stringify(ev.payload)}\n\n`, null, (c) => { c.hasHerdrState = true })
+        pushRunsSse(ev.payload)
       } else if (ev.type === 'frame') {
         sendToClients(`event: herdr:frame\ndata: ${JSON.stringify(ev.payload)}\n\n`, (c) => c.watchingUid === ev.uid, (c) => { c.frameSeq += 1 })
+        if (runs.tracksUid(ev.uid)) pushRunsSse()
       }
     })
   }
+
+  const unsubRuns = runs.subscribe((ev) => {
+    if (ev.type === 'runs') sendToClients(`event: herdr:runs\ndata: ${JSON.stringify(ev.payload)}\n\n`, null, (c) => { c.hasHerdrRuns = true })
+  })
 
   const unsubAcp = acp.subscribe((ev) => {
     if (ev.type === 'binding') broadcastSse('acp:binding', ev.payload)
@@ -150,6 +163,7 @@ export function apply(ctx) {
   ctx.effect?.(() => () => {
     clearInterval(heartbeat)
     try { unsubAcp() } catch {}
+    try { unsubRuns() } catch {}
     if (unsubHerdr) { try { unsubHerdr() } catch {}; unsubHerdr = null }
     for (const c of [...sseClients.values()]) { c.closed = true; try { c.res.end() } catch {} }
     sseClients.clear()
@@ -173,7 +187,7 @@ export function apply(ctx) {
       })
     }
     if (method === 'GET' && p === '/plugin/fleet/telemetry') {
-      return sendJson(res, 200, { ok: true, acp: acp.getTelemetry(), herdr: herdr.getTelemetry() })
+      return sendJson(res, 200, { ok: true, acp: acp.getTelemetry(), herdr: { ...herdr.getTelemetry(), activeRuns: runs.getActiveRunCount() } })
     }
     if (method === 'GET' && p === '/plugin/fleet/config') {
       const discoveredMachines = await herdr.getDiscoveredMachines(false).catch(() => [])
@@ -199,7 +213,7 @@ export function apply(ctx) {
         herdr.releaseClient(clientId)
       }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive' })
-      const client = { clientId, res, watchingUid: null, closed: false, hasHerdrState: false, frameSeq: 0 }
+      const client = { clientId, res, watchingUid: null, closed: false, hasHerdrState: false, hasHerdrRuns: false, frameSeq: 0 }
       sseClients.set(clientId, client)
       req.on('close', () => dropClient(client))
       res.on?.('close', () => dropClient(client))
@@ -207,6 +221,7 @@ export function apply(ctx) {
       const state = await herdr.getState().catch(() => null)
       if (client.closed) return
       if (state && !client.hasHerdrState) { writeSse(client, 'herdr:state', state); client.hasHerdrState = true }
+      if (!client.hasHerdrRuns) { writeSse(client, 'herdr:runs', { runs: runs.listRunsEnriched(state || herdr._statePayload()) }); client.hasHerdrRuns = true }
       ensureHerdrSub()
       return
     }
@@ -322,7 +337,25 @@ export function apply(ctx) {
       return sendJson(res, 200, await herdr.readDiff({ uid: url.searchParams.get('uid') || '', file: url.searchParams.get('file') || '' }))
     }
     if (method === 'POST' && p === '/plugin/fleet/herdr/git') {
-      return sendJson(res, 200, await herdr.gitAction({ ...(await readJsonBody(req)), origin: 'dsh-ui' }))
+      const body = await readJsonBody(req)
+      const out = await herdr.gitAction({ ...body, origin: 'dsh-ui' })
+      if (runs.tracksUid(body?.uid)) pushRunsSse()
+      return sendJson(res, 200, out)
+    }
+    if (method === 'GET' && p === '/plugin/fleet/herdr/runs') {
+      const st = herdr.state.updatedAt > 0 ? herdr._statePayload() : await herdr.getState().catch(() => herdr._statePayload())
+      return sendJson(res, 200, { ok: true, runs: runs.listRunsEnriched(st) })
+    }
+    if (method === 'POST' && p === '/plugin/fleet/herdr/runs') {
+      return sendJson(res, 200, { ok: true, run: await runs.createRun({ ...(await readJsonBody(req)), origin: 'dsh-ui' }) })
+    }
+    if (method === 'POST' && (m = p.match(/^\/plugin\/fleet\/herdr\/runs\/([^/]+)\/action$/))) {
+      const out = await runs.runAction(decodeURIComponent(m[1]), { ...(await readJsonBody(req)), origin: 'dsh-ui' })
+      return sendJson(res, 200, { ok: true, ...out })
+    }
+    if (method === 'DELETE' && (m = p.match(/^\/plugin\/fleet\/herdr\/runs\/([^/]+)$/))) {
+      runs.deleteRun(decodeURIComponent(m[1]))
+      return sendJson(res, 200, { ok: true })
     }
     if (method === 'GET' && p === '/plugin/fleet/herdr/integrations') {
       return sendJson(res, 200, { ok: true, integrations: await herdr.listIntegrations() })

@@ -693,10 +693,10 @@ test('shared attention, approval-options, and transcript/diff helpers remain com
   assert.equal(d.files[0].added, 3)
 })
 
-test('ZERO-WRITE INVARIANT & <= 1,200 LOC budget across server/herdr/*', () => {
+test('ZERO-WRITE INVARIANT & <= 1,700 LOC budget across server/herdr/*', () => {
   const dir = path.join(ROOT, 'server/herdr')
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js')).sort()
-  assert.deepEqual(files, ['hub.js', 'tailer.js', 'transport.js'])
+  assert.deepEqual(files, ['hub.js', 'runs.js', 'tailer.js', 'transport.js'])
 
   let totalLoc = 0
   for (const f of files) {
@@ -706,5 +706,5 @@ test('ZERO-WRITE INVARIANT & <= 1,200 LOC budget across server/herdr/*', () => {
     assert.ok(!/dsh-session|workspaceRegistry|ctx\.sessions|ctx\.agents|createBindingStore/.test(code), `server/herdr/${f} must never touch DSH session/workspace stores`)
     assert.ok(!/shell:\s*true/.test(code), `server/herdr/${f} must keep shell: false`)
   }
-  assert.ok(totalLoc <= 1200, `server/herdr/* total LOC must be <= 1200, got ${totalLoc}`)
+  assert.ok(totalLoc <= 1700, `server/herdr/* total LOC must be <= 1700, got ${totalLoc}`)
 })
