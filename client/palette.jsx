@@ -1,0 +1,289 @@
+/** Unified Cmd+K Command Palette (`shell.overlay`, 0 DOM when closed, Esc closes). */
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { classifyAgent, sortAgents } from '../shared/attention.js'
+import { Ban, Btn, Card, cpText, Dot, DshMarkdown, Empty, ensureStyles, errText, Field, formatRelativeTime, Glyph, IconEngine, MRow, Pill, Pills, useObj } from './icons.jsx'
+import { useFleetStore } from './store.js'
+
+const TABS = [['jump', '快速跳转'], ['import', '导入历史'], ['handoff', '交接分叉'], ['create', '新建 Agent'], ['settings', '设置']]
+const ENGS = [['all', '全部'], ['agy', 'AGY'], ['claude', 'Claude'], ['codex', 'Codex']]
+const KINDS = [['agy', 'AGY'], ['claude', 'Claude'], ['codex', 'Codex'], ['pi', 'Pi'], ['opencode', 'OpenCode'], ['shell', 'Shell']]
+const POLS = [['read-only', '只读观察', '仅查看，禁止写入'], ['dsh-only', '仅限 DSH', '仅允许 DSH 界面交互'], ['all', '全部放行', '允许界面与扩展控制']]
+const VIEWS = [['import', 'dsh', '导入历史对话', '导入'], ['handoff', 'agy', '交接与分叉', '交接'], ['create', 'codex', '新建 Agent / Worktree', '新建'], ['settings', 'custom', '设置与集成自检', '设置']]
+const dl = (n, t, m = 'text/markdown') => { const u = URL.createObjectURL(new Blob([t], { type: `${m};charset=utf-8` })), a = Object.assign(document.createElement('a'), { href: u, download: n }); document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 999) }
+const SRow = ({ t, sub, mono, right }) => <div className="f-sr"><div className="f-c"><strong className="f-tr">{t}</strong><span className={`${mono ? 'f-cwd' : 'f-m'} f-tr`}>{sub}</span></div>{right}</div>
+const upsertArr = (arr, item) => [...arr.filter((x) => x.id !== item.id), item]
+const openB = (r, store, getWs) => r?.binding && (store.upsertBinding(r.binding), store.closePalette(), getWs?.()?.openSession?.(r.binding.sessionId))
+const runBusy = (up) => async (k, fn) => { up({ busy: k, err: '' }); try { return await fn() } catch (e) { up({ err: errText(e) }) } finally { up({ busy: '' }) } }
+
+function TriForm({ ph, busy, onAdd }) {
+  const [v, setV] = useState(['', '', '']), set = (i) => (x) => setV((a) => a.map((c, j) => (j === i ? x : c)))
+  return (
+    <form className="f-g3" onSubmit={(e) => { e.preventDefault(); if (v[1].trim()) { onAdd(v); setV(['', '', '']) } }}>
+      <Field ph={ph[0]} v={v[0]} set={set(0)} /><Field ph={ph[1]} required v={v[1]} set={set(1)} />
+      <div className="f-r"><Field cls="f-g" ph={ph[2]} v={v[2]} set={set(2)} /><Btn pri type="submit" disabled={busy}>添加</Btn></div>
+    </form>
+  )
+}
+
+function JumpView({ store, snap, getLayout }) {
+  const [q, setQ] = useState(''), [idx, setIdx] = useState(0), sid = snap.palette.sessionId
+  const items = useMemo(() => {
+    const go = () => { store.closePalette(); getLayout?.()?.selectPanel?.('fleet') }
+    const out = sortAgents(snap.agents, snap.seenMap).map((a) => ({ id: `a:${a.uid}`, f: a.family, dot: classifyAgent(a, snap.seenMap), t: a.title || a.paneId, m: a.remote ? a.machineLabel : (a.workspaceName || 'Herdr'), run: () => { store.watchAgent(a.uid); go() } }))
+    if (sid) {
+      const sw = (id, o) => () => { store.closePalette(); void store.switchEngine(sid, id, o).catch(() => {}) }
+      out.push({ id: 'e:dsh', f: 'dsh', t: '切到 DSH 原生', m: '0ms', run: sw('dsh-native') })
+      snap.presets.filter((x) => x.installed).forEach((p) => out.push({ id: `e:${p.id}`, f: p.family, t: `切到 ${p.label}`, m: 'ACP', run: sw(p.id, { preset: p }) }))
+    }
+    out.push({ id: 'v:wb', f: 'shell', t: '外部 Agent 工作台', m: '工作台', run: go }, ...VIEWS.map(([v, f, t, m]) => ({ id: `v:${v}`, f, t, m, run: () => store.setPaletteView(v) })))
+    const term = q.trim().toLowerCase()
+    return term ? out.filter((x) => `${x.t} ${x.m}`.toLowerCase().includes(term)) : out
+  }, [snap.agents, snap.seenMap, snap.presets, sid, q])
+
+  useEffect(() => setIdx(0), [q])
+  return (
+    <div className="f-c f-g">
+      <div className="f-bar"><Glyph name="search" size={14} />
+        <input className="f-srch" autoFocus placeholder="跳转 Agent、切引擎或操作…" value={q} onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => e.key === 'ArrowDown' ? (e.preventDefault(), setIdx((i) => Math.min(items.length - 1, i + 1))) : e.key === 'ArrowUp' ? (e.preventDefault(), setIdx((i) => Math.max(0, i - 1))) : e.key === 'Enter' && items[idx] && (e.preventDefault(), items[idx].run())} />
+      </div>
+      <div className="f-sc f-p1" role="listbox">
+        {!items.length ? <Empty s="无匹配项" /> : items.map((it, i) => (
+          <MRow key={it.id} role="option" aria-selected={i === idx} on={i === idx} onMouseEnter={() => setIdx(i)} onClick={it.run}>
+            {it.dot && <Dot s={it.dot} />}<IconEngine family={it.f} size={13} /><span className="f-tr f-g">{it.t}</span><span className="f-m">{it.m}</span>
+          </MRow>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function ImportView({ store, snap, getUiWorkspace }) {
+  const { workspaceId, cwd, query: initQ } = snap.palette, { sdk } = store
+  const [st, up] = useObj({ eng: 'all', q: initQ || '', ws: false, items: [], loading: false, sel: null, prev: null, busy: '', err: '' }), fRef = useRef(null)
+
+  const load = async (live = '') => {
+    up({ loading: true, err: '' })
+    try {
+      const r = await sdk.listHistory({ engine: st.eng, q: st.q, cwd: st.ws ? cwd : '', ...(live ? { live } : {}) }), next = r?.items || []
+      up({ items: next, loading: false, sel: st.sel && next.some((x) => x.key === st.sel) ? st.sel : next[0]?.key || null })
+    } catch (e) { up({ err: errText(e), loading: false }) }
+  }
+  useEffect(() => { const t = setTimeout(() => void load(), st.q ? 120 : 0); return () => clearTimeout(t) }, [st.eng, st.q, st.ws, cwd])
+  useEffect(() => {
+    if (!st.sel) return up({ prev: null })
+    let dead = false
+    sdk.previewHistory(st.sel).then((prev) => !dead && up({ prev })).catch(() => !dead && up({ prev: null }))
+    return () => { dead = true }
+  }, [st.sel])
+
+  const sel = st.items.find((x) => x.key === st.sel), run = runBusy(up)
+  const imp = (mode) => sel && void run(mode, async () => openB(await sdk.importHistory({ key: sel.key, mode, workspaceId, cwd: cwd || sel.cwd || '' }), store, getUiWorkspace))
+  const upload = (f) => f && !st.busy && (f.size > 2 * 1024 * 1024 ? up({ err: '文件超 2 MB' }) : void run('up', async () => openB(await sdk.uploadHistory({ filename: f.name, content: await f.text(), mode: 'continue', workspaceId, cwd }), store, getUiWorkspace)))
+
+  return (
+    <div className="f-c f-g" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); upload(e.dataTransfer?.files?.[0]) }}>
+      <div className="f-pkb">
+        <Pills items={ENGS} value={st.eng} onChange={(eng) => up({ eng })} />
+        <Field cls="f-g" autoFocus type="search" ph="搜索标题、目录或 ID…" v={st.q} set={(q) => up({ q })} />
+        {cwd && <Pill on={st.ws} onClick={() => up({ ws: !st.ws })}>仅当前工作区</Pill>}
+        <input ref={fRef} type="file" accept=".json,.md,.jsonl,.txt" className="f-hid" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; upload(f) }} />
+        <Btn disabled={!!st.busy} onClick={() => fRef.current?.click?.()}>{st.busy === 'up' ? '导入中…' : '导入文件'}</Btn>
+        <Btn icon title="同步 ACP" disabled={st.loading} onClick={() => void load('1')}><Glyph name="refresh" size={13} /></Btn>
+      </div>
+      <Ban err={st.err} />
+      <div className="f-ig">
+        <div className="f-sc f-p1" role="listbox">
+          {st.loading && !st.items.length ? <Empty s="加载历史…" /> : !st.items.length ? <Empty s="无匹配历史" /> : st.items.map((it) => (
+            <button key={it.key} type="button" role="option" aria-selected={it.key === st.sel} className={`f-it${it.key === st.sel ? ' on' : ''}`} onClick={() => up({ sel: it.key })}>
+              <div className="f-r"><IconEngine family={it.family} size={13} /><span className="f-itt f-tr">{it.title}</span><span className="f-m">{formatRelativeTime(it.updatedAt)}</span></div>
+              <div className="f-is"><span>{it.engineLabel}{it.messageCount ? ` · ${it.messageCount}` : ''}</span><span className={it.resumable ? 'f-ok' : ''}>{it.resumable ? '可续聊' : '归档'}</span></div>
+            </button>
+          ))}
+        </div>
+        <div className="f-c">
+          {!sel ? <Empty s="选择会话预览" /> : (
+            <>
+              <div className="f-c f-im"><strong className="f-tr">{sel.title}</strong><span className="f-cwd f-tr">{sel.cwd || '未记录目录'}</span></div>
+              <div className="f-sc f-c f-p2">
+                {!(st.prev?.turns || []).length ? <Empty s="暂无预览" /> : st.prev.turns.slice(-10).map((t, i) => (
+                  <div key={i} className={`f-pt${t.role === 'user' ? ' u' : ''}`}><div className="f-m">{t.role === 'user' ? '用户' : sel.engineLabel}</div><div className="f-md"><DshMarkdown text={t.text} /></div></div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+      <div className="f-pkf">
+        <span className="f-m f-tr">{st.items.length} 条 · 拖入 .json/.md/.jsonl</span>
+        <div className="f-r">
+          <Btn disabled={!sel || !!st.busy} onClick={() => imp('readonly')}>{st.busy === 'readonly' ? '导入中…' : '仅导入只读副本'}</Btn>
+          <Btn pri disabled={!sel || !sel.resumable || !!st.busy} onClick={() => imp('continue')}>{st.busy === 'continue' ? '导入中…' : '导入并续聊'}</Btn>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function HandoffView({ store, snap, getUiWorkspace }) {
+  const { sessionId: sid, cwd, workspaceId } = snap.palette, { sdk } = store
+  const [st, up] = useObj({ data: null, loading: false, busy: '', msg: '', err: '', task: '', now: false, rec: null })
+
+  useEffect(() => {
+    if (!sid) return
+    let dead = false
+    up({ loading: true, err: '', msg: '', rec: null })
+    sdk.exportSession(sid).then((data) => !dead && up({ data })).catch((e) => !dead && up({ err: errText(e) })).finally(() => !dead && up({ loading: false }))
+    return () => { dead = true }
+  }, [sid])
+
+  if (!sid) return <Empty t="未选中 DSH 对话" s="打开对话后再交接、分叉或导出。" />
+  const { data, loading, busy, msg, err, task, now, rec } = st
+  const presets = snap.presets.filter((p) => p.installed), hasAgy = presets.some((p) => p.id === 'agy-acp' || p.family === 'agy')
+  const slug = String(data?.title || 'chat').replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-').slice(0, 40) || 'chat'
+  const copy = (t, l) => void cpText(t).then(() => up({ msg: `已复制 ${l}`, err: '' })).catch(() => up({ err: '剪贴板失败' })), run = runBusy(up)
+
+  return (
+    <div className="f-sc f-c f-p2">
+      <Ban err={err} msg={msg} />
+      {loading ? <Empty s="整理会话…" /> : !data ? <Empty s="未能读取会话" /> : (
+        <>
+          <Card title="便携导出" right={data.handoff && <span className="f-tag">{data.handoff.turnCount} 轮 · {(data.handoff.byteLength / 1024).toFixed(1)} KB</span>}>
+            <div className="f-r f-w">
+              {[['复制交接摘要', 1, () => copy(data.handoff?.text || '', '12 KiB 交接包')], ['复制 Markdown', 0, () => copy(data.markdown || '', 'Markdown')], ['下载 .md', 0, () => dl(`${slug}.md`, data.markdown || '')], ['下载便携 JSON', 0, () => dl(`${slug}.dsh-chat.json`, JSON.stringify(data.bundle, null, 2), 'application/json')]].map(([l, pri, fn]) => (
+                <Btn key={l} pri={!!pri} onClick={fn}>{l}</Btn>
+              ))}
+            </div>
+          </Card>
+          {presets.length > 0 && (
+            <Card title="一键分叉到引擎">
+              <div className="f-r f-w">{presets.map((p) => (
+                <Btn key={p.id} disabled={!!busy} onClick={() => void run(`f:${p.id}`, async () => openB(await sdk.forkSession({ sourceSessionId: sid, targetPresetId: p.id, workspaceId, cwd: cwd || data.cwd || '' }), store, getUiWorkspace))}>
+                  <IconEngine family={p.family} size={12} />{busy === `f:${p.id}` ? '分叉中…' : p.label}
+                </Btn>
+              ))}</div>
+            </Card>
+          )}
+          {hasAgy && (
+            <Card title="发送到本机 AGY（agy acp）">
+              <Field ph="可选：首条任务指令…" v={task} set={(v) => up({ task: v })} />
+              <div className="f-r f-w">
+                <Pill on={now} onClick={() => up({ now: !now })}>{now ? '发送并立即运行' : '仅创建 AGY 会话'}</Pill>
+                <Btn pri disabled={!!busy} onClick={() => void run('agy', async () => {
+                  const r = await sdk.sendToAgy(sid, { task, taskPrompt: task, submitNow: now, cwd: cwd || data.cwd || '' })
+                  up({ rec: r?.receipt || null, msg: now ? '已发往本机 AGY' : '已创建 AGY 会话' })
+                })}>{busy === 'agy' ? '提交中…' : '发送到本机 AGY'}</Btn>
+              </div>
+              {rec && <SRow t={`${rec.state} · ${rec.conversationId?.slice(0, 12)}`} sub={rec.cliCommand} mono right={<Btn onClick={() => copy(rec.cliCommand, 'AGY 命令')}>复制</Btn>} />}
+            </Card>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+function CreateView({ store, snap, getLayout }) {
+  const { sdk } = store, hosts = snap.machines.filter((m) => m.online), hostItems = (hosts.length ? hosts : [{ id: 'local', label: '本机' }]).map((m) => [m.id, m.label])
+  const [f, setF] = useObj({ m: hostItems[0][0], k: 'agy', wt: false, cwd: snap.workspaces.find((w) => w.worktree?.repoRoot)?.worktree?.repoRoot || snap.palette.cwd || '', br: '', base: '', name: '', pr: '', busy: false, err: '' })
+  const up = (k) => (v) => setF({ [k]: v }), run = runBusy(setF)
+
+  return (
+    <form className="f-sc f-c f-p2" onSubmit={(e) => {
+      e.preventDefault(); if (f.busy) return
+      void run(true, async () => {
+        const r = await sdk.manageHerdr({ action: 'create-agent', machineId: f.m, kind: f.k, name: f.name, cwd: f.cwd, createWorktree: f.wt, branch: f.br, baseRef: f.base, initialPrompt: f.pr })
+        if (r?.ok === false) throw new Error(r.error || '创建失败')
+        await store.refreshHerdr(); store.closePalette(); getLayout?.()?.selectPanel?.('fleet')
+      })
+    }}>
+      <Ban err={f.err} />
+      <Card title="主机与类型"><Pills items={hostItems} value={f.m} onChange={up('m')} /><Pills items={KINDS} value={f.k} onChange={up('k')} /></Card>
+      <Card title="工作区 / Git Worktree">
+        <Pills items={[[false, '普通工作区'], [true, '新建 Git Worktree']]} value={f.wt} onChange={up('wt')} />
+        <Field ph={f.wt ? 'Git 仓库路径' : '工作目录（可选）'} v={f.cwd} set={up('cwd')} required={f.wt} />
+        {f.wt && <div className="f-g2"><Field ph="新分支名" v={f.br} set={up('br')} required /><Field ph="基准 Ref（默认 HEAD）" v={f.base} set={up('base')} /></div>}
+      </Card>
+      <Card title="名称与任务">
+        <div className="f-g2"><Field ph="名称（可选）" v={f.name} set={up('name')} />{f.k !== 'shell' && <Field ph="首条任务（可选）" v={f.pr} set={up('pr')} />}</div>
+      </Card>
+      <div className="f-pkf"><span className="f-m">Herdr 托管 · 零写入 DSH 会话库</span><Btn pri type="submit" disabled={!!f.busy}>{f.busy ? '创建中…' : '创建并启动'}</Btn></div>
+    </form>
+  )
+}
+
+function SettingsView({ store }) {
+  const { sdk } = store, [st, up] = useObj({ cfg: null, disc: [], ints: [], busy: '', err: '' })
+
+  useEffect(() => {
+    sdk.getConfig().then((r) => up({ cfg: r?.config || { writePolicy: 'dsh-only', sshHosts: [], customAcp: [] }, disc: r?.discoveredMachines || [] })).catch((e) => up({ err: errText(e) }))
+    sdk.getHerdrIntegrations().then((r) => up({ ints: r?.integrations || [] })).catch(() => {})
+  }, [store])
+
+  const run = runBusy(up)
+  const patch = (p) => void run('s', async () => { const r = await sdk.updateConfig(p); if (r?.config) up({ cfg: r.config }); void store.refreshHerdr({ discover: '1' }); void store.refreshAcp() })
+  const { cfg, disc, ints, busy, err } = st, setArr = (k, fn) => cfg && patch({ [k]: fn(cfg[k] || []) })
+  const unadded = disc.filter((m) => !(cfg?.sshHosts || []).some((h) => h.id === m.id))
+
+  return (
+    <div className="f-sc f-c f-p2">
+      <Ban err={err} />
+      <Card title="写入策略">
+        <Pills items={POLS.map(([id, l]) => [id, l])} value={cfg?.writePolicy} disabled={!cfg || !!busy} onChange={(v) => patch({ writePolicy: v })} />
+        <span className="f-m">{POLS.find((p) => p[0] === cfg?.writePolicy)?.[2] || ''}</span>
+      </Card>
+      {ints.length > 0 && (
+        <Card title={`Herdr 集成自检（${ints.length} 项）`}>
+          {ints.map((it) => {
+            const id = it.id || it.target, s = it.status || it.state || 'missing', cur = s === 'current' || s === 'installed' || s === 'ok', old = s === 'outdated' || s === 'stale'
+            return <SRow key={id} t={it.label || id} sub={cur ? `已安装${it.version ? ` (${it.version})` : ''}` : old ? '可更新' : '未安装'}
+              right={!cur && <Btn disabled={!!busy || cfg?.writePolicy === 'read-only'} onClick={() => void run(`i:${id}`, async () => { const r = await sdk.installHerdrIntegration(id); if (r?.integrations) up({ ints: r.integrations }) })}>{busy === `i:${id}` ? '安装中…' : old ? '更新' : '安装'}</Btn>} />
+          })}
+        </Card>
+      )}
+      <Card title="SSH 远程宿主机">
+        {(cfg?.sshHosts || []).map((h) => (
+          <SRow key={h.id} t={h.label} sub={h.user ? `${h.user}@${h.host}` : h.host} mono right={
+            <div className="f-r">
+              <Pill on={h.enabled !== false} disabled={!!busy} onClick={() => setArr('sshHosts', (l) => l.map((x) => (x.id === h.id ? { ...x, enabled: x.enabled === false } : x)))}>{h.enabled !== false ? '启用' : '停用'}</Pill>
+              <Btn disabled={!!busy} onClick={() => setArr('sshHosts', (l) => l.filter((x) => x.id !== h.id))}>删除</Btn>
+            </div>
+          } />
+        ))}
+        {unadded.length > 0 && <div className="f-r f-w">{unadded.map((m) => <Btn key={m.id} disabled={!!busy} onClick={() => setArr('sshHosts', (l) => [...l, { id: m.id, label: m.label, host: m.host, ...(m.user ? { user: m.user } : {}), enabled: true }])}>+ 采纳 {m.label}</Btn>)}</div>}
+        <TriForm ph={['名称', 'SSH 主机', '用户']} busy={!!busy} onAdd={([l, h, u]) => {
+          const lb = (l || h).trim(), id = lb.toLowerCase().replace(/[^a-z0-9_.-]/g, '-')
+          setArr('sshHosts', (a) => upsertArr(a, { id, label: lb, host: h.trim(), ...(u.trim() ? { user: u.trim() } : {}), enabled: true }))
+        }} />
+      </Card>
+      <Card title="自定义 ACP 命令">
+        {(cfg?.customAcp || []).map((a) => <SRow key={a.id} t={a.label} sub={`${a.command} ${(a.args || []).join(' ')}`} mono right={<Btn disabled={!!busy} onClick={() => setArr('customAcp', (l) => l.filter((x) => x.id !== a.id))}>删除</Btn>} />)}
+        <TriForm ph={['名称', '命令', '参数']} busy={!!busy} onAdd={([l, c, a]) => {
+          const label = (l || c.split('/').pop() || 'ACP').trim(), id = label.toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 32) || `acp-${Date.now()}`
+          setArr('customAcp', (arr) => upsertArr(arr, { id, label, command: c.trim(), args: a.trim() ? a.trim().split(/\s+/) : [] }))
+        }} />
+      </Card>
+    </div>
+  )
+}
+
+const VIEW_MAP = { jump: JumpView, import: ImportView, handoff: HandoffView, create: CreateView, settings: SettingsView }
+
+export const createCommandPalette = ({ store, getUiWorkspace, getLayout }) => function CommandPalette() {
+  const snap = useFleetStore(store), { open, view } = snap.palette
+  useEffect(() => { ensureStyles() }, [])
+  useEffect(() => { if (!open) return; const k = (e) => e.key === 'Escape' && store.closePalette(); window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k) }, [open])
+  if (!open) return null
+  const Active = VIEW_MAP[view] || JumpView
+  return (
+    <div className="f-portal f-bg" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && store.closePalette()}>
+      <div className="f-pal" role="dialog" aria-modal="true" aria-label="dsh-fleet 命令面板">
+        <div className="f-bar p">
+          <Pills role="tablist" items={TABS} value={view} onChange={store.setPaletteView} />
+          <Btn icon aria-label="关闭" onClick={store.closePalette}><Glyph name="close" size={15} /></Btn>
+        </div>
+        <Active store={store} snap={snap} getUiWorkspace={getUiWorkspace} getLayout={getLayout} />
+      </div>
+    </div>
+  )
+}

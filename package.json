@@ -1,8 +1,8 @@
 {
   "name": "dsh-fleet",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "type": "module",
-  "description": "Minimal DSH plugin: Zed-style native ACP conversations + zero-write Herdr external agent viewer.",
+  "description": "Minimal DSH plugin: T3 Code x Cindy ACP conversations + push-driven zero-write Herdr external agent workbench.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -32,7 +32,6 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-resources",
         "@deepseek-ai/dsh-client-ui-conversation"
       ]
     }
