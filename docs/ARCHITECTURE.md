@@ -32,9 +32,10 @@
 
 | 指标 | 硬上限 / 目标 | v0.4.0 基线 | v0.4.1 实测 |
 | --- | --- | --- | --- |
-| 总代码量 (`server/` + `client/` + `shared/`) | **≤ 6,000 行** | 4,906 行 | **≤ 5,650 行**（含 v0.4.1 全部升级） |
+| 总代码量 (`server/` + `client/` + `shared/`) | **≤ 6,000 行** | 4,906 行 | **5,566 行**（`server/` 3,760 + `client/` 1,606 + `shared/` 200） |
+| 服务端源码量 (`server/`) | **≤ 3,800 行** | 3,480 行 | **3,760 行（12 文件）** |
 | 前端源码量 (`client/`) | **≤ 1,750 行** | 1,226 行 | **1,606 行（9 文件）** |
-| `client.js` 打包体积 | **≤ 95 KB**（硬上限 256 KB） | 71,764 B | **93,485 B**（91.29 KiB，sha `a4ddf188`） |
+| `client.js` 打包体积 | **≤ 95 KB**（硬上限 256 KB） | 71,764 B | **93,502 B**（91.31 KiB，sha `f9a33f5e`） |
 | `client/styles.css` 体积 | **≤ 14.5 KB**（硬上限 18 KB） | 10,241 B | **13,846 B**（13.52 KiB） |
 | 每页 SSE 连接数 | **1 条**多路复用 | 1 条 | **1 条**（`/plugin/fleet/stream`） |
 | 切引擎响应 (`DSH ↔ AGY`) | **< 5 ms** 乐观切换 | 4.9 ms | **< 5 ms**（含热池状态标识） |
@@ -45,15 +46,15 @@
 
 ```text
 index.js                  DSH Host 入口（转发至 server/index.js）
-client.js                 构建产物（93,485 B，唯一经典脚本工厂，exports: { inject, apply }）
+client.js                 构建产物（93,502 B，唯一经典脚本工厂，exports: { inject, apply }）
 README.md                 商业级产品文档（安装、快捷键、基准、安全与架构说明）
 scripts/build.mjs         确定性 Bun 打包器 + 体积 / Host Seed / JSX / CSS 守卫
-server/
-  index.js                单条多路复用 SSE (/plugin/fleet/stream) + REST + /telemetry + /herdr/git + /fleet-* 命令
-  config.js               原子落盘 fail-closed config / bindings
-  acp/                    adapter.js, pool.js, client.js, history.js, handoff.js,
-                          transcript-decoder.js, discovery.js
-  herdr/                  hub.js, tailer.js, transport.js（严格零写入 DSH）
+server/ (3,760 LOC)
+  index.js                单条多路复用 SSE (/plugin/fleet/stream) + REST + /telemetry + /herdr/git + /fleet-* 命令 (361 LOC)
+  config.js               原子落盘 fail-closed config / bindings (147 LOC)
+  acp/ (2,088 LOC)        adapter.js (735), history.js (320), pool.js (297), client.js (247),
+                          handoff.js (217), transcript-decoder.js (187), discovery.js (85)
+  herdr/ (1,164 LOC)      transport.js (559), hub.js (423), tailer.js (182)（严格零写入 DSH）
 client/ (1,606 LOC)
   main.js                 8 个宿主槽位、Toast Portal、上下文菜单、Cmd+K 快捷键、/fleet-* 路由 (125 LOC)
   sdk.js                  唯一 HTTP / 多路复用 SSE 客户端出口 (61 LOC)

@@ -203,7 +203,7 @@ export class AcpClient {
     if (this._initPromise) return this._initPromise
     this._initPromise = this.request('initialize', {
       protocolVersion: 1,
-      clientInfo: { name: 'dsh-fleet', title: 'DSH Fleet', version: '0.4.0' },
+      clientInfo: { name: 'dsh-fleet', title: 'DSH Fleet', version: '0.4.1' },
       clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: false },
     }, { timeoutMs }).then((res) => (this.initialized = res || {})).finally(() => { this._initPromise = null })
     return this._initPromise

@@ -109,7 +109,7 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, isRO, onS
     up({ gbusy: 'commit' })
     try {
       const r = await sdk.gitHerdr({ uid, action: 'commit', message })
-      const sha = r?.result?.shortHash || r?.result?.commit || ''
+      const sha = r?.result?.hash || r?.result?.shortHash || r?.result?.commit || ''
       up({ cmsg: '', gbusy: '', ...(r?.diff ? { diff: r.diff, file: r.diff.files?.[0]?.path || '' } : {}) })
       if (!r?.diff) await load('')
       void store?.refreshFrame?.(uid)
