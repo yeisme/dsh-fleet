@@ -1,8 +1,9 @@
 /** T3 Code 3-zone External Agent Workbench: Left Inbox (248px) | Center Smart Canvas | Right Inspector Drawer. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { classifyAgent, sortAgents, summarizeAttention } from '../shared/attention.js'
-import { Ban, Btn, cleanAgentTitle, cpText, Dot, DshMarkdown, Empty, ensureStyles, errText, Field, Glyph, IconEngine, MRow, Pill, useObj } from './icons.jsx'
+import { Ban, Btn, cleanAgentTitle, cpText, Dot, DshMarkdown, Empty, ensureStyles, errText, Field, Glyph, IconEngine, MRow, Pill, shortPath, Tabs, useObj } from './icons.jsx'
 import { AnsiScreen, InspectorDrawer } from './inspector.jsx'
+import { RunsSidebarList, RunsView } from './runs-view.jsx'
 import { useFleetStore } from './store.js'
 
 const drafts = new Map()
@@ -12,7 +13,6 @@ const CHECK_CMD = 'herdr integration status && ls ~/.config/herdr/herdr.sock'
 const mapKey = (e) => e.ctrlKey && !e.metaKey && !e.altKey
   ? (e.key.length === 1 && /[a-z]/i.test(e.key) ? `ctrl+${e.key.toLowerCase()}` : (e.key === '[' || e.key === 'Escape' ? 'ctrl+[' : null))
   : e.key === 'Tab' ? (e.shiftKey ? 'shift+tab' : 'tab') : e.key.startsWith('Arrow') ? e.key.slice(5).toLowerCase() : SKEYS.has(e.key) ? e.key.toLowerCase() : null
-const shortPath = (p) => { const s = String(p || '').replace(/\/+$/, '').split('/').filter(Boolean); return s.length <= 2 ? (p || '') : s.slice(-2).join('/') }
 
 function OnboardingCard({ store, shortcutLabel, busy, onReconnect }) {
   const [cp, setCp] = useState(false)
@@ -63,12 +63,20 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
   const [ui, up] = useObj({ acting: false, err: '', ref: false, kbd: false, kval: '' })
   const k = useRef({ el: null, q: Promise.resolve(), buf: '', fl: null, comp: false, dComp: false }), scRef = useRef(null), mRef = useRef(null), armRef = useRef(null)
 
-  useEffect(() => { ensureStyles(); void store.refreshHerdr({ discover: '1' }); return () => { clearTimeout(armRef.current); store.watchAgent(null) } }, [store])
+  useEffect(() => { ensureStyles(); void store.refreshHerdr({ discover: '1' }); void store.refreshRuns(); return () => { clearTimeout(armRef.current); store.watchAgent(null) } }, [store])
 
+  const wbMode = snap.wbMode || 'threads'
+  const runCount = useMemo(() => snap.runs.filter((r) => !r.archived).length || snap.runs.length, [snap.runs])
+  const runOrder = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const list = snap.runs.filter((r) => !q || `${r.title || ''} ${r.repoCwd || ''} ${r.baseRef || ''}`.toLowerCase().includes(q))
+    return [...list.filter((r) => !r.archived), ...list.filter((r) => r.archived)]
+  }, [snap.runs, query])
   const sections = useMemo(() => buildSections(snap.agents, snap.workspaces, snap.seenMap, query), [snap.agents, snap.workspaces, snap.seenMap, query])
   const flat = useMemo(() => sections.flatMap((s) => s.items), [sections])
   const summary = useMemo(() => summarizeAttention(snap.agents, snap.seenMap), [snap.agents, snap.seenMap])
-  const uid = useMemo(() => (snap.selectedUid && snap.agents.some((a) => a.uid === snap.selectedUid) ? snap.selectedUid : (flat[0]?.uid || snap.agents[0]?.uid || null)), [snap.selectedUid, snap.agents, flat])
+  const knownRunUid = Boolean(snap.selectedUid && snap.runs.some((r) => r.lanes?.some((l) => l.uid === snap.selectedUid)))
+  const uid = useMemo(() => (snap.selectedUid && (snap.agents.some((a) => a.uid === snap.selectedUid) || knownRunUid) ? snap.selectedUid : (flat[0]?.uid || snap.agents[0]?.uid || null)), [snap.selectedUid, snap.agents, knownRunUid, flat])
 
   useEffect(() => { store.watchAgent(uid) }, [store, uid])
   useEffect(() => { setDraft(uid ? (drafts.get(uid) || '') : ''); k.current.buf = ''; clearTimeout(k.current.fl); setRename(null); setMenu(0); up({ kbd: false, kval: '', err: '' }) }, [uid])
@@ -121,7 +129,7 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
   }
   const doReconnect = async () => {
     up({ ref: true })
-    const r = await store.refreshHerdr({ discover: '1' })
+    const [r] = await Promise.all([store.refreshHerdr({ discover: '1' }), store.refreshRuns()])
     up({ ref: false })
     store.toast(r?.localOnline ? '已连接本机 Herdr' : '未检测到本机 Herdr，请检查状态或配置 SSH', r?.localOnline ? 'ok' : 'info')
   }
@@ -129,17 +137,32 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
   return (
     <div className="f-root f-wb">
       <aside className="f-inb" aria-label="外部 Agent 收件箱" onKeyDown={(e) => {
-        if (rowRen || !flat.length || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return
+        if (rowRen || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return
+        if (wbMode === 'runs') {
+          if (!runOrder.length) return
+          e.preventDefault()
+          const i = runOrder.findIndex((r) => r.id === snap.activeRunId), n = runOrder[e.key === 'ArrowDown' ? (i + 1) % runOrder.length : (i <= 0 ? runOrder.length : i) - 1]
+          if (n) store.selectRun(n.id)
+          return
+        }
+        if (!flat.length) return
         e.preventDefault()
         const i = flat.findIndex((a) => a.uid === uid), n = flat[e.key === 'ArrowDown' ? (i + 1) % flat.length : (i <= 0 ? flat.length : i) - 1]
         if (n) store.watchAgent(n.uid)
       }}>
         <div className="f-bar sm">
-          <div className="f-sw"><Glyph name="search" size={12} /><input type="search" className="f-srch" placeholder="搜索 Agent…" value={query} onChange={(e) => setQuery(e.target.value)} /></div>
-          {!isRO && <Btn icon title="新建 Agent / Worktree" onClick={() => store.openPalette({ view: 'create' })}><Glyph name="plus" size={14} /></Btn>}
+          <div className="f-sw"><Glyph name="search" size={12} /><input type="search" className="f-srch" placeholder={wbMode === 'runs' ? '搜索编排…' : '搜索 Agent…'} value={query} onChange={(e) => setQuery(e.target.value)} /></div>
+          {!isRO && <Btn icon title={wbMode === 'runs' ? '新建并行编排' : '新建 Agent / Worktree'} onClick={() => store.openPalette({ view: 'create', createMode: wbMode === 'runs' ? 'parallel' : 'single' })}><Glyph name="plus" size={14} /></Btn>}
           <button type="button" className="f-k" title="命令面板" onClick={() => store.openPalette({ view: 'jump' })}>{snap.shortcutLabel}</button>
         </div>
+        <div className="f-modebar">
+          <Tabs value={wbMode} onChange={store.setWbMode} items={[['threads', '会话'], ['runs', `编排${runCount > 0 ? ` (${runCount})` : ''}`]]} />
+        </div>
 
+        {wbMode === 'runs' ? (
+          <RunsSidebarList runs={snap.runs} activeRunId={snap.activeRunId} query={query} isRO={isRO}
+            onSelect={store.selectRun} onCreate={() => store.openPalette({ view: 'create', createMode: 'parallel' })} />
+        ) : (
         <div className="f-sc f-p1" role="listbox" aria-label="Agent 列表">
           {!snap.herdrLoaded ? <Empty s="连接 Herdr…" />
             : !sections.length ? <Empty t={snap.localOnline ? '暂无外部 Agent' : '本机 Herdr 未运行'} s={snap.localOnline ? '按 + 创建 Agent 或 Worktree' : '查看右侧引导或配置 SSH'} />
@@ -187,9 +210,10 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
                 </div>
               ))}
         </div>
+        )}
 
         <div className="f-if">
-          <span className="f-r f-tr"><Dot s={snap.localOnline ? 'running' : 'idle'} /><span className="f-tr">{snap.localOnline ? `${summary.total} 会话` : '本机离线'}</span>{isRO && <span className="f-tag">只读</span>}</span>
+          <span className="f-r f-tr"><Dot s={snap.localOnline ? 'running' : 'idle'} /><span className="f-tr">{wbMode === 'runs' ? `${runCount} 编排` : snap.localOnline ? `${summary.total} 会话` : '本机离线'}</span>{isRO && <span className="f-tag">只读</span>}</span>
           <div className="f-r">
             <Btn icon title="刷新" disabled={ui.ref} onClick={() => void doReconnect()}><Glyph name="refresh" size={12} /></Btn>
             <Btn icon title="设置" onClick={() => store.openPalette({ view: 'settings' })}><Glyph name="settings" size={12} /></Btn>
@@ -198,7 +222,11 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
       </aside>
 
       <main className="f-cv">
-        {offlineEmpty ? <OnboardingCard store={store} shortcutLabel={snap.shortcutLabel} busy={ui.ref} onReconnect={() => void doReconnect()} />
+        {wbMode === 'runs' ? (
+          <RunsView store={store} snap={snap} isRO={isRO} drawer={drawer} inspectedUid={uid}
+            onOpenLane={(l) => { if (l?.uid) { store.watchAgent(l.uid); store.setWbMode('threads') } }}
+            onDiffLane={(l) => { if (l?.uid) { const same = drawer === 'diff' && uid === l.uid; store.watchAgent(l.uid); setDrawer(same ? null : 'diff') } }} />
+        ) : offlineEmpty ? <OnboardingCard store={store} shortcutLabel={snap.shortcutLabel} busy={ui.ref} onReconnect={() => void doReconnect()} />
           : !uid ? <Empty t="选择一个外部 Agent" s="已绑定展示对话流；未绑定点击即接管终端。" /> : (
           <>
             <header className="f-bar">

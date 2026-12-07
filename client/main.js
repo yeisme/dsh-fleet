@@ -1,4 +1,4 @@
-/** dsh-fleet v0.4.1 client entry: 8 host slots, Cmd+K palette, toast portal, shortcuts & `/fleet-*` commands. */
+/** dsh-fleet v0.5.0 client entry: 8 host slots, Parallel Runs board, Cmd+K palette, toast portal & `/fleet-*` commands. */
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { createEngineModelOption, createHeaderBadge, createInlineAlert, createSidebarLeading, installModelBridge } from './engine-bar.jsx'
