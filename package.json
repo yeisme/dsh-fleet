@@ -44,6 +44,14 @@
       ]
     }
   },
+  "homepage": "https://yeisme.github.io/dsh-fleet/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yeisme/dsh-fleet.git"
+  },
+  "bugs": {
+    "url": "https://github.com/yeisme/dsh-fleet/issues"
+  },
   "license": "MIT",
   "author": "Yeisme"
 }
