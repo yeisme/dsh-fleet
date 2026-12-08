@@ -15,7 +15,7 @@ const CSS_FILE = resolve(ROOT, 'client/styles.css')
 const MODULE_ID = 'dsh-fleet'
 
 export const CLIENT_MAX_BYTES = 256_000
-export const CSS_MAX_BYTES = 18_432
+export const CSS_MAX_BYTES = 24_576
 export const SEEDS = Object.freeze([
   'react',
   'react/jsx-runtime',

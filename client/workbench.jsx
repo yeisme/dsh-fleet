@@ -88,6 +88,21 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
   const diffN = frame?.diffSummary?.changedCount ?? frame?.diffSummary?.files ?? frame?.diffSummary?.count ?? (Array.isArray(frame?.diffSummary) ? frame.diffSummary.length : 0)
   const branch = agent?.worktree?.branch || frame?.diffSummary?.branch || ''
   const offlineEmpty = snap.herdrLoaded && !snap.localOnline && snap.agents.length === 0
+  const runContext = useMemo(() => {
+    if (!uid) return null
+    const hit = snap.runs.find((r) => r.id === snap.activeRunId && r.lanes?.some((l) => l.uid === uid))
+      || snap.runs.find((r) => !r.archived && r.lanes?.some((l) => l.uid === uid))
+      || snap.runs.find((r) => r.lanes?.some((l) => l.uid === uid))
+    const lane = hit?.lanes?.find((l) => l.uid === uid) || null
+    return hit && lane ? { runId: hit.id, laneId: lane.id, run: hit, lane } : null
+  }, [snap.runs, snap.activeRunId, uid])
+  const onDiffLane = (l, file = '', tab = 'diff') => {
+    if (!l?.uid) return
+    const same = !file && drawer === tab && uid === l.uid
+    store.watchAgent(l.uid)
+    if (file) store.focusDiffFile(l.uid, file, null)
+    setDrawer(same ? null : tab)
+  }
 
   useEffect(() => { if ((isRO || isBound) && ui.kbd) up({ kbd: false }) }, [isRO, isBound, ui.kbd])
   useEffect(() => { const el = scRef.current; if (el && (el.scrollHeight - el.scrollTop - el.clientHeight < 140 || !el.scrollTop)) el.scrollTop = el.scrollHeight }, [frame?.revision, turns.length, frame?.screen])
@@ -225,7 +240,7 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
         {wbMode === 'runs' ? (
           <RunsView store={store} snap={snap} isRO={isRO} drawer={drawer} inspectedUid={uid}
             onOpenLane={(l) => { if (l?.uid) { store.watchAgent(l.uid); store.setWbMode('threads') } }}
-            onDiffLane={(l) => { if (l?.uid) { const same = drawer === 'diff' && uid === l.uid; store.watchAgent(l.uid); setDrawer(same ? null : 'diff') } }} />
+            onDiffLane={onDiffLane} />
         ) : offlineEmpty ? <OnboardingCard store={store} shortcutLabel={snap.shortcutLabel} busy={ui.ref} onReconnect={() => void doReconnect()} />
           : !uid ? <Empty t="选择一个外部 Agent" s="已绑定展示对话流；未绑定点击即接管终端。" /> : (
           <>
@@ -243,6 +258,12 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
               <div className="f-r f-hd-r">
                 <Btn on={drawer === 'diff'} onClick={() => setDrawer((d) => (d === 'diff' ? null : 'diff'))}>
                   <Glyph name="diff" size={12} />Diff{diffN > 0 && <span className="f-dpill">· {diffN}</span>}
+                </Btn>
+                <Btn on={drawer === 'judge'} onClick={() => setDrawer((d) => (d === 'judge' ? null : 'judge'))}>
+                  <Glyph name="shield" size={12} />审查
+                </Btn>
+                <Btn on={drawer === 'timeline'} onClick={() => setDrawer((d) => (d === 'timeline' ? null : 'timeline'))}>
+                  <Glyph name="history" size={12} />回溯
                 </Btn>
                 <Btn on={drawer === 'terminal'} onClick={() => setDrawer((d) => (d === 'terminal' ? null : 'terminal'))}>
                   <Glyph name="terminal" size={12} />终端
@@ -332,7 +353,7 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
         )}
       </main>
 
-      <InspectorDrawer mode={drawer} uid={uid} agent={agent} frame={frame} sdk={sdk} store={store} isRO={isRO} onSwitchMode={setDrawer} onClose={() => setDrawer(null)} onFocusOrAttach={() => focusOrAttach(agent)} />
+      <InspectorDrawer mode={drawer} uid={uid} agent={agent} frame={frame} sdk={sdk} store={store} isRO={isRO} presets={snap.presets} diffFocus={snap.diffFocus} runContext={runContext} onSwitchMode={setDrawer} onClose={() => setDrawer(null)} onFocusOrAttach={() => focusOrAttach(agent)} />
     </div>
   )
 }
