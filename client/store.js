@@ -1,5 +1,6 @@
 /** Single unified `useSyncExternalStore` store for ACP, Herdr, Cmd+K Palette & 0ms engine switch. */
 import { useSyncExternalStore } from 'react'
+import { detectLocale, saveLocale, t } from './i18n.js'
 
 const SEEN_KEY = 'dsh-fleet:seen:v4'
 const loadSeen = () => { try { const r = JSON.parse(globalThis.localStorage?.getItem(SEEN_KEY) || '{}'); return r && typeof r === 'object' ? r : {} } catch { return {} } }
@@ -9,7 +10,7 @@ export function createFleetStore(sdk) {
   let state = {
     presets: [], bindings: new Map(), acpLoaded: false,
     machines: [], workspaces: [], agents: [], discoveredMachines: [],
-    runs: [], runsLoaded: false, activeRunId: null, wbMode: 'threads',
+    runs: [], runsLoaded: false, activeRunId: null, wbMode: 'threads', locale: detectLocale(),
     writePolicy: 'dsh-only', localOnline: false, updatedAt: 0, herdrLoaded: false, herdrError: null,
     seenMap: loadSeen(), selectedUid: null, watchedUid: null, activeFrame: null, frameLoading: false, diffFocus: null,
     doctor: null, license: null, shortcutLabel: '⌘K', toasts: [],
@@ -26,7 +27,7 @@ export function createFleetStore(sdk) {
   const toast = (msg, tone = 'info', action = null) => {
     const text = String(msg || '').trim()
     if (!text) return null
-    const id = ++tSeq, act = action && typeof action.run === 'function' ? { label: String(action.label || '查看'), run: action.run } : null
+    const id = ++tSeq, act = action && typeof action.run === 'function' ? { label: String(action.label || t(state.locale, 'vw')), run: action.run } : null
     const next = [...state.toasts, { id, msg: text, tone: tone === 'ok' || tone === 'err' ? tone : 'info', action: act }]
     while (next.length > 3) { const drop = next.shift(); const tm = tTimers.get(drop.id); if (tm) { clearTimeout(tm); tTimers.delete(drop.id) } }
     pub({ toasts: next })
@@ -122,6 +123,7 @@ export function createFleetStore(sdk) {
   return {
     sdk, start, upsertBinding, refreshAcp, refreshHerdr, refreshRuns, refreshDoctor, refreshLicense, upsertRun, removeRun, watchAgent, switchEngine, openPalette, closePalette, toast, dismissToast,
     setLicense: (license) => pub({ license: license || null }),
+    setLocale: (lang) => { const locale = saveLocale(lang); if (locale !== state.locale) pub({ locale }); return locale },
     setWbMode: (wbMode) => pub({ wbMode: wbMode === 'runs' ? 'runs' : 'threads' }),
     selectRun: (activeRunId) => pub({ activeRunId: activeRunId || null }),
     focusDiffFile: (uid, file = '', line = null) => {
