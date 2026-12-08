@@ -19,6 +19,7 @@ const gitSummaryCache = new Map()
 const prStatusCache = new Map()
 const ALLOWED_KEY_RE = /^(?:(?:ctrl|alt|shift|meta)\+)*[a-z0-9_+-]+$/i
 const ALLOWED_GIT_ACTIONS = Object.freeze(['commit', 'revert-file', 'push', 'create-pr', 'commit-push-pr'])
+export const ALLOWED_IDES = Object.freeze(['cursor', 'code', 'zed'])
 export const ALLOWED_INTEGRATIONS = Object.freeze(['antigravity-cli', 'claude', 'codex', 'opencode', 'pi', 'cursor'])
 export const ALLOWED_AGENT_KINDS = Object.freeze(['agy', 'claude', 'codex', 'pi', 'opencode', 'cursor', 'shell'])
 export const httpErr = (msg, statusCode, extra = null) => Object.assign(new Error(msg), statusCode ? { statusCode } : null, extra)
@@ -330,9 +331,10 @@ function summaryFromDiff(branch, files) {
   for (const f of files || []) { added += Number(f.added) || 0; removed += Number(f.removed) || 0 }
   return { branch: String(branch || ''), changedCount: (files || []).length, added, removed }
 }
-function cacheGitSummary(m, cwd, value) {
+function cacheGitSummary(m, cwd, value, files = []) {
   if (gitSummaryCache.size >= 64) gitSummaryCache.delete(gitSummaryCache.keys().next().value)
-  gitSummaryCache.set(gitCacheKey(m, cwd), { at: Date.now(), value, pending: null })
+  const paths = Array.isArray(files) ? files.map((f) => (typeof f === 'string' ? f : f?.path)).filter(Boolean).slice(0, 200) : []
+  gitSummaryCache.set(gitCacheKey(m, cwd), { at: Date.now(), value, files: paths, pending: null })
 }
 function normalizePr(raw) {
   if (!raw || typeof raw !== 'object') return null
@@ -454,6 +456,14 @@ export function getCachedGitSummary(machine, cwd) {
   return cached?.value ? withCachedPr(m, cwd, cached.value) : null
 }
 
+export function getCachedGitFiles(machine, cwd) {
+  if (!cwd) return []
+  let m
+  try { m = resolveMachine(machine) } catch { return [] }
+  const cached = gitSummaryCache.get(gitCacheKey(m, cwd))
+  return Array.isArray(cached?.files) ? [...cached.files] : []
+}
+
 async function readLocalGitStatus(cwd, t = 2500) {
   const safeGit = (args, ms = t) => runGitLocal(cwd, args, ms).catch(() => ({ stdout: '' }))
   const [br, st, ns, nsc] = await Promise.all([safeGit(['rev-parse', '--abbrev-ref', 'HEAD']), safeGit(['status', '--porcelain=v1']), safeGit(['diff', '--numstat']), safeGit(['diff', '--cached', '--numstat'])])
@@ -469,18 +479,19 @@ export async function readGitSummary(machine, cwd, { force = false } = {}) {
     if (cached.value !== undefined && (now - cached.at) < GIT_SUMMARY_TTL_MS) return withCachedPr(m, cwd, cached.value)
     if (cached.pending) return cached.pending
   }
-  if (!m.remote && !fs.existsSync(cwd)) { cacheGitSummary(m, cwd, null); return null }
+  if (!m.remote && !fs.existsSync(cwd)) { cacheGitSummary(m, cwd, null, []); return null }
   const pending = (async () => {
     try {
       const raw = m.remote
         ? JSON.parse(await runSshWithStdin(m, ['python3', '-c', REMOTE_DIFF_PY], JSON.stringify({ cwd, file: '' }), 4000))
         : await readLocalGitStatus(cwd, 1500)
-      const value = summaryFromDiff(raw.branch, parseGitDiffOutput(raw).files)
-      cacheGitSummary(m, cwd, value)
+      const parsed = parseGitDiffOutput(raw)
+      const value = summaryFromDiff(raw.branch, parsed.files)
+      cacheGitSummary(m, cwd, value, parsed.files)
       return withCachedPr(m, cwd, value)
-    } catch { cacheGitSummary(m, cwd, null); return null }
+    } catch { cacheGitSummary(m, cwd, null, []); return null }
   })()
-  gitSummaryCache.set(key, { at: cached?.at || 0, value: cached?.value, pending })
+  gitSummaryCache.set(key, { at: cached?.at || 0, value: cached?.value, files: cached?.files || [], pending })
   return pending
 }
 
@@ -493,7 +504,7 @@ export async function readGitDiff(machine, cwd, file = '') {
     try {
       const raw = JSON.parse(await runSshWithStdin(m, ['python3', '-c', REMOTE_DIFF_PY], JSON.stringify({ cwd, file }), SSH_TIMEOUT_MS))
       const parsed = parseGitDiffOutput(raw), br = raw.branch || ''
-      cacheGitSummary(m, cwd, summaryFromDiff(br, parsed.files))
+      cacheGitSummary(m, cwd, summaryFromDiff(br, parsed.files), parsed.files)
       return { ok: true, cwd, branch: br, stagedOnly: Boolean(raw.stagedOnly), clean: parsed.files.length === 0, pr: getPrStatusNonBlocking(m, cwd, br), ...parsed }
     } catch (err) { return { ...empty, ok: false, transportError: String(err?.message ?? err) } }
   }
@@ -509,9 +520,65 @@ export async function readGitDiff(machine, cwd, file = '') {
       }
     }
     const parsed = parseGitDiffOutput({ ...raw, patch })
-    cacheGitSummary(m, cwd, summaryFromDiff(raw.branch, parsed.files))
+    cacheGitSummary(m, cwd, summaryFromDiff(raw.branch, parsed.files), parsed.files)
     return { ok: true, cwd, branch: raw.branch, stagedOnly, clean: parsed.files.length === 0, pr: getPrStatusNonBlocking(m, cwd, raw.branch), ...parsed }
   } catch { return empty }
+}
+
+function judgeFilePriority(filePath) {
+  const p = String(filePath || ''), base = path.posix.basename(p)
+  if (/^(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|client\.js)$/.test(base) || /\.(?:lock|lockb|min\.js)$/.test(base)) return 3
+  if (/^(?:docs|site)\//.test(p) || /\.(?:md|txt)$/i.test(base)) return 2
+  return (/^(?:server|shared|src|client|lib|app|bin|scripts)\//.test(p) || /\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|c|cpp|h|sh|json|ya?ml|toml)$/i.test(base)) ? 0 : 1
+}
+
+export async function readFullGitDiffForJudge(machine, cwd, { maxBytes = 64 * 1024 } = {}) {
+  const meta = await readGitDiff(machine, cwd, ''), m = resolveMachine(machine)
+  const sorted = [...(meta.files || [])].sort((a, b) => judgeFilePriority(a.path) - judgeFilePriority(b.path) || a.path.localeCompare(b.path))
+  const cwdReal = !m.remote && cwd && fs.existsSync(cwd) ? fs.realpathSync(cwd) : ''
+  let diffText = '', diffBytes = 0, diffTruncated = false
+  for (const f of m.remote ? sorted.slice(0, 12) : sorted) {
+    if (diffBytes >= maxBytes) { diffTruncated = true; break }
+    let chunk = ''
+    if (m.remote) chunk = (await readGitDiff(m, cwd, f.path)).patch || ''
+    else {
+      const safe = String(f.path || '').replace(/^\.\/+/, '')
+      if (!safe || safe.includes('\0') || safe.includes('..')) continue
+      chunk = (await runGitLocal(cwd, ['diff', '--', safe], 4000).catch(() => ({ stdout: '' }))).stdout || (await runGitLocal(cwd, ['diff', '--cached', '--', safe], 4000).catch(() => ({ stdout: '' }))).stdout || ''
+      if (!chunk && cwdReal && (f.status === '??' || f.status === 'A')) {
+        try {
+          const real = fs.realpathSync(path.resolve(cwdReal, safe)), st = fs.statSync(real)
+          if (real.startsWith(cwdReal + path.sep) && st.isFile() && st.size <= maxBytes) {
+            const body = fs.readFileSync(real, 'utf8')
+            if (!body.includes('\0')) chunk = `diff --git a/${safe} b/${safe}\nnew file\n--- /dev/null\n+++ b/${safe}\n${body.split('\n').map((l) => `+${l}`).join('\n')}\n`
+          }
+        } catch {}
+      }
+    }
+    if (!chunk) continue
+    const sep = diffText ? '\n' : '', addBytes = Buffer.byteLength(sep + chunk, 'utf8')
+    if (diffBytes + addBytes > maxBytes) {
+      const remain = Math.max(0, maxBytes - diffBytes)
+      if (remain > 0) { diffText += Buffer.from(sep + chunk, 'utf8').subarray(0, remain).toString('utf8'); diffBytes = Buffer.byteLength(diffText, 'utf8') }
+      diffTruncated = true; break
+    }
+    diffText += sep + chunk; diffBytes += addBytes
+  }
+  return { branch: meta.branch || '', files: sorted, diffText, diffBytes, diffTruncated }
+}
+
+export async function openLocalIde(cwd, ide) {
+  const cleanIde = String(ide || '').trim().toLowerCase()
+  if (!ALLOWED_IDES.includes(cleanIde)) throw httpErr(`Unsupported IDE: ${cleanIde || 'empty'}`, 400, { code: 'invalid_ide' })
+  if (!cwd || typeof cwd !== 'string' || !fs.existsSync(cwd)) throw httpErr('Working directory not found', 404, { code: 'cwd_not_found' })
+  const realCwd = fs.realpathSync(cwd)
+  if (!fs.statSync(realCwd).isDirectory()) throw httpErr('Target path is not a directory', 404, { code: 'cwd_not_found' })
+  try { await execFileAsync(cleanIde, [realCwd], { shell: false, timeout: 5000, encoding: 'utf8' }) }
+  catch (err) {
+    if (err?.code === 'ENOENT') throw httpErr(`未检测到 ${cleanIde} CLI，请先安装并加入 PATH`, 400, { code: 'ide_not_installed' })
+    throw httpErr(String(err?.stderr || err?.message || `打开 ${cleanIde} 失败`).trim().slice(0, 220), 400, { code: 'ide_open_failed' })
+  }
+  return { ok: true, ide: cleanIde, cwd: realCwd }
 }
 
 async function localPushAndPr(m, cwd, branch, { title = '', body = '', base = '', draft = false, fallbackTitle = '' }) {
@@ -712,9 +779,18 @@ export async function managePane(machine, payload = {}) {
     const created = await callRpc(m, method, params, { timeoutMs })
     const workspaceId = created?.workspace?.workspace_id || created?.workspace_id || payload.workspaceId || null
     const targetPaneId = created?.root_pane?.pane_id || created?.pane?.pane_id || created?.pane_id || null
+    const checkoutPath = String(created?.worktree?.checkout_path || created?.workspace?.worktree?.checkout_path || created?.checkout_path || '')
     steps.push({ step: method, ok: true, ...(workspaceId ? { workspaceId } : {}), paneId: targetPaneId })
     if (!targetPaneId) throw httpErr('Herdr 未返回新建窗格 ID', 500)
-    if (cleanKind === 'shell') return { ok: true, state: 'completed', workspaceId, paneId: targetPaneId, steps }
+    let worktreeSetup = null
+    if (payload.createWorktree && typeof payload.onWorktreeReady === 'function') {
+      try {
+        worktreeSetup = await payload.onWorktreeReady({ workspaceId, paneId: targetPaneId, checkoutPath })
+      } catch (err) {
+        worktreeSetup = { skipped: true, reason: 'setup_error', error: String(err?.message ?? err).slice(0, 220) }
+      }
+    }
+    if (cleanKind === 'shell') return { ok: true, state: 'completed', workspaceId, paneId: targetPaneId, checkoutPath, worktreeSetup, steps }
     const settleMs = Number.isFinite(payload.settleMs) ? Math.max(0, payload.settleMs) : (m.remote ? 500 : 450)
     if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs))
     const agentName = (label || `${cleanKind}-${Date.now().toString(36).slice(-4)}`).replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 32)
@@ -723,13 +799,13 @@ export async function managePane(machine, payload = {}) {
       steps.push({ step: 'agent.start', ok: true, agentName, kind: cleanKind })
     } catch (err) {
       steps.push({ step: 'agent.start', ok: false, error: String(err?.message ?? err) })
-      return { ok: false, state: 'partial', workspaceId, paneId: targetPaneId, steps, error: `窗格已创建（${targetPaneId}），但启动 ${cleanKind} 失败：${String(err?.message ?? err)}` }
+      return { ok: false, state: 'partial', workspaceId, paneId: targetPaneId, checkoutPath, worktreeSetup, steps, error: `窗格已创建（${targetPaneId}），但启动 ${cleanKind} 失败：${String(err?.message ?? err)}` }
     }
     if (payload.initialPrompt && String(payload.initialPrompt).trim()) {
       try { await callRpc(m, 'agent.prompt', { target: targetPaneId, text: String(payload.initialPrompt).trim() }, { timeoutMs: 10_000 }); steps.push({ step: 'agent.prompt', ok: true }) }
       catch (err) { steps.push({ step: 'agent.prompt', ok: false, error: String(err?.message ?? err) }) }
     }
-    return { ok: true, state: 'completed', workspaceId, paneId: targetPaneId, agentName, steps }
+    return { ok: true, state: 'completed', workspaceId, paneId: targetPaneId, checkoutPath, worktreeSetup, agentName, steps }
   }
   throw httpErr(`Unknown Herdr manage action: ${action}`, 400)
 }

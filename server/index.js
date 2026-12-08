@@ -14,7 +14,9 @@ import { createConfigStore, fleetDataDir, resolveDshHome } from './config.js'
 import { runDoctor } from './doctor.js'
 import { createLicenseStore } from './license.js'
 import manifest from '../package.json' with { type: 'json' }
+import { CheckpointService } from './herdr/checkpoints.js'
 import { HerdrHub } from './herdr/hub.js'
+import { JudgeService } from './herdr/judge.js'
 import { FleetRunManager } from './herdr/runs.js'
 
 export const name = 'dsh-fleet'
@@ -101,7 +103,25 @@ export function apply(ctx) {
   const acp = new AcpRuntime({ ctx, configStore, dataDir, logger: ctx.logger })
   acp.attachHostServices()
   const herdr = new HerdrHub({ configStore, dataDir, logger: ctx.logger })
-  const runs = new FleetRunManager({ hub: herdr, dataDir, logger: ctx.logger })
+  let runs = null
+  const judge = new JudgeService({
+    hub: herdr, dataDir, logger: ctx.logger,
+    listPresets: () => acp.listPresets(),
+    acquireReadOnlyClient: (preset, cwd) => acp.pool.acquireClient(preset, cwd, { readOnly: true }),
+    markPoolActive: (key, delta) => acp.pool.markActive(key, delta),
+    getVerifyTail: (q) => runs?.getVerifyTail(q) || '',
+    onReviewSaved: (rev) => { if (runs?.tracksUid(rev.uid)) pushRunsSse() },
+  })
+  runs = new FleetRunManager({
+    hub: herdr, dataDir, configStore,
+    getLatestJudge: (uid) => judge.getLatestSummary(uid),
+    logger: ctx.logger,
+  })
+  const checkpoints = new CheckpointService({
+    hub: herdr, dataDir, logger: ctx.logger,
+    onRewound: (uid) => { if (runs.tracksUid(uid)) pushRunsSse() },
+  })
+  herdr.onBeforePrompt = (agent, text) => checkpoints.captureAutoPrePrompt(agent, text)
   registerSlashCommands(ctx)
 
   const sseClients = new Map()
@@ -173,6 +193,7 @@ export function apply(ctx) {
     for (const c of [...sseClients.values()]) { c.closed = true; try { c.res.end() } catch {} }
     sseClients.clear()
     void acp.disposeAll()
+    runs.dispose()
     herdr.dispose()
   }, 'dsh-fleet: cleanup')
 
@@ -367,6 +388,9 @@ export function apply(ctx) {
     if (method === 'POST' && p === '/plugin/fleet/herdr/runs') {
       return sendJson(res, 200, { ok: true, run: await runs.createRun({ ...(await readJsonBody(req)), origin: 'dsh-ui' }) })
     }
+    if (method === 'POST' && (m = p.match(/^\/plugin\/fleet\/herdr\/runs\/([^/]+)\/verify$/))) {
+      return sendJson(res, 200, await runs.verifyRun(decodeURIComponent(m[1]), { ...(await readJsonBody(req)), origin: 'dsh-ui' }))
+    }
     if (method === 'POST' && (m = p.match(/^\/plugin\/fleet\/herdr\/runs\/([^/]+)\/action$/))) {
       const out = await runs.runAction(decodeURIComponent(m[1]), { ...(await readJsonBody(req)), origin: 'dsh-ui' })
       return sendJson(res, 200, { ok: true, ...out })
@@ -374,6 +398,25 @@ export function apply(ctx) {
     if (method === 'DELETE' && (m = p.match(/^\/plugin\/fleet\/herdr\/runs\/([^/]+)$/))) {
       runs.deleteRun(decodeURIComponent(m[1]))
       return sendJson(res, 200, { ok: true })
+    }
+    if (method === 'GET' && p === '/plugin/fleet/herdr/checkpoints') {
+      const uid = url.searchParams.get('uid') || ''
+      return sendJson(res, 200, { ok: true, uid: uid.trim(), checkpoints: checkpoints.list(uid) })
+    }
+    if (method === 'POST' && p === '/plugin/fleet/herdr/checkpoints/capture') {
+      return sendJson(res, 200, await checkpoints.capture({ ...(await readJsonBody(req)), origin: 'dsh-ui' }))
+    }
+    if (method === 'POST' && p === '/plugin/fleet/herdr/checkpoints/rewind') {
+      return sendJson(res, 200, await checkpoints.rewind({ ...(await readJsonBody(req)), origin: 'dsh-ui' }))
+    }
+    if (method === 'GET' && p === '/plugin/fleet/herdr/judge') {
+      return sendJson(res, 200, judge.list(url.searchParams.get('uid') || ''))
+    }
+    if (method === 'POST' && p === '/plugin/fleet/herdr/judge') {
+      return sendJson(res, 200, await judge.review({ ...(await readJsonBody(req)), origin: 'dsh-ui' }))
+    }
+    if (method === 'POST' && p === '/plugin/fleet/herdr/open-ide') {
+      return sendJson(res, 200, await herdr.openInIde({ ...(await readJsonBody(req)), origin: 'dsh-ui' }))
     }
     if (method === 'GET' && p === '/plugin/fleet/herdr/integrations') {
       return sendJson(res, 200, { ok: true, integrations: await herdr.listIntegrations() })

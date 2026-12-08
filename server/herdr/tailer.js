@@ -6,7 +6,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { decodeTranscriptLines } from '../acp/transcript-decoder.js'
+import { decodeTranscriptLines } from '../../shared/transcript-decoder.js'
 
 const ALLOWED_ROOT_DIRS = Object.freeze(['.claude', '.codex', '.gemini', '.pi'])
 const DEFAULT_MAX_INITIAL_BYTES = 256 * 1024

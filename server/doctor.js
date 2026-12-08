@@ -30,7 +30,7 @@ function checkHome(dshHome) {
 
 function checkBundle(rootDir) {
   const sizes = [], problems = []
-  for (const [name, limit] of [['client.js', 256_000], ['client/styles.css', 18_432]]) {
+  for (const [name, limit] of [['client.js', 256_000], ['client/styles.css', 24_576]]) {
     try {
       const file = fs.statSync(path.join(rootDir, name))
       sizes.push(`${name} ${file.size} B`)

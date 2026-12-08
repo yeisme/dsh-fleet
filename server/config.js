@@ -58,6 +58,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   experimentalInPlaceSwitch: true,
   customAcp: [],           // [{ id, label, command, args, env? }]
   sshHosts: [],            // [{ id, label, host, user?, port?, herdrBin?, enabled }]
+  trustedRepoHooks: {},    // { [repoRealPath]: sha256Hex }
 })
 
 export function sanitizeConfig(input) {
@@ -88,7 +89,17 @@ export function sanitizeConfig(input) {
           enabled: x.enabled !== false,
         }))
     : []
-  return { version: 2, writePolicy: policy, experimentalInPlaceSwitch, customAcp, sshHosts }
+  const trustedRepoHooks = {}
+  if (src.trustedRepoHooks && typeof src.trustedRepoHooks === 'object' && !Array.isArray(src.trustedRepoHooks)) {
+    let n = 0
+    for (const [k, v] of Object.entries(src.trustedRepoHooks)) {
+      if (n >= 200) break
+      const key = String(k || '').trim()
+      const hash = typeof v === 'string' ? v.trim().toLowerCase() : ''
+      if (key && !key.includes('\0') && /^[0-9a-f]{64}$/.test(hash)) { trustedRepoHooks[key] = hash; n += 1 }
+    }
+  }
+  return { version: 2, writePolicy: policy, experimentalInPlaceSwitch, customAcp, sshHosts, trustedRepoHooks }
 }
 
 export function createConfigStore(dataDir = fleetDataDir()) {

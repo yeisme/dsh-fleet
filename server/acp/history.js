@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { AcpClient } from './client.js'
-import { cleanTitle, decodeTranscriptLines, extractTextFromContent, scanAgyMetadataFromLines } from './transcript-decoder.js'
+import { cleanTitle, decodeTranscriptLines, extractTextFromContent, scanAgyMetadataFromLines } from '../../shared/transcript-decoder.js'
 
 const HEAD_BYTES = 24 * 1024, TAIL_BYTES = 24 * 1024, MAX_SCAN_FILES = 250
 const MAX_PREVIEW_BYTES = 1024 * 1024, MAX_FULL_IMPORT_BYTES = 8 * 1024 * 1024

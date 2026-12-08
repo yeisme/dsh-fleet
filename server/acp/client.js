@@ -21,11 +21,12 @@ export class AcpRpcError extends Error {
 }
 
 export class AcpClient {
-  constructor({ command, args = [], cwd = process.cwd(), env = {}, logger = null } = {}) {
+  constructor({ command, args = [], cwd = process.cwd(), env = {}, readOnly = false, logger = null } = {}) {
     this.command = command
     this.args = Array.isArray(args) ? args : []
     this.cwd = cwd
     this.env = env && typeof env === 'object' ? env : {}
+    this.readOnly = Boolean(readOnly)
     this.logger = logger
     this.child = null
     this.nextId = 1
@@ -137,10 +138,13 @@ export class AcpClient {
   async _handleAgentRequest(id, method, params) {
     try {
       if (method === 'session/request_permission') {
-        const handler = (params?.sessionId && this.sessionPermissionHandlers.get(params.sessionId)) || this.onPermissionRequest
-        if (typeof handler === 'function') return this._sendRaw({ jsonrpc: '2.0', id, result: await handler(params) })
         const opts = Array.isArray(params?.options) ? params.options : []
         const rejectOpt = opts.find((o) => o?.kind === 'reject_once') || opts.find((o) => o?.kind === 'reject_always') || null
+        if (this.readOnly) {
+          return this._sendRaw({ jsonrpc: '2.0', id, result: { outcome: rejectOpt ? { outcome: 'selected', optionId: rejectOpt.optionId } : { outcome: 'cancelled' } } })
+        }
+        const handler = (params?.sessionId && this.sessionPermissionHandlers.get(params.sessionId)) || this.onPermissionRequest
+        if (typeof handler === 'function') return this._sendRaw({ jsonrpc: '2.0', id, result: await handler(params) })
         return this._sendRaw({ jsonrpc: '2.0', id, result: { outcome: rejectOpt ? { outcome: 'selected', optionId: rejectOpt.optionId } : { outcome: 'cancelled' } } })
       }
       if (method === 'fs/read_text_file') {
@@ -154,6 +158,9 @@ export class AcpClient {
         return this._sendRaw({ jsonrpc: '2.0', id, result: { content: out } })
       }
       if (method === 'fs/write_text_file') {
+        if (this.readOnly) {
+          return this._sendRaw({ jsonrpc: '2.0', id, error: { code: -32000, message: 'read-only ACP client forbids fs/write_text_file' } })
+        }
         const target = this._confine(params?.path)
         await fs.mkdir(path.dirname(target), { recursive: true })
         await fs.writeFile(target, String(params?.content ?? ''), 'utf8')
@@ -203,8 +210,8 @@ export class AcpClient {
     if (this._initPromise) return this._initPromise
     this._initPromise = this.request('initialize', {
       protocolVersion: 1,
-      clientInfo: { name: 'dsh-fleet', title: 'DSH Fleet', version: '0.6.0' },
-      clientCapabilities: { fs: { readTextFile: true, writeTextFile: true }, terminal: false },
+      clientInfo: { name: 'dsh-fleet', title: 'DSH Fleet', version: '0.7.0' },
+      clientCapabilities: { fs: { readTextFile: true, writeTextFile: !this.readOnly }, terminal: false },
     }, { timeoutMs }).then((res) => (this.initialized = res || {})).finally(() => { this._initPromise = null })
     return this._initPromise
   }

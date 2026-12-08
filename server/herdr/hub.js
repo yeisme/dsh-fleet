@@ -13,10 +13,11 @@ import { parseApprovalOptions } from '../../shared/approval-options.js'
 import { fleetDataDir } from '../config.js'
 import { parseTranscriptLines, resolveTranscriptPath, TranscriptTailer } from './tailer.js'
 import {
-  discoverMachines, executeAction, executeGitAction, fetchSnapshot, getCachedGitSummary, httpErr,
-  installIntegration as runInstallIntegration, invalidateGitSummaryCache, invalidatePrStatusCache,
-  listIntegrations as runListIntegrations, managePane, openLocalEventStream, readGitDiff, readGitSummary,
-  readRemoteTranscriptTail, readVisiblePane, resolveHerdrSocketPath,
+  ALLOWED_IDES, discoverMachines, executeAction, executeGitAction, fetchSnapshot, getCachedGitFiles,
+  getCachedGitSummary, httpErr, installIntegration as runInstallIntegration, invalidateGitSummaryCache,
+  invalidatePrStatusCache, listIntegrations as runListIntegrations, managePane, openLocalEventStream,
+  openLocalIde, readFullGitDiffForJudge, readGitDiff, readGitSummary, readRemoteTranscriptTail,
+  readVisiblePane, resolveHerdrSocketPath,
 } from './transport.js'
 
 const EVENT_COALESCE_MS = 30, REMOTE_STATE_POLL_MS = 4000, REMOTE_FRAME_POLL_MS = 2000
@@ -38,9 +39,9 @@ function computeFrameSignature(f) {
 }
 
 export class HerdrHub {
-  constructor({ configStore, dataDir = fleetDataDir(), logger = null, socketPath = resolveHerdrSocketPath(), homeDir = os.homedir() } = {}) {
+  constructor({ configStore, dataDir = fleetDataDir(), logger = null, socketPath = resolveHerdrSocketPath(), homeDir = os.homedir(), onBeforePrompt = null } = {}) {
     Object.assign(this, {
-      configStore, dataDir, logger, socketPath, homeDir, tailer: new TranscriptTailer({ homeDir }), disposed: false,
+      configStore, dataDir, logger, socketPath, homeDir, onBeforePrompt, tailer: new TranscriptTailer({ homeDir }), disposed: false,
       state: { machines: [], workspaces: [], agents: [], discoveredMachines: [], updatedAt: 0, localOnline: false, error: null },
       listeners: new Set(), clientWatches: new Map(), watchedUids: new Map(), rateBuckets: new Map(), frameMeta: new Map(), discoveredCacheAt: 0,
       _eventStream: null, _pushConnected: false, _eventCount: 0, _reconnectTimer: null, _reconnectDelayMs: RECONNECT_MIN_MS, _paneScopedRequiresPaneId: false,
@@ -60,6 +61,14 @@ export class HerdrHub {
     if (!cwd) return null
     const m = (!machineId || machineId === 'local') ? this._localMachine() : (this._getEnabledSshHosts().find((h) => h.id === machineId) || null)
     return m ? getCachedGitSummary(m, cwd) : null
+  }
+  getCachedDiffFiles(cwd, machineId = 'local') {
+    if (!cwd) return []
+    const m = (!machineId || machineId === 'local') ? this._localMachine() : (this._getEnabledSshHosts().find((h) => h.id === machineId) || null)
+    return m ? getCachedGitFiles(m, cwd) : []
+  }
+  refreshWatchedFrame(uid) {
+    if (uid && this.watchedUids.has(uid)) void this._pushFrameForUid(uid, { force: true }).catch(() => {})
   }
   getCachedFrameMeta(uid) { return this.frameMeta.get(uid) || null }
   assertWritable(origin = 'dsh-ui') { return this._assertWritable(origin) }
@@ -357,7 +366,7 @@ export class HerdrHub {
     return () => { const cur = this.rateBuckets.get(key) || []; const i = cur.lastIndexOf(now); if (i >= 0) cur.splice(i, 1) }
   }
 
-  async act({ uid, kind, text, keys, expectRevision, origin = 'dsh-ui' }) {
+  async act({ uid, kind, text, keys, expectRevision, skipCheckpoint = false, origin = 'dsh-ui' }) {
     this._assertWritable(origin)
     const rollback = this._reserveRateSlot(uid, kind)
     try {
@@ -365,6 +374,9 @@ export class HerdrHub {
       const { agent, hostCfg } = this._findAgentAndHost(uid)
       if (!agent) throw httpErr(`External agent not found: ${uid}`, 404)
       if (agent.remote && !hostCfg) throw httpErr(`SSH host disabled or not configured: ${agent.machineId}`, 404, { code: 'remote_disabled' })
+      if (kind === 'prompt' && !skipCheckpoint && typeof this.onBeforePrompt === 'function' && !agent.remote && agent.cwd) {
+        await this.onBeforePrompt(agent, text).catch(() => {})
+      }
       await executeAction(hostCfg, { paneId: agent.paneId, kind, text, keys, expectRevision, isShell: Boolean(agent.isShell) })
     } catch (err) { if (err?.statusCode === 409) rollback(); throw err }
     this.frameMeta.delete(uid)
@@ -383,6 +395,33 @@ export class HerdrHub {
     if (!agent.cwd) return { ok: true, cwd: '', branch: '', files: [], patch: '', truncated: false, stagedOnly: false, clean: true, pr: null }
     if (agent.remote && !hostCfg) return { ok: false, cwd: agent.cwd, branch: '', files: [], patch: '', truncated: false, stagedOnly: false, clean: true, pr: null, transportError: '远程主机已停用' }
     return readGitDiff(hostCfg, agent.cwd, file)
+  }
+
+  async readFullDiffForJudge({ uid, maxBytes = 64 * 1024 } = {}) {
+    if (this.state.agents.length === 0) await this.getState().catch(() => {})
+    const { agent, hostCfg } = this._findAgentAndHost(uid)
+    if (!agent) throw httpErr(`Agent not found: ${uid}`, 404, { code: 'agent_not_found' })
+    if (!agent.cwd) throw httpErr('Target agent has no working directory', 400, { code: 'missing_cwd' })
+    if (agent.remote && !hostCfg) throw httpErr(`SSH host disabled or not configured: ${agent.machineId}`, 404, { code: 'remote_disabled' })
+    return readFullGitDiffForJudge(hostCfg, agent.cwd, { maxBytes })
+  }
+
+  async openInIde({ uid, ide, origin = 'dsh-ui' } = {}) {
+    this._assertWritable(origin)
+    const cleanUid = String(uid || '').trim()
+    if (!cleanUid) throw httpErr('Missing uid', 400, { code: 'missing_uid' })
+    const cleanIde = String(ide || '').trim().toLowerCase()
+    if (!ALLOWED_IDES.includes(cleanIde)) throw httpErr(`Unsupported IDE: ${cleanIde || 'empty'}`, 400, { code: 'invalid_ide' })
+    const now = Date.now(), key = `${cleanUid}:ide`
+    const bucket = (this.rateBuckets.get(key) || []).filter((t) => now - t < RATE_WINDOW_MS)
+    if (bucket.length >= 2) throw httpErr('打开 IDE 请求过于频繁，请稍候', 429, { code: 'rate_limited' })
+    bucket.push(now); this.rateBuckets.set(key, bucket)
+    if (this.state.agents.length === 0) await this.getState().catch(() => {})
+    const { agent } = this._findAgentAndHost(cleanUid)
+    if (!agent) throw httpErr(`Agent not found: ${cleanUid}`, 404, { code: 'agent_not_found' })
+    if (agent.remote) throw httpErr('远程 SSH 主机不支持在本机打开 IDE', 400, { code: 'remote_ide_unsupported' })
+    if (!agent.cwd) throw httpErr('Target agent has no working directory', 400, { code: 'missing_cwd' })
+    return openLocalIde(agent.cwd, cleanIde)
   }
 
   async gitAction({ uid, action, message = '', file = '', title = '', body = '', base = '', draft = false, confirmed = false, origin = 'dsh-ui' } = {}) {

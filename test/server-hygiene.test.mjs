@@ -256,7 +256,7 @@ test('authenticated doctor and offline license routes return effective status an
   assert.deepEqual((await request('GET', 'license')).json, active.json)
   const report = await request('GET', 'doctor')
   assert.equal(report.status, 200)
-  assert.equal(report.json.version, '0.6.0')
+  assert.equal(report.json.version, '0.7.0')
   assert.equal(report.json.overall, 'fail') // web profile missing
   assert.equal(report.json.checks.find(c => c.id === 'license').detail, 'team (active)')
   assert.deepEqual((await request('POST', 'license', { action: 'clear' })).json, initial.json)
@@ -264,7 +264,7 @@ test('authenticated doctor and offline license routes return effective status an
   assert.equal((await request('POST', 'license', { key })).status, 403)
 })
 
-test('server/index.js enforces 403 auth, health 0.6.0, telemetry/pool/reset-thread/herdr-git/runs routes, multiplexed SSE + watch isolation + 0 lease on close, and /fleet-* commands (zero /export)', async () => {
+test('server/index.js enforces 403 auth, health 0.7.0, telemetry/pool/reset-thread/herdr-git/runs/v07 routes, multiplexed SSE + watch isolation + 0 lease on close, and /fleet-* commands (zero /export)', async () => {
   const dir = makeTempDir('df-v04-srv-')
   const repoDir = path.join(dir, 'repo')
   fs.mkdirSync(repoDir, { recursive: true })
@@ -340,8 +340,8 @@ test('server/index.js enforces 403 auth, health 0.6.0, telemetry/pool/reset-thre
     const { port } = server.address()
     const baseUrl = `http://127.0.0.1:${port}`
 
-    // Auth guard 403 across endpoints (including v0.5.0 telemetry/flush/reset/git/runs routes)
-    for (const p of ['/plugin/fleet/health', '/plugin/fleet/doctor', '/plugin/fleet/license', '/plugin/fleet/telemetry', '/plugin/fleet/config', '/plugin/fleet/stream', '/plugin/fleet/acp/presets', '/plugin/fleet/herdr/state', '/plugin/fleet/herdr/runs']) {
+    // Auth guard 403 across endpoints (including v0.5.0/v0.7.0 routes)
+    for (const p of ['/plugin/fleet/health', '/plugin/fleet/doctor', '/plugin/fleet/license', '/plugin/fleet/telemetry', '/plugin/fleet/config', '/plugin/fleet/stream', '/plugin/fleet/acp/presets', '/plugin/fleet/herdr/state', '/plugin/fleet/herdr/runs', '/plugin/fleet/herdr/checkpoints?uid=local:p1', '/plugin/fleet/herdr/judge?uid=local:p1']) {
       const denied = await httpJson(baseUrl, 'GET', p, { headers: { 'x-deny': '1' } })
       assert.equal(denied.status, 403, `${p} must return 403 when connection rejects`)
     }
@@ -352,7 +352,12 @@ test('server/index.js enforces 403 auth, health 0.6.0, telemetry/pool/reset-thre
       ['/plugin/fleet/acp/sessions/session-reset-1/reset-thread', {}],
       ['/plugin/fleet/herdr/git', { uid: 'local:p1', action: 'commit', message: 'hi' }],
       ['/plugin/fleet/herdr/runs', { title: 't', lanes: [{ kind: 'agy' }] }],
+      ['/plugin/fleet/herdr/runs/run_x/verify', { confirmed: true, argv: ['true'] }],
       ['/plugin/fleet/herdr/runs/run_x/action', { action: 'archive' }],
+      ['/plugin/fleet/herdr/checkpoints/capture', { uid: 'local:p1' }],
+      ['/plugin/fleet/herdr/checkpoints/rewind', { uid: 'local:p1', checkpointId: 'cp_1', confirmed: true }],
+      ['/plugin/fleet/herdr/judge', { uid: 'local:p1' }],
+      ['/plugin/fleet/herdr/open-ide', { uid: 'local:p1', ide: 'code' }],
     ]) {
       const deniedPost = await httpJson(baseUrl, 'POST', p, { body, headers: { 'x-deny': '1' } })
       assert.equal(deniedPost.status, 403, `POST ${p} must return 403 when connection rejects`)
@@ -363,7 +368,7 @@ test('server/index.js enforces 403 auth, health 0.6.0, telemetry/pool/reset-thre
     const health0 = await httpJson(baseUrl, 'GET', '/plugin/fleet/health')
     assert.equal(health0.status, 200)
     assert.equal(health0.json.ok, true)
-    assert.equal(health0.json.version, '0.6.0')
+    assert.equal(health0.json.version, '0.7.0')
     assert.equal(health0.json.activeViewports, 0)
     const doctor = await httpJson(baseUrl, 'GET', '/plugin/fleet/doctor')
     assert.equal(doctor.status, 200)
@@ -504,10 +509,11 @@ test('server/index.js enforces 403 auth, health 0.6.0, telemetry/pool/reset-thre
   }
 })
 
-test('deleted v0.2/v0.3 legacy server modules are gone and server/herdr/* preserves zero-write invariant', () => {
+test('deleted legacy server modules are gone and server/herdr/* preserves strict zero-ACP & zero-write invariant', () => {
   const deleted = [
     'server/acp/bridge.js',
     'server/acp/llm-adapter.js',
+    'server/acp/transcript-decoder.js',
     'server/herdr/socket.js',
     'server/herdr/ssh.js',
     'server/herdr/manager.js',
@@ -516,13 +522,16 @@ test('deleted v0.2/v0.3 legacy server modules are gone and server/herdr/* preser
   for (const rel of deleted) {
     assert.equal(fs.existsSync(path.join(ROOT, rel)), false, `${rel} must remain deleted`)
   }
+  assert.equal(fs.existsSync(path.join(ROOT, 'shared/transcript-decoder.js')), true, 'shared/transcript-decoder.js must exist')
 
   const herdrDir = path.join(ROOT, 'server/herdr')
   const herdrFiles = fs.readdirSync(herdrDir).filter((f) => f.endsWith('.js')).sort()
-  assert.ok(herdrFiles.includes('runs.js'), 'server/herdr/runs.js must exist and be covered by ZERO-WRITE check')
+  for (const reqFile of ['runs.js', 'worktree-env.js', 'checkpoints.js', 'judge.js']) {
+    assert.ok(herdrFiles.includes(reqFile), `server/herdr/${reqFile} must exist and be covered by ZERO-WRITE check`)
+  }
   for (const name of herdrFiles) {
     const src = fs.readFileSync(path.join(herdrDir, name), 'utf8')
-    assert.equal(/acp\/(adapter|pool|client|history|handoff|bridge|discovery)/.test(src), false, `server/herdr/${name} must never import ACP`)
+    assert.equal(/(?:from|import)\s*\(?\s*['"][^'"]*acp\//i.test(src) || /\.\.\/acp\//.test(src), false, `server/herdr/${name} must have ZERO imports from server/acp/*`)
     assert.equal(/sessionPersistence|workspaceRegistry|attachSession|sessions\.prepare|createBindingStore/.test(src), false, `server/herdr/${name} must never touch DSH session/workspace stores`)
     assert.equal(/shell:\s*true/.test(src), false, `server/herdr/${name} must keep shell: false`)
   }
@@ -539,9 +548,9 @@ function listSourceFiles(dir, exts) {
   return out
 }
 
-test('v0.6.0 bundle, CSS, VM sandbox, client hygiene, and 7,800 core plugin LOC budget', () => {
+test('v0.7.0 bundle, CSS, VM sandbox, client hygiene, and 9,800 core plugin LOC budget', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.6.0')
+  assert.equal(pkg.version, '0.7.0')
   assert.equal((pkg.dsh?.client?.inject || []).includes('@deepseek-ai/dsh-client-resources'), false, 'must remove legacy dsh-client-resources inject')
 
   for (const legacyDir of ['client/acp', 'client/companion', 'client/herdr', 'client/ui', 'client/sdk']) {
@@ -553,12 +562,13 @@ test('v0.6.0 bundle, CSS, VM sandbox, client hygiene, and 7,800 core plugin LOC 
   const code = fs.readFileSync(clientBundlePath, 'utf8')
   const css = fs.readFileSync(cssPath, 'utf8')
 
-  assert.ok(Buffer.byteLength(code, 'utf8') <= 140_000, `client.js exceeded 140,000 B: ${Buffer.byteLength(code, 'utf8')}`)
-  assert.ok(fs.statSync(cssPath).size <= 18_432, `client/styles.css exceeded 18,432 B: ${fs.statSync(cssPath).size}`)
+  assert.ok(Buffer.byteLength(code, 'utf8') <= 180_000, `client.js exceeded 180,000 B: ${Buffer.byteLength(code, 'utf8')}`)
+  assert.ok(fs.statSync(cssPath).size <= 24_576, `client/styles.css exceeded 24,576 B: ${fs.statSync(cssPath).size}`)
   assert.equal(code.includes('jsx-dev-runtime'), false, 'zero jsx-dev-runtime in client.js')
   assert.equal(code.includes('backdrop-filter'), false, 'zero backdrop-filter in client.js')
   assert.equal(css.includes('backdrop-filter'), false, 'zero backdrop-filter in client/styles.css')
   assert.equal(/<select\b/i.test(code), false, 'zero native <select> in client.js')
+  assert.equal(code.includes('dangerouslySetInnerHTML'), false, 'zero dangerouslySetInnerHTML in client.js')
 
   const clientFiles = listSourceFiles(path.join(ROOT, 'client'), ['.js', '.jsx', '.css'])
   for (const fp of clientFiles) {
@@ -567,6 +577,8 @@ test('v0.6.0 bundle, CSS, VM sandbox, client hygiene, and 7,800 core plugin LOC 
     assert.equal(/backdrop-filter/i.test(src), false, `${rel} must not use backdrop-filter`)
     if (!rel.endsWith('.css')) {
       assert.equal(/<select\b/i.test(src), false, `${rel} must not use native <select>`)
+      assert.equal(/dangerouslySetInnerHTML/.test(src), false, `${rel} must not use dangerouslySetInnerHTML`)
+      assert.equal(/\p{Extended_Pictographic}/u.test(src), false, `${rel} must not contain UI emoji`)
       if (rel !== 'client/sdk.js') {
         assert.equal(/\bfetch\s*\(/.test(src), false, `${rel} must not call raw fetch() outside client/sdk.js`)
         assert.equal(/\bEventSource\b/.test(src), false, `${rel} must not reference EventSource outside client/sdk.js`)
@@ -646,5 +658,5 @@ test('v0.6.0 bundle, CSS, VM sandbox, client hygiene, and 7,800 core plugin LOC 
   }, 0)
   const totalLoc = ['server', 'client', 'shared', 'bin'].reduce((sum, dir) =>
     sum + countLoc(listSourceFiles(path.join(ROOT, dir), ['.js', '.mjs', '.jsx', '.css'])), 0)
-  assert.ok(totalLoc <= 7800, `total core plugin LOC (${totalLoc}) must stay <= 7,800`)
+  assert.ok(totalLoc <= 9800, `total core plugin LOC (${totalLoc}) must stay <= 9,800`)
 })

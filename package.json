@@ -1,6 +1,6 @@
 {
   "name": "dsh-fleet",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "type": "module",
   "description": "Commercial DSH plugin: Cindy-grade 0ms ACP conversations, parallel multi-lane Worktree Fleet Run Board, T3 Code Git Diff review with one-click Commit/Push/PR, and live diagnostics.",
   "exports": {

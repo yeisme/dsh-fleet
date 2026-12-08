@@ -155,7 +155,7 @@ test('install plans, backs up, and removes profile entries without changing unre
 
 test('doctor emits eight read-only checks, distinguishes failure from warning and ignores corrupt capability caches', async t => {
   const { dir, cli } = fixture(t)
-  assert.equal(cli(['--version']), '0.6.0')
+  assert.equal(cli(['--version']), '0.7.0')
   assert.match(cli(['--help']), /license/)
   const initial = JSON.parse(cli(['doctor', '--json'], 1))
   assert.equal(initial.overall, 'fail')
@@ -168,7 +168,7 @@ test('doctor emits eight read-only checks, distinguishes failure from warning an
   const report = JSON.parse(cli(['doctor', '--dsh-home', dir, '--json']))
   assert.deepEqual(report.checks.map(c => c.id), ids)
   assert.equal(report.ok, true)
-  assert.equal(report.version, '0.6.0')
+  assert.equal(report.version, '0.7.0')
   assert.equal(typeof report.checkedAt, 'number')
   assert.equal(report.overall, 'warn')
   for (const status of ['pass', 'warn', 'fail']) assert.equal(report.summary[status], report.checks.filter(c => c.status === status).length)

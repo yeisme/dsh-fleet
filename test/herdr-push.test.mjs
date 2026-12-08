@@ -693,18 +693,18 @@ test('shared attention, approval-options, and transcript/diff helpers remain com
   assert.equal(d.files[0].added, 3)
 })
 
-test('ZERO-WRITE INVARIANT & <= 1,700 LOC budget across server/herdr/*', () => {
+test('ZERO-WRITE INVARIANT & <= 2,800 LOC budget across server/herdr/*', () => {
   const dir = path.join(ROOT, 'server/herdr')
   const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js')).sort()
-  assert.deepEqual(files, ['hub.js', 'runs.js', 'tailer.js', 'transport.js'])
+  assert.deepEqual(files, ['checkpoints.js', 'hub.js', 'judge.js', 'runs.js', 'tailer.js', 'transport.js', 'worktree-env.js'])
 
   let totalLoc = 0
   for (const f of files) {
     const code = fs.readFileSync(path.join(dir, f), 'utf8')
     totalLoc += code.split('\n').length - (code.endsWith('\n') ? 1 : 0)
-    assert.ok(!/acp\/(bridge|adapter|pool|history|handoff|client|discovery)/.test(code), `server/herdr/${f} must never import ACP runtime modules`)
+    assert.equal(/(?:from|import)\s*\(?\s*['"][^'"]*acp\//i.test(code) || /\.\.\/acp\//.test(code), false, `server/herdr/${f} must have ZERO imports from server/acp/*`)
     assert.ok(!/dsh-session|workspaceRegistry|ctx\.sessions|ctx\.agents|createBindingStore/.test(code), `server/herdr/${f} must never touch DSH session/workspace stores`)
     assert.ok(!/shell:\s*true/.test(code), `server/herdr/${f} must keep shell: false`)
   }
-  assert.ok(totalLoc <= 1700, `server/herdr/* total LOC must be <= 1700, got ${totalLoc}`)
+  assert.ok(totalLoc <= 2800, `server/herdr/* total LOC must be <= 2800, got ${totalLoc}`)
 })

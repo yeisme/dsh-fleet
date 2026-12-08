@@ -158,8 +158,8 @@ export class AcpProcessPool {
     return { ...next }
   }
 
-  poolKey(presetId, cwd) { return `${presetId}::${canonicalizeCwd(cwd)}` }
-  getAliveClient(presetId, cwd) { const e = this.entries.get(this.poolKey(presetId, cwd)); return e?.client?.alive ? e.client : null }
+  poolKey(presetId, cwd, { readOnly = false } = {}) { return `${presetId}::${readOnly ? 'ro::' : ''}${canonicalizeCwd(cwd)}` }
+  getAliveClient(presetId, cwd, opts = {}) { const e = this.entries.get(this.poolKey(presetId, cwd, opts)); return e?.client?.alive ? e.client : null }
   hasAlivePreset(presetId) {
     for (const e of this.entries.values()) if (e.presetId === presetId && e.client?.alive) return true
     return false
@@ -201,13 +201,14 @@ export class AcpProcessPool {
     }
   }
 
-  async acquireClient(preset, cwd, { timeoutMs = 15_000 } = {}) {
+  async acquireClient(preset, cwd, { timeoutMs = 15_000, readOnly = false } = {}) {
     if (!preset?.command || !preset.installed) {
       throw Object.assign(new Error(`ACP engine "${preset?.id || 'unknown'}" is not installed`), { statusCode: 400, code: 'NO_ADAPTER' })
     }
+    const ro = Boolean(readOnly)
     const canonicalCwd = canonicalizeCwd(cwd)
-    const key = `${preset.id}::${canonicalCwd}`
-    const fp = JSON.stringify([preset.command, preset.args || [], preset.env || null])
+    const key = this.poolKey(preset.id, canonicalCwd, { readOnly: ro })
+    const fp = JSON.stringify([preset.command, preset.args || [], preset.env || null, ro])
 
     const existing = this.entries.get(key)
     if (existing) {
@@ -221,8 +222,8 @@ export class AcpProcessPool {
     }
     const p = (async () => {
       await this._evictIfFull()
-      const client = new AcpClient({ command: preset.command, args: preset.args || [], cwd: canonicalCwd, env: preset.env, logger: this.logger })
-      const entry = { key, presetId: preset.id, cwd: canonicalCwd, fp, client, init: null, lastUsedAt: Date.now(), activeTurns: 0, idleTimer: null }
+      const client = new AcpClient({ command: preset.command, args: preset.args || [], cwd: canonicalCwd, env: preset.env, readOnly: ro, logger: this.logger })
+      const entry = { key, presetId: preset.id, cwd: canonicalCwd, readOnly: ro, fp, client, init: null, lastUsedAt: Date.now(), activeTurns: 0, idleTimer: null }
       client.addExitListener(() => { if (this.entries.get(key) === entry) { this.entries.delete(key); if (entry.idleTimer) clearTimeout(entry.idleTimer) } })
       try { entry.init = await client.initialize({ timeoutMs }) } catch (err) { await client.close().catch(() => {}); throw err }
       this.entries.set(key, entry); this._armIdleTimer(entry)

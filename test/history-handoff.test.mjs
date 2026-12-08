@@ -28,7 +28,7 @@ import {
   resolveHistoryItem,
 } from '../server/acp/history.js'
 import { AcpProcessPool } from '../server/acp/pool.js'
-import { decodeTranscriptLines } from '../server/acp/transcript-decoder.js'
+import { decodeTranscriptLines } from '../shared/transcript-decoder.js'
 import { createConfigStore } from '../server/config.js'
 
 const makeTempDir = (prefix) => fs.mkdtempSync(path.join(os.tmpdir(), prefix))

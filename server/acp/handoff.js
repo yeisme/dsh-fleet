@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { AcpClient } from './client.js'
 import { buildSummaryContext } from './history.js'
-import { cleanTitle, decodeTranscriptLines } from './transcript-decoder.js'
+import { cleanTitle, decodeTranscriptLines } from '../../shared/transcript-decoder.js'
 
 export const PORTABLE_SCHEMA = 'dsh-fleet-chat.v1'
 export const PORTABLE_SCHEMA_VERSION = 1
