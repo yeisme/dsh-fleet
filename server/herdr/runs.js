@@ -372,16 +372,20 @@ export class FleetRunManager {
     const removedWorkspaces = new Set(), machine = removeWorktrees ? this.hub.getMachineForId(run.machineId) : null, results = []
     for (const lane of targetLanes) {
       const agent = lane.uid ? agentMap.get(lane.uid) || null : null, ws = lane.workspaceId ? wsMap.get(lane.workspaceId) || null : null
+      const rec = { laneId: lane.id, uid: lane.uid, closed: false, worktreeRemoved: false, ok: true, error: null }
+      if (!ws && !agent) { results.push(rec); continue }
       const wt = ws?.worktree || agent?.worktree || null, checkoutPath = wt?.checkoutPath || agent?.cwd || ''
       const isMainRepo = Boolean(run.repoCwd && checkoutPath && path.resolve(checkoutPath) === path.resolve(run.repoCwd))
       const isLinked = Boolean(lane.workspaceId) && !isMainRepo && (wt ? wt.isLinkedWorktree === true : Boolean(run.createWorktrees))
-      const rec = { laneId: lane.id, uid: lane.uid, closed: false, worktreeRemoved: false, ok: true, error: null }
       if (removeWorktrees && isLinked) {
         if (removedWorkspaces.has(lane.workspaceId)) { rec.worktreeRemoved = true; rec.closed = true }
         else {
           if (run.machineId === 'local' && run.repoCwd && checkoutPath) await runTeardownHooks(run.repoCwd, checkoutPath, { configStore: this.configStore, laneEnv: lane.laneEnv || {} }).catch(() => {})
           try { await removeWorktree(machine, { workspaceId: lane.workspaceId, path: checkoutPath, force: true }); removedWorkspaces.add(lane.workspaceId); rec.worktreeRemoved = true; rec.closed = true }
-          catch (err) { rec.ok = false; rec.error = String(err?.message ?? err) }
+          catch (err) {
+            if (err?.code === 'workspace_not_found') { removedWorkspaces.add(lane.workspaceId); rec.worktreeRemoved = true; rec.closed = true }
+            else { rec.ok = false; rec.error = String(err?.message ?? err) }
+          }
         }
       }
       if (closePanes && !rec.worktreeRemoved && agent && lane.uid) {
@@ -419,7 +423,7 @@ export class FleetRunManager {
       const winner = run.lanes.find((l) => l.id === String(winnerLaneId || '').trim()) || null
       if (!winner) throw httpErr(`Lane not found: ${winnerLaneId}`, 404, { code: 'lane_not_found' })
       run.winnerLaneId = winner.id
-      const losers = run.lanes.filter((l) => l.id !== winner.id)
+      const losers = run.lanes.filter((l) => l.id !== winner.id && l.state !== 'discarded')
       const results = await this._cleanupLanes(run, losers, { closePanes: closeLoserPanes !== false, removeWorktrees: removeLoserWorktrees !== false, effOrigin, agentMap })
       for (const l of losers) l.state = 'discarded'
       run.archived = false; run.updatedAt = Date.now(); this._save()
@@ -427,7 +431,7 @@ export class FleetRunManager {
     }
     if (action === 'cleanup') {
       if (confirmed !== true) throw httpErr('清理编排需要显式二次确认（confirmed: true）', 400, { code: 'confirmation_required' })
-      const results = await this._cleanupLanes(run, run.lanes, { closePanes, removeWorktrees, effOrigin, agentMap })
+      const results = await this._cleanupLanes(run, run.lanes.filter((l) => l.state !== 'discarded'), { closePanes, removeWorktrees, effOrigin, agentMap })
       run.archived = true; run.updatedAt = Date.now(); this._save()
       return { run: this._notify(await this.hub.refreshState().catch(() => this.hub._statePayload())).runs.find((r) => r.id === run.id), results }
     }

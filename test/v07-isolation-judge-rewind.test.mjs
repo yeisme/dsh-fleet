@@ -94,6 +94,10 @@ function startMockHerdrV07(socketPath, state) {
           })
         } else if (req.method === 'worktree.remove') {
           const wsId = req.params?.workspace_id
+          if (!state.snapshot.workspaces.some((w) => w.workspace_id === wsId)) {
+            conn.end(`${JSON.stringify({ id: req.id, error: { code: 'workspace_not_found', message: `workspace ${wsId} not found` } })}\n`)
+            continue
+          }
           state.snapshot.workspaces = state.snapshot.workspaces.filter((w) => w.workspace_id !== wsId)
           state.snapshot.agents = state.snapshot.agents.filter((a) => a.workspace_id !== wsId)
           reply({ ok: true })
@@ -450,6 +454,18 @@ test('Collision Radar, Arena mode, batch verifyRun (shell:false, 409/429, confir
     assert.ok(mgr._scanTimer !== null, 'scan timer must activate when subscribed with active runs')
     unsub()
     assert.equal(mgr._scanTimer, null, 'scan timer must stop when last listener unsubscribes')
+
+    // Follow-up cleanup after adopt-winner must skip already-discarded loser worktree without error
+    mock.rpcLog.length = 0
+    const cleanedAfterAdopt = await mgr.runAction(arena.id, { action: 'cleanup', confirmed: true, closePanes: true, removeWorktrees: true })
+    assert.equal(cleanedAfterAdopt.run.archived, true)
+    assert.equal(cleanedAfterAdopt.results.length, 1)
+    assert.equal(cleanedAfterAdopt.results[0].ok, true)
+    assert.equal(cleanedAfterAdopt.results[0].laneId, arena.lanes[0].id)
+    assert.equal(cleanedAfterAdopt.results[0].worktreeRemoved, true)
+    const wtRemoves = mock.rpcLog.filter((r) => r.method === 'worktree.remove')
+    assert.equal(wtRemoves.length, 1, 'cleanup after adopt-winner must remove ONLY remaining winner worktree')
+    assert.equal(wtRemoves[0].params.workspace_id, arena.lanes[0].workspaceId)
   } finally {
     mgr.dispose()
     hub.dispose()
