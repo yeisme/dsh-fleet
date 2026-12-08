@@ -167,6 +167,13 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, isRO, pre
   const isGit = Boolean(diff && !diff.transportError && (branch || dirty || pr || diff.clean === true))
   const jCount = curReview?.findings?.length || 0, fileCms = comments.filter((c) => c.file === file)
   const syncAfter = () => { void store?.refreshFrame?.(uid); void store?.refreshRuns?.() }
+  const applyDiffRes = (nextDiff) => {
+    if (!nextDiff) return false
+    const nf = nextDiff.files || [], target = nf.some((x) => x.path === file) ? file : (nf[0]?.path || '')
+    up({ diff: nextDiff, file: target })
+    if (nf.length && !nextDiff.patch) { tabDone.current.diff = false; void loadDiff(target) }
+    return true
+  }
 
   const doOpenIde = async (ide, label) => {
     if (isRO || ideBusy || agent?.remote) return
@@ -191,8 +198,8 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, isRO, pre
     up({ gbusy: 'commit' })
     try {
       const r = await sdk.gitAction({ uid, action: 'commit', message }), sha = r?.result?.hash || r?.result?.shortHash || r?.result?.commit || ''
-      up({ cmsg: '', gbusy: '', ...(r?.diff ? { diff: r.diff, file: r.diff.files?.[0]?.path || '' } : {}) })
-      if (!r?.diff) await loadDiff('')
+      up({ cmsg: '', gbusy: '' })
+      if (!applyDiffRes(r?.diff)) await loadDiff('')
       syncAfter(); store?.toast?.(`已提交 ${n} 个文件${sha ? ` (${String(sha).slice(0, 7)})` : ''}`, 'ok')
     } catch (e2) { up({ gbusy: '' }); store?.toast?.(errText(e2), 'err') }
   }
@@ -213,8 +220,8 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, isRO, pre
     try {
       const r = await sdk.gitAction({ uid, action, confirmed: true, ...(dirty ? { message: commitMsg } : {}), ...(msg ? { title: msg } : {}) })
       const nextPr = r?.result?.pr || r?.diff?.pr || null, nextDiff = r?.diff || (diff ? { ...diff, ...(nextPr ? { pr: nextPr } : {}) } : null)
-      up({ ...(dirty ? { cmsg: '' } : {}), gbusy: '', ...(nextDiff ? { diff: nextDiff, file: nextDiff.files?.[0]?.path || '' } : {}) })
-      if (!r?.diff && dirty) await loadDiff('')
+      up({ ...(dirty ? { cmsg: '' } : {}), gbusy: '' })
+      if (!applyDiffRes(nextDiff) && dirty) await loadDiff('')
       syncAfter()
       const prAct = nextPr?.url ? { label: '打开 PR', run: () => globalThis.window?.open?.(nextPr.url, '_blank', 'noopener,noreferrer') } : null
       store?.toast?.(nextPr?.number ? `${r?.result?.created === false ? '已同步' : '已创建'} PR #${nextPr.number}` : (dirty ? '已提交并创建 PR' : '已创建 PR'), 'ok', prAct)
@@ -279,7 +286,8 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, isRO, pre
     clearTimeout(timers.current.armRw); up({ armRw: '', cpBusy: item.id, cpErr: '' })
     try {
       const r = await sdk.rewindCheckpoint({ uid, checkpointId: item.id, confirmed: true })
-      up({ cpBusy: '', ...(Array.isArray(r?.checkpoints) ? { cps: r.checkpoints } : {}), ...(r?.diff ? { diff: r.diff, file: r.diff.files?.[0]?.path || '' } : {}) })
+      up({ cpBusy: '', ...(Array.isArray(r?.checkpoints) ? { cps: r.checkpoints } : {}) })
+      if (!applyDiffRes(r?.diff)) tabDone.current.diff = false
       syncAfter(); store?.toast?.(`已回溯至 #${r?.rewoundTo?.seq ?? item.seq}（已自动保存回溯前备份）`, 'ok')
     } catch (e) { const m = errText(e); up({ cpBusy: '', cpErr: m }); store?.toast?.(m, 'err') }
   }
@@ -327,9 +335,9 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, isRO, pre
               : (
                 <>
                   <div className="f-r f-btw f-w">
-                    <div className="f-r f-hd-l">
+                    <div className="f-r f-diff-l">
                       <Pills items={[['unified', 'Unified'], ['split', 'Split']]} value={dView} onChange={(v) => up({ dView: v })} />
-                      {dirty && <span className="f-tr f-m">{files.length} 文件{diff.stagedOnly ? ' · 暂存' : ''}</span>}
+                      {dirty && <span className="f-m">{files.length} 文件{diff.stagedOnly ? ' · 暂存' : ''}</span>}
                     </div>
                     <div className="f-r f-hd-r">
                       <PrBadge pr={pr} />{branch && <span className="f-tag f-br" title={branch}>{branch}</span>}
@@ -362,7 +370,7 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, isRO, pre
                         })}
                       </div>
 
-                      <div ref={paRef} className="f-pa" role="region" aria-label="代码差异">
+                      <div ref={paRef} className={`f-pa${dView === 'split' ? ' f-pa--sp' : ''}`} role="region" aria-label="代码差异">
                         {loading ? <div className="f-pa-em f-m">加载补丁…</div>
                           : !rows.length ? <div className="f-pa-em f-m">无文本差异</div>
                             : dView === 'split' ? splitRows.map((sr, i) => {
