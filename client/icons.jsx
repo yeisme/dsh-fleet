@@ -1,6 +1,7 @@
 /** Single-path inline SVG glyphs, DSH native MarkdownText wrapper, shared UI primitives & styles. */
 import { Component, useState } from 'react'
 import { MarkdownText as HostMd } from '@deepseek-ai/dsh-client-ui-primitives'
+import { detectLocale, t } from './i18n.js'
 import cssText from './styles.css'
 
 let injected = false
@@ -15,10 +16,10 @@ export const errText = (e) => String(e?.message ?? e)
 export const inj = (ctx, dep, fn) => { try { ctx.inject?.([dep], fn) } catch {} }
 export const cpText = (t) => navigator.clipboard?.writeText?.(t) || Promise.reject()
 export const useObj = (init) => { const [s, set] = useState(init); return [s, (p) => set((x) => ({ ...x, ...p }))] }
-export const formatRelativeTime = (ts) => {
+export const formatRelativeTime = (ts, locale = 'zh') => {
   if (!ts) return ''
   const m = Math.floor(Math.max(0, Date.now() - Number(ts)) / 60_000)
-  return m < 1 ? '刚刚' : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : m < 43200 ? `${Math.floor(m / 1440)}d` : new Date(ts).toLocaleDateString()
+  return m < 1 ? t(locale, 'nw') : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : m < 43200 ? `${Math.floor(m / 1440)}d` : new Date(ts).toLocaleDateString(locale === 'zh' ? 'zh-CN' : 'en-US')
 }
 export const shortPath = (p) => { const s = String(p || '').replace(/\/+$/, '').split('/').filter(Boolean); return s.length <= 2 ? (p || '') : s.slice(-2).join('/') }
 export const cleanAgentTitle = (a) => {
@@ -27,7 +28,8 @@ export const cleanAgentTitle = (a) => {
   return cleaned || a?.family || a?.paneId || 'Agent'
 }
 
-const MD_LABELS = Object.freeze({ code: { copyLabel: '复制', copiedLabel: '已复制', toolbarLabels: { codeLabel: '代码', wrapLabel: '换行', unwrapLabel: '不换行' } }, footnotes: '脚注' })
+const mkMdLabels = (l) => Object.freeze({ code: { copyLabel: t(l, 'cp'), copiedLabel: t(l, 'cpd'), toolbarLabels: { codeLabel: t(l, 'cd'), wrapLabel: t(l, 'wp'), unwrapLabel: t(l, 'uw') } }, footnotes: t(l, 'fn') })
+const MD_LABELS = { zh: mkMdLabels('zh'), en: mkMdLabels('en') }
 
 class Guard extends Component {
   state = { e: null }
@@ -36,13 +38,13 @@ class Guard extends Component {
   render() { return this.state.e ? this.props.fb(this.state.e) : this.props.children }
 }
 
-export const DshMarkdown = ({ text }) => {
+export const DshMarkdown = ({ text, locale = 'zh' }) => {
   const v = String(text ?? '')
   return !v ? null : (typeof HostMd === 'function' || (HostMd && typeof HostMd === 'object'))
-    ? <Guard reset={v} fb={() => <div className="f-pre">{v}</div>}><HostMd text={v} labels={MD_LABELS} /></Guard>
+    ? <Guard reset={v} fb={() => <div className="f-pre">{v}</div>}><HostMd text={v} labels={MD_LABELS[locale === 'zh' ? 'zh' : 'en']} /></Guard>
     : <div className="f-pre">{v}</div>
 }
-export const SafeBoundary = ({ children }) => <Guard fb={(e) => <div className="f-root"><Empty t="界面渲染异常" s={errText(e)} /></div>}>{children}</Guard>
+export const SafeBoundary = ({ children, locale }) => <Guard fb={(e) => <div className="f-root"><Empty t={t(locale || detectLocale(), 'rE')} s={errText(e)} /></div>}>{children}</Guard>
 
 const T = 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM8 9l3 3-3 3M13 15h3', HEX = 'M12 3l8 4.5v9L12 21l-8-4.5v-9Z'
 const G = {
@@ -69,6 +71,8 @@ const G = {
   trophy: 'M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4ZM7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3',
   comment: 'M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8Z',
   play: 'M6 4l14 8-14 8V4Z',
+  receipt: 'M5 3h14a1 1 0 0 1 1 1v16l-3-2-2.5 2L12 18l-2.5 2L7 18l-3 2V4a1 1 0 0 1 1-1ZM8 8h8M8 12h5',
+  download: 'M12 4v12M7 11l5 5 5-5M5 20h14',
 }
 const E = {
   dsh: ['#3b82f6', 'M20 12a8 8 0 1 1-16 0 8 8 0 0 1 16 0ZM8.5 13q3.5-3 7 0M9.5 10h.01M14.5 10h.01'],

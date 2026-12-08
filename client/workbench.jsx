@@ -1,6 +1,7 @@
 /** T3 Code 3-zone External Agent Workbench: Left Inbox (248px) | Center Smart Canvas | Right Inspector Drawer. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { classifyAgent, sortAgents, summarizeAttention } from '../shared/attention.js'
+import { createT, t } from './i18n.js'
 import { Ban, Btn, cleanAgentTitle, cpText, Dot, DshMarkdown, Empty, ensureStyles, errText, Field, Glyph, IconEngine, MRow, Pill, shortPath, Tabs, useObj } from './icons.jsx'
 import { AnsiScreen, InspectorDrawer } from './inspector.jsx'
 import { RunsSidebarList, RunsView } from './runs-view.jsx'
@@ -8,40 +9,40 @@ import { useFleetStore } from './store.js'
 
 const drafts = new Map()
 const SKEYS = new Set(['Enter', 'Backspace', 'Escape', 'Delete', 'Home', 'End', 'PageUp', 'PageDown'])
-const STAG = { 'needs-you': ['f-wn', '待确认'], running: ['f-ok', '运行中'], 'unread-done': ['f-ac', '新完成'] }
+const STAG = { 'needs-you': ['f-wn', 'nd'], running: ['f-ok', 'rn'], 'unread-done': ['f-ac', 'dn'] }
 const CHECK_CMD = 'herdr integration status && ls ~/.config/herdr/herdr.sock'
 const mapKey = (e) => e.ctrlKey && !e.metaKey && !e.altKey
   ? (e.key.length === 1 && /[a-z]/i.test(e.key) ? `ctrl+${e.key.toLowerCase()}` : (e.key === '[' || e.key === 'Escape' ? 'ctrl+[' : null))
   : e.key === 'Tab' ? (e.shiftKey ? 'shift+tab' : 'tab') : e.key.startsWith('Arrow') ? e.key.slice(5).toLowerCase() : SKEYS.has(e.key) ? e.key.toLowerCase() : null
 
-function OnboardingCard({ store, shortcutLabel, busy, onReconnect }) {
-  const [cp, setCp] = useState(false)
-  const copyCmd = () => void cpText(CHECK_CMD).then(() => { setCp(true); store.toast('已复制 Herdr 检测命令', 'ok'); setTimeout(() => setCp(false), 1600) }).catch(() => store.toast('剪贴板写入失败', 'err'))
+function OnboardingCard({ store, locale, shortcutLabel, busy, onReconnect }) {
+  const tr = createT(locale), [cp, setCp] = useState(false)
+  const copyCmd = () => void cpText(CHECK_CMD).then(() => { setCp(true); store.toast(tr('cpX', { x: 'Herdr CLI' }), 'ok'); setTimeout(() => setCp(false), 1600) }).catch(() => store.toast(tr('cpE'), 'err'))
   return (
     <div className="f-onb">
       <div className="f-r">
         <span className="f-onb-ic"><Glyph name="agents" size={18} /></span>
-        <div className="f-c"><strong className="f-onb-t">连接外部 Agent 工作台</strong><span className="f-m">T3 Code 极净审阅 × 零写入 DSH 外部工作区</span></div>
+        <div className="f-c"><strong className="f-onb-t">{tr('wot')}</strong><span className="f-m">{tr('wos')}</span></div>
       </div>
-      <p className="f-onb-p">实时接管本机或 SSH 远程 Herdr 托管的 Claude Code、Codex、AGY 与 Git Worktree 会话，支持原生对话流、双栏 Diff 审阅与一键提交。</p>
+      <p className="f-onb-p">{tr('wop')}</p>
       <ul className="f-onb-ul">
-        <li><span className="f-ok"><Glyph name="check" size={12} /></span><span>事件推送驱动 · 零轮询低延迟同步画面与状态</span></li>
-        <li><span className="f-ok"><Glyph name="check" size={12} /></span><span>双栏 Git Diff 审阅 · 逐文件还原与快捷提交</span></li>
-        <li><span className="f-ok"><Glyph name="check" size={12} /></span><span>严格零写入不变量 · 绝不触碰 DSH 会话与工作区库</span></li>
+        <li><span className="f-ok"><Glyph name="check" size={12} /></span><span>{tr('wo1')}</span></li>
+        <li><span className="f-ok"><Glyph name="check" size={12} /></span><span>{tr('wo2')}</span></li>
+        <li><span className="f-ok"><Glyph name="check" size={12} /></span><span>{tr('wo3')}</span></li>
       </ul>
       <div className="f-cmd">
         <code className="f-cwd f-tr f-g" title={CHECK_CMD}>{CHECK_CMD}</code>
-        <Btn icon xs title="复制检测命令" onClick={copyCmd}><Glyph name={cp ? 'check' : 'copy'} size={12} /></Btn>
+        <Btn icon xs title={tr('cp')} onClick={copyCmd}><Glyph name={cp ? 'check' : 'copy'} size={12} /></Btn>
       </div>
       <div className="f-r f-w">
-        <Btn pri disabled={busy} onClick={onReconnect}><Glyph name="refresh" size={12} />{busy ? '连接中…' : '重新连接'}</Btn>
-        <Btn onClick={() => store.openPalette({ view: 'settings' })}><Glyph name="settings" size={12} />打开设置 {shortcutLabel}</Btn>
+        <Btn pri disabled={busy} onClick={onReconnect}><Glyph name="refresh" size={12} />{busy ? tr('bs') : tr('wrc')}</Btn>
+        <Btn onClick={() => store.openPalette({ view: 'settings' })}><Glyph name="settings" size={12} />{tr('st')} {shortcutLabel}</Btn>
       </div>
     </div>
   )
 }
 
-function buildSections(agents, workspaces, seenMap, query) {
+function buildSections(agents, workspaces, seenMap, query, locale) {
   const q = query.trim().toLowerCase(), wsMap = new Map((workspaces || []).map((w) => [`${w.machineId}:${w.workspaceId}`, w])), needs = [], proj = new Map()
   for (const a of sortAgents(agents, seenMap)) {
     if (q && !`${a.title || ''} ${a.cwd || ''} ${a.workspaceName || ''} ${a.machineLabel || ''} ${a.family || ''}`.toLowerCase().includes(q)) continue
@@ -49,15 +50,15 @@ function buildSections(agents, workspaces, seenMap, query) {
     const key = `${a.machineId || 'local'}:${a.workspaceId || a.cwd || 'default'}`
     if (!proj.has(key)) {
       const ws = wsMap.get(`${a.machineId}:${a.workspaceId}`), br = ws?.worktree?.branch || a.worktree?.branch || '', wt = !!(ws?.worktree?.isLinkedWorktree || a.worktree?.isLinkedWorktree)
-      proj.set(key, { id: key, label: ws?.label || a.workspaceName || shortPath(a.cwd) || '默认工作区', tag: wt ? (br || 'WT') : (a.remote ? a.machineLabel : ''), items: [] })
+      proj.set(key, { id: key, label: ws?.label || a.workspaceName || shortPath(a.cwd) || t(locale, 'wdw'), tag: wt ? (br || 'WT') : (a.remote ? a.machineLabel : ''), items: [] })
     }
     proj.get(key).items.push(a)
   }
-  return [...(needs.length ? [{ id: 'needs-you', label: '需要你', warn: true, items: needs }] : []), ...proj.values()]
+  return [...(needs.length ? [{ id: 'needs-you', label: t(locale, 'nd'), warn: true, items: needs }] : []), ...proj.values()]
 }
 
 export function FleetWorkbench({ store, getUiWorkspace }) {
-  const snap = useFleetStore(store), { sdk } = store
+  const snap = useFleetStore(store), { sdk } = store, loc = snap.locale, tr = createT(loc)
   const [query, setQuery] = useState(''), [drawer, setDrawer] = useState(null), [menu, setMenu] = useState(0)
   const [rename, setRename] = useState(null), [rowRen, setRowRen] = useState(null), [armClose, setArmClose] = useState(null), [draft, setDraft] = useState('')
   const [ui, up] = useObj({ acting: false, err: '', ref: false, kbd: false, kval: '' })
@@ -72,7 +73,7 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
     const list = snap.runs.filter((r) => !q || `${r.title || ''} ${r.repoCwd || ''} ${r.baseRef || ''}`.toLowerCase().includes(q))
     return [...list.filter((r) => !r.archived), ...list.filter((r) => r.archived)]
   }, [snap.runs, query])
-  const sections = useMemo(() => buildSections(snap.agents, snap.workspaces, snap.seenMap, query), [snap.agents, snap.workspaces, snap.seenMap, query])
+  const sections = useMemo(() => buildSections(snap.agents, snap.workspaces, snap.seenMap, query, loc), [snap.agents, snap.workspaces, snap.seenMap, query, loc])
   const flat = useMemo(() => sections.flatMap((s) => s.items), [sections])
   const summary = useMemo(() => summarizeAttention(snap.agents, snap.seenMap), [snap.agents, snap.seenMap])
   const knownRunUid = Boolean(snap.selectedUid && snap.runs.some((r) => r.lanes?.some((l) => l.uid === snap.selectedUid)))
@@ -112,7 +113,7 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
     if (!uid || isRO) return false
     up({ acting: true, err: '' })
     try { const rev = frame?.revision ?? agent?.revision; await sdk.actHerdr({ uid, ...(chk && rev !== undefined ? { expectRevision: rev } : {}), ...p }); return true }
-    catch (e) { const m = e?.status === 409 ? '状态已变化，请重试' : errText(e); up({ err: m }); store.toast(m, 'err'); return false }
+    catch (e) { const m = e?.status === 409 ? tr('wsl') : errText(e); up({ err: m }); store.toast(m, 'err'); return false }
     finally { up({ acting: false }) }
   }
 
@@ -125,33 +126,29 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
   const focusOrAttach = async (target = agent) => {
     if (!target) return
     setMenu(0)
-    if (!target.remote) await run(async () => { await sdk.manageHerdr({ action: 'focus', uid: target.uid }); store.toast('已聚焦 Herdr 窗格', 'ok') })
-    else if (target.attachCommand) cpText(target.attachCommand).then(() => store.toast(`已复制：${target.attachCommand}`, 'ok')).catch(() => store.toast(target.attachCommand, 'info'))
+    if (!target.remote) await run(async () => { await sdk.manageHerdr({ action: 'focus', uid: target.uid }); store.toast(tr('okD', { x: tr('fc') }), 'ok') })
+    else if (target.attachCommand) cpText(target.attachCommand).then(() => store.toast(tr('cpX', { x: target.attachCommand }), 'ok')).catch(() => store.toast(target.attachCommand, 'info'))
   }
   const doRename = (targetUid, raw) => {
-    const n = String(raw || '').trim()
-    if (!n) return
-    void run(async () => { await sdk.manageHerdr({ action: 'rename', uid: targetUid, name: n }); await store.refreshHerdr(); store.toast(`已重命名为 ${n}`, 'ok') })
+    const x = String(raw || '').trim()
+    if (!x) return
+    void run(async () => { await sdk.manageHerdr({ action: 'rename', uid: targetUid, name: x }); await store.refreshHerdr(); store.toast(tr('okD', { x }), 'ok') })
   }
   const doClose = (targetUid) => {
     clearTimeout(armRef.current); setArmClose(null)
-    void run(async () => { await sdk.manageHerdr({ action: 'close-pane', uid: targetUid, confirmed: true }); await store.refreshHerdr(); store.toast('已关闭外部窗格', 'ok') })
+    void run(async () => { await sdk.manageHerdr({ action: 'close-pane', uid: targetUid, confirmed: true }); await store.refreshHerdr(); store.toast(tr('okD', { x: tr('wcp') }), 'ok') })
   }
-  const armRowClose = (targetUid) => {
-    clearTimeout(armRef.current)
-    setArmClose(targetUid)
-    armRef.current = setTimeout(() => setArmClose(null), 3200)
-  }
+  const armRowClose = (targetUid) => { clearTimeout(armRef.current); setArmClose(targetUid); armRef.current = setTimeout(() => setArmClose(null), 3200) }
   const doReconnect = async () => {
     up({ ref: true })
     const [r] = await Promise.all([store.refreshHerdr({ discover: '1' }), store.refreshRuns()])
     up({ ref: false })
-    store.toast(r?.localOnline ? '已连接本机 Herdr' : '未检测到本机 Herdr，请检查状态或配置 SSH', r?.localOnline ? 'ok' : 'info')
+    store.toast(r?.localOnline ? tr('wlo') : tr('wln'), r?.localOnline ? 'ok' : 'info')
   }
 
   return (
     <div className="f-root f-wb">
-      <aside className="f-inb" aria-label="外部 Agent 收件箱" onKeyDown={(e) => {
+      <aside className="f-inb" aria-label="Agent Inbox" onKeyDown={(e) => {
         if (rowRen || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return
         if (wbMode === 'runs') {
           if (!runOrder.length) return
@@ -166,21 +163,21 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
         if (n) store.watchAgent(n.uid)
       }}>
         <div className="f-bar sm">
-          <div className="f-sw"><Glyph name="search" size={12} /><input type="search" className="f-srch" placeholder={wbMode === 'runs' ? '搜索编排…' : '搜索 Agent…'} value={query} onChange={(e) => setQuery(e.target.value)} /></div>
-          {!isRO && <Btn icon title={wbMode === 'runs' ? '新建并行编排' : '新建 Agent / Worktree'} onClick={() => store.openPalette({ view: 'create', createMode: wbMode === 'runs' ? 'parallel' : 'single' })}><Glyph name="plus" size={14} /></Btn>}
-          <button type="button" className="f-k" title="命令面板" onClick={() => store.openPalette({ view: 'jump' })}>{snap.shortcutLabel}</button>
+          <div className="f-sw"><Glyph name="search" size={12} /><input type="search" className="f-srch" placeholder={tr('sr')} value={query} onChange={(e) => setQuery(e.target.value)} /></div>
+          {!isRO && <Btn icon title={wbMode === 'runs' ? tr('nr') : tr('pvn')} onClick={() => store.openPalette({ view: 'create', createMode: wbMode === 'runs' ? 'parallel' : 'single' })}><Glyph name="plus" size={14} /></Btn>}
+          <button type="button" className="f-k" title={tr('pl')} onClick={() => store.openPalette({ view: 'jump' })}>{snap.shortcutLabel}</button>
         </div>
         <div className="f-modebar">
-          <Tabs value={wbMode} onChange={store.setWbMode} items={[['threads', '会话'], ['runs', `编排${runCount > 0 ? ` (${runCount})` : ''}`]]} />
+          <Tabs value={wbMode} onChange={store.setWbMode} items={[['threads', tr('wtt')], ['runs', `${tr('wtr')}${runCount > 0 ? ` (${runCount})` : ''}`]]} />
         </div>
 
         {wbMode === 'runs' ? (
-          <RunsSidebarList runs={snap.runs} activeRunId={snap.activeRunId} query={query} isRO={isRO}
+          <RunsSidebarList runs={snap.runs} activeRunId={snap.activeRunId} query={query} isRO={isRO} locale={loc}
             onSelect={store.selectRun} onCreate={() => store.openPalette({ view: 'create', createMode: 'parallel' })} />
         ) : (
-        <div className="f-sc f-p1" role="listbox" aria-label="Agent 列表">
-          {!snap.herdrLoaded ? <Empty s="连接 Herdr…" />
-            : !sections.length ? <Empty t={snap.localOnline ? '暂无外部 Agent' : '本机 Herdr 未运行'} s={snap.localOnline ? '按 + 创建 Agent 或 Worktree' : '查看右侧引导或配置 SSH'} />
+        <div className="f-sc f-p1" role="listbox" aria-label={tr('wtt')}>
+          {!snap.herdrLoaded ? <Empty s={tr('ld')} />
+            : !sections.length ? <Empty t={snap.localOnline ? tr('wna') : `Herdr ${tr('of')}`} s={snap.localOnline ? tr('wah') : tr('woh')} />
               : sections.map((sec) => (
                 <div key={sec.id} className="f-sec">
                   <div className={`f-shd${sec.warn ? ' w' : ''}`}>
@@ -203,11 +200,11 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
                             <div className="f-r f-it-top">
                               <Dot s={st} /><IconEngine family={a.family} size={13} /><span className="f-itt f-tr" title={a.title || a.paneId}>{cleanAgentTitle(a)}</span>
                               <div className="f-iacts" onClick={(e) => e.stopPropagation()}>
-                                <Btn icon xs title={a.remote ? '复制 attach' : '聚焦 Herdr 窗格'} onClick={() => void focusOrAttach(a)}><Glyph name="focus" size={11} /></Btn>
-                                {!isRO && <Btn icon xs title="改名" onClick={() => setRowRen({ uid: a.uid, v: a.title || cleanAgentTitle(a) })}><Glyph name="edit" size={11} /></Btn>}
+                                <Btn icon xs title={a.remote ? tr('at') : tr('fc')} onClick={() => void focusOrAttach(a)}><Glyph name="focus" size={11} /></Btn>
+                                {!isRO && <Btn icon xs title={tr('rm')} onClick={() => setRowRen({ uid: a.uid, v: a.title || cleanAgentTitle(a) })}><Glyph name="edit" size={11} /></Btn>}
                                 {!isRO && (armed
-                                  ? <button type="button" className="f-cbtn" onClick={() => doClose(a.uid)}>确认</button>
-                                  : <Btn icon xs title="关闭窗格" onClick={() => armRowClose(a.uid)}><Glyph name="close" size={11} /></Btn>)}
+                                  ? <button type="button" className="f-cbtn" onClick={() => doClose(a.uid)}>{tr('ok')}</button>
+                                  : <Btn icon xs title={tr('wcp')} onClick={() => armRowClose(a.uid)}><Glyph name="close" size={11} /></Btn>)}
                               </div>
                             </div>
                             <div className="f-is">
@@ -215,7 +212,7 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
                                 {isWt && <span className="f-wt">WT</span>}
                                 {br ? <span className="f-br f-tr" title={br}>{br}</span> : <span className="f-tr">{shortPath(a.cwd) || a.paneId}</span>}
                               </span>
-                              {tag ? <span className={tag[0]}>{tag[1]}</span> : a.remote ? <span className="f-tag">SSH</span> : null}
+                              {tag ? <span className={tag[0]}>{tr(tag[1])}</span> : a.remote ? <span className="f-tag">SSH</span> : null}
                             </div>
                           </>
                         )}
@@ -228,10 +225,10 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
         )}
 
         <div className="f-if">
-          <span className="f-r f-tr"><Dot s={snap.localOnline ? 'running' : 'idle'} /><span className="f-tr">{wbMode === 'runs' ? `${runCount} 编排` : snap.localOnline ? `${summary.total} 会话` : '本机离线'}</span>{isRO && <span className="f-tag">只读</span>}</span>
+          <span className="f-r f-tr"><Dot s={snap.localOnline ? 'running' : 'idle'} /><span className="f-tr">{wbMode === 'runs' ? tr('wrn', { n: runCount }) : snap.localOnline ? tr('wtn', { n: summary.total }) : tr('of')}</span>{isRO && <span className="f-tag">{tr('ro')}</span>}</span>
           <div className="f-r">
-            <Btn icon title="刷新" disabled={ui.ref} onClick={() => void doReconnect()}><Glyph name="refresh" size={12} /></Btn>
-            <Btn icon title="设置" onClick={() => store.openPalette({ view: 'settings' })}><Glyph name="settings" size={12} /></Btn>
+            <Btn icon title={tr('rf')} disabled={ui.ref} onClick={() => void doReconnect()}><Glyph name="refresh" size={12} /></Btn>
+            <Btn icon title={tr('st')} onClick={() => store.openPalette({ view: 'settings' })}><Glyph name="settings" size={12} /></Btn>
           </div>
         </div>
       </aside>
@@ -241,8 +238,8 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
           <RunsView store={store} snap={snap} isRO={isRO} drawer={drawer} inspectedUid={uid}
             onOpenLane={(l) => { if (l?.uid) { store.watchAgent(l.uid); store.setWbMode('threads') } }}
             onDiffLane={onDiffLane} />
-        ) : offlineEmpty ? <OnboardingCard store={store} shortcutLabel={snap.shortcutLabel} busy={ui.ref} onReconnect={() => void doReconnect()} />
-          : !uid ? <Empty t="选择一个外部 Agent" s="已绑定展示对话流；未绑定点击即接管终端。" /> : (
+        ) : offlineEmpty ? <OnboardingCard store={store} locale={loc} shortcutLabel={snap.shortcutLabel} busy={ui.ref} onReconnect={() => void doReconnect()} />
+          : !uid ? <Empty t={tr('wpt')} s={tr('wps')} /> : (
           <>
             <header className="f-bar">
               <div className="f-r f-hd-l">
@@ -260,25 +257,25 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
                   <Glyph name="diff" size={12} />Diff{diffN > 0 && <span className="f-dpill">· {diffN}</span>}
                 </Btn>
                 <Btn on={drawer === 'judge'} onClick={() => setDrawer((d) => (d === 'judge' ? null : 'judge'))}>
-                  <Glyph name="shield" size={12} />审查
+                  <Glyph name="shield" size={12} />{tr('jg')}
                 </Btn>
                 <Btn on={drawer === 'timeline'} onClick={() => setDrawer((d) => (d === 'timeline' ? null : 'timeline'))}>
-                  <Glyph name="history" size={12} />回溯
+                  <Glyph name="history" size={12} />{tr('rw')}
                 </Btn>
                 <Btn on={drawer === 'terminal'} onClick={() => setDrawer((d) => (d === 'terminal' ? null : 'terminal'))}>
-                  <Glyph name="terminal" size={12} />终端
+                  <Glyph name="terminal" size={12} />{tr('tm')}
                 </Btn>
                 <div className="f-rel" ref={mRef}>
-                  <Btn icon aria-label="更多操作" onClick={() => setMenu((m) => (m ? 0 : 1))}><Glyph name="more" size={14} /></Btn>
+                  <Btn icon aria-label={tr('wmr')} onClick={() => setMenu((m) => (m ? 0 : 1))}><Glyph name="more" size={14} /></Btn>
                   {menu > 0 && (
                     <div className="f-pop" role="menu">
                       {[
-                        [agent?.remote ? '复制 attach' : 'Herdr 聚焦', () => void focusOrAttach(agent)],
-                        ['导入 DSH', () => { setMenu(0); up({ acting: true }); void run(async () => { const r = await sdk.importHerdr({ uid }); if (r?.binding) { store.upsertBinding(r.binding); getUiWorkspace()?.openSession?.(r.binding.sessionId); store.toast('已导入至 DSH 会话', 'ok', { label: '打开会话', run: () => getUiWorkspace()?.openSession?.(r.binding.sessionId) }) } }).finally(() => up({ acting: false })) }, ui.acting],
+                        [agent?.remote ? tr('at') : tr('fc'), () => void focusOrAttach(agent)],
+                        [tr('wid'), () => { setMenu(0); up({ acting: true }); void run(async () => { const r = await sdk.importHerdr({ uid }); if (r?.binding) { store.upsertBinding(r.binding); getUiWorkspace()?.openSession?.(r.binding.sessionId); store.toast(tr('okD', { x: tr('wid') }), 'ok', { label: tr('op'), run: () => getUiWorkspace()?.openSession?.(r.binding.sessionId) }) } }).finally(() => up({ acting: false })) }, ui.acting],
                         ...(!isRO ? [
-                          ['改名', () => { setMenu(0); setRename(agent?.title || '') }],
-                          ['中断 (Ctrl+C)', () => { setMenu(0); void act({ kind: 'keys', keys: ['ctrl+c'] }, false).then((ok) => ok && store.toast('已发送中断信号 (Ctrl+C)', 'info')) }],
-                          [menu === 2 ? '确认关闭窗格' : '关闭窗格…', () => (menu === 2 ? (setMenu(0), doClose(uid)) : setMenu(2)), false, true],
+                          [tr('rm'), () => { setMenu(0); setRename(agent?.title || '') }],
+                          [tr('wcc'), () => { setMenu(0); void act({ kind: 'keys', keys: ['ctrl+c'] }, false).then((ok) => ok && store.toast(tr('snX', { x: 'Ctrl+C' }), 'info')) }],
+                          [menu === 2 ? tr('okX', { x: tr('wcp') }) : `${tr('wcp')}…`, () => (menu === 2 ? (setMenu(0), doClose(uid)) : setMenu(2)), false, true],
                         ] : []),
                       ].map(([lbl, fn, dis, err]) => <MRow key={lbl} disabled={!!dis} err={!!err} onClick={fn}>{lbl}</MRow>)}
                     </div>
@@ -290,17 +287,17 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
             <Ban err={ui.err} />
 
             <div ref={scRef} className={isBound ? 'f-sc f-p3' : 'f-c f-g f-p2 f-ovh'}>
-              {snap.frameLoading && !frame ? <Empty s="读取会话…" />
-                : frame?.ok === false ? <Empty t={frame.error || '外部 Agent 不可用'} s="检查连接或刷新重试" />
+              {snap.frameLoading && !frame ? <Empty s={tr('ld')} />
+                : frame?.ok === false ? <Empty t={frame.error || tr('wua')} s={tr('wck')} />
                   : isBound ? (
                     <div className="f-st">
-                      {!turns.length ? <Empty s="会话已绑定 · 发送消息开始交互" /> : turns.map((t, i) => (
-                        <div key={i} className={`f-msg${t.role === 'user' ? ' u' : ''}`}>
-                          {t.role === 'user' ? <div className="f-bub">{t.text}</div> : (
+                      {!turns.length ? <Empty s={tr('wbe')} /> : turns.map((tItem, i) => (
+                        <div key={i} className={`f-msg${tItem.role === 'user' ? ' u' : ''}`}>
+                          {tItem.role === 'user' ? <div className="f-bub">{tItem.text}</div> : (
                             <div className="f-c">
-                              {t.reasoning && <details className="f-fold"><summary>思考过程</summary><div className="f-fb f-pre">{t.reasoning}</div></details>}
-                              {t.tools?.length > 0 && <details className="f-fold"><summary>已执行 {t.tools.length} 项工具</summary><div className="f-fb">{t.tools.map((tl, j) => <div key={j} className="f-tl"><code>{tl.name}</code>{tl.summary && <span className="f-tr">{String(tl.summary).slice(0, 72)}</span>}</div>)}</div></details>}
-                              {t.text && <div className="f-md"><DshMarkdown text={t.text} /></div>}
+                              {tItem.reasoning && <details className="f-fold"><summary>{tr('wrs')}</summary><div className="f-fb f-pre">{tItem.reasoning}</div></details>}
+                              {tItem.tools?.length > 0 && <details className="f-fold"><summary>{tr('wtl', { n: tItem.tools.length })}</summary><div className="f-fb">{tItem.tools.map((tl, j) => <div key={j} className="f-tl"><code>{tl.name}</code>{tl.summary && <span className="f-tr">{String(tl.summary).slice(0, 72)}</span>}</div>)}</div></details>}
+                              {tItem.text && <div className="f-md"><DshMarkdown text={tItem.text} locale={loc} /></div>}
                             </div>
                           )}
                         </div>
@@ -309,26 +306,26 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
                   ) : (
                     <div className={`f-tm${ui.kbd ? ' k' : ''}`} onClick={() => setKbd(true)}>
                       <div className="f-tbar" onClick={(e) => e.stopPropagation()}>
-                        <span className="f-r f-tr"><Dot s={ui.kbd ? 'running' : 'idle'} /><span className="f-m f-tr">{isRO ? '只读终端视图' : ui.kbd ? '键盘已接管 · Esc 直通 · Ctrl+Shift+Esc 释放' : '点击终端画面接管键盘输入'}</span></span>
-                        {!isRO && <Pill on={ui.kbd} onClick={() => setKbd(!ui.kbd)}>{ui.kbd ? '释放键盘' : '接管键盘'}</Pill>}
+                        <span className="f-r f-tr"><Dot s={ui.kbd ? 'running' : 'idle'} /><span className="f-m f-tr">{isRO ? tr('ro') : ui.kbd ? tr('wkn') : tr('wkf')}</span></span>
+                        {!isRO && <Pill on={ui.kbd} onClick={() => setKbd(!ui.kbd)}>{ui.kbd ? tr('wkr') : tr('wkc')}</Pill>}
                       </div>
-                      <input ref={(el) => { k.current.el = el }} type="text" className="f-ks" aria-label="终端键盘输入" disabled={isRO} value={ui.kval}
+                      <input ref={(el) => { k.current.el = el }} type="text" className="f-ks" aria-label={tr('tm')} disabled={isRO} value={ui.kval}
                         onFocus={() => !isRO && up({ kbd: true })} onBlur={() => setKbd(false)}
                         onCompositionStart={() => { k.current.comp = true }}
-                        onCompositionEnd={(e) => { k.current.comp = false; const t = e.data || e.currentTarget.value; up({ kval: '' }); if (t) pushK(t) }}
+                        onCompositionEnd={(e) => { k.current.comp = false; const txt = e.data || e.currentTarget.value; up({ kval: '' }); if (txt) pushK(txt) }}
                         onChange={(e) => { const v = e.target.value; if (k.current.comp) { up({ kval: v }); return } up({ kval: '' }); if (v) pushK(v) }}
                         onPaste={(e) => { const c = e.clipboardData?.getData('text'); if (c) { e.preventDefault(); flushK(); enq({ kind: 'text', text: c }) } }}
                         onKeyDown={(e) => { if (k.current.comp) return; if (e.ctrlKey && e.shiftKey && e.key === 'Escape') { e.preventDefault(); setKbd(false); return } const mk = mapKey(e); if (mk) { e.preventDefault(); flushK(); enq({ kind: 'keys', keys: [mk] }) } }}
                       />
-                      <AnsiScreen text={frame?.screen || ''} />
-                      {frame?.truncated && <div className="f-m">可见屏快照 · 完整滚动请聚焦 Herdr</div>}
+                      <AnsiScreen text={frame?.screen || ''} locale={loc} />
+                      {frame?.truncated && <div className="f-m">{tr('wtu')}</div>}
                     </div>
                   )}
             </div>
 
             {opts.length > 0 && (
-              <div className="f-ap" role="region" aria-label="审批">
-                <strong>{frame?.approval?.question || frame?.approvalQuestion || '等待确认操作'}</strong>
+              <div className="f-ap" role="region" aria-label={tr('wap')}>
+                <strong>{frame?.approval?.question || frame?.approvalQuestion || tr('wap')}</strong>
                 <div className="f-r f-w">{opts.map((o) => <Btn key={o.key} pri={!o.danger} err={o.danger} disabled={isRO || ui.acting} onClick={() => void act({ kind: 'answer', keys: o.sendKeys || [o.key, 'enter'] }, true)}>{o.key}. {o.label}</Btn>)}</div>
               </div>
             )}
@@ -337,14 +334,14 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
               <div className="f-comp">
                 <div className="f-cbox">
                   <textarea className="f-cin" rows={2} disabled={isRO || ui.acting}
-                    placeholder={isRO ? '只读观察模式' : '回复外部 Agent…'} value={draft}
+                    placeholder={isRO ? tr('ro') : tr('wrp')} value={draft}
                     onChange={(e) => { const v = e.target.value; setDraft(v); if (uid) { if (v) drafts.set(uid, v); else drafts.delete(uid) } }}
                     onCompositionStart={() => { k.current.dComp = true }} onCompositionEnd={() => { k.current.dComp = false }}
                     onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !k.current.dComp) { e.preventDefault(); void sendPrompt() } }}
                   />
                   <div className="f-cfoot">
-                    <span className="f-m">{isRO ? '只读观察' : 'Enter 发送 · Shift+Enter 换行'}</span>
-                    <Btn pri disabled={isRO || ui.acting || !draft.trim()} onClick={() => void sendPrompt()}>{ui.acting ? '发送中…' : '发送'}</Btn>
+                    <span className="f-m">{isRO ? tr('ro') : tr('weh')}</span>
+                    <Btn pri disabled={isRO || ui.acting || !draft.trim()} onClick={() => void sendPrompt()}>{ui.acting ? tr('bs') : tr('sn')}</Btn>
                   </div>
                 </div>
               </div>
@@ -353,7 +350,7 @@ export function FleetWorkbench({ store, getUiWorkspace }) {
         )}
       </main>
 
-      <InspectorDrawer mode={drawer} uid={uid} agent={agent} frame={frame} sdk={sdk} store={store} isRO={isRO} presets={snap.presets} diffFocus={snap.diffFocus} runContext={runContext} onSwitchMode={setDrawer} onClose={() => setDrawer(null)} onFocusOrAttach={() => focusOrAttach(agent)} />
+      <InspectorDrawer mode={drawer} uid={uid} agent={agent} frame={frame} sdk={sdk} store={store} locale={loc} isRO={isRO} presets={snap.presets} diffFocus={snap.diffFocus} runContext={runContext} onSwitchMode={setDrawer} onClose={() => setDrawer(null)} onFocusOrAttach={() => focusOrAttach(agent)} />
     </div>
   )
 }
