@@ -24,11 +24,11 @@ function checkPack() {
   const [pack] = JSON.parse(run('npm', ['pack', '--dry-run', '--json'], true))
   const paths = new Set(pack.files.map(entry => entry.path))
   for (const name of ['bin/dsh-fleet.mjs', 'client.js', 'client/styles.css', 'index.js', 'server/index.js',
-    'server/doctor.js', 'server/license.js', 'shared/attention.js', 'shared/transcript-decoder.js', 'cordis.patch.yml', 'icon.svg', 'README.md', 'CHANGELOG.md']) {
+    'server/doctor.js', 'server/license.js', 'shared/attention.js', 'shared/transcript-decoder.js', 'cordis.patch.yml', 'icon.svg', 'README.md', 'README.zh-CN.md', 'CHANGELOG.md']) {
     assert.ok(paths.has(name), `npm package missing ${name}`)
   }
   assert.ok([...paths].some(name => name.startsWith('docs/')), 'npm package missing docs/')
-  for (const name of paths) assert.doesNotMatch(name, /^(?:site|test|scratch)\//)
+  for (const name of paths) assert.doesNotMatch(name, /^(?:site|test|scratch|\.github)\//)
   console.log(`npm pack: ${pack.files.length} files, ${pack.unpackedSize} unpacked bytes`)
 }
 

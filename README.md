@@ -1,68 +1,87 @@
 # dsh-fleet
 
-在 DeepSeek Shell Host (DSH) 的同一段对话里切换原生模型、Antigravity、Claude Code、Codex 或 OpenCode。在外部 Agent 工作台把任务拆到 **1–6 个 Git worktree**，从一个看板查看谁在运行、谁在等审批，再打开对应泳道的 diff，提交改动或创建 PR。
+English | [简体中文](README.zh-CN.md)
 
-**v0.6.0** 的发行合约加入 CLI 安装、八项本地诊断、离线商业授权和独立展示站。Community 可使用本地对话、并行编排和 Git 工作流。Pro/Team 增加组织标识、席位信息和优先支持标识。发行验收进度见 [路线图](docs/ROADMAP.md)。
+A plugin for **DeepSeek Shell Host (DSH)** that combines **4.9 ms in-place ACP engine switching** (native DSH, Antigravity, Claude Code, Codex, OpenCode) with a **1–6 lane isolated Git worktree control plane**—complete with Best-of-N Arena racing, read-only cross-model Judge reviews, syntax-highlighted Split Diff with inline comments, per-turn Git checkpoint rewind, bilingual EN/ZH UI, and redacted shareable Run Receipt Cards.
 
-## 在测试 profile 开始
+**Try it in 30 seconds (no install required):** [Live Interactive Playground](https://yeisme.github.io/dsh-fleet/) — switch engines in place, trigger File-Lease Collision Radar, judge a Best-of-N Arena, send inline diff review comments, and rewind a Git checkpoint directly in your browser.
 
-以下命令适用于**已获取的 v0.6.0 包**。在包的持久安装目录运行，使用已初始化的 DSH Web 测试 profile，先核对 dry-run 给出的路径。生产 3081 与测试 3082 各用独立的 DSH home。
+## Quickstart
+
+Requires **Node.js 22+**, an initialized **DSH** web profile, and at least one ACP adapter (or **Herdr v22** for multi-lane external worktrees). Keep staging (`~/.dsh-test`, port `3082`) separate from production (`~/.dsh`, port `3081`).
+
+```sh
+# 1-liner: register dsh-fleet into a staging DSH web profile and run all 8 read-only diagnostics
+DSH_HOME="$HOME/.dsh-test" npx dsh-fleet install --profile web && DSH_HOME="$HOME/.dsh-test" npx dsh-fleet doctor
+```
+
+Or run step-by-step with a dry-run preview and license check:
 
 ```sh
 export DSH_HOME="$HOME/.dsh-test"
 npx dsh-fleet --version
 npx dsh-fleet install --dry-run --profile web
 npx dsh-fleet install --profile web
+pnpm --dir "$DSH_HOME/profiles/web" install
 npx dsh-fleet doctor
 npx dsh-fleet license status
 ```
 
-按 Web profile 的方式解析新依赖并在 3082 重新加载。登录后读取 `/plugin/fleet/health`，确认版本为 `0.6.0` 且 `dataDir` 位于测试 home。商业用户可通过 `npx dsh-fleet license activate "$fleet_license_key"` 激活已签发的 token。包获取、密钥输入、SSH 及回滚的完整命令见 [部署手册](docs/DEPLOYMENT.md)。
+Reload DSH on `127.0.0.1:3082`, sign in, and verify `/plugin/fleet/health` reports `"version": "0.7.1"` with `dataDir` under `$DSH_HOME/fleet-v2`. Full tarball installation, `.worktreeinclude` isolation, SHA-256 repo hooks, SSH ControlMaster, and rollback instructions are in [Deployment & Rollback](docs/DEPLOYMENT.md).
 
-## 三个常用入口
+## What v0.7 Ships
 
-| 想完成的工作 | 在 DSH 里的操作 |
+| Capability | Engineering Design |
 | --- | --- |
-| 在原对话继续工作 | 打开模型菜单或顶栏引擎徽标，选择已安装的 ACP 引擎。在支持的 AGY 模型下可以单独调节推理强度。旧版只读会话可通过 Handoff 分叉。 |
-| 多路并行开发 | 命令面板 → 新建 → 多路并行编排。指定仓库和每路任务，在「编排」中查看运行、离线和待审批状态。广播会发给在线目标，包括 shell 窗格。 |
-| 审阅与交付 | 打开泳道的 Diff 查看逐文件增删和补丁。提交会暂存该 worktree 的全部变更。Push、创建 PR 和文件还原需要显式确认。 |
+| **4.9 ms In-Place ACP Switching** | Switch native DSH models, Antigravity (dual-level base model + reasoning effort), Claude Code, Codex, or OpenCode inside the same conversation without changing global defaults. Backed by a warm stdio JSON-RPC pool, cached catalogs, portable JSON/Markdown export, delta handoff reconciliation, and explicit session fork. |
+| **1–6 Lane Zero-Conflict Worktree Isolation** | Launch parallel lanes on linked Git worktrees with `.worktreeinclude` safe sync (`realpathSync` confined, 64 files / 10 MiB / 32 MiB caps), deterministic lane ports & Compose prefixes (`.dsh-fleet.lane.env` `0600`, auto-added to Git `info/exclude`), macOS APFS Copy-on-Write (`@cow:` via `cp -cR`, `shell: false`), SHA-256 trusted `.dsh-fleet.json` hooks, and a 15 s **File-Lease Collision Radar** pushed over the single SSE stream. |
+| **Best-of-N Arena & Read-Only Cross-Model Judge** | Race 2–6 engines against one shared prompt (`mode: "arena"`), run confirmed argv batch verification (`POST /herdr/runs/:id/verify`, concurrency 3, `shell: false`), and invoke an independent **Cross-Model Judge** (`POST /herdr/judge`) in an isolated read-only ACP pool (`::ro::`, `writeTextFile: false`, every permission prompt rejected). Send findings back to the lane in one click or run confirmed `adopt-winner` cleanup on losing worktrees. |
+| **Syntax/Split/Inline-Comment Diff & Per-Turn Rewind** | Zero-dependency React syntax tokenizer (no `dangerouslySetInnerHTML`), `Unified \| Split` diff view, clickable line-level inline comments dispatched back to the lane via `/herdr/act`, one-click Commit / Push / PR, whitelisted **Open in IDE** (`cursor`, `code`, `zed` via server-resolved `uid`), and zero-pollution **Git Checkpoints** (`git write-tree` on a temp `GIT_INDEX_FILE` with a 5 s / 500-file / 50 MiB circuit-breaker and mandatory automatic `pre-rewind` safety backup). |
+| **Bilingual EN/ZH UI & Redacted Receipt Card** | Instant English / Chinese toggle in `⌘K → Settings` (auto-detected from host/browser locale, zero page reload) and an `840×440` Obsidian Dark SVG/PNG **Run Receipt Card** exporting aggregate metrics (lane count, engine mix, elapsed time, diff totals, verify ratio, zero-collision badge) with strict redaction: zero filesystem paths, repo URLs, secrets, prompts, or code snippets. |
 
-## 基准与边界
+## Verified Benchmarks & Engineering Budgets
 
-| 项目 | 实测或实现依据 |
+Measured on merged v0.7.0 `main` (`7e49249`) and enforced continuously by `bun run check`, `bun run test`, and `bun run release:check`:
+
+| Metric | Measured Baseline | v0.7 Budget / Invariant |
+| --- | --- | --- |
+| Optimistic engine switch (DSH ↔ AGY) | **4.9 ms** (selection switch, `a4e08be`) | Selection latency only; model first-token latency timed separately |
+| 100-item AGY history query | **3.79 ms cold / 1.51 ms warm** (`a4e08be`) | Indexed mtime scan; live ACP query opt-in (`live=1`) |
+| Built client bundle (`client.js`) | **165,409 B** (`7e49249`) | Soft budget **≤ 180,000 B** (hard builder cap `256,000 B`) |
+| Stylesheet (`client/styles.css`) | **22,552 B** (`7e49249`) | **≤ 24,576 B**, zero `backdrop-filter`, zero native `<select>`, zero UI emoji |
+| Core source (`bin + server + client + shared`) | **8,562 LOC** (`7e49249`) | **≤ 9,800 LOC** (`bin` 130, `server` 5,343, `client` 2,702, `shared` 387) |
+| Automated verification | **38+ tests passing** (38/38 on `7e49249`) | 100% pass across ACP, Herdr, isolation/judge/rewind, CLI/license & hygiene suites |
+| Live transport & isolation | **1** SSE stream / tab · **0** DSH DB writes | **0** `server/acp/*` imports in `server/herdr/*` (`shared/transcript-decoder.js`), **100%** `shell: false` |
+
+Every `/plugin/fleet/*` route is protected by DSH `connection.requestRejection` (HTTP 403 on unauthorized requests) and a 64 KiB JSON body cap. All Git, `gh`, SSH, IDE, `cp -cR`, hook, and verify subprocesses execute strictly with explicit argv arrays and `shell: false`.
+
+## Keyboard Shortcuts & Slash Commands
+
+| Entry | Behavior |
 | --- | --- |
-| 乐观引擎切换 | DSH ↔ AGY **4.9 ms**，记录于 `a4e08be`。该值衡量选择切换；模型首个回复另外计时。 |
-| 100 条 AGY 历史 | **冷查 3.79 ms，热查 1.51 ms**，同一历史基准。 |
-| 客户端 | v0.6.0 实测 `client.js` **125,872 B**、CSS **17,714 B**；核心源码 **6,964 行**（含 CLI、体检与离线授权）。 |
-| 实时更新 | 每个标签页一条复用 SSE。观察窗格共享 watcher，最后一个观察者退出即释放。 |
+| `⌘K` / `Ctrl+K` | Open Command Palette (jump, inbox, create parallel/arena run, import, handoff, settings, EN/ZH language toggle). |
+| `↑` / `↓`, `Enter` | Navigate Inbox or Jump results; `Enter` executes. In composer: `Enter` sends, `Shift+Enter` inserts newline. |
+| `Esc` / `Ctrl+Shift+Esc` | Dismiss overlays or cancel rename; `Ctrl+Shift+Esc` releases terminal keyboard capture. |
+| `/fleet-import [query]` | Search external history or upload portable JSON, JSONL, Markdown, or text (up to 2 MiB). |
+| `/fleet-handoff` | Export portable JSON/Markdown, build a 12 KiB handoff summary, fork, or dispatch to local AGY. |
+| `/fleet-engine <agy\|claude\|codex\|opencode\|dsh>` | Switch the current conversation engine in place or fork from a read-only legacy session. |
 
-Herdr 窗格操作不写 DSH 会话或工作区数据库。宿主鉴权保护全部 Fleet HTTP 路由。Git/SSH/ACP 子进程用独立参数启动；外部 pane 输入按 UID 限流，过期 revision 返回 409。查看本次发行的预算、已知边界和验收条件，可参阅 [技术规格](docs/SPEC.md)。
+## Documentation Map
 
-## 快捷键与斜杠命令
-
-| 入口 | 用途 |
+| Document | Purpose |
 | --- | --- |
-| `⌘K` / `Ctrl+K` | 打开命令面板。Web 宿主注册的备用组合键依冲突检测选择 Primary+Shift+K/J/E。 |
-| `↑` / `↓`，`Enter` | 浏览 Inbox 或 Jump 列表；Enter 执行选项。在输入框中 Enter 发送，Shift+Enter 换行。 |
-| `Esc` / `Ctrl+Shift+Esc` | 关闭浮层或取消改名；后一个组合键释放终端键盘捕获。 |
-| `/fleet-import [关键词]` | 查找历史，预览或导入 JSON、JSONL、Markdown 和文本，上传上限 2 MiB。 |
-| `/fleet-handoff` | 导出便携 JSON/Markdown、生成 12 KiB 交接摘要、分叉或派发给本机 AGY。 |
-| `/fleet-engine <agy\|claude\|codex\|opencode\|dsh>` | 切换当前对话引擎或从旧会话分叉。 |
+| [Technical Specification](docs/SPEC.md) | Complete REST/SSE wire contracts (including all 7 v0.7 endpoints), Arena/Isolation/Judge/Checkpoint semantics, threat model, and verification gates |
+| [Architecture](docs/ARCHITECTURE.md) | Process topology, strict 0-import module boundary, storage ownership, and measured size baselines |
+| [Deployment & Rollback](docs/DEPLOYMENT.md) | Staging install, `.worktreeinclude`, SHA-256 trusted `.dsh-fleet.json` hooks, SSH ControlMaster, v0.7 checklist, and rollback |
+| [Roadmap](docs/ROADMAP.md) | Delivered milestones (`v0.2`–`v0.7.1`) and post-v0.7 plan (`v0.8.0` ACP v2, `v0.9.0` Mobile PWA/IM, `v1.0.0 GA`) |
+| [Changelog](CHANGELOG.md) | Versioned history of features, fixes, and commit references |
 
-## 文档与展示站
-
-| 文档 | 适合何时查阅 |
-| --- | --- |
-| [技术规格](docs/SPEC.md) | 接入 REST/SSE、实现 CLI 或核对授权及安全边界 |
-| [架构](docs/ARCHITECTURE.md) | 了解宿主、ACP 进程、Herdr 事件和数据的所有者 |
-| [部署与回滚](docs/DEPLOYMENT.md) | 安装、doctor、远程 Herdr、GitHub CLI 或故障排查 |
-| [路线图](docs/ROADMAP.md) | 查验版本里程碑和 v1.0 GA 准备情况 |
-| [变更日志](CHANGELOG.md) | 按版本追溯功能和修复的提交 |
-
-独立展示站使用真实的 3082 工作台截图，已部署至 [dsh-fleet 在线展示站](https://yeisme.github.io/dsh-fleet/)。如需本地预览，从仓库根目录启动静态服务并打开 [site/ 本地展示站](http://127.0.0.1:4173/)。
+To preview the interactive showcase site locally from a source checkout:
 
 ```sh
 python3 -m http.server 4173 --bind 127.0.0.1 --directory site
 ```
 
-插件代码采用 MIT 许可。授权文件描述商业支持权益。
+## License
+
+Plugin source code is released under the **MIT License**. All core ACP switching, parallel worktree orchestration, Arena, Cross-Model Judge, Diff/Rewind, and bilingual workflows are open with no paywall. An optional offline Ed25519 license layer (`DSHF1`) is included for teams requiring organization attribution, seat metadata, and priority support agreements.

@@ -256,7 +256,7 @@ test('authenticated doctor and offline license routes return effective status an
   assert.deepEqual((await request('GET', 'license')).json, active.json)
   const report = await request('GET', 'doctor')
   assert.equal(report.status, 200)
-  assert.equal(report.json.version, '0.7.0')
+  assert.equal(report.json.version, '0.7.1')
   assert.equal(report.json.overall, 'fail') // web profile missing
   assert.equal(report.json.checks.find(c => c.id === 'license').detail, 'team (active)')
   assert.deepEqual((await request('POST', 'license', { action: 'clear' })).json, initial.json)
@@ -264,7 +264,7 @@ test('authenticated doctor and offline license routes return effective status an
   assert.equal((await request('POST', 'license', { key })).status, 403)
 })
 
-test('server/index.js enforces 403 auth, health 0.7.0, telemetry/pool/reset-thread/herdr-git/runs/v07 routes, multiplexed SSE + watch isolation + 0 lease on close, and /fleet-* commands (zero /export)', async () => {
+test('server/index.js enforces 403 auth, health 0.7.1, telemetry/pool/reset-thread/herdr-git/runs/v07 routes, multiplexed SSE + watch isolation + 0 lease on close, and /fleet-* commands (zero /export)', async () => {
   const dir = makeTempDir('df-v04-srv-')
   const repoDir = path.join(dir, 'repo')
   fs.mkdirSync(repoDir, { recursive: true })
@@ -368,7 +368,7 @@ test('server/index.js enforces 403 auth, health 0.7.0, telemetry/pool/reset-thre
     const health0 = await httpJson(baseUrl, 'GET', '/plugin/fleet/health')
     assert.equal(health0.status, 200)
     assert.equal(health0.json.ok, true)
-    assert.equal(health0.json.version, '0.7.0')
+    assert.equal(health0.json.version, '0.7.1')
     assert.equal(health0.json.activeViewports, 0)
     const doctor = await httpJson(baseUrl, 'GET', '/plugin/fleet/doctor')
     assert.equal(doctor.status, 200)
@@ -548,9 +548,9 @@ function listSourceFiles(dir, exts) {
   return out
 }
 
-test('v0.7.0 bundle, CSS, VM sandbox, client hygiene, and 9,800 core plugin LOC budget', () => {
+test('v0.7.1 bundle, CSS, VM sandbox, client hygiene, and 9,800 core plugin LOC budget', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '0.7.0')
+  assert.equal(pkg.version, '0.7.1')
   assert.equal((pkg.dsh?.client?.inject || []).includes('@deepseek-ai/dsh-client-resources'), false, 'must remove legacy dsh-client-resources inject')
 
   for (const legacyDir of ['client/acp', 'client/companion', 'client/herdr', 'client/ui', 'client/sdk']) {

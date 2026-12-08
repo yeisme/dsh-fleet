@@ -1,8 +1,8 @@
 {
   "name": "dsh-fleet",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "type": "module",
-  "description": "Commercial DSH plugin: Cindy-grade 0ms ACP conversations, parallel multi-lane Worktree Fleet Run Board, T3 Code Git Diff review with one-click Commit/Push/PR, and live diagnostics.",
+  "description": "DSH plugin for 4.9ms in-place ACP engine switching, 1-6 lane isolated Git worktree runs, Best-of-N Arena + read-only cross-model Judge, syntax/split Diff, and per-turn Git checkpoint rewind.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -21,6 +21,7 @@
     "cordis.patch.yml",
     "icon.svg",
     "README.md",
+    "README.zh-CN.md",
     "CHANGELOG.md",
     "docs/"
   ],

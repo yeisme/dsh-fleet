@@ -1,10 +1,10 @@
-# dsh-fleet v0.6.0 部署与回滚
+# dsh-fleet v0.7.1 部署与回滚
 
-目标环境是一个已经初始化的 DSH Web profile。以下流程在 **`~/.dsh-test`、127.0.0.1:3082** 验证集成后的 v0.6.0 包。保留生产 `~/.dsh`、3081 及其进程。安装器管理 profile 注册；依赖解析、宿主启动和端到端验收分别检查。
+目标环境是一个已经初始化的 DSH Web profile。以下流程在 **`~/.dsh-test`、`127.0.0.1:3082`** 验证 `v0.7.1` 发行包。生产环境 **`~/.dsh`、`3081`** 及其运行进程保持完全隔离、零触碰。安装器负责 profile 注册；依赖解析、Worktree 隔离配置、宿主启动与端到端验收分别核对。
 
 ## 1. 选定包、profile 与运行账号
 
-准备 DSH CLI、Node.js 22 或更新版本、npm/npx，以及 DSH profile 使用的包管理器。需要外部工作台时准备 Herdr v22 daemon；需要 ACP 对话时至少安装一个对应的适配器。以下命令在同一个终端运行。
+准备 DSH CLI、Node.js 22 或更新版本、npm/npx，以及 DSH profile 使用的包管理器。需要外部工作台与多路 Worktree 编排时准备 Herdr v22 daemon；需要 ACP 对话或跨模型只读 Judge 时至少安装两个受支持的 ACP 适配器（如 `agy-acp`、`claude-acp`、`codex-acp`、`opencode-acp`）。以下命令在同一个终端执行：
 
 ```sh
 export DSH_HOME="$HOME/.dsh-test"
@@ -13,32 +13,33 @@ dsh --version
 test -f "$DSH_HOME/profiles/web/package.json"
 ```
 
-首次使用该测试 home 时，用 DSH 初始化标准 web profile，再检查 manifest。下面的命令输出组合配置后退出。
+首次使用该测试 home 时，用 DSH 初始化标准 web profile，再检查 manifest：
 
 ```sh
 dsh --profile web --dump-config > /dev/null
 ```
 
-安装器会把包的位置写为 `link:` 依赖。把交付的 tarball 安装到持久目录，在该目录运行 npx，避免注册路径依赖临时下载缓存。将示例路径换成实际收到的文件；使用已发布的 registry 包时，可将路径换成 `dsh-fleet@0.6.0`。
+安装器会将包位置写为 `link:` 依赖。请把 GitHub Release 发布的 tarball（连同 `SHA256SUMS.txt` 校验）安装到持久目录后再运行 `npx`，避免注册路径指向临时下载缓存。使用已发布的 npm registry 包时，可将 tarball 路径替换为 `dsh-fleet@0.7.1`：
 
 ```sh
-fleet_release="$HOME/.local/share/dsh-fleet/0.6.0"
+sha256sum -c SHA256SUMS.txt
+fleet_release="$HOME/.local/share/dsh-fleet/0.7.1"
 mkdir -p "$fleet_release"
 cd "$fleet_release"
-npm install --no-save /absolute/path/to/dsh-fleet-0.6.0.tgz
+npm install --no-save /absolute/path/to/dsh-fleet-0.7.1.tgz
 npx dsh-fleet --version
 ```
 
-预期输出 `0.6.0`。若从已合流的源码发行目录部署，可用 `node bin/dsh-fleet.mjs` 执行下文同一组子命令，并在使用期间保留该源码目录。文档分支的起点 `5e61ddd` 只包含 v0.5.0 运行时。
+预期输出 `0.7.1`。若从源码目录直接部署，可用 `node bin/dsh-fleet.mjs` 执行下文子命令，并在运行期间保留该源码目录。
 
-## 2. 预览安装、注册并解析依赖
+## 2. 预览安装、注册并执行八项诊断
 
 ```sh
 npx dsh-fleet install --dry-run --dsh-home "$DSH_HOME" --profile web
 npx dsh-fleet install --dsh-home "$DSH_HOME" --profile web
 ```
 
-在执行第二行前核对 dry-run 列出的 manifest、profile 和包路径。应指向测试 home 的 `profiles/web/package.json` 和上一步保留的发行目录。Dry-run 只显示改动；实际修改前保存 `package.json.bak-*`。记录输出的备份路径。DSH 通过 profile 解析包，通过 `cordis.patch.yml` 装载插件。如果是 pnpm 管理的 profile，按该 profile 的惯例使新依赖可解析，再启动宿主。
+执行第二行前核对 dry-run 输出的 manifest、profile 和包路径。实际修改前会自动创建 `package.json.bak-*` 备份，请记录备份路径。随后按 profile 惯例解析依赖并运行只读诊断：
 
 ```sh
 pnpm --dir "$DSH_HOME/profiles/web" install
@@ -46,11 +47,67 @@ npx dsh-fleet doctor --dsh-home "$DSH_HOME"
 npx dsh-fleet doctor --json --dsh-home "$DSH_HOME"
 ```
 
-核对 `overall`、`summary` 和每一项 `status/detail/fix`。八个检查 ID 是 `node`、`dsh-home`、`bundle`、`herdr-daemon`、`herdr-hooks`、`acp-engines`、`git-gh`、`license`。修复 fail 后再验收；根据实际购买和使用的功能决定如何处理 warn。例如，仅使用 ACP 的用户可以继续使用本地对话，使用并行编排则需先打通 Herdr。安装了适配器后，在 Settings 里对目标引擎执行 probe，再发送一次测试对话。
+八项只读检查 ID 为 `node`、`dsh-home`、`bundle`（校验 `client.js <= 256,000 B` 且 `client/styles.css <= 24,576 B`）、`herdr-daemon`、`herdr-hooks`、`acp-engines`、`git-gh`、`license`。先清零 `fail` 再验收；根据启用功能决定是否处理 `warn`。
 
-## 3. 核对商业授权
+## 3. Worktree 零冲突隔离配置（`.worktreeinclude` 与 APFS CoW）
 
-Community 可直接运行核心功能。Pro/Team 用户在同一个测试 home 激活卖方签发的 DSHF1 token。下面的 Bash/zsh 命令从终端隐藏读取 token，避免直接把密钥写入 shell 历史。
+当使用 1–6 路并行或 Best-of-N Arena 编排且开启 `createWorktrees` 时，`server/herdr/worktree-env.js` 在 Worktree 就绪后自动完成环境隔离：
+
+### `.worktreeinclude` 声明式同步
+
+在仓库根目录可选放置 `.worktreeinclude`（UTF-8，忽略空行与 `#` 注释），将未提交的本地配置安全同步到每个新建 Worktree，并可选在 macOS APFS 卷上以零拷贝方式克隆依赖目录：
+
+```text
+# 未跟踪环境文件（仅限仓库内相对路径，严禁 .. / 绝对路径 / .git）
+.env.local
+.npmrc
+config/dev.*.json
+
+# macOS APFS Copy-on-Write 瞬间复用（最多 4 条，非 macOS 或非 APFS 自动安全跳过）
+@cow:node_modules
+```
+
+安全护栏与上限：
+- **路径与符号链接隔离**：拒绝包含 `\0`、前导 `/` / `\` / `~`、Windows 盘符、`..`/`.` 分段或 `.git` 的条目；对源路径与目标路径双端执行 `fs.realpathSync` 校验，阻断符号链接越界（记录 `symlink_escape`）。
+- **体积与文件数封顶**：最多同步 `64` 个普通文件，单文件上限 `10 MiB`，总上限 `32 MiB`；绝不覆盖 Worktree 内已跟踪文件（记录 `exists`）。
+- **APFS CoW 降级策略**：`@cow:` 仅在 `darwin` 上通过 `cp -cR`（`shell: false`，15 s 超时）执行；失败或在 Linux/非 APFS 卷上直接跳过，**不会**回退为整目录深拷贝。
+
+### 确定性端口与 `.dsh-fleet.lane.env`
+
+当开启端口隔离（默认开启，`portBase` 默认 `3100`，合法范围 `1024..60000`）时，第 `i` 号泳道（`1..6`）自动分配 `PORT = portBase + i * 10`（如 `3110..3160`）并写入 `<worktree>/.dsh-fleet.lane.env`（权限 `0600`）：
+
+```env
+FLEET_LANE_INDEX=1
+FLEET_PORT_BASE=3110
+PORT=3110
+COMPOSE_PROJECT_NAME=my_repo_lane_1
+```
+
+Fleet 会自动通过 `git -C <worktree> rev-parse --git-path info/exclude` 将 `.dsh-fleet.lane.env` 幂等写入该 Worktree 的本地排除列表，确保完全不污染 `git status`，且在 `POST /herdr/runs/:id/verify` 与受信任 Hook 执行时自动注入到子进程环境变量中。
+
+## 4. 仓库生命周期 Hooks 与 SHA-256 信任流程（`.dsh-fleet.json`）
+
+如需在创建 Worktree 后执行初始化命令或在清理前执行回收命令，可在仓库根目录放置 `.dsh-fleet.json`。**严禁使用 shell 字符串**，仅接受显式 `string[][]` argv 数组（每段最多 `4` 条命令、每条最多 `32` 个参数、零 `\0`，全链路 `shell: false`，setup 超时 `60 s`、teardown 超时 `30 s`）：
+
+```json
+{
+  "setupArgv": [
+    ["node", "scripts/bootstrap-lane.mjs"]
+  ],
+  "teardownArgv": [
+    ["node", "scripts/cleanup-lane.mjs"]
+  ]
+}
+```
+
+**Fail-Closed SHA-256 信任模型**：
+1. 首次在带 `.dsh-fleet.json` 的仓库启动编排时，即使勾选 `isolation.runHooks: true`，服务端也**绝不会**静默执行未信任的 Hook，而是计算 `sha256(JSON.stringify({ setupArgv, teardownArgv }))` 并在 Run 对象中返回 `hookNotice: { status: "untrusted", hash, setupArgv, teardownArgv }`。
+2. 操作员审阅完整 argv 命令列表后，以 `confirmed: true` 和 `isolation.trustHookHash = <hash>` 显式确认信任。服务端将 `<repoRealPath>: <sha256Hex>` 原子持久化至 `<dataDir>/config.json` 的 `trustedRepoHooks`（最多保留 200 条）。
+3. 之后任何对 `.dsh-fleet.json` 的改动都会改变 SHA-256 摘要并自动撤销旧信任，强制重新确认。可通过 `PUT /plugin/fleet/config` 清空或移除对应仓库的 `trustedRepoHooks` 条目以随时撤回信任。
+
+## 5. 核对离线商业授权（可选）
+
+dsh-fleet 核心功能 100% MIT 开源开放，无需授权即可使用全部 ACP、隔离编排、Arena、Judge、Diff/Rewind 与双语能力。商业支持团队可在同一测试 home 激活卖方签发的 `DSHF1` token：
 
 ```sh
 npx dsh-fleet license status
@@ -61,47 +118,50 @@ unset fleet_license_key
 npx dsh-fleet license status
 ```
 
-先检查 verify 的 `valid`、`org`、`seats` 和 `expiresAt`，通过后再运行 activate。验签在本地完成；正常文件激活显示 `status: active`、`source: file`。文件保存于 `$DSH_HOME/fleet-v2/license.json`，权限应为 `0600`。无授权或到期时回到 Community。服务账号若通过环境提供授权，检查返回的 `source: env`；清除文件不会移除服务环境。诊断或报障只发送掩码结果，保管好包含授权文件的备份。
+验签完全离线完成；文件保存在 `$DSH_HOME/fleet-v2/license.json`（权限 `0600`）。`DSH_FLEET_LICENSE_KEY` 环境变量优先级高于磁盘文件（`source: "env"`）。排查故障时仅分享掩码结果。
 
-## 4. 在 3082 验收
+## 6. 在 3082 验收（v0.7.x 完整检查表）
 
-在测试用工作目录启动宿主。如果 3082 已由测试服务管理，用该服务原有的重启方式加载新 profile。
+启动或按既有服务方式重启测试实例 `3082`：
 
 ```sh
 DSH_HOME="$HOME/.dsh-test" dsh --profile web --host 127.0.0.1 --port 3082
 ```
 
-在浏览器完成该 DSH 实例的连接认证。同源打开 `/plugin/fleet/health`、`/plugin/fleet/doctor`、`/plugin/fleet/license`。已授权的终端也可读取以下 URL；匿名请求可能得到 403。
+在浏览器完成连接认证后，核对 `/plugin/fleet/health`、`/plugin/fleet/doctor`、`/plugin/fleet/license`：
 
 ```sh
 curl --fail --silent --show-error http://127.0.0.1:3082/plugin/fleet/health
 ```
 
-| 验收操作 | 应观测到的结果 |
+| 验收项 | 预期结果 |
 | --- | --- |
-| 核对进程和配置 | health 的 `version` 为 `0.6.0`，`dataDir` 对应测试 home 的 `fleet-v2`；doctor 与 license 显示同一环境。 |
-| 打开一个工作台并选中测试窗格 | 浏览器 Network 仅一条 Fleet stream；watch 返回该窗格 UID 和 frame。关闭后 lease 数回到打开前水平。 |
-| 切换空闲的测试会话 | 仅该会话更新引擎；可切回原生。设置中能区分已安装引擎、缓存目录和活动进程。 |
-| 在专用测试仓库创建并行 run | 每路都有独立状态和实际 pane/worktree ID，失败泳道保留可检查的结果。用 diff 核对每路 checkout。 |
-| 复核回滚能力 | 找到对应 manifest 备份，记录发行目录和上一版本的路径。 |
+| 进程、版本与存储隔离 | `health.version === "0.7.1"`，`dataDir` 位于 `~/.dsh-test/fleet-v2`；`doctor` 返回 8 项检查且零 `fail`；生产 `3081` 进程与 `~/.dsh` 零改动。 |
+| 单 SSE 复用与租约归零 | Network 面板仅 1 条 `/plugin/fleet/stream`；切换观察窗格返回对应 frame；关闭页面后 `health.activeViewports === 0`。 |
+| 原地 ACP 切换与恢复 | 空闲测试会话可切换至已安装 ACP 引擎并切回原生 DSH；刷新后绑定保持一致。 |
+| Worktree 隔离与碰撞雷达 | 启动 2 路 Arena Run：验证 `.worktreeinclude` 同步、`:3110` / `:3120` 端口徽标、`.dsh-fleet.lane.env` 权限 `0600` 且不在 `git status` 中；人为修改两路同一文件后 15 s 内触发碰撞雷达横幅并可一键跳至 Diff。 |
+| Diff 高亮、行内批注与 IDE | `Unified \| Split` 视图切换正常且分隔线对齐；点击代码行号添加批注并成功发送至目标泳道；点击 `Open in IDE`（Cursor / VS Code / Zed）正常唤起或返回明确 `ide_not_installed` 提示。 |
+| Per-Turn Checkpoints & Rewind | 手动打点或发指令前自动打点；制造脏改动后经二次确认 Rewind，确认自动生成 `pre-rewind` 保护点且 Diff 抽屉自动刷新为回溯后补丁。 |
+| 批量验证、跨模型 Judge 与采纳胜者 | 二次确认运行 `verifyArgv` 后各泳道评分卡更新；触发跨模型只读 Judge（隔离 `::ro::` 池）返回结构化结论且不写 DSH 会话库；二次确认 `Adopt Winner` 保留胜者并清理落选 Worktree；后续 `cleanup` 无报错。 |
+| 双语切换与脱敏战报卡片 | `⌘K → 设置` 切换 `中文 \| English` 立即生效无溢位；点击「战报 / Receipt」导出 SVG/PNG，确认仅含聚合指标，零本机路径、URL、Prompt 或代码正文。 |
+| 回滚演练确认 | 核实 `profiles/web/package.json.bak-*` 与上一版本发行目录均完好可用。 |
 
-生产推广由生产管理员单独安排。使用经过 staging 验证的同一包、备份正式 profile 和 Fleet 数据、核对实际服务账号与 DSH home，再在变更窗口按正式服务流程加载并复核健康状态。本流程的测试命令始终指向 3082。
+生产推广需由管理员在独立变更窗口按正式服务流程执行，使用已通过 3082 验收的同一校验和制品，并提前备份正式 profile 与 `fleet-v2/`。
 
-## 远程 Herdr 与 SSH ControlMaster
+## 7. 远程 Herdr 与 SSH ControlMaster
 
-1. 在目标主机上用运行 Agent 的账号启动 Herdr，确保该账号可访问 `~/.config/herdr/herdr.sock` 和 `python3`。本机 socket 默认同名，可用 `HERDR_SOCKET` 指定；远端转发读取登录账号的默认 socket。
-2. 在 DSH **服务账号** 下配置 OpenSSH 身份文件、主机别名或端口，核对主机指纹并完成首次连接。用实际 SSH 别名替换下面的 `fleet-stage`。测试非交互登录和目标依赖。
-3. 在命令面板 → Settings → SSH 远程宿主机填写名称、主机/别名和用户并启用；也可采纳 Herdr 发现的机器。选择该主机后，检查 `/herdr/state` 中的机器状态、远端 UID 和远端路径，再发送输入。
+1. 在远端主机以运行 Agent 的账号启动 Herdr，确认 `~/.config/herdr/herdr.sock` 与 `python3` 可用。
+2. 在 DSH 服务账号下配置 OpenSSH 密钥与主机别名并验证非交互连接：
 
 ```sh
 ssh -o BatchMode=yes fleet-stage 'command -v python3 && test -S ~/.config/herdr/herdr.sock'
 ```
 
-Fleet 使用系统 `ssh`，设置 `ControlMaster=auto`、`ControlPersist=120`、`BatchMode=yes` 和 `ConnectTimeout=5`，控制 socket 位于 `<dataDir>/ssh/cm-%r@%h:%p`。确保服务账号可以创建该目录。若对端只有非默认端口，可在 SSH 别名中设置 `Port`，或在 `sshHosts[]` 中设置 `port`。停用远端后，用该 UID 发起写操作会被拒绝。远端状态约每 4 s 刷新，观察中的远端画面约每 2 s 刷新。
+3. 在命令面板 → Settings → SSH 远程宿主机启用目标主机。Fleet 使用系统 `ssh`（`ControlMaster=auto`、`ControlPersist=120`、`BatchMode=yes`、`ConnectTimeout=5`），控制 socket 位于 `<dataDir>/ssh/cm-%r@%h:%p`。注意：远程 SSH 泳道自动跳过本地 Worktree 隔离、本地批量验证、本地 Git 检查点与 `open-ide`。
 
-## Git 与一键 PR
+## 8. Git 与一键 PR
 
-在**实际持有 checkout 的主机和账号**上准备 Git、可访问的 `origin`、有提交身份的工作分支和已授权的 GitHub CLI。以下检查在目标测试仓库运行。若 gh 尚未登录，在该账号的交互式终端运行 `gh auth login`。
+在实际持有 checkout 的主机和账号上确认 `git`、`origin` 与 `gh auth status` 就绪：
 
 ```sh
 git status --short --branch
@@ -109,32 +169,32 @@ git remote get-url origin
 gh auth status
 ```
 
-在 Inspector 核对整个 worktree 的文件和分支。Fleet 的提交会暂存该 checkout 的全部变更。`Push` 推送当前分支；`创建 PR` 也会先推送再查找已有 PR；组合操作可能依次产生本地提交、远端分支、PR 三种结果。在专用测试远端明确确认后才执行发布动作。若建 PR 失败，先检查 `git log -1`、远端分支和 `gh pr view`，补做失败的一步。缺少 gh 或权限时，核心 diff 和本地对话仍可使用。
+`commit` 会暂存该 Worktree 的全部变更，提交前先在 Diff 抽屉通览改动。`revert-file`、`push`、`create-pr` 与 `commit-push-pr` 均需显式二次确认（`confirmed: true`）。缺少 `gh` 时核心 diff、检查点、Judge 与本地对话仍完全可用。
 
-## 回滚与卸载
+## 9. 回滚与卸载
 
-1. 保存待交付的 worktree 修改。备份测试 home 的 profile manifest、同目录 lockfile（如有）和 `fleet-v2/`。保留当前及前一版本的安装目录，保护备份中的授权和 SSH 配置。
-2. 仅撤销 Fleet 注册时，在原来的发行目录运行下面的命令。若回退至旧版本，请使用对应历史备份核对旧的包路径和 bundle 列表。如果备份之后有人修改过 profile，只恢复 Fleet 对应的条目。
-3. 重新解析该 profile 的依赖，重新加载 3082。卸载后登录原测试实例，确认 Fleet 路由/面板已退出；降级则核对 health 的旧版本及原来的 DSH 会话。卸载注册与清理外部 worktree 是两项独立操作。
+1. 先保存各 Worktree 中待保留的修改，备份测试 home 的 profile manifest、lockfile 与 `fleet-v2/`。
+2. 在原发行目录先 dry-run 再执行卸载（或恢复对应历史版本的 `package.json.bak-*`）：
 
 ```sh
 npx dsh-fleet install --uninstall --dry-run --dsh-home "$DSH_HOME" --profile web
 npx dsh-fleet install --uninstall --dsh-home "$DSH_HOME" --profile web
 ```
 
-如需移除落盘授权，在同一发行目录及 DSH home 运行 `npx dsh-fleet license clear`。清理 run 的「删除工作树」会请求强制移除 linked worktree；不要用它回滚插件安装。
+3. 重新解析该 profile 依赖并重启 `3082`，确认 `/plugin/fleet/health` 已退出（卸载）或回到旧版本（降级）。卸载插件不会删除外部 Herdr Worktree；如需清除本地授权，在同一 `DSH_HOME` 运行 `npx dsh-fleet license clear`。
 
-## 常见故障
+## 10. 常见故障排查
 
-| 现象 | 如何定位和处理 |
+| 现象 | 定位与处理 |
 | --- | --- |
-| install 找不到 profile 或重启仍为旧版本 | 在服务账号下核对 `DSH_HOME`、profile 是否初始化、注册的 link 是否可解析。用相同 home 和 profile 重新 dry-run。 |
-| doctor 可运行，health 为 404/403 | 404 时检查 DSH bundle 注册与依赖解析；403 时使用已登录的同源浏览器，核对连接认证。 |
-| doctor HTTP 200，界面仍显示故障 | 读取 `overall` 与 `checks[].status`；200 表示诊断报告生成成功。 |
-| `herdr-daemon` / `herdr-hooks` 警告 | 检查 daemon、socket 所有者与服务环境。用 `herdr integration status` 核对目标集成，在 Settings 安装需要的 hook。 |
-| SSH 登录正常，远端无画面 | 用相同账号验证 BatchMode、远端 python3 与 socket、控制 socket 路径长度及权限。检查该 UID 对应的主机是否启用。 |
-| `revision_conflict` / 429 | 重新读取目标 frame、核对当前审批或命令，决定是否重发。429 时降低发送速率。 |
-| run 清理后有残留 | 逐路检查 `results[].closed/worktreeRemoved/error`；归档成功不保证资源均已清理。 |
-| license 显示 expired / invalid | 核对系统时间和签发方、检查状态来源；替换为有效 token。仅管理员在受控轮换时设置 `DSH_FLEET_LICENSE_PUBKEY`。 |
+| `install` 找不到 profile 或重启仍为旧版本 | 核对服务账号下的 `DSH_HOME`、profile 是否初始化、注册的 `link:` 路径是否可解析，并重新执行依赖安装与服务重启。 |
+| `health` 返回 404 或 403 | 404 检查 Cordis bundle 注册与依赖解析；403 在已登录的同源浏览器访问，核对宿主连接认证。 |
+| `hookNotice: untrusted` 未执行 `.dsh-fleet.json` | 属预期 fail-closed 行为：审阅 `setupArgv`/`teardownArgv` 并在 UI 二次确认信任新哈希；任何文件修改后均需重新信任。 |
+| 检查点返回 `skipped: true`（`repo_too_large_or_timeout`） | 未跟踪文件超过 `500` 个或体积超过 `50 MiB` 或超过 `5 s` 熔断；清理大体积未忽略产物并完善 `.gitignore` 后重试。 |
+| Rewind 返回 410 `checkpoint_gc_missing` | 对应游离 `git write-tree` 对象已被 Git GC 回收；无法回溯该历史点，可选择较近检查点或 Git 历史恢复。 |
+| Judge 返回 `400 judge_engine_unavailable` 或 `408 judge_timeout` | 确认至少安装并探测通过一个可用 ACP 引擎（建议安装两个不同家族以实现真正跨模型审查）；超时 90 s 后会自动发送 `sessionCancel`，可缩小单次 Diff 后重试。 |
+| `open-ide` 返回 `400 ide_not_installed` | 目标 IDE CLI（`cursor` / `code` / `zed`）不在 DSH 服务进程的 `PATH` 中；在对应 IDE 内安装 Shell Command 后重启宿主。 |
+| `revision_conflict`（409）或 `429 rate_limited` | 重新读取目标 frame 核对最新终端画面后再发指令；429 降低触发频率（验证 3 s、Judge 5 s、检查点 1 s）。 |
+| Run 清理后有残留 | 逐路检查 `results[].closed`、`worktreeRemoved` 与 `error`；归档成功不保证所有外部资源均已移除。 |
 
-完整字段与状态枚举见 [技术规格](SPEC.md)，发行条件见 [路线图](ROADMAP.md)。
+完整端点字段与错误码见 [技术规格](SPEC.md)，版本演进与后续规划见 [路线图](ROADMAP.md)。

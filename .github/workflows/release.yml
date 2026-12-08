@@ -1,0 +1,151 @@
+name: Release dsh-fleet
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to validate (e.g. v0.7.1; defaults to v<package.json version>)'
+        required: false
+        type: string
+      publish_release:
+        description: 'Publish GitHub Release (set false for dry-run verification)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, Verify & Publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Validate tag matches package.json version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="v${PKG_VERSION}"
+          fi
+          if [ "${TAG}" != "v${PKG_VERSION}" ]; then
+            echo "::error::Tag ${TAG} does not match package.json version v${PKG_VERSION}"
+            exit 1
+          fi
+          echo "version=${PKG_VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "Validated release tag ${TAG} == package.json ${PKG_VERSION}"
+
+      - name: Build client bundle
+        run: bun run build:client
+
+      - name: Verify bundle freshness & budgets
+        run: bun run check
+
+      - name: Run full test suite
+        run: bun run test
+
+      - name: Run release gate checks
+        run: bun run release:check
+
+      - name: Pack npm tarball and generate SHA256SUMS.txt
+        id: pack
+        run: |
+          mkdir -p dist-release
+          TARBALL="$(npm pack --pack-destination dist-release | tail -n 1)"
+          EXPECTED="dsh-fleet-${{ steps.meta.outputs.version }}.tgz"
+          if [ "${TARBALL}" != "${EXPECTED}" ]; then
+            echo "::error::Unexpected tarball name ${TARBALL} (expected ${EXPECTED})"
+            exit 1
+          fi
+          (
+            cd dist-release
+            sha256sum "${TARBALL}" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+          echo "tarball=dist-release/${TARBALL}" >> "${GITHUB_OUTPUT}"
+
+      - name: Extract changelog release notes
+        id: notes
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const ver = process.env.RELEASE_VERSION;
+            const lines = fs.readFileSync("CHANGELOG.md", "utf8").split(/\r?\n/);
+            const start = lines.findIndex((l) => l.startsWith(`## [${ver}]`));
+            let body = `Release v${ver} of dsh-fleet.`;
+            if (start >= 0) {
+              const next = lines.findIndex((l, i) => i > start && l.startsWith("## ["));
+              const slice = lines.slice(start + 1, next >= 0 ? next : lines.length).join("\n").trim();
+              if (slice) body = slice;
+            }
+            fs.writeFileSync("dist-release/RELEASE_NOTES.md", `${body}\n`, "utf8");
+          '
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-fleet-${{ steps.meta.outputs.tag }}
+          path: |
+            dist-release/*.tgz
+            dist-release/SHA256SUMS.txt
+            dist-release/RELEASE_NOTES.md
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.publish_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: dsh-fleet ${{ steps.meta.outputs.tag }}
+          body_path: dist-release/RELEASE_NOTES.md
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist-release/*.tgz
+            dist-release/SHA256SUMS.txt
+
+      - name: Publish to npm (optional when NPM_TOKEN is set)
+        if: github.event_name == 'push' || inputs.publish_release == true
+        # Guard via step env rather than `if: secrets.NPM_TOKEN != ''` because GitHub Actions
+        # disallows direct `secrets.*` references inside step-level `if:` expressions.
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret is not configured; skipping npm publish."
+            exit 0
+          fi
+          npm publish --access public "${{ steps.pack.outputs.tarball }}"
