@@ -27,6 +27,7 @@ export function parseArgv(raw) {
   if (out.length > 24) throw new Error('验证命令参数不能超过 24 项')
   return out
 }
+const formatArgv = (argv) => (Array.isArray(argv) ? argv.map((a) => (/[\s"'\\]/.test(String(a)) ? JSON.stringify(String(a)) : String(a))).join(' ') : '')
 
 const VERIFY_META = { idle: ['', '未验证'], running: ['pro', '验证中'], pass: ['pass', '通过'], fail: ['fail', '失败'], timeout: ['warn', '超时'], error: ['fail', '异常'] }
 const JUDGE_META = { approve: ['pass', '审查通过'], changes_requested: ['warn', '建议修改'], high_risk: ['fail', '高风险'] }
@@ -109,7 +110,7 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
 
   useEffect(() => {
     Object.values(timers.current).forEach((t) => clearTimeout(t)); timers.current = {}
-    up({ bcast: '', err: '', cleanOpen: false, rmWt: false, armDel: false, verOpen: false, verCmd: Array.isArray(run?.verifyArgv) ? run.verifyArgv.join(' ') : '', armVer: false, armWin: '', colAll: false, outLane: '' })
+    up({ bcast: '', err: '', cleanOpen: false, rmWt: false, armDel: false, verOpen: false, verCmd: formatArgv(run?.verifyArgv), armVer: false, armWin: '', colAll: false, outLane: '' })
     return () => { Object.values(timers.current).forEach((t) => clearTimeout(t)) }
   }, [run?.id])
 
@@ -194,7 +195,7 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
           {!run.archived ? (
             <>
               {(isArena || hasVerifyCmd) && !isRemote && (hasVerifyCmd && !st.verOpen
-                ? (st.armVer ? <Btn warn disabled={isRO || !!st.busy} onClick={() => doVerify(run.verifyArgv)}><Glyph name="play" size={11} />确认验证？</Btn> : <Btn disabled={isRO || !!st.busy} title={`执行：${run.verifyArgv.join(' ')}`} onClick={() => setArm('armVer', true, false)}><Glyph name="play" size={11} />{st.busy === 'verify' ? '验证中…' : '批量验证'}</Btn>)
+                ? (st.armVer ? <Btn warn disabled={isRO || !!st.busy} onClick={() => doVerify(run.verifyArgv)}><Glyph name="play" size={11} />确认验证？</Btn> : <Btn disabled={isRO || !!st.busy} title={`执行：${formatArgv(run.verifyArgv)}`} onClick={() => setArm('armVer', true, false)}><Glyph name="play" size={11} />{st.busy === 'verify' ? '验证中…' : '批量验证'}</Btn>)
                 : <Btn on={st.verOpen} disabled={isRO || !!st.busy} onClick={() => up({ verOpen: !st.verOpen })}><Glyph name="play" size={11} />{st.busy === 'verify' ? '验证中…' : '批量验证'}</Btn>)}
               <Btn disabled={isRO || !!st.busy || !(s.running > 0)} onClick={doInterrupt}><Glyph name="stop" size={11} />{st.busy === 'interrupt' ? '中断中…' : '全部中断'}</Btn>
               <Btn err on={st.cleanOpen} disabled={isRO || !!st.busy} onClick={() => up({ cleanOpen: !st.cleanOpen })}><Glyph name="trash" size={11} />清理</Btn>
@@ -255,7 +256,7 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
         {isArena && (
           <section className="f-score" aria-label="Arena 竞技记分卡">
             <div className="f-r f-btw f-w f-score-hd">
-              <div className="f-r"><Glyph name="trophy" size={13} /><strong>Arena 对比记分卡</strong>{hasVerifyCmd && <span className="f-tag f-cwd">{run.verifyArgv.join(' ')}</span>}</div>
+              <div className="f-r"><Glyph name="trophy" size={13} /><strong>Arena 对比记分卡</strong>{hasVerifyCmd && <span className="f-tag f-cwd">{formatArgv(run.verifyArgv)}</span>}</div>
               {!run.archived && !isRO && !isRemote && <Btn disabled={!!st.busy} onClick={() => up({ verOpen: !st.verOpen })}><Glyph name="play" size={11} />{hasVerifyCmd ? '调整验证命令' : '配置并验证'}</Btn>}
             </div>
             <div className="f-score-sc">
@@ -274,8 +275,8 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
                         <td>{jm ? <span className={`f-pill${jm[0] ? ` f-pill--${jm[0]}` : ''}`}>{jm[1]}{(sc.criticalCount > 0 || sc.warningCount > 0) ? ` (${sc.criticalCount}/${sc.warningCount})` : ''}</span> : <span className="f-m">未审查</span>}</td>
                         <td>
                           <div className="f-r">
-                            <Btn disabled={!lane.uid} onClick={() => onDiffLane(lane, '', 'diff')}>Diff</Btn>
-                            <Btn disabled={!lane.uid} onClick={() => onDiffLane(lane, '', 'judge')}>审查</Btn>
+                            <Btn disabled={!lane.uid || isDrop} onClick={() => onDiffLane(lane, '', 'diff')}>Diff</Btn>
+                            <Btn disabled={!lane.uid || (isDrop && !lane.judge)} onClick={() => onDiffLane(lane, '', 'judge')}>审查</Btn>
                             {!isWin && !isDrop && !run.archived && !isRO && (armed
                               ? <Btn warn disabled={!!st.busy} onClick={() => doAdoptWinner(lane)}><Glyph name="trophy" size={11} />{st.busy === `win:${lane.id}` ? '采纳中…' : '确认采纳？'}</Btn>
                               : <Btn pri disabled={!!st.busy} onClick={() => setArm('armWin', lane.id)}><Glyph name="trophy" size={11} />采纳胜者</Btn>)}
@@ -317,9 +318,9 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
                 <div className="f-lfoot">
                   <span className="f-m f-tr f-hd-l" title={lane.cwd || live?.cwd || ''}>{live ? cleanAgentTitle(live) : (lane.title || shortPath(lane.cwd) || '等待分配窗格')}</span>
                   <div className="f-r f-hd-r">
-                    <Btn icon xs title="独立审查" disabled={!lane.uid} onClick={() => onDiffLane(lane, '', 'judge')}><Glyph name="shield" size={11} /></Btn>
-                    <Btn disabled={!lane.uid} onClick={() => onOpenLane(lane)}>打开会话</Btn>
-                    <Btn on={selDiff} disabled={!lane.uid} onClick={() => onDiffLane(lane)}><Glyph name="diff" size={11} />看 Diff{sc.filesChanged > 0 ? ` · ${sc.filesChanged}` : ''}</Btn>
+                    <Btn icon xs title="独立审查" disabled={!lane.uid || (isDrop && !lane.judge)} onClick={() => onDiffLane(lane, '', 'judge')}><Glyph name="shield" size={11} /></Btn>
+                    <Btn disabled={!lane.uid || isDrop} onClick={() => onOpenLane(lane)}>打开会话</Btn>
+                    <Btn on={selDiff} disabled={!lane.uid || isDrop} onClick={() => onDiffLane(lane)}><Glyph name="diff" size={11} />看 Diff{sc.filesChanged > 0 ? ` · ${sc.filesChanged}` : ''}</Btn>
                   </div>
                 </div>
               </article>
