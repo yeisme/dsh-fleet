@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { classifyAgent, sortAgents } from '../shared/attention.js'
 import { Ban, Btn, Card, cleanAgentTitle, cpText, Dot, DshMarkdown, Empty, ensureStyles, errText, Field, formatRelativeTime, Glyph, IconEngine, MRow, Pill, Pills, Tabs, useObj } from './icons.jsx'
-import { RUN_TEMPLATES } from './runs-view.jsx'
+import { parseArgv, RUN_TEMPLATES } from './runs-view.jsx'
 import { useFleetStore } from './store.js'
 
 const TABS = [['jump', '快速跳转'], ['import', '导入历史'], ['handoff', '交接分叉'], ['create', '新建 Agent'], ['settings', '设置']]
@@ -47,6 +47,7 @@ function JumpView({ store, snap, getLayout }) {
     out.push(
       { id: 'v:wb', g: '快捷操作', f: 'shell', t: '外部 Agent 工作台', m: '工作台', run: go },
       { id: 'v:par', g: '快捷操作', f: 'agy', t: '启动多路并行编排', m: '编排', run: () => store.openPalette({ view: 'create', createMode: 'parallel' }) },
+      { id: 'v:arena', g: '快捷操作', f: 'claude', t: '启动 Best-of-N Arena 竞技', m: 'Arena', run: () => store.openPalette({ view: 'create', createMode: 'arena' }) },
       ...VIEWS.map(([v, f, t, m]) => ({ id: `v:${v}`, g: '快捷操作', f, t, m, run: () => store.setPaletteView(v) })),
     )
     const term = q.trim().toLowerCase()
@@ -211,24 +212,45 @@ function CreateView({ store, snap, getLayout }) {
   const defCwd = snap.workspaces.find((w) => w.worktree?.repoRoot)?.worktree?.repoRoot || snap.palette.cwd || ''
   const initTpl = RUN_TEMPLATES.find((t) => t.id === snap.palette.template) || RUN_TEMPLATES[0]
   const cloneLanes = (tpl) => tpl.lanes.map((l, i) => ({ ...l, _k: `${tpl.id}-${i}-${Math.random().toString(36).slice(2, 6)}` }))
+  const makeArenaLanes = () => [
+    { name: 'claude-entry', kind: 'claude', prompt: '', _k: `ar-1-${Math.random().toString(36).slice(2, 6)}` },
+    { name: 'codex-entry', kind: 'codex', prompt: '', _k: `ar-2-${Math.random().toString(36).slice(2, 6)}` },
+  ]
+  const wantArena = snap.palette.createMode === 'arena'
 
-  const [mode, setMode] = useState(snap.palette.createMode === 'parallel' || snap.palette.template ? 'parallel' : 'single')
+  const [mode, setMode] = useState(snap.palette.createMode === 'parallel' || wantArena || snap.palette.template ? 'parallel' : 'single')
   const [f, setF] = useObj({ m: hostItems[0][0], k: 'agy', wt: false, cwd: defCwd, br: '', base: '', name: '', pr: '', busy: false, err: '' })
-  const [p, setP] = useObj({ m: hostItems[0][0], title: initTpl.title, cwd: defCwd, base: 'main', wt: true, tpl: initTpl.id, lanes: cloneLanes(initTpl), busy: false, err: '' })
+  const [p, setP] = useObj({
+    m: hostItems[0][0], runMode: wantArena ? 'arena' : 'parallel', title: wantArena ? 'Best-of-N Arena 竞技' : initTpl.title,
+    cwd: defCwd, base: 'main', wt: true, tpl: wantArena ? '' : initTpl.id, lanes: wantArena ? makeArenaLanes() : cloneLanes(initTpl),
+    taskPrompt: '', verifyCmd: '', syncInc: true, portIso: true, apfsCow: false, busy: false, err: '',
+  })
 
   useEffect(() => {
-    setMode(snap.palette.createMode === 'parallel' || snap.palette.template ? 'parallel' : 'single')
-    if (snap.palette.template) {
+    const ar = snap.palette.createMode === 'arena'
+    setMode(snap.palette.createMode === 'parallel' || ar || snap.palette.template ? 'parallel' : 'single')
+    if (ar) {
+      setP({ runMode: 'arena', wt: true, tpl: '', title: 'Best-of-N Arena 竞技', lanes: makeArenaLanes(), err: '' })
+    } else if (snap.palette.template) {
       const t = RUN_TEMPLATES.find((x) => x.id === snap.palette.template)
-      if (t) setP({ title: t.title, tpl: t.id, lanes: cloneLanes(t), err: '' })
+      if (t) setP({ runMode: 'parallel', title: t.title, tpl: t.id, lanes: cloneLanes(t), err: '' })
     }
   }, [snap.palette.createMode, snap.palette.template])
 
   const up = (k) => (v) => setF({ [k]: v }), runSingle = runBusy(setF, store), runPar = runBusy(setP, store)
-  const applyTpl = (t) => setP({ title: t.title, tpl: t.id, lanes: cloneLanes(t), err: '' })
+  const isArena = p.runMode === 'arena'
+  const applyTpl = (t) => setP({ runMode: 'parallel', title: t.title, tpl: t.id, lanes: cloneLanes(t), err: '' })
+  const switchRunMode = (rm) => {
+    if (rm === 'arena') {
+      const nextLanes = p.tpl ? makeArenaLanes() : (p.lanes.length >= 2 ? p.lanes : [...p.lanes, { name: 'codex-entry', kind: p.lanes[0]?.kind === 'codex' ? 'claude' : 'codex', prompt: '', _k: `ar-${Date.now()}` }])
+      setP({ runMode: 'arena', wt: true, tpl: '', ...(p.tpl ? { title: 'Best-of-N Arena 竞技' } : {}), lanes: nextLanes, err: '' })
+    } else {
+      setP({ runMode: 'parallel', err: '' })
+    }
+  }
   const patchLane = (idx, patch) => setP({ tpl: '', lanes: p.lanes.map((l, i) => (i === idx ? { ...l, ...patch } : l)) })
   const addLane = () => p.lanes.length < 6 && setP({ tpl: '', lanes: [...p.lanes, { name: `lane-${p.lanes.length + 1}`, kind: 'codex', prompt: '', _k: `l-${Date.now()}` }] })
-  const rmLane = (idx) => p.lanes.length > 1 && setP({ tpl: '', lanes: p.lanes.filter((_, i) => i !== idx) })
+  const rmLane = (idx) => p.lanes.length > (isArena ? 2 : 1) && setP({ tpl: '', lanes: p.lanes.filter((_, i) => i !== idx) })
 
   const submitSingle = (e) => {
     e.preventDefault(); if (f.busy) return
@@ -241,25 +263,36 @@ function CreateView({ store, snap, getLayout }) {
   }
   const submitParallel = (e) => {
     e.preventDefault(); if (p.busy || !p.cwd.trim() || !p.lanes.length) return
+    if (isArena && p.lanes.length < 2) { setP({ err: 'Best-of-N Arena 至少需要 2 条参赛泳道' }); return }
+    let verifyArgv = null
+    try { verifyArgv = parseArgv(p.verifyCmd) } catch (err) { setP({ err: errText(err) }); return }
     void runPar(true, async () => {
       const lanes = p.lanes.map((l, i) => ({ name: l.name.trim() || `lane-${i + 1}`, kind: l.kind, ...(l.prompt.trim() ? { prompt: l.prompt.trim() } : {}) }))
-      const r = await sdk.createRun({ title: p.title.trim() || `${lanes.length} 路并行编排`, repoCwd: p.cwd.trim(), baseRef: p.base.trim() || 'main', machineId: p.m, createWorktrees: p.wt, lanes })
+      const r = await sdk.createRun({
+        title: p.title.trim() || (isArena ? `${lanes.length} 路 Arena 竞技` : `${lanes.length} 路并行编排`),
+        repoCwd: p.cwd.trim(), baseRef: p.base.trim() || 'main', machineId: p.m, createWorktrees: isArena ? true : p.wt,
+        mode: p.runMode, ...(isArena && p.taskPrompt.trim() ? { taskPrompt: p.taskPrompt.trim() } : {}),
+        ...(verifyArgv ? { verifyArgv } : {}),
+        isolation: { syncWorktreeInclude: p.syncInc, portIsolation: p.portIso, apfsCow: p.apfsCow },
+        lanes,
+      })
       if (r?.ok === false) throw new Error(r.error || '启动编排失败')
       if (r?.run) store.upsertRun(r.run, true)
       store.setWbMode('runs'); void store.refreshHerdr(); void store.refreshRuns()
       store.closePalette(); getLayout?.()?.selectPanel?.('fleet')
-      store.toast(`已启动 ${lanes.length} 路并行编排`, 'ok')
+      const hookSkip = r?.run?.hookNotice?.status === 'untrusted' ? '（未信任钩子已跳过）' : ''
+      store.toast(`已启动 ${lanes.length} 路${isArena ? ' Arena 竞技' : '并行编排'}${hookSkip}`, 'ok')
     })
   }
 
   return (
     <form className="f-c f-g f-ovh" onSubmit={mode === 'parallel' ? submitParallel : submitSingle}>
       <div className="f-pkb f-btw">
-        <Tabs items={[['single', '单个 Agent'], ['parallel', '多路并行编排']]} value={mode} onChange={setMode} />
+        <Tabs items={[['single', '单个 Agent'], ['parallel', '多路编排 / Arena']]} value={mode} onChange={setMode} />
         {mode === 'parallel' && (
           <div className="f-r">
             <span className="f-m">预设：</span>
-            <div className="f-ps sm">{RUN_TEMPLATES.map((t) => <Pill key={t.id} on={p.tpl === t.id} onClick={() => applyTpl(t)}>{t.chip}</Pill>)}</div>
+            <div className="f-ps sm">{RUN_TEMPLATES.map((t) => <Pill key={t.id} on={!isArena && p.tpl === t.id} onClick={() => applyTpl(t)}>{t.chip}</Pill>)}</div>
           </div>
         )}
       </div>
@@ -284,17 +317,32 @@ function CreateView({ store, snap, getLayout }) {
         <>
           <div className="f-sc f-c f-p2">
             <Ban err={p.err} />
-            <Card title="编排任务与仓库" right={hostItems.length > 1 ? <Pills items={hostItems} value={p.m} onChange={(m) => setP({ m })} /> : null}>
+            <Card title="编排模式与仓库隔离" right={hostItems.length > 1 ? <Pills items={hostItems} value={p.m} onChange={(m) => setP({ m })} /> : null}>
+              <div className="f-r f-btw f-w">
+                <Pills items={[['parallel', 'Parallel 分工并行'], ['arena', 'Best-of-N Arena']]} value={p.runMode} onChange={switchRunMode} />
+                <Pill on={isArena || p.wt} disabled={isArena} onClick={() => !isArena && setP({ wt: !p.wt })}>
+                  <Glyph name={isArena || p.wt ? 'check' : 'layers'} size={11} />{isArena ? 'Arena 强制 Worktree 隔离' : '自动隔离 Git Worktree'}
+                </Pill>
+              </div>
               <div className="f-g2">
-                <Field ph="任务标题（如：v0.5 并行交付）" v={p.title} set={(title) => setP({ title })} required />
+                <Field ph={isArena ? 'Arena 标题（如：算法实现对比）' : '任务标题（如：v0.7 并行交付）'} v={p.title} set={(title) => setP({ title })} required />
                 <Field ph="基准分支（默认 main）" v={p.base} set={(base) => setP({ base })} />
               </div>
-              <div className="f-r f-w">
-                <Field cls="f-g" ph="Git 仓库路径" v={p.cwd} set={(cwd) => setP({ cwd })} required />
-                <Pill on={p.wt} onClick={() => setP({ wt: !p.wt })}><Glyph name={p.wt ? 'check' : 'layers'} size={11} />自动为每路隔离 Git Worktree</Pill>
+              <Field ph="Git 仓库路径" v={p.cwd} set={(cwd) => setP({ cwd })} required />
+              {isArena && (
+                <textarea className="f-in f-tarea" rows={2} placeholder="共同任务指令（自动派发给未填写专属指令的参赛泳道）…"
+                  value={p.taskPrompt} onChange={(e) => setP({ taskPrompt: e.target.value })} />
+              )}
+              <div className="f-r f-btw f-w">
+                <div className="f-ps sm">
+                  <Pill on={p.syncInc} disabled={!isArena && !p.wt} onClick={() => setP({ syncInc: !p.syncInc })}>.worktreeinclude</Pill>
+                  <Pill on={p.portIso} disabled={!isArena && !p.wt} onClick={() => setP({ portIso: !p.portIso })}>独立端口</Pill>
+                  <Pill on={p.apfsCow} disabled={!isArena && !p.wt} onClick={() => setP({ apfsCow: !p.apfsCow })}>APFS CoW</Pill>
+                </div>
+                <Field cls="sm f-g" ph="验证命令（可选，如：bun test 或 npm run check）" v={p.verifyCmd} set={(verifyCmd) => setP({ verifyCmd })} />
               </div>
             </Card>
-            <Card title={`并行泳道（${p.lanes.length} / 6）`} right={<Btn disabled={p.lanes.length >= 6} onClick={addLane}><Glyph name="plus" size={11} />添加泳道</Btn>}>
+            <Card title={`${isArena ? 'Arena 参赛泳道' : '并行泳道'}（${p.lanes.length} / 6）`} right={<Btn disabled={p.lanes.length >= 6} onClick={addLane}><Glyph name="plus" size={11} />添加泳道</Btn>}>
               {p.lanes.map((l, i) => (
                 <div key={l._k} className="f-lrow">
                   <div className="f-r f-btw">
@@ -304,16 +352,18 @@ function CreateView({ store, snap, getLayout }) {
                         {KINDS.map(([id, lbl]) => <Pill key={id} on={l.kind === id} onClick={() => patchLane(i, { kind: id })}>{lbl}</Pill>)}
                       </div>
                     </div>
-                    <Btn icon xs title="移除泳道" disabled={p.lanes.length <= 1} onClick={() => rmLane(i)}><Glyph name="close" size={11} /></Btn>
+                    <Btn icon xs title="移除泳道" disabled={p.lanes.length <= (isArena ? 2 : 1)} onClick={() => rmLane(i)}><Glyph name="close" size={11} /></Btn>
                   </div>
-                  <Field cls="sm" ph="专属任务指令（可选，启动后自动派发）" v={l.prompt} set={(prompt) => patchLane(i, { prompt })} />
+                  <Field cls="sm" ph={isArena ? '可选：该泳道补充提示（留空则采用上方共同任务）' : '专属任务指令（可选，启动后自动派发）'} v={l.prompt} set={(prompt) => patchLane(i, { prompt })} />
                 </div>
               ))}
             </Card>
           </div>
           <div className="f-pkf">
-            <span className="f-m">Herdr 并行编排 · {p.wt ? '自动隔离 Git Worktree' : '共享仓库目录'}</span>
-            <Btn pri type="submit" disabled={!!p.busy || !p.cwd.trim() || !p.lanes.length}>{p.busy ? '启动中…' : `启动 ${p.lanes.length} 路并行编排`}</Btn>
+            <span className="f-m">{isArena ? 'Best-of-N Arena · 同题竞技 + 记分卡 + 采纳胜者' : `Herdr 并行编排 · ${p.wt ? '自动隔离 Git Worktree' : '共享仓库目录'}`}</span>
+            <Btn pri type="submit" disabled={!!p.busy || !p.cwd.trim() || p.lanes.length < (isArena ? 2 : 1)}>
+              {p.busy ? '启动中…' : `启动 ${p.lanes.length} 路${isArena ? ' Arena 竞技' : '并行编排'}`}
+            </Btn>
           </div>
         </>
       )}

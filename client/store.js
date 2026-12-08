@@ -11,11 +11,11 @@ export function createFleetStore(sdk) {
     machines: [], workspaces: [], agents: [], discoveredMachines: [],
     runs: [], runsLoaded: false, activeRunId: null, wbMode: 'threads',
     writePolicy: 'dsh-only', localOnline: false, updatedAt: 0, herdrLoaded: false, herdrError: null,
-    seenMap: loadSeen(), selectedUid: null, watchedUid: null, activeFrame: null, frameLoading: false,
+    seenMap: loadSeen(), selectedUid: null, watchedUid: null, activeFrame: null, frameLoading: false, diffFocus: null,
     doctor: null, license: null, shortcutLabel: '⌘K', toasts: [],
     palette: { open: false, view: 'jump', sessionId: null, workspaceId: null, cwd: '', query: '', createMode: 'single', template: null },
   }
-  let ctx = { sessionId: null, workspaceId: null, cwd: '' }, stopStream = null, tSeq = 0
+  let ctx = { sessionId: null, workspaceId: null, cwd: '' }, stopStream = null, tSeq = 0, fSeq = 0
   const ls = new Set(), tTimers = new Map()
   const pub = (p) => { state = { ...state, ...p }; ls.forEach((f) => { try { f() } catch {} }) }
 
@@ -124,6 +124,12 @@ export function createFleetStore(sdk) {
     setLicense: (license) => pub({ license: license || null }),
     setWbMode: (wbMode) => pub({ wbMode: wbMode === 'runs' ? 'runs' : 'threads' }),
     selectRun: (activeRunId) => pub({ activeRunId: activeRunId || null }),
+    focusDiffFile: (uid, file = '', line = null) => {
+      if (!uid) return
+      const n = Number(line)
+      pub({ diffFocus: { uid, file: String(file || ''), line: Number.isFinite(n) && n > 0 ? Math.floor(n) : null, seq: ++fSeq } })
+    },
+    clearDiffFocus: () => state.diffFocus && pub({ diffFocus: null }),
     refreshFrame: (uid) => uid && sdk.setWatch(uid).then((r) => r?.frame && onFrame(r.frame)).catch(() => {}),
     setPresets: (presets) => Array.isArray(presets) && pub({ presets, acpLoaded: true }),
     setPaletteView: (view) => pub({ palette: { ...state.palette, view } }),
