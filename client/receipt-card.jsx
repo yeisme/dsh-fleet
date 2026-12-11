@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createT, normalizeLocale } from './i18n.js'
-import { Btn, cpText, Glyph, Tabs } from './icons.jsx'
+import { Btn, copyToast, d as dv, gl, h, s as sp, Tabs } from './icons.jsx'
 
 const GRN = '#34d399', AMB = '#fbbf24', RED = '#f87171', MUT = '#8f96a3', FAIL = /fail|time|err/
 const ENG = Object.fromEntries('claude:Claude:#d97757 codex:Codex:#10a37f agy:AGY:#4285f4 gemini:AGY:#4285f4 opencode:OpenCode:#7c5cff pi:Pi:#0ea5e9 cursor:Cursor:#8b5cf6 dsh:DSH:#3b82f6 shell:Shell:#9ca3af'.split(' ').map((x) => { const [k, l, c] = x.split(':'); return [k, [l, c]] }))
@@ -94,7 +94,7 @@ export function ReceiptModal({ run, locale, store, onClose }) {
   const tr = createT(locale), svg = useMemo(() => buildReceiptSvg(run, cardLang), [run, cardLang])
   const svgBlob = () => new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
   useEffect(() => { setCardLang(normalizeLocale(locale)) }, [locale])
-  useEffect(() => { const h = (e) => e.key === 'Escape' && onClose?.(); window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h) }, [onClose])
+  useEffect(() => { const fn = (e) => e.key === 'Escape' && onClose?.(); window.addEventListener('keydown', fn); return () => window.removeEventListener('keydown', fn) }, [onClose])
   useEffect(() => {
     if (typeof URL?.createObjectURL !== 'function') return
     const u = URL.createObjectURL(svgBlob())
@@ -102,7 +102,7 @@ export function ReceiptModal({ run, locale, store, onClose }) {
   }, [svg])
 
   const slug = sanitizeReceiptText(run?.title, 'fleet-run', 32).toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-').replace(/^-+|-+$/g, '') || 'fleet-run'
-  const cpSvg = () => void cpText(svg).then(() => store.toast(tr('cpX', { x: 'SVG' }), 'ok')).catch(() => store.toast(tr('cpE'), 'err'))
+  const cpSvg = () => void copyToast(svg, store, tr('cpX', { x: 'SVG' }), tr('cpE'))
   const dlSvg = () => { dlBlob(svgBlob(), `${slug}-receipt.svg`); store.toast(tr('okD', { x: 'SVG' }), 'ok') }
   const dlPng = () => {
     if (busy || !url) return
@@ -120,26 +120,18 @@ export function ReceiptModal({ run, locale, store, onClose }) {
 
   if (!run || !globalThis.document?.body) return null
   return createPortal(
-    <div className="f-portal f-bg" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
-      <div className="f-pal f-rcpt" role="dialog" aria-modal="true" aria-label={tr('rctt')}>
-        <div className="f-bar p">
-          <div className="f-r"><Glyph name="receipt" size={14} /><strong>{tr('rctt')}</strong></div>
-          <div className="f-r">
-            <Tabs value={cardLang} onChange={setCardLang} items={[['zh', '中文'], ['en', 'English']]} />
-            <Btn icon aria-label={tr('cl')} onClick={onClose}><Glyph name="close" size={14} /></Btn>
-          </div>
-        </div>
-        <div className="f-rcpt-bd">{url && <img className="f-rcpt-img" src={url} alt={tr('rctt')} />}</div>
-        <div className="f-pkf">
-          <span className="f-m f-tr">{tr('rcrd')}</span>
-          <div className="f-r">
-            {[['copy', 'rccs', cpSvg], ['download', 'rcds', dlSvg], ['download', 'rcpn', dlPng, 1]].map(([ic, k, fn, pri]) => (
-              <Btn key={k} pri={!!pri} disabled={!!pri && busy} onClick={fn}><Glyph name={ic} size={12} />{tr(k)}</Btn>
-            ))}
-          </div>
-        </div>
-      </div>
-    </div>,
+    dv({ className: 'f-portal f-bg', role: 'presentation', onMouseDown: (e) => e.target === e.currentTarget && onClose?.() },
+      dv({ className: 'f-pal f-rcpt', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('rctt') },
+        dv('f-bar p',
+          dv('f-r', gl('receipt', 14), h('strong', null, tr('rctt'))),
+          dv('f-r', <Tabs value={cardLang} onChange={setCardLang} items={[['zh', '中文'], ['en', 'English']]} />, <Btn icon ic="close" aria-label={tr('cl')} onClick={onClose} />),
+        ),
+        dv('f-rcpt-bd', url && h('img', { className: 'f-rcpt-img', src: url, alt: tr('rctt') })),
+        dv('f-pkf',
+          sp('f-m f-tr', tr('rcrd')),
+          dv('f-r', [['copy', 'rccs', cpSvg], ['download', 'rcds', dlSvg], ['download', 'rcpn', dlPng, 1]].map(([ic, k, fn, pri]) => <Btn key={k} ic={ic} pri={!!pri} disabled={!!pri && busy} onClick={fn}>{tr(k)}</Btn>)),
+        ),
+      )),
     document.body,
   )
 }

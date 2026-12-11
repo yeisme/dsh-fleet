@@ -553,7 +553,7 @@ test('v0.7.1 bundle, CSS, VM sandbox, client hygiene, and 9,800 core plugin LOC 
   assert.equal(pkg.version, '0.7.1')
   assert.equal((pkg.dsh?.client?.inject || []).includes('@deepseek-ai/dsh-client-resources'), false, 'must remove legacy dsh-client-resources inject')
 
-  for (const legacyDir of ['client/acp', 'client/companion', 'client/herdr', 'client/ui', 'client/sdk']) {
+  for (const legacyDir of ['client/acp', 'client/companion', 'client/herdr', 'client/ui', 'client/sdk', 'client/workbench.jsx']) {
     assert.equal(fs.existsSync(path.join(ROOT, legacyDir)), false, `legacy ${legacyDir} must be deleted`)
   }
 

@@ -462,5 +462,5 @@ test('docs: COMPONENTS.md documents every kit export and FEATURES.md catalogs 55
   for (const t of cited) assert.ok(testsDir.includes(t.slice(5)), `FEATURES.md cites missing ${t}`)
   assert.ok(cited.size >= 7, 'every suite is referenced')
   for (const m of feat.matchAll(/`(client|server|shared|bin)\/[A-Za-z0-9_./-]+\.(?:js|jsx|mjs)`/g)) assert.ok(fs.existsSync(path.join(ROOT, m[1])), `FEATURES.md cites missing module ${m[1]}`)
-  for (const r of feat.matchAll(/`(GET|POST|PUT|DELETE) \/plugin\/fleet\/[^`\s]*`/g)) assert.ok(fs.readFileSync(path.join(ROOT, 'server/index.js'), 'utf8').includes(r[2].split('?')[0].replace(/:\w+/g, 'x')) || /:id|x/.test(r[2]), `FEATURES.md cites unknown route ${r[2]}`)
+  for (const r of feat.matchAll(/`(GET|POST|PUT|DELETE) (\/plugin\/fleet\/[^`\s]*)`/g)) assert.ok(fs.readFileSync(path.join(ROOT, 'server/index.js'), 'utf8').includes(r[2].split('?')[0].replace(/:\w+/g, 'x')) || /:id|x/.test(r[2]), `FEATURES.md cites unknown route ${r[2]}`)
 })

@@ -119,7 +119,7 @@ test('i18n dictionary: zh and en have identical keys, non-empty strings, matchin
     assert.deepEqual(zVars, eVars, `placeholder mismatch for key "${key}": zh=${zVars} en=${eVars}`)
   }
 
-  const clientFiles = ['store.js', 'icons.jsx', 'engine-bar.jsx', 'workbench.jsx', 'runs-view.jsx', 'inspector.jsx', 'palette.jsx', 'receipt-card.jsx']
+  const clientFiles = ['store.js', 'icons.jsx', 'engine-bar.jsx', 'herdr-right-tab.jsx', 'herdr-console.jsx', 'runs-view.jsx', 'inspector.jsx', 'palette.jsx', 'receipt-card.jsx', 'main.js']
   for (const file of clientFiles) {
     const src = fs.readFileSync(path.join(ROOT, 'client', file), 'utf8')
     for (const m of src.matchAll(/(?<![\w.])(?:tr|t)\((?:[^,()]+,\s*)?'([^']+)'/g)) {

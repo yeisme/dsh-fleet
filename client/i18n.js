@@ -19,26 +19,20 @@ export function saveLocale(lang) {
 
 const RAW = `vw|查看|View;op|打开|Open;no|取消|Cancel;ok|确认|Confirm;okX|确认{x}？|Confirm {x}?;okD|完成：{x}|Done: {x}
 cl|关闭|Close;rf|刷新|Refresh;st|设置|Settings;cp|复制|Copy;cpd|已复制|Copied;cpX|已复制 {x}|Copied {x};cpE|剪贴板失败|Clipboard failed
-dl|删除|Delete;cr|清空|Clear;ad|添加|Add;sn|发送|Send;snX|已发送 {x}|Sent {x};bs|处理中…|Working…;ld|加载中…|Loading…;nw|刚刚|Just now
+dl|删除|Delete;cr|清空|Clear;ad|添加|Add;sn|发送|Send;snX|已发送 {x}|Sent {x};bs|处理中…|Working…;ld|加载中…|Loading…
 rE|渲染异常|Render error;cd|代码|Code;wp|换行|Wrap;uw|不换行|Unwrap;fn|脚注|Footnotes;ro|只读|Read-only;fl|{n} 文件|{n} files
 jg|审查|Judge;rw|回溯|Rewind;tm|终端|Term;fc|聚焦 Herdr|Focus Herdr;at|复制 attach|Copy attach;wm|热池|Warm;rd|就绪|Ready
 ni|未安装|Not installed;ar|归档|Archived;rn|运行中|Running;dn|已完成|Done;er|异常|Error;ps|通过|Pass;fa|失败|Fail;wn|警告|Warn
 al|全部|All;lc|本机|Local;nr|新建编排|New Run;pl|命令面板|Palette;rm|改名|Rename;im|导入|Import;hn|交接|Handoff
 swX|已切至 {x}|Switched to {x};nt|DSH 原生|DSH Native;of|离线|Offline;nd|待确认|Needs you;nm|无匹配项|No matches
 sr|搜索…|Search…;nm2|名称|Name;ti|标题|Title;pr|任务指令（可选）|Prompt (optional);act|操作|Actions;usr|用户|User
-emd|模式：{x}|Mode: {x};erb|只读 · 按 {k} 分叉|Read-only · {k} to Fork;een|运行引擎|Engine;eac|ACP 智能体|ACP Agents
+emd|模式：{x}|Mode: {x};erb|只读 · 按 {k} 分叉|Read-only · {k} to Fork;een|运行引擎|Engine
 emh|执行模式|Mode;esw|切换引擎|Switch Engine;ers|重置线程|Reset thread;euk|交接状态未知，暂停重发|Handoff unknown, paused
 ece|{x} 异常|{x} error;edv|确认送达|Delivered;ern|下次重发|Retry next;ert|重试|Retry
-wot|外部 Agent 工作台|Agent Workbench;wos|极净审阅 · 零写入 DSH|Clean review · Zero DSH writes
-wop|接管本机/SSH Herdr 与 Worktree，支持对话流与双栏 Diff。|Control local/SSH Herdr & Worktrees with chat and Diff.
-wo1|事件推送 · 零轮询|Push sync · No polling;wo2|双栏 Diff · 还原提交|Split Diff · Commit;wo3|零写入 · 不改 DSH|Zero DSH writes
 wrc|重连|Reconnect;wdw|默认工作区|Workspace;wsl|状态已变，请重试|Changed, retry;wlo|已连接|Connected;wln|未找到 Herdr|Herdr offline
 wtt|会话|Threads;wtr|编排|Runs;wna|暂无 Agent|No agents;wah|点 + 创建|Click +;woh|查看引导或 SSH|Guide or SSH
-wcp|关闭窗格|Close pane;wrn|{n} 编排|{n} runs;wtn|{n} 会话|{n} threads;wpt|选择 Agent|Select Agent;wps|绑定看对话 · 未绑定看终端|Bound: chat · Unbound: term
-wmr|更多|More;wid|导入 DSH|Import DSH;wcc|中断 (Ctrl+C)|Ctrl+C;wua|不可用|Unavailable;wck|请刷新重试|Refresh
-wbe|已绑定 · 发消息开始|Bound · Send msg;wrs|思考|Reasoning;wtl|{n} 工具|{n} tools;wkn|键盘已接管 · Ctrl+Shift+Esc 退|Keys on · Ctrl+Shift+Esc exit
-wkf|点终端接管键盘|Click for keys;wkr|释放|Release;wkc|接管|Capture;wtu|仅可见屏 · 聚焦 Herdr|Visible · Focus Herdr
-wap|待确认|Approval;wrp|回复…|Reply…;weh|Enter 发 · Shift+Enter 换行|Enter send · Shift+Enter newline
+wcp|关闭窗格|Close pane;wrn|{n} 编排|{n} runs;wmr|更多|More;wcc|中断 (Ctrl+C)|Ctrl+C
+wrs|思考|Reasoning;wtl|{n} 工具|{n} tools;wtu|仅可见屏 · 聚焦 Herdr|Visible · Focus Herdr;wap|待确认|Approval
 r1c|前后端|Full-Stack;r1d|API + 前端|API + UI
 r2c|开发+验证|Impl + QA;r2d|开发 + 审计|Build + QA
 r3c|三路并发|3-Way;r3d|核心 / UI / QA|Core / UI / QA
@@ -93,7 +87,13 @@ pon|启用|On;pob|停用|Off;pfh|主机|Host;pca|自定义 ACP|Custom ACP;pfc|�
 rcbt|战报|Receipt;rctp|脱敏战报卡片|Redacted receipt;rctt|运行战报|Run Receipt;rcd|并行编排|Fleet Run
 rcc0|0 冲突|0 collisions;rckl|泳道|LANES;rckt|耗时|ELAPSED;rcls|{n} 泳道|{n} lanes;rcvs|{p} 通过 · {f} 失败|{p} pass · {f} fail
 rcvn|未运行|Not run;rceg|引擎与泳道|ENGINES & LANES;rcrd|已脱敏 · 无路径/提示词/代码|Redacted · No paths, prompts, or code
-rcpn|下载 PNG|Download PNG;rccs|复制 SVG|Copy SVG;rcds|下载 SVG|Download SVG;rcpe|PNG 失败|PNG failed`
+rcpn|下载 PNG|Download PNG;rccs|复制 SVG|Copy SVG;rcds|下载 SVG|Download SVG;rcpe|PNG 失败|PNG failed
+rtr|运行时|Runtime;rtbg|转为 Herdr 后台执行|Hand off to Herdr Background;rtbgd|已派发至后台：{x}|Dispatched to Herdr: {x};rthn|交接与导出…|Handoff & export…;rtfk|分叉到引擎…|Fork to engine…;htg|切换 Herdr|Toggle Herdr;hnp|{n} 待确认|{n} pending
+hcur|当前|Current;hcon|控制台|Console;hspw|新建任务|New Task;htsk|任务指令…|Task prompt…;hrun|启动|Launch;halw|允许|Allow;hdny|拒绝|Deny
+hdig|发送摘要至对话|Send Digest to Chat;hdigc|已复制摘要|Digest copied;htko|在 DSH 中接管|Take Over in DSH Chat;hint|中断|Interrupt;hndg|微调 (Enter)…|Nudge (Enter)…
+hlive|实时|Live;htrn|对话|Turns;hlst|复制末条|Copy last;caid|{n} 空闲|{n} idle;ctot|{n} Agent|{n} agents;cpk|查看|Peek;csho|快捷键|Shortcuts
+cscj|上下导航|Navigate;cscd|打开 Diff|Open Diff;csca|下个待确认|Next approval;csct|切换标签|Switch tab
+paud|提示音|Audio Cues;paudh|待确认或完成时播报轻量音效（默认静音）|WebAudio cue on approval/done (muted by default)`
 
 const zh = {}, en = {}
 for (const row of RAW.split(/\n|;/)) {
