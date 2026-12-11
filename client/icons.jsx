@@ -30,9 +30,10 @@ export const cpText = (txt) => navigator.clipboard?.writeText?.(txt) || Promise.
 export const copyToast = (txt, store, okMsg, failMsg) => cpText(txt).then(() => okMsg && store?.toast?.(okMsg, 'ok')).catch(() => failMsg && store?.toast?.(failMsg, 'err'))
 export const useObj = (init) => { const [st, set] = useState(init); return [st, (p) => set((x) => ({ ...x, ...p }))] }
 export const cleanAgentTitle = (a) => {
-  const raw = String(a?.title || a?.paneId || '').trim()
-  const cleaned = raw.replace(/\s*(?:·\s*)?(?:agy\s+)?--conversation=[0-9a-f-]{6,}.*$/i, '').replace(/\s*·\s*$/, '').trim()
-  return cleaned || a?.family || a?.paneId || 'Agent'
+  const s = String(a?.title || a?.paneId || '').trim().replace(/\s*(?:·\s*)?(?:agy\s+)?--conversation(?:=|\s+)[0-9a-f-]{6,}.*$/i, '').replace(/^[\w.-]+@[\w.-]+:\s*/, '').replace(/\s*·\s*$/, '').trim()
+  if (!s || s === '~') return a?.family || a?.paneId || 'Agent'
+  if (s.startsWith('~/') || s.startsWith('/')) { const b = s.replace(/\/+$/, '').split('/').pop(); if (b) return a?.family ? `${a.family} · ${b}` : b }
+  return s
 }
 
 const mkMdLabels = (l) => Object.freeze({ code: { copyLabel: t(l, 'cp'), copiedLabel: t(l, 'cpd'), toolbarLabels: { codeLabel: t(l, 'cd'), wrapLabel: t(l, 'wp'), unwrapLabel: t(l, 'uw') } }, footnotes: t(l, 'fn') })

@@ -53,7 +53,8 @@ export function HerdrRightTab({ store, getUiWorkspace, getLayout, sessionId, wor
     if (!activeCwd && !activeWsId) return true
     if (activeWsId && a?.workspaceId === activeWsId) return true
     const p1 = normPath(a?.cwd), p2 = normPath(activeCwd)
-    return Boolean(p1 && p2 && (p1 === p2 || p1.startsWith(`${p2}/`) || p2.startsWith(`${p1}/`)))
+    const home1 = /^\/(?:users|home)\/[^/]+$|^~$/.test(p1)
+    return Boolean(p1 && p2 && (p1 === p2 || p1.startsWith(`${p2}/`) || (!home1 && p2.startsWith(`${p1}/`))))
   }
   const sorted = useMemo(() => sortAgentsByAttention(scope === 'current' && (activeCwd || activeWsId) ? snap.agents.filter(matchesWs) : snap.agents, snap.seenMap), [snap.agents, snap.seenMap, scope, activeCwd, activeWsId])
 

@@ -65,14 +65,13 @@ export function apply(ctx) {
   }
 
   const fx = (s, fn) => s?.effect?.(fn)
-  let uiWs = null, layout = null, sidebarRight = ctx.sidebarRight || null
+  let uiWs = null, layout = null, sidebarRight = null
+  const safeGet = (k) => { try { return ctx[k] } catch { return null } }
+  sidebarRight = safeGet('sidebarRight')
   inj(ctx, 'uiWorkspace', (s) => { uiWs = s.uiWorkspace; fx(s, () => () => { if (uiWs === s.uiWorkspace) uiWs = null }) })
   inj(ctx, 'layout', (s) => { layout = s.layout; fx(s, () => () => { if (layout === s.layout) layout = null }) })
-  inj(ctx, 'sidebarRight', (s) => {
-    sidebarRight = s.sidebarRight || sidebarRight
-    fx(s, () => () => { if (sidebarRight === s.sidebarRight) sidebarRight = null })
-  })
-  const getWs = () => uiWs, getLayout = () => layout, getSidebarRight = () => sidebarRight || ctx.sidebarRight || null
+  inj(ctx, 'sidebarRight', (s) => { sidebarRight = s.sidebarRight || sidebarRight; fx(s, () => () => { if (sidebarRight === s.sidebarRight) sidebarRight = null }) })
+  const getWs = () => uiWs, getLayout = () => layout, getSidebarRight = () => sidebarRight || safeGet('sidebarRight')
 
   const toggleHerdr = (sid) => {
     const sr = getSidebarRight()
@@ -93,10 +92,11 @@ export function apply(ctx) {
     id: 'dsh-fleet.herdr', kind: 'dsh-fleet.herdr', title: () => 'Herdr',
     guide: [{ id: 'herdr', order: 20, title: () => 'Herdr', description: () => 'Monitor workspace agents', icon: makeIcon('panel') }],
   }
-  let rightTabReg = false
-  const regRightTab = (svc) => (!rightTabReg && typeof svc?.register === 'function' ? (rightTabReg = true, svc.register(rightTabDef)) : null)
-  if (typeof ctx.sidebarRightTabs?.register === 'function') fx(ctx, () => regRightTab(ctx.sidebarRightTabs))
-  inj(ctx, 'sidebarRightTabs', (s) => { if (typeof s.sidebarRightTabs?.register === 'function') fx(s, () => regRightTab(s.sidebarRightTabs)) })
+  let rtOn = false
+  const regRt = (v) => { if (rtOn || typeof v?.register !== 'function') return null; rtOn = true; const u = v.register(rightTabDef); return () => { rtOn = false; u?.() } }
+  const dt = safeGet('sidebarRightTabs')
+  if (dt) fx(ctx, () => regRt(dt))
+  inj(ctx, 'sidebarRightTabs', (s) => fx(s, () => regRt(s.sidebarRightTabs)))
 
   installModelBridge(ctx, store)
 
