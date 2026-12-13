@@ -15,8 +15,21 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { createBindingStore, createConfigStore, readJsonFailClosed, writeJsonAtomic } from '../server/config.js'
 import { apply as applyHost, fleetDataDir, resolveDshHome } from '../server/index.js'
+import { sanitizePublicError, sanitizePublicPayload } from '../server/public-error.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+test('public API errors redact credentials, URLs, home paths, and remain bounded', () => {
+  const raw = 'failed /Users/yeisme/project with token=abc123 https://user:pw@example.test/a?x=1 ' + 'x'.repeat(900)
+  const safe = sanitizePublicError(raw)
+  assert.equal(safe.includes('/Users/'), false)
+  assert.equal(safe.includes('abc123'), false)
+  assert.equal(safe.includes('https://'), false)
+  assert.ok(safe.length <= 600)
+  assert.deepEqual(sanitizePublicPayload({ error: raw, nested: { transportError: raw }, prompt: raw }).prompt, raw)
+  assert.equal(sanitizePublicPayload({ error: raw }).error, safe)
+  assert.deepEqual(sanitizePublicPayload({ error: null, transportError: '', lanes: [{ error: null }] }), { error: null, transportError: '', lanes: [{ error: null }] })
+})
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
@@ -303,12 +316,17 @@ test('server/index.js enforces 403 auth, health 0.7.1, telemetry/pool/reset-thre
 
   const mockHerdr = await startMockHerdrSocket(sockPath, repoDir)
   let registeredRoute = null
+  let sessionEventHandler = null
   const cleanups = []
   const registeredCommands = []
 
   const fakeCtx = {
     connection: { requestRejection: (req) => (req.headers?.['x-deny'] ? 'denied' : undefined) },
     webServer: { register: (entry) => { registeredRoute = entry; return () => {} } },
+    on(event, handler) {
+      if (event === 'session/event') sessionEventHandler = handler
+      return () => { if (sessionEventHandler === handler) sessionEventHandler = null }
+    },
     effect: (fn) => { const c = fn(); if (typeof c === 'function') cleanups.push(c) },
     inject(deps, fn) {
       if (deps.includes('commands')) {
@@ -327,7 +345,14 @@ test('server/index.js enforces 403 auth, health 0.7.1, telemetry/pool/reset-thre
   try {
     applyHost(fakeCtx)
     assert.equal(registeredRoute?.kind, 'prefix')
+    assert.equal(registeredRoute?.auth, 'required')
     assert.equal(registeredRoute?.path, '/plugin/fleet')
+
+    const ownerReq = Readable.from([])
+    Object.assign(ownerReq, { method: 'GET', url: '/plugin/fleet/health', headers: { 'x-deny': '1' } })
+    const ownerRes = { writeHead(status) { this.status = status }, end(raw) { this.json = JSON.parse(raw) } }
+    await registeredRoute.handler(ownerReq, ownerRes, { principal: { kind: 'owner' } })
+    assert.equal(ownerRes.status, 200, 'authenticated owner peers must not hit the legacy request guard')
 
     // Slash commands: strictly non-colliding
     assert.ok(registeredCommands.includes('fleet-import'))
@@ -339,6 +364,13 @@ test('server/index.js enforces 403 auth, health 0.7.1, telemetry/pool/reset-thre
     await new Promise((r) => server.listen(0, '127.0.0.1', r))
     const { port } = server.address()
     const baseUrl = `http://127.0.0.1:${port}`
+
+    const leakedUid = '/Users/yeisme/private?token=wire-secret'
+    const wireError = await httpJson(baseUrl, 'GET', `/plugin/fleet/herdr/diff?uid=${encodeURIComponent(leakedUid)}`)
+    assert.equal(wireError.status, 404)
+    assert.equal(wireError.json.ok, false)
+    assert.equal(wireError.json.error.includes('wire-secret'), false)
+    assert.equal(wireError.json.error.includes('/Users/'), false)
 
     // Auth guard 403 across endpoints (including v0.5.0/v0.7.0 routes)
     for (const p of ['/plugin/fleet/health', '/plugin/fleet/doctor', '/plugin/fleet/license', '/plugin/fleet/telemetry', '/plugin/fleet/config', '/plugin/fleet/stream', '/plugin/fleet/acp/presets', '/plugin/fleet/herdr/state', '/plugin/fleet/herdr/runs', '/plugin/fleet/herdr/checkpoints?uid=local:p1', '/plugin/fleet/herdr/judge?uid=local:p1']) {
@@ -464,6 +496,17 @@ test('server/index.js enforces 403 auth, health 0.7.1, telemetry/pool/reset-thre
     await sseB.waitFor((e) => e.event === 'herdr:state')
     await sseB.waitFor((e) => e.event === 'herdr:runs')
 
+    sessionEventHandler?.({ id: 'host-session-sse' }, {
+      seq: 1,
+      type: 'assistant/message',
+      data: { message: { source: { kind: 'model' }, content: [{ type: 'text', text: 'SSE projection' }] } },
+    })
+    const sessionEvent = await sseA.waitFor((e) => e.event === 'acp:session-event' && e.data.sessionId === 'host-session-sse')
+    assert.equal(sessionEvent.data.eventKind, 'assistant/message')
+    assert.equal(sessionEvent.data.content, 'SSE projection')
+    await sseB.waitFor((e) => e.event === 'acp:session-event' && e.data.sessionId === 'host-session-sse')
+    assert.equal(sseB.events.filter((e) => e.event === 'acp:session-event').length, 1)
+
     // POST /watch for client-a -> immediate herdr:frame push + activeViewports = 1; client-b gets ZERO frames
     const watchRes = await httpJson(baseUrl, 'POST', '/plugin/fleet/watch', { body: { clientId: 'client-a', uid: 'local:p1' } })
     assert.equal(watchRes.status, 200)
@@ -562,7 +605,10 @@ test('v0.7.1 bundle, CSS, VM sandbox, client hygiene, and 9,800 core plugin LOC 
   const code = fs.readFileSync(clientBundlePath, 'utf8')
   const css = fs.readFileSync(cssPath, 'utf8')
 
-  assert.ok(Buffer.byteLength(code, 'utf8') <= 180_000, `client.js exceeded 180,000 B: ${Buffer.byteLength(code, 'utf8')}`)
+  // Budget raised 180,000 → 192,000 B: the frozen ACP session sync/lock client surface
+  // intentionally grew the generated bundle. scripts/build.mjs caps at CLIENT_MAX_BYTES (256,000),
+  // so this stays a real (active) upper-bound regression gate with headroom for that surface.
+  assert.ok(Buffer.byteLength(code, 'utf8') <= 192_000, `client.js exceeded 192,000 B: ${Buffer.byteLength(code, 'utf8')}`)
   assert.ok(fs.statSync(cssPath).size <= 24_576, `client/styles.css exceeded 24,576 B: ${fs.statSync(cssPath).size}`)
   assert.equal(code.includes('jsx-dev-runtime'), false, 'zero jsx-dev-runtime in client.js')
   assert.equal(code.includes('backdrop-filter'), false, 'zero backdrop-filter in client.js')

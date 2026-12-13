@@ -36,6 +36,7 @@ function formatToolAuditLine(upd, rec) {
     : `▸ ${label}${dur ? ` · ${dur}` : ''} ✓`
 }
 
+const extractSystemPrompt = (msgs) => (Array.isArray(msgs) ? msgs : []).filter((m) => m?.role === 'system').flatMap((m) => typeof m.content === 'string' ? [m.content] : (Array.isArray(m.content) ? m.content.filter((b) => b?.type === 'text').map((b) => b.text) : [])).map((s) => String(s || '').trim()).filter(Boolean).join('\n\n').slice(0, 12_000)
 function extractMessagesForDelta(messages) {
   const turns = []
   for (const m of Array.isArray(messages) ? messages : []) {
@@ -333,8 +334,8 @@ export class AcpRuntime {
     const activeBinding = binding || this._buildNewBinding({ sessionId, origin: 'shared', preset, cwd, ws: null, title: preset.label, savedNativeModel: null })
     if (!binding && sessionId) this.bindings.set(sessionId, activeBinding)
 
-    const prevMeta = activeBinding.engineThreads?.[preset.id] || null
-    const thread = await this.pool.ensureThread({ preset, cwd, acpSessionId: prevMeta?.acpSessionId || null, prevCatalog: this._bestCatalog(activeBinding, preset.id) })
+    const prevMeta = activeBinding.engineThreads?.[preset.id] || null, sysPrompt = extractSystemPrompt(options?.messages), sysHash = sysPrompt ? hashHandoffDigest(sysPrompt) : ''
+    const thread = await this.pool.ensureThread({ preset, cwd, acpSessionId: prevMeta?.acpSessionId || null, prevCatalog: this._bestCatalog(activeBinding, preset.id), systemPrompt: sysPrompt })
     const syncedCat = await this._syncThreadConfig(thread.client, thread.acpSessionId, preset.id, thread.catalog, { model: options?.model, reasoningEffort: options?.reasoningEffort, modeId: activeBinding.currentModeId })
     activeBinding.catalogByEngine = { ...(activeBinding.catalogByEngine || {}), [preset.id]: syncedCat }
     if (activeBinding.activeEngine === preset.id) {
@@ -342,19 +343,15 @@ export class AcpRuntime {
       if (options?.model && options.model !== preset.id) activeBinding.currentModelId = options.model
       if (options?.reasoningEffort) activeBinding.currentThoughtLevel = options.reasoningEffort
     }
-
-    const threadMeta = {
-      ...(prevMeta || {}), acpSessionId: thread.acpSessionId,
-      lastSyncedCount: thread.resumedNative ? (prevMeta?.lastSyncedCount || 0) : 0,
-      generation: (prevMeta?.generation || 0) + (thread.resumedNative ? 0 : 1),
-      state: prevMeta?.state === 'unknown' ? 'unknown' : 'idle', updatedAt: Date.now(),
-    }
+    const threadMeta = { ...(prevMeta || {}), acpSessionId: thread.acpSessionId, lastSyncedCount: thread.resumedNative ? (prevMeta?.lastSyncedCount || 0) : 0, generation: (prevMeta?.generation || 0) + (thread.resumedNative ? 0 : 1), state: prevMeta?.state === 'unknown' ? 'unknown' : 'idle', updatedAt: Date.now() }
     activeBinding.engineThreads = { ...(activeBinding.engineThreads || {}), [preset.id]: threadMeta }
 
     const allTurns = extractMessagesForDelta(options?.messages), lastTurn = allTurns[allTurns.length - 1]
     const priorTurns = lastTurn?.role === 'user' ? allTurns.slice(0, -1) : allTurns
     const deltaTurns = priorTurns.slice(Math.min(threadMeta.lastSyncedCount || 0, priorTurns.length))
     let promptBody = (lastTurn?.role === 'user' ? lastTurn.text : '') || 'Continue.', sentDelta = false
+    if (sysPrompt && thread.systemInjected) threadMeta.systemPromptHash = sysHash
+    else if (sysPrompt && !thread.resumedNative && threadMeta.systemPromptHash !== sysHash) { promptBody = `[Host System Instructions]\n${sysPrompt}\n\n---\n\n${promptBody}`; threadMeta.systemPromptHash = sysHash }
     const reqId = randomUUID(), isUnknown = threadMeta.state === 'unknown' || activeBinding.handoff?.state === 'unknown'
     const handoffText = activeBinding.pendingContext || (deltaTurns.length ? buildSummaryContext(deltaTurns, { engineLabel: 'prior engine turns in this shared conversation', title: activeBinding.title }) : '')
     if (handoffText && !isUnknown) {

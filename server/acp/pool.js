@@ -234,7 +234,7 @@ export class AcpProcessPool {
     finally { this.pendingAcquires.delete(key) }
   }
 
-  async ensureThread({ preset, cwd, acpSessionId = null, replayMode = 'suppress', needDisplayHistory = false, prevCatalog = {} } = {}) {
+  async ensureThread({ preset, cwd, acpSessionId = null, replayMode = 'suppress', needDisplayHistory = false, prevCatalog = {}, systemPrompt = '' } = {}) {
     const canonicalCwd = canonicalizeCwd(cwd)
     const { client, init, key, reused } = await this.acquireClient(preset, canonicalCwd)
     const caps = init?.agentCapabilities || {}
@@ -253,15 +253,15 @@ export class AcpProcessPool {
         res = loaded.result; replayedUpdates = loaded.replayedUpdates || []; resumedVia = 'session/load'; resumedNative = true
       } catch (err) { if (isAuthError(err) || !isSessionNotFoundOrUnsupported(err)) throw err }
     }
+    let systemInjected = false
     if (!res) {
-      res = await client.sessionNew({ cwd: canonicalCwd })
-      finalId = res?.sessionId ? String(res.sessionId) : null
-      resumedVia = 'new'; resumedNative = false
+      const canAppendSys = Boolean(systemPrompt && caps._meta?.antigravity?.systemPrompt?.append)
+      res = await client.sessionNew({ cwd: canonicalCwd, ...(canAppendSys ? { _meta: { antigravity: { systemPrompt: { append: systemPrompt } } } } : {}) })
+      finalId = res?.sessionId ? String(res.sessionId) : null; resumedVia = 'new'; resumedNative = false; systemInjected = canAppendSys
     }
-
     const catalog = normalizeSessionCatalog(res, prevCatalog || this.getCachedCatalog(preset.id) || {})
     this.updateCatalogCache(preset.id, catalog)
-    return { client, init, key, reused, acpSessionId: finalId, resumedVia, resumedNative, catalog, replayedUpdates }
+    return { client, init, key, reused, acpSessionId: finalId, resumedVia, resumedNative, catalog, replayedUpdates, systemInjected }
   }
 
   stats() { return { warmProcesses: this.entries.size, keys: [...this.entries.keys()], cachedPresets: [...this.catalogCache.keys()] } }

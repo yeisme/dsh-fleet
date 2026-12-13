@@ -18,9 +18,9 @@
 
   --ink: #f4f5f7;
   --ink-2: #a3aab8;
-  --ink-3: #767e8f;
+  --ink-3: #8f98aa;
 
-  --accent: #3b82f6;
+  --accent: #2563eb;
   --accent-ink: #60a5fa;
   --accent-soft: rgba(59, 130, 246, 0.14);
   --accent-border: rgba(96, 165, 250, 0.36);
@@ -74,7 +74,7 @@ html[data-theme="light"] {
   --accent-soft: rgba(37, 99, 235, 0.09);
   --accent-border: rgba(37, 99, 235, 0.32);
 
-  --green: #15803d;
+  --green: #166534;
   --green-soft: rgba(22, 163, 74, 0.1);
   --green-border: rgba(21, 128, 61, 0.28);
 

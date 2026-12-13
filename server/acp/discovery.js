@@ -45,6 +45,7 @@ export function discoverPresets({ customAcp = [], homeDir = os.homedir(), env = 
     { id: 'claude-acp', family: 'claude', label: 'Claude Code', command: findZedClaude(homeDir) || findInPath('claude-agent-acp', env) || findInPath('claude-code-acp', env), args: [], builtin: true },
     { id: 'codex-acp', family: 'codex', label: 'Codex', command: findZedCodex(homeDir) || findInPath('codex-acp', env), args: [], builtin: true },
     { id: 'opencode-acp', family: 'opencode', label: 'OpenCode', command: findInPath('opencode', env), args: ['acp'], builtin: true },
+    { id: 'pi-acp', family: 'pi', label: 'Pi (pi/auto)', command: findInPath('pi-acp', env), args: [], builtin: true },
   ]
   const custom = (Array.isArray(customAcp) ? customAcp : []).map((it) => {
     const resolved = path.isAbsolute(it.command) ? (isExec(it.command) ? it.command : null) : findInPath(it.command, env)

@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { buildSplitRows, detectLang, tokenizeLine } from './diff-highlight.js'
 import { createT, t } from './i18n.js'
-import { Ban, bt, Btn, cleanAgentTitle, copyToast, cpText, d as dv, Empty, errText, Field, fm, gl, h, MRow, Pill, Pills, PrBadge, s as sp, TurnCard, useObj } from './icons.jsx'
+import { Ban, bt, Btn, cleanAgentTitle, copyToast, cpText, d as dv, Empty, errText, Field, fm, gl, h, MRow, Pill, Pills, PrBadge, s as sp, StatusTag, TurnCard, useObj } from './icons.jsx'
 import { fmtRelative, redactText, shortBranch, shortCwd, SlideDrawer } from './kit/index.js'
 
 const C16 = ['#6b7280', '#e5534b', '#2da44e', '#d29922', '#3b82f6', '#a371f7', '#2bc4cc', '#9ca3af', '#8b949e', '#ff7b72', '#3fb950', '#e3b341', '#58a6ff', '#bc8cff', '#56d4dd', '#e5e7eb']
@@ -83,10 +83,10 @@ function CodeLine({ row, lang }) {
 const fmtComments = (list, loc) => [t(loc, 'ich'), '', ...list.flatMap((c, i) => [`${i + 1}. ${c.file}:${c.line}${c.snippet ? ` (\`${c.snippet}\`)` : ''}`, `   - ${c.text}`])].join('\n')
 const fmtFindings = (list, x, loc) => [t(loc, 'ijh', { x: x || 'Judge' }), '', ...list.flatMap((f, i) => [`${i + 1}. [${String(f.severity || 'warning').toUpperCase()}] ${f.title || 'Issue'}${f.file ? ` (${f.file}${f.line ? `:${f.line}` : ''})` : ''}`, ...(f.detail ? [`   ${f.detail}`] : []), ...(f.suggestedFix ? [`   ${f.suggestedFix}`] : [])])].join('\n')
 
-export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, locale, isRO, presets = [], diffFocus = null, runContext = null, onSwitchMode, onClose, onFocusOrAttach }) {
+export function InspectorDrawer({ mode, uid, agent, frame, frameLoading = false, frameError = null, sdk, store, locale, isRO, presets = [], diffFocus = null, runContext = null, onSwitchMode, onClose, onFocusOrAttach }) {
   const loc = locale || store?.getSnapshot?.()?.locale || 'zh', tr = createT(loc)
   const [st, up] = useObj(INIT)
-  const timers = useRef({}), ideRef = useRef(null), paRef = useRef(null), focusSeq = useRef(0), cmSeq = useRef(0), diffReq = useRef(0), tabDone = useRef({ diff: false, judge: false, timeline: false })
+  const timers = useRef({}), ideRef = useRef(null), ideMenuRef = useRef(null), paRef = useRef(null), focusSeq = useRef(0), cmSeq = useRef(0), diffReq = useRef(0), tabDone = useRef({ diff: false, judge: false, timeline: false })
   const clearArms = () => { Object.values(timers.current).forEach(clearTimeout); timers.current = {} }
   const setArm = (k, val, ms = 4000) => { clearTimeout(timers.current[k]); up({ [k]: val }); timers.current[k] = setTimeout(() => up({ [k]: '' }), ms) }
   const activeMode = mode === 'terminal' ? 'live' : mode
@@ -119,6 +119,7 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, locale, i
     if ((tf && tf !== st.file) || !tabDone.current.diff) void loadDiff(tf, true)
   }, [diffFocus, uid, activeMode, st.file])
   useEffect(() => { if (!st.ideOpen) return; const fn = (e) => !ideRef.current?.contains(e.target) && up({ ideOpen: false }); window.addEventListener('mousedown', fn); return () => window.removeEventListener('mousedown', fn) }, [st.ideOpen])
+  useEffect(() => { if (st.ideOpen) ideMenuRef.current?.querySelector?.('button[role="menuitem"]')?.focus?.() }, [st.ideOpen])
 
   const { diff, loading, file, cp, arm, armAct, cmsg, gbusy, dView, ideOpen, ideBusy, hlLine, comments, cmDraft, cmBusy, jList, jSel, jLoad, jBusy, jErr, jPreset, jIncVer, jFix, cps, cpLoad, cpBusy, cpErr, cpLabel, armRw, liveMode, liveFilter, nudge, liveBusy, liveErr } = st
   const rows = useMemo(() => parseDiffRows(diff?.patch), [diff?.patch]), splitRows = useMemo(() => (dView === 'split' ? buildSplitRows(rows) : []), [dView, rows]), lang = useMemo(() => detectLang(file), [file])
@@ -140,6 +141,15 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, locale, i
   const sendLiveAct = (p, chk = true) => actTask('liveBusy', true, () => store.actAgent(uid, p, chk).then(() => true), 'liveErr')
   const sendNudge = async () => { const text = nudge.trim(); if (text && await sendLiveAct({ kind: 'prompt', text }, true)) up({ nudge: '' }) }
   const doOpenIde = (ide, x) => !agent?.remote && void actTask('ideBusy', ide, async () => { up({ ideOpen: false }); await sdk.openInIde({ uid, ide }); store?.toast?.(tr('okD', { x }), 'ok') })
+  const moveIdeMenu = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); up({ ideOpen: false }); ideRef.current?.querySelector?.('button')?.focus?.(); return }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+    const rows = [...(ideMenuRef.current?.querySelectorAll?.('button[role="menuitem"]:not(:disabled)') || [])]
+    if (!rows.length) return
+    e.preventDefault()
+    const index = rows.indexOf(e.target), next = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 : (index + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length
+    rows[next]?.focus?.()
+  }
   const gitAct = (busyKey, action, payload, onOk) => void actTask('gbusy', busyKey, async () => { const r = await sdk.gitAction({ uid, action, ...payload }); await onOk(r); syncAfter() })
   const doRevert = (path) => { clearTimeout(timers.current.arm); up({ arm: '' }); gitAct(`rev:${path}`, 'revert-file', { file: path, confirmed: true }, async (r) => { const nf = r?.diff?.files || []; if (!nf.length && r?.diff) up({ diff: r.diff, file: '' }); else await loadDiff(nf.some((x) => x.path === file) ? file : (nf[0]?.path || '')); store?.toast?.(tr('okD', { x: path.split('/').pop() || path }), 'ok') }) }
   const doCommit = () => { const message = cmsg.trim(), n = files.length; if (message && n) gitAct('commit', 'commit', { message }, async (r) => { const sha = r?.result?.hash || r?.result?.shortHash || r?.result?.commit || ''; up({ cmsg: '' }); if (!applyDiffRes(r?.diff)) await loadDiff(''); store?.toast?.(tr('ico', { n, s: sha ? ` (${String(sha).slice(0, 7)})` : '' }), 'ok') }) }
@@ -164,7 +174,7 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, locale, i
   }
 
   const onRefresh = () => (activeMode === 'diff' ? void loadDiff(file) : activeMode === 'judge' ? void loadJudge() : activeMode === 'timeline' ? void loadCheckpoints() : void store?.refreshFrame?.(uid))
-  const refreshing = (activeMode === 'diff' && loading) || (activeMode === 'judge' && jLoad) || (activeMode === 'timeline' && cpLoad)
+  const refreshing = frameLoading || (activeMode === 'diff' && loading) || (activeMode === 'judge' && jLoad) || (activeMode === 'timeline' && cpLoad)
   const vRaw = curReview ? VERDICT[curReview.verdict] : null, vMeta = curReview ? (vRaw ? [vRaw[0], tr(vRaw[1])] : ['warn', curReview.verdict || tr('jg')]) : null
   const turns = Array.isArray(frame?.turns) ? frame.turns : [], curLiveMode = liveMode || (frame?.transcriptBound && turns.length > 0 ? 'turns' : 'raw')
   const qLower = liveFilter.trim().toLowerCase(), filteredTurns = qLower ? turns.filter((x) => `${x.text || ''} ${x.reasoning || ''}`.toLowerCase().includes(qLower)) : turns
@@ -178,19 +188,25 @@ export function InspectorDrawer({ mode, uid, agent, frame, sdk, store, locale, i
       subtitle={[shortBranch(branch), shortCwd(agent?.cwd), agent?.remote ? (agent.machineLabel || 'SSH') : ''].filter(Boolean).join(' · ')}
       tabs={[['live', tr('hlive')], ['diff', `Diff${files.length ? ` (${files.length})` : ''}`], ['judge', `${tr('jg')}${jCount > 0 ? ` (${jCount})` : ''}`], ['timeline', `${tr('rw')}${cps.length ? ` (${cps.length})` : ''}`]]}
       activeTab={activeMode} onTab={(tId) => onSwitchMode?.(tId)} onClose={onClose}
-      actions={[<Btn key="r" icon ic="refresh" title={tr('rf')} disabled={refreshing} onClick={onRefresh} />, <Btn key="f" onClick={() => void onFocusOrAttach?.()}>{agent?.remote ? tr('at') : tr('fc')}</Btn>]}
-      footer={activeMode === 'live' ? fm('f-r f-g', () => void sendNudge(), <Field cls="sm f-g" ph={isRO ? tr('ro') : tr('hndg')} v={nudge} set={(v) => up({ nudge: v })} disabled={isRO || liveBusy} />, <Btn pri type="submit" disabled={isRO || liveBusy || !nudge.trim()}>{liveBusy ? tr('bs') : tr('sn')}</Btn>) : null}>
+      actions={[isRO && sp({ key: 'lk', className: 'f-tag f-r f-wn', title: tr('syLockT'), role: 'status' }, gl('shield', 10), tr('ro')), <Btn key="r" icon ic="refresh" title={tr('rf')} disabled={refreshing} onClick={onRefresh} />, <Btn key="f" onClick={() => void onFocusOrAttach?.()}>{agent?.remote ? tr('at') : tr('fc')}</Btn>]}
+      footer={activeMode === 'live' ? dv('f-c f-g',
+        dv('f-r f-w f-g',
+          <StatusTag cls={isRO || liveBusy ? 'f-wn' : 'f-ok'} icon={isRO ? 'shield' : liveBusy ? 'refresh' : 'check'} text={tr(isRO ? 'syLock' : liveBusy ? 'syBusy' : 'syIn')} title={tr('syInTip')} />,
+          <StatusTag cls={frame ? 'f-ok' : 'f-wn'} icon={frame ? 'check' : 'refresh'} text={tr(frame ? 'syLive' : 'syWait')} title={tr('sySyncTip')} />,
+        ),
+        fm('f-r f-g', () => void sendNudge(), <Field cls="sm f-g" ph={isRO ? tr('ro') : tr('hndg')} v={nudge} set={(v) => up({ nudge: v })} disabled={isRO || liveBusy} title={isRO ? tr('syLockT') : tr('syHint')} />, <Btn pri type="submit" disabled={isRO || liveBusy || !nudge.trim()}>{liveBusy ? tr('bs') : tr('sn')}</Btn>),
+      ) : null}>
       {dv('f-c f-g f-ovh',
         activeMode === 'live' ? dv('f-c f-g f-ovh',
           dv('f-r f-btw f-w', <Pills items={[['turns', tr('htrn')], ['raw', tr('tm')]]} value={curLiveMode} onChange={(v) => up({ liveMode: v })} />, dv('f-r f-g', <Field cls="sm f-g" type="search" ph={tr('sr')} v={liveFilter} set={(v) => up({ liveFilter: v })} />, <Btn ic="copy" title={tr('hlst')} onClick={copyLastOutput}>{tr('cp')}</Btn>)),
-          <Ban err={liveErr} />,
+          <Ban err={liveErr || frameError} />,
           opts.length > 0 && dv({ className: 'f-lap', role: 'region', 'aria-label': tr('wap') }, sp('f-wn', frame?.approval?.question || frame?.approvalQuestion || tr('wap')), dv('f-r f-w', opts.map((o) => <Btn key={o.key} pri={!o.danger} err={o.danger} disabled={isRO || liveBusy} onClick={() => void sendLiveAct({ kind: 'answer', keys: o.sendKeys || [o.key, 'enter'] }, true)}>{o.key}. {o.label}</Btn>))),
           dv('f-sc f-c f-g', curLiveMode === 'turns' && turns.length > 0 ? (!filteredTurns.length ? <Empty s={tr('nm')} /> : filteredTurns.map((tItem, i) => <TurnCard key={i} role={tItem.role} author={tItem.role === 'user' ? tr('usr') : (agent?.engineLabel || cleanAgentTitle(agent))} reasoning={tItem.reasoning} tools={tItem.tools} text={tItem.text} rLbl={tr('wrs')} tLbl={tr('wtl', { n: tItem.tools?.length || 0 })} locale={loc} />)) : [<AnsiScreen key="a" text={filteredScreen} locale={loc} />, frame?.truncated && dv(['f-m', 't'], tr('wtu'))]),
         ) : activeMode === 'diff' ? (
           loading && !diff ? <Empty s={tr('ld')} /> : diff?.transportError ? <Empty t={tr('ide')} s={diff.transportError} /> : [
             dv(['f-r f-btw f-w', 'dh'],
               dv('f-r f-diff-l', <Pills items={[['unified', 'Unified'], ['split', 'Split']]} value={dView} onChange={(v) => up({ dView: v })} />, dirty && sp('f-m', `${tr('fl', { n: files.length })}${diff.stagedOnly ? tr('isd') : ''}`)),
-              dv('f-r f-hd-r', <PrBadge pr={pr} />, branch && sp({ className: 'f-tag f-br', title: branch }, shortBranch(branch)), !agent?.remote && dv({ className: 'f-rel', ref: ideRef }, <Btn ic="ide" disabled={isRO || !!ideBusy} title="IDE" onClick={() => up({ ideOpen: !ideOpen })}>{ideBusy ? tr('bs') : 'IDE'}</Btn>, ideOpen && dv({ className: 'f-pop f-ide-pop', role: 'menu', 'aria-label': 'IDE' }, IDES.map(([id, lbl]) => <MRow key={id} onClick={() => void doOpenIde(id, lbl)}>{gl('ide', 12)}{lbl}</MRow>)))),
+              dv('f-r f-hd-r', <PrBadge pr={pr} />, branch && sp({ className: 'f-tag f-br', title: branch }, shortBranch(branch)), !agent?.remote && dv({ className: 'f-rel', ref: ideRef }, <Btn ic="ide" disabled={isRO || !!ideBusy} title="IDE" aria-haspopup="menu" aria-expanded={ideOpen} aria-controls="dsh-ide-menu" onClick={() => up({ ideOpen: !ideOpen })}>{ideBusy ? tr('bs') : 'IDE'}</Btn>, ideOpen && dv({ ref: ideMenuRef, id: 'dsh-ide-menu', className: 'f-pop f-ide-pop', role: 'menu', 'aria-label': 'IDE', onKeyDown: moveIdeMenu }, IDES.map(([id, lbl]) => <MRow key={id} onClick={() => void doOpenIde(id, lbl)}>{gl('ide', 12)}{lbl}</MRow>)))),
             ),
             !dirty ? <Empty key="em" t={tr('ict')} s={tr('icl')} /> : [
               dv(['f-dfs', 'fs'], files.map((f) => {

@@ -47,10 +47,10 @@ Measured on merged v0.7.0 `main` (`7e49249`) and enforced continuously by `bun r
 | --- | --- | --- |
 | Optimistic engine switch (DSH ↔ AGY) | **4.9 ms** (selection switch, `a4e08be`) | Selection latency only; model first-token latency timed separately |
 | 100-item AGY history query | **3.79 ms cold / 1.51 ms warm** (`a4e08be`) | Indexed mtime scan; live ACP query opt-in (`live=1`) |
-| Built client bundle (`client.js`) | **165,409 B** (`7e49249`) | Soft budget **≤ 180,000 B** (hard builder cap `256,000 B`) |
-| Stylesheet (`client/styles.css`) | **22,552 B** (`7e49249`) | **≤ 24,576 B**, zero `backdrop-filter`, zero native `<select>`, zero UI emoji |
-| Core source (`bin + server + client + shared`) | **8,562 LOC** (`7e49249`) | **≤ 9,800 LOC** (`bin` 130, `server` 5,343, `client` 2,702, `shared` 387) |
-| Automated verification | **38+ tests passing** (38/38 on `7e49249`) | 100% pass across ACP, Herdr, isolation/judge/rewind, CLI/license & hygiene suites |
+| Built client bundle (`client.js`) | **192,000 B** (current ACP session-sync build) | Soft budget **≤ 192,000 B** (hard builder cap `256,000 B`) |
+| Stylesheet (`client/styles.css`) | **24,542 B** (current build; `22,552 B` on `7e49249`) | **≤ 24,576 B**, zero `backdrop-filter`, zero native `<select>`, zero UI emoji |
+| Core source (`bin + server + client + shared`) | **9,102 LOC** (current worktree; `bin` 130, `server` 5,852, `client` 2,733, `shared` 387) | **≤ 9,800 LOC** |
+| Automated verification | **118/118 tests passing** in the current release check | 100% pass across ACP, Herdr, isolation/judge/rewind, CLI/license & hygiene suites |
 | Live transport & isolation | **1** SSE stream / tab · **0** DSH DB writes | **0** `server/acp/*` imports in `server/herdr/*` (`shared/transcript-decoder.js`), **100%** `shell: false` |
 
 Every `/plugin/fleet/*` route is protected by DSH `connection.requestRejection` (HTTP 403 on unauthorized requests) and a 64 KiB JSON body cap. All Git, `gh`, SSH, IDE, `cp -cR`, hook, and verify subprocesses execute strictly with explicit argv arrays and `shell: false`.

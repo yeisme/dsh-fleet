@@ -31,14 +31,14 @@ const CLI_SNIPPETS = {
     zh: `<span class="t-dim">$</span> <span class="t-cmd">npx dsh-fleet install</span>
 <span class="t-dim">[backup]</span>  ~/.dsh/profiles/web/package.json.bak-20261208-155800
 <span class="t-ok">[write]</span>   registered <span class="t-accent">"dsh-fleet"</span> in ~/.dsh/profiles/web/package.json
-<span class="t-ok">[verify]</span>  GET /plugin/fleet/health <span class="t-ok">200 OK</span> <span class="t-dim">{"version":"0.7.0","activeViewports":0}</span>
+<span class="t-ok">[verify]</span>  GET /plugin/fleet/health <span class="t-ok">200 OK</span> <span class="t-dim">{"version":"0.7.1","activeViewports":0}</span>
 
 <span class="t-dim"># 仅查看变更计划不写文件：</span>
 <span class="t-dim">$</span> <span class="t-cmd">npx dsh-fleet install --dry-run</span>`,
     en: `<span class="t-dim">$</span> <span class="t-cmd">npx dsh-fleet install</span>
 <span class="t-dim">[backup]</span>  ~/.dsh/profiles/web/package.json.bak-20261208-155800
 <span class="t-ok">[write]</span>   registered <span class="t-accent">"dsh-fleet"</span> in ~/.dsh/profiles/web/package.json
-<span class="t-ok">[verify]</span>  GET /plugin/fleet/health <span class="t-ok">200 OK</span> <span class="t-dim">{"version":"0.7.0","activeViewports":0}</span>
+<span class="t-ok">[verify]</span>  GET /plugin/fleet/health <span class="t-ok">200 OK</span> <span class="t-dim">{"version":"0.7.1","activeViewports":0}</span>
 
 <span class="t-dim"># Preview registration plan without writing files:</span>
 <span class="t-dim">$</span> <span class="t-cmd">npx dsh-fleet install --dry-run</span>`,
@@ -46,7 +46,7 @@ const CLI_SNIPPETS = {
   doctor: {
     cmd: 'npx dsh-fleet doctor',
     zh: `<span class="t-dim">$</span> <span class="t-cmd">npx dsh-fleet doctor</span>
-<span class="t-accent">dsh-fleet doctor v0.7.0</span> <span class="t-dim">(只读检测 · shell:false)</span>
+<span class="t-accent">dsh-fleet doctor v0.7.1</span> <span class="t-dim">(只读检测 · shell:false)</span>
 
   <span class="t-ok">PASS</span>  node          Node v24.x runtime verified
   <span class="t-ok">PASS</span>  dsh-home      ~/.dsh profile registered
@@ -59,7 +59,7 @@ const CLI_SNIPPETS = {
 
 <span class="t-dim">Summary: 7 pass · 1 warn · 0 fail   (--json 输出完整结构化契约)</span>`,
     en: `<span class="t-dim">$</span> <span class="t-cmd">npx dsh-fleet doctor</span>
-<span class="t-accent">dsh-fleet doctor v0.7.0</span> <span class="t-dim">(read-only checks · shell:false)</span>
+<span class="t-accent">dsh-fleet doctor v0.7.1</span> <span class="t-dim">(read-only checks · shell:false)</span>
 
   <span class="t-ok">PASS</span>  node          Node v24.x runtime verified
   <span class="t-ok">PASS</span>  dsh-home      ~/.dsh profile registered
@@ -323,6 +323,16 @@ const PG_DIFF_SNAPSHOTS = {
 
 const I18N = {
   zh: {
+    'meta.description': 'dsh-fleet v0.7 是面向 DeepSeek Shell Host (DSH) 的多 Agent 控制面插件：4.9 ms ACP 引擎热切、零冲突 Git Worktree 端口与碰撞雷达、Best-of-N 跨模型 Judge、行内批注 Diff 与每轮 Checkpoint 回溯。',
+    'lang.label': '切换语言',
+    'menu.open': '打开导航菜单',
+    'menu.close': '关闭导航菜单',
+    'nav.primaryLabel': '主导航',
+    'nav.mobileLabel': '移动导航',
+    'theme.toLight': '切换浅色主题',
+    'theme.toDark': '切换深色主题',
+    'theme.label': '切换浅色主题',
+    'theme.title': '切换浅色 / 深色主题',
     skip: '跳至正文',
     'nav.playground': '交互演练',
     'nav.capabilities': '架构',
@@ -334,6 +344,8 @@ const I18N = {
     'hero.title': '在一个窗口里，同时驾驭所有本地 Coding Agent',
     'hero.sub': '为 DeepSeek Shell Host 打造：4.9 ms 热切 AGY、Claude Code、Codex 与 OpenCode，以端口隔离 Worktree 并行或 Best-of-N 竞速推进，配合碰撞雷达、跨模型 Judge 与 Checkpoint 一键回溯交付 PR。',
     'hero.copy': '复制',
+    'hero.copyLabel': '复制安装命令',
+    'hero.surfaceTabs': '产品界面切换',
     'hero.tryDemo': '30 秒交互演练',
     'hero.tab.board': '并行编排 & Diff',
     'hero.tab.engine': '4.9 ms 引擎热切',
@@ -346,6 +358,7 @@ const I18N = {
     'pg.sandboxBadge': '纯前端确定性演练',
     'pg.reset': '重置演示',
     'pg.zeroDb': '0 DSH 库写入',
+    'pg.tabsLabel': '交互演练标签页',
     'pg.tab.engine': '4.9 ms 引擎热切',
     'pg.tab.radar': '碰撞雷达 & 端口隔离',
     'pg.tab.arena': 'Best-of-N + 跨模型 Judge',
@@ -366,6 +379,7 @@ const I18N = {
     'pg.eng.dispatch': '派发测试指令',
     'pg.eng.dispatchHint': '在同一线程内切换引擎后继续追问，零中断重连。',
     'pg.eng.promptSample': '检查 server/rate-limit.ts 的并发边界并给出补丁方案',
+    'pg.eng.requestLog': '请求日志',
 
     'pg.rad.envBadge': '.worktreeinclude 已同步 (.env.local, .npmrc)',
     'pg.rad.cowBadge': 'APFS CoW node_modules (0.18 s)',
@@ -414,6 +428,8 @@ const I18N = {
     'pg.arena.resetArena': '重置竞速',
 
     'pg.rw.clickHint': '点按任意行号添加批注',
+    'pg.rw.commentLine': '批注第 {n} 行',
+    'pg.rw.diffLayout': 'Diff 视图布局',
     'pg.rw.unified': 'Unified',
     'pg.rw.split': 'Split',
     'pg.rw.composerTitle': '行内代码批注',
@@ -442,6 +458,7 @@ const I18N = {
     'arch.title': '一条多路复用 SSE，连通本地热进程池与外部工作树',
     'arch.lead': 'Track 1 负责 DSH 原生会话的 ACP 适配与热池复用，Track 2 监听 Herdr 推送、Worktree 隔离与 Checkpoint 快照，两轨在服务端零跨轨导入且绝不写入 DSH 数据库。',
     'arch.filter.all': '全部通路',
+    'arch.filterLabel': '架构通道聚焦',
     'arch.filter.acp': 'Track 1 · ACP 热池',
     'arch.filter.herdr': 'Track 2 · Herdr 零写入',
     'arch.pause': '暂停脉冲',
@@ -486,10 +503,14 @@ const I18N = {
     'cli.title': '一条命令注册到 DSH，八项只读体检即时排障',
     'cli.note': '支持 --dry-run 预演、自动时间戳备份与离线 Ed25519 授权验证。',
     'cli.copy': '复制命令',
+    'cli.copyLabel': '复制当前 CLI 命令',
+    'cli.tabsLabel': 'CLI 命令预览',
+    'cli.outputLabel': 'CLI 输出',
     'pricing.kicker': '开源核心与商业授权',
     'pricing.title': 'v0.7 全部本地编排能力 MIT 永久免费，按团队需要启用离线授权',
     'pricing.lead': '采用纯本地 Ed25519 签名令牌（DSHF1），无需联网上报。密钥缺失或过期自动平滑回退至 Community，绝不锁死正在进行的研发工作。',
     'pricing.monthly': '按月',
+    'pricing.billingLabel': '计费周期',
     'pricing.yearly': '按年 · 省 35%',
     'pricing.forever': '/ 永久',
     'pricing.perMonth': '/ 月',
@@ -519,11 +540,22 @@ const I18N = {
     'pricing.foot': '软授权策略：授权密钥保存在本地 dataDir（权限 0600），支持环境变量覆盖。',
     'pricing.footLink': '发送采购邮件',
     'footer.desc': 'DeepSeek Shell Host 多 Agent 控制面插件：原生 ACP 热切、零冲突 Worktree 编排、Best-of-N 跨模型裁判与一键建 PR。',
+    'footer.docsLabel': '文档',
     'footer.credit': '界面图像均直接截取自 DeepSeek Shell Host 实时运行的 dsh-fleet 实例。',
     'toast.copied': '已复制到剪贴板',
     'toast.copyFail': '复制失败，请手动选中复制',
   },
   en: {
+    'meta.description': 'dsh-fleet v0.7 is a multi-agent control plane plugin for DeepSeek Shell Host (DSH), with 4.9 ms ACP engine switching, collision-free Git Worktree lanes, Best-of-N Judge review, inline Diff comments, and per-turn Checkpoint rewind.',
+    'lang.label': 'Switch language',
+    'menu.open': 'Open navigation menu',
+    'menu.close': 'Close navigation menu',
+    'nav.primaryLabel': 'Primary navigation',
+    'nav.mobileLabel': 'Mobile navigation',
+    'theme.toLight': 'Switch to Light theme',
+    'theme.toDark': 'Switch to Obsidian Dark theme',
+    'theme.label': 'Switch to Light theme',
+    'theme.title': 'Switch between Light and Obsidian Dark themes',
     skip: 'Skip to content',
     'nav.playground': 'Playground',
     'nav.capabilities': 'Architecture',
@@ -535,6 +567,8 @@ const I18N = {
     'hero.title': 'Run every local coding agent from one DSH window',
     'hero.sub': 'Built for DeepSeek Shell Host: switch AGY, Claude Code, Codex, and OpenCode in 4.9 ms, run port-isolated Worktree lanes or Best-of-N Arenas with collision radar, cross-model Judge review, and instant checkpoint rewind.',
     'hero.copy': 'Copy',
+    'hero.copyLabel': 'Copy install command',
+    'hero.surfaceTabs': 'Product interface views',
     'hero.tryDemo': 'Try Live Playground',
     'hero.tab.board': 'Parallel Board & Diff',
     'hero.tab.engine': '4.9 ms Engine Swap',
@@ -547,6 +581,7 @@ const I18N = {
     'pg.sandboxBadge': 'Client-side simulation',
     'pg.reset': 'Reset Demo',
     'pg.zeroDb': '0 DSH DB writes',
+    'pg.tabsLabel': 'Interactive playground tabs',
     'pg.tab.engine': '4.9 ms Engine Switch',
     'pg.tab.radar': 'Collision Radar & Ports',
     'pg.tab.arena': 'Best-of-N + Judge',
@@ -567,6 +602,7 @@ const I18N = {
     'pg.eng.dispatch': 'Dispatch Test Turn',
     'pg.eng.dispatchHint': 'Switch engines mid-thread without restarting your session.',
     'pg.eng.promptSample': 'Audit concurrency bounds in server/rate-limit.ts and propose a patch',
+    'pg.eng.requestLog': 'Request log',
 
     'pg.rad.envBadge': '.worktreeinclude synced (.env.local, .npmrc)',
     'pg.rad.cowBadge': 'APFS CoW node_modules (0.18 s)',
@@ -615,6 +651,8 @@ const I18N = {
     'pg.arena.resetArena': 'Reset Arena',
 
     'pg.rw.clickHint': 'Click any line number to comment',
+    'pg.rw.commentLine': 'Comment line {n}',
+    'pg.rw.diffLayout': 'Diff view layout',
     'pg.rw.unified': 'Unified',
     'pg.rw.split': 'Split',
     'pg.rw.composerTitle': 'Inline Line Comment',
@@ -643,6 +681,7 @@ const I18N = {
     'arch.title': 'One multiplexed SSE stream for warm ACP pools and Herdr worktrees',
     'arch.lead': 'Track 1 handles native DSH ACP sessions with a warm stdio pool; Track 2 tails Herdr worktrees, collision radar, and Git checkpoints with zero cross-track imports and zero DSH DB writes.',
     'arch.filter.all': 'All Paths',
+    'arch.filterLabel': 'Architecture track focus',
     'arch.filter.acp': 'Track 1 · ACP Pool',
     'arch.filter.herdr': 'Track 2 · Herdr Zero-Write',
     'arch.pause': 'Pause pulses',
@@ -687,10 +726,14 @@ const I18N = {
     'cli.title': 'Register in one command, diagnose 8 checks offline',
     'cli.note': 'Supports --dry-run diffs, timestamped backups, and offline Ed25519 license verification.',
     'cli.copy': 'Copy command',
+    'cli.copyLabel': 'Copy current CLI command',
+    'cli.tabsLabel': 'CLI command preview',
+    'cli.outputLabel': 'CLI output',
     'pricing.kicker': 'Open Core & Offline Licensing',
     'pricing.title': 'All v0.7 local orchestration is MIT forever; add offline licenses for remote fleets',
     'pricing.lead': 'Verified completely offline with embedded Ed25519 public keys (DSHF1). Missing or expired keys fall back cleanly to Community without blocking local work.',
     'pricing.monthly': 'Monthly',
+    'pricing.billingLabel': 'Billing period',
     'pricing.yearly': 'Annual · Save 35%',
     'pricing.forever': '/ forever',
     'pricing.perMonth': '/ mo',
@@ -720,6 +763,7 @@ const I18N = {
     'pricing.foot': 'Non-blocking commercial policy: license persists locally (mode 0600) with env override.',
     'pricing.footLink': 'Email sales',
     'footer.desc': 'Multi-agent control plane plugin for DeepSeek Shell Host: native ACP, collision-free Worktree runs, Best-of-N Judge, and one-click PR.',
+    'footer.docsLabel': 'Documentation',
     'footer.credit': 'All interface visuals captured directly from live dsh-fleet builds on DeepSeek Shell Host.',
     'toast.copied': 'Copied to clipboard',
     'toast.copyFail': 'Copy failed — please copy manually',
@@ -789,8 +833,9 @@ let pg = createInitialPlayground()
 const $ = (sel) => document.querySelector(sel)
 const $$ = (sel) => [...document.querySelectorAll(sel)]
 
-function t(key) {
-  return I18N[state.lang]?.[key] ?? I18N.zh[key] ?? key
+function t(key, vars = {}) {
+  const value = I18N[state.lang]?.[key] ?? I18N.zh[key] ?? key
+  return Object.entries(vars).reduce((text, [name, replacement]) => text.replaceAll(`{${name}}`, String(replacement)), value)
 }
 
 function escapeHtml(str) {
@@ -973,7 +1018,7 @@ function renderEngineTab() {
           </div>
         </div>
 
-        <div class="pg-route-log">
+        <div class="pg-route-log" tabindex="0" role="region" aria-live="polite" aria-atomic="true" aria-label="${t('pg.eng.requestLog')}">
           POST /plugin/fleet/acp/select -&gt; 200 OK (${pg.lastLatencyMs.toFixed(1)}ms) · engine=${eng.id} · model=${escapeHtml(activeModel)} · effort=${escapeHtml(activeEffort)}
         </div>
 
@@ -1318,13 +1363,13 @@ function renderRewindTab() {
     for (const line of snap.lines) {
       if (line.type === 'ctx') {
         leftRows.push(`<div class="pg-diff-split-row"><span class="pg-gutter-old">${line.old}</span><span class="pg-diff-text">${line.html}</span></div>`)
-        rightRows.push(`<div class="pg-diff-split-row"><button type="button" class="pg-gutter-btn" data-pg-comment-line="${line.nw}" aria-label="Comment line ${line.nw}"><span class="pg-plus-hint">+</span><span>${line.nw}</span></button><span class="pg-diff-text">${line.html}</span></div>`)
+        rightRows.push(`<div class="pg-diff-split-row"><button type="button" class="pg-gutter-btn" data-pg-comment-line="${line.nw}" aria-label="${t('pg.rw.commentLine', { n: line.nw })}"><span class="pg-plus-hint">+</span><span>${line.nw}</span></button><span class="pg-diff-text">${line.html}</span></div>`)
       } else if (line.type === 'del') {
         leftRows.push(`<div class="pg-diff-split-row is-del"><span class="pg-gutter-old">${line.old}</span><span class="pg-diff-text">${line.html}</span></div>`)
         rightRows.push(`<div class="pg-diff-split-row is-empty"><span class="pg-gutter-old"></span><span class="pg-diff-text"></span></div>`)
       } else {
         leftRows.push(`<div class="pg-diff-split-row is-empty"><span class="pg-gutter-old"></span><span class="pg-diff-text"></span></div>`)
-        rightRows.push(`<div class="pg-diff-split-row is-add"><button type="button" class="pg-gutter-btn" data-pg-comment-line="${line.nw}" aria-label="Comment line ${line.nw}"><span class="pg-plus-hint">+</span><span>${line.nw}</span></button><span class="pg-diff-text">${line.html}</span></div>`)
+        rightRows.push(`<div class="pg-diff-split-row is-add"><button type="button" class="pg-gutter-btn" data-pg-comment-line="${line.nw}" aria-label="${t('pg.rw.commentLine', { n: line.nw })}"><span class="pg-plus-hint">+</span><span>${line.nw}</span></button><span class="pg-diff-text">${line.html}</span></div>`)
       }
     }
     diffBodyHtml = `
@@ -1357,7 +1402,7 @@ function renderRewindTab() {
       return `
         <div class="pg-diff-line${cls}">
           <span class="pg-gutter-old">${line.old === '' ? '' : line.old}</span>
-          <button type="button" class="pg-gutter-btn" data-pg-comment-line="${lineNum}" aria-label="Comment line ${lineNum}">
+          <button type="button" class="pg-gutter-btn" data-pg-comment-line="${lineNum}" aria-label="${t('pg.rw.commentLine', { n: lineNum })}">
             <span class="pg-plus-hint">+</span>
             <span>${line.nw === '' ? '' : line.nw}</span>
           </button>
@@ -1401,12 +1446,12 @@ function renderRewindTab() {
             <span class="pg-badge pg-badge-green">${snap.stats}</span>
             <span class="pg-card-meta">${t('pg.rw.clickHint')}</span>
           </div>
-          <div class="seg-group" role="tablist" aria-label="Diff view layout">
-            <button type="button" class="seg-btn${pg.diffLayout === 'unified' ? ' is-active' : ''}" data-pg-diff-layout="unified">${t('pg.rw.unified')}</button>
-            <button type="button" class="seg-btn${pg.diffLayout === 'split' ? ' is-active' : ''}" data-pg-diff-layout="split">${t('pg.rw.split')}</button>
+          <div class="seg-group" role="tablist" aria-label="${t('pg.rw.diffLayout')}">
+            <button type="button" class="seg-btn${pg.diffLayout === 'unified' ? ' is-active' : ''}" role="tab" aria-selected="${pg.diffLayout === 'unified'}" tabindex="${pg.diffLayout === 'unified' ? 0 : -1}" aria-controls="pgDiffCode" data-pg-diff-layout="unified">${t('pg.rw.unified')}</button>
+            <button type="button" class="seg-btn${pg.diffLayout === 'split' ? ' is-active' : ''}" role="tab" aria-selected="${pg.diffLayout === 'split'}" tabindex="${pg.diffLayout === 'split' ? 0 : -1}" aria-controls="pgDiffCode" data-pg-diff-layout="split">${t('pg.rw.split')}</button>
           </div>
         </div>
-        <div class="pg-diff-code">
+        <div class="pg-diff-code" id="pgDiffCode" role="tabpanel">
           ${diffBodyHtml}
         </div>
         ${splitComposer}
@@ -1455,6 +1500,14 @@ function renderPlayground() {
   const panel = $('#pgPanel')
   if (!panel) return
 
+  const focusedTab = document.activeElement?.matches?.('[role="tab"]')
+    ? {
+        id: document.activeElement.id,
+        pgTab: document.activeElement.dataset.pgTab,
+        diffLayout: document.activeElement.dataset.pgDiffLayout,
+      }
+    : null
+
   const tabIdMap = {
     engine: 'pgTabEngine',
     radar: 'pgTabRadar',
@@ -1466,6 +1519,7 @@ function renderPlayground() {
     const active = btn.dataset.pgTab === pg.tab
     btn.classList.toggle('is-active', active)
     btn.setAttribute('aria-selected', String(active))
+    btn.tabIndex = active ? 0 : -1
   }
   panel.setAttribute('aria-labelledby', tabIdMap[pg.tab] || 'pgTabEngine')
 
@@ -1473,6 +1527,14 @@ function renderPlayground() {
   else if (pg.tab === 'radar') panel.innerHTML = renderRadarTab()
   else if (pg.tab === 'arena') panel.innerHTML = renderArenaTab()
   else if (pg.tab === 'rewind') panel.innerHTML = renderRewindTab()
+
+  if (focusedTab) {
+    const nextTab = [...document.querySelectorAll('[role="tab"]')].find((tab) =>
+      (focusedTab.id && tab.id === focusedTab.id) ||
+      (focusedTab.pgTab && tab.dataset.pgTab === focusedTab.pgTab) ||
+      (focusedTab.diffLayout && tab.dataset.pgDiffLayout === focusedTab.diffLayout))
+    nextTab?.focus()
+  }
 
   pg.flashEngine = false
 }
@@ -1705,8 +1767,23 @@ function renderLanguage() {
     if (key) el.textContent = t(key)
   }
 
+  for (const el of $$('[data-i18n-aria-label]')) {
+    const key = el.dataset.i18nAriaLabel
+    if (key) el.setAttribute('aria-label', t(key))
+  }
+  for (const el of $$('[data-i18n-title]')) {
+    const key = el.dataset.i18nTitle
+    if (key) el.setAttribute('title', t(key))
+  }
+
+  const metaDescription = $('meta[data-i18n-content="meta.description"]')
+  if (metaDescription) metaDescription.setAttribute('content', t('meta.description'))
+
   const langBtn = $('#langToggle')
   if (langBtn) langBtn.textContent = state.lang === 'en' ? 'EN / 中' : '中 / EN'
+
+  const menuBtn = $('#menuToggle')
+  if (menuBtn) menuBtn.setAttribute('aria-label', t(menuBtn.getAttribute('aria-expanded') === 'true' ? 'menu.close' : 'menu.open'))
 
   const pulseBtn = $('#pulseToggle')
   if (pulseBtn) pulseBtn.textContent = state.paused ? t('arch.resume') : t('arch.pause')
@@ -1724,7 +1801,8 @@ function applyTheme(next) {
   if (meta) meta.setAttribute('content', state.theme === 'light' ? '#fafafa' : '#0c0d10')
   const btn = $('#themeToggle')
   if (btn) {
-    btn.setAttribute('aria-label', state.theme === 'light' ? 'Switch to Obsidian Dark theme' : 'Switch to Light theme')
+    btn.setAttribute('aria-label', t(state.theme === 'light' ? 'theme.toDark' : 'theme.toLight'))
+    btn.setAttribute('title', t('theme.title'))
   }
   try { localStorage.setItem('dsh-fleet-site-theme', state.theme) } catch {}
   renderHeroShot()
@@ -1776,16 +1854,58 @@ function init() {
 
   const menuBtn = $('#menuToggle')
   const mobileNav = $('#mobileNav')
+  const closeMobileNav = ({ restore = false, targetSelector = '' } = {}) => {
+    menuBtn?.setAttribute('aria-expanded', 'false')
+    menuBtn?.setAttribute('aria-label', t('menu.open'))
+    if (mobileNav) mobileNav.hidden = true
+    if (restore) {
+      menuBtn?.focus()
+      return
+    }
+    const target = targetSelector ? document.querySelector(targetSelector) : null
+    if (target) {
+      target.tabIndex = -1
+      requestAnimationFrame(() => target.focus({ preventScroll: true }))
+    }
+  }
   menuBtn?.addEventListener('click', () => {
     const expanded = menuBtn.getAttribute('aria-expanded') === 'true'
-    menuBtn.setAttribute('aria-expanded', String(!expanded))
-    if (mobileNav) mobileNav.hidden = expanded
-  })
-  mobileNav?.addEventListener('click', (e) => {
-    if (e.target.closest('a')) {
-      menuBtn?.setAttribute('aria-expanded', 'false')
-      mobileNav.hidden = true
+    if (expanded) {
+      closeMobileNav({ restore: true })
+      return
     }
+    menuBtn.setAttribute('aria-expanded', 'true')
+    menuBtn.setAttribute('aria-label', t('menu.close'))
+    if (mobileNav) {
+      mobileNav.hidden = false
+      mobileNav.querySelector('a')?.focus()
+    }
+  })
+  for (const anchor of $$('a[href^="#"]')) anchor.addEventListener('click', () => {
+    if (mobileNav?.contains(anchor)) closeMobileNav({ targetSelector: anchor.getAttribute('href') || '' })
+    else closeMobileNav()
+  })
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && menuBtn?.getAttribute('aria-expanded') === 'true') {
+      e.preventDefault()
+      closeMobileNav({ restore: true })
+      return
+    }
+    const tab = e.target.closest?.('[role="tab"]')
+    if (!tab) return
+    const tabs = [...(tab.parentElement?.querySelectorAll('[role="tab"]') || [])]
+    const index = tabs.indexOf(tab)
+    if (index < 0) return
+    let next = -1
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (index + 1) % tabs.length
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (index - 1 + tabs.length) % tabs.length
+    else if (e.key === 'Home') next = 0
+    else if (e.key === 'End') next = tabs.length - 1
+    if (next < 0) return
+    e.preventDefault()
+    tabs[next].focus()
+    tabs[next].click()
   })
 
   for (const tab of $$('.surface-tab')) {
@@ -1795,6 +1915,7 @@ function init() {
         const on = b === tab
         b.classList.toggle('is-active', on)
         b.setAttribute('aria-selected', String(on))
+        b.tabIndex = on ? 0 : -1
       }
       renderHeroShot()
     })
@@ -1809,6 +1930,7 @@ function init() {
         const on = b === seg
         b.classList.toggle('is-active', on)
         b.setAttribute('aria-selected', String(on))
+        b.tabIndex = on ? 0 : -1
       }
     })
   }
@@ -1834,6 +1956,7 @@ function init() {
         const on = b === tab
         b.classList.toggle('is-active', on)
         b.setAttribute('aria-selected', String(on))
+        b.tabIndex = on ? 0 : -1
       }
       renderCli()
     })
@@ -1842,7 +1965,11 @@ function init() {
   for (const btn of $$('.bill-btn')) {
     btn.addEventListener('click', () => {
       state.billing = btn.dataset.bill || 'monthly'
-      for (const b of $$('.bill-btn')) b.classList.toggle('is-active', b === btn)
+      for (const b of $$('.bill-btn')) {
+        const active = b === btn
+        b.classList.toggle('is-active', active)
+        b.setAttribute('aria-pressed', String(active))
+      }
       renderPricing()
     })
   }

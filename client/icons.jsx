@@ -3,6 +3,7 @@ import { Component, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 import { MarkdownText as HostMd } from '@deepseek-ai/dsh-client-ui-primitives'
 import { detectLocale, t } from './i18n.js'
+import { redactText } from './kit/format.js'
 import cssText from './styles.css'
 
 export const h = (tag, p, ...k) => {
@@ -24,7 +25,7 @@ export function ensureStyles() {
   injected = true
 }
 
-export const errText = (e) => String(e?.message ?? e)
+export const errText = (e) => redactText(String(e?.message ?? e))
 export const inj = (ctx, dep, fn) => { try { ctx.inject?.([dep], fn) } catch {} }
 export const cpText = (txt) => navigator.clipboard?.writeText?.(txt) || Promise.reject()
 export const copyToast = (txt, store, okMsg, failMsg) => cpText(txt).then(() => okMsg && store?.toast?.(okMsg, 'ok')).catch(() => failMsg && store?.toast?.(failMsg, 'err'))
@@ -119,9 +120,28 @@ export const PrBadge = ({ pr }) => {
 }
 export const Pill = ({ on, ...r }) => bt(`f-p${on ? ' on' : ''}`, r)
 export const MRow = ({ on, sel, err, ...r }) => bt(`f-mr${on ? ' on' : ''}${sel ? ' sel' : ''}${err ? ' f-er' : ''}`, { role: 'menuitem', ...r })
-export const Field = ({ v, set, ph, cls = '', ...r }) => h('input', { className: `f-in${cls ? ` ${cls}` : ''}`, placeholder: ph, value: v, onChange: (e) => set(e.target.value), ...r })
+export const Field = ({ v, set, ph, cls = '', ...r }) => h('input', { className: `f-in${cls ? ` ${cls}` : ''}`, placeholder: ph, value: v, onChange: (e) => set(e.target.value), ...r, 'aria-label': r['aria-label'] ?? ph })
 export const Empty = ({ t: title, s: sub }) => d('f-em', title && h('strong', null, title), sub && h('span', null, sub))
 export const Ban = ({ err, msg }) => [err && d(['f-ban e', 'e'], err), msg && d(['f-ban', 'm'], msg)]
+export const StatusTag = ({ cls = '', icon, text, title }) => s({ className: `f-tag f-r${cls ? ` ${cls}` : ''}`, title, role: 'status' }, gl(icon, 10), text)
 export const Card = ({ title, right, children }) => h('section', 'f-card', title && d('f-r f-btw', h('strong', null, title), right), children)
-export const Pills = ({ items, value, onChange, disabled, role }) => d({ className: 'f-ps', role }, items.map(([id, l]) => h(Pill, { key: String(id), role: role === 'tablist' ? 'tab' : undefined, 'aria-selected': role === 'tablist' ? value === id : undefined, disabled, on: value === id, onClick: () => onChange(id) }, l)))
-export const Tabs = ({ items, value, onChange }) => d({ className: 'f-tabs', role: 'tablist' }, items.map(([id, l]) => bt(`f-tab${value === id ? ' on' : ''}`, { key: String(id), role: 'tab', 'aria-selected': value === id, onClick: () => onChange(id) }, l)))
+export const Pills = ({ items, value, onChange, disabled, role, ariaLabel }) => d({ className: 'f-ps', role, 'aria-label': ariaLabel }, items.map(([id, l], index) => h(Pill, { key: String(id), role: role === 'tablist' ? 'tab' : undefined, 'aria-selected': role === 'tablist' ? value === id : undefined, 'aria-pressed': role === 'tablist' ? undefined : value === id, tabIndex: role === 'tablist' ? (value === id ? 0 : -1) : undefined, disabled, on: value === id, onKeyDown: role === 'tablist' ? (event) => {
+  if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + items.length) % items.length
+  const target = event.currentTarget.parentElement?.querySelectorAll('[role="tab"]')?.[next]
+  target?.focus?.()
+  onChange(items[next][0])
+} : undefined, onClick: () => onChange(id) }, l)))
+export const Tabs = ({ items, value, onChange, ariaLabel }) => {
+  const move = (event, index) => {
+    const key = event.key
+    if (!['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'].includes(key)) return
+    event.preventDefault()
+    const next = key === 'Home' ? 0 : key === 'End' ? items.length - 1 : (index + (key === 'ArrowRight' || key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+    const target = event.currentTarget.parentElement?.querySelectorAll('[role="tab"]')?.[next]
+    target?.focus()
+    onChange(items[next][0])
+  }
+  return d({ className: 'f-tabs', role: 'tablist', 'aria-label': ariaLabel }, items.map(([id, l], index) => bt(`f-tab${value === id ? ' on' : ''}`, { key: String(id), role: 'tab', 'aria-selected': value === id, tabIndex: value === id ? 0 : -1, onKeyDown: (event) => move(event, index), onClick: () => onChange(id) }, l)))
+}

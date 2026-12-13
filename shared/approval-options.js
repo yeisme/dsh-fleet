@@ -10,10 +10,10 @@ export function stripAnsi(input) {
   return String(input || '').replace(ANSI_RE, '')
 }
 
-const APPROVAL_CUE_RE = /(allow|approve|permission|confirm|proceed|run this command|do you want to|execute|是否允许|确认执行|授权|审批)/i
+const APPROVAL_CUE_RE = /(allow|approve|permission|confirm|proceed|run this command|do you want to|execute|trust|continue|folder|是否允许|确认执行|授权|审批)/i
 const NUMBERED_OPT_RE = /^\s*(?:[›❯>▸•]\s*)?([1-4])[.)]\s+(.{2,100})$/
 const YN_PROMPT_RE = /(\[y\/n\]|\(y\/n\)|\[Y\/n\]|\(Y\/n\)|yes\s*\/\s*no)/i
-const DENY_WORD_RE = /\b(no|deny|reject|cancel|abort|decline|esc)\b|拒绝|取消|否/i
+const DENY_WORD_RE = /\b(no|back|deny|reject|cancel|abort|decline|esc)\b|拒绝|取消|否/i
 
 export function parseApprovalOptions(screenText) {
   const clean = stripAnsi(screenText)

@@ -5,6 +5,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { AcpRuntime } from './acp/adapter.js'
+import { HostSessionGateway } from './session-gateway.js'
 import {
   buildHandoffPayload, buildPortableBundle, formatHandoffMarkdown, getOperationReceipt,
   MAX_IMPORT_UPLOAD_BYTES, readSessionExportData, sendHandoffToLocalAgy,
@@ -18,6 +19,7 @@ import { CheckpointService } from './herdr/checkpoints.js'
 import { HerdrHub } from './herdr/hub.js'
 import { JudgeService } from './herdr/judge.js'
 import { FleetRunManager } from './herdr/runs.js'
+import { sanitizePublicError, sanitizePublicPayload } from './public-error.js'
 
 export const name = 'dsh-fleet'
 export const inject = ['webServer', 'connection']
@@ -27,7 +29,7 @@ const VERSION = manifest.version
 const MAX_BODY_BYTES = 64 * 1024
 
 export function sendJson(res, status, payload) {
-  const body = JSON.stringify(payload)
+  const body = JSON.stringify(sanitizePublicPayload(payload))
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
@@ -102,6 +104,7 @@ export function apply(ctx) {
   const configStore = createConfigStore(dataDir)
   const acp = new AcpRuntime({ ctx, configStore, dataDir, logger: ctx.logger })
   acp.attachHostServices()
+  const sessions = new HostSessionGateway({ acp })
   const herdr = new HerdrHub({ configStore, dataDir, logger: ctx.logger })
   let runs = null
   const judge = new JudgeService({
@@ -147,15 +150,19 @@ export function apply(ctx) {
     }
   }
 
+  function encodeSse(event, payload) {
+    return `event: ${event}\ndata: ${JSON.stringify(sanitizePublicPayload(payload))}\n\n`
+  }
+
   function writeSse(client, event, payload) {
     if (!client || client.closed) return false
-    try { client.res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`); return true }
+    try { client.res.write(encodeSse(event, payload)); return true }
     catch { dropClient(client); return false }
   }
 
-  const broadcastSse = (event, payload) => sendToClients(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
+  const broadcastSse = (event, payload) => sendToClients(encodeSse(event, payload))
   const pushRunsSse = (st = null) => sendToClients(
-    `event: herdr:runs\ndata: ${JSON.stringify({ runs: runs.listRunsEnriched(st || herdr._statePayload()) })}\n\n`,
+    encodeSse('herdr:runs', { runs: runs.listRunsEnriched(st || herdr._statePayload()) }),
     null,
     (c) => { c.hasHerdrRuns = true },
   )
@@ -164,23 +171,27 @@ export function apply(ctx) {
     if (unsubHerdr) return
     unsubHerdr = herdr.subscribe((ev) => {
       if (ev.type === 'state') {
-        sendToClients(`event: herdr:state\ndata: ${JSON.stringify(ev.payload)}\n\n`, null, (c) => { c.hasHerdrState = true })
+        sendToClients(encodeSse('herdr:state', ev.payload), null, (c) => { c.hasHerdrState = true })
         pushRunsSse(ev.payload)
       } else if (ev.type === 'frame') {
-        sendToClients(`event: herdr:frame\ndata: ${JSON.stringify(ev.payload)}\n\n`, (c) => c.watchingUid === ev.uid, (c) => { c.frameSeq += 1 })
+        sendToClients(encodeSse('herdr:frame', ev.payload), (c) => c.watchingUid === ev.uid, (c) => { c.frameSeq += 1 })
         if (runs.tracksUid(ev.uid)) pushRunsSse()
       }
     })
   }
 
   const unsubRuns = runs.subscribe((ev) => {
-    if (ev.type === 'runs') sendToClients(`event: herdr:runs\ndata: ${JSON.stringify(ev.payload)}\n\n`, null, (c) => { c.hasHerdrRuns = true })
+    if (ev.type === 'runs') sendToClients(encodeSse('herdr:runs', ev.payload), null, (c) => { c.hasHerdrRuns = true })
   })
 
   const unsubAcp = acp.subscribe((ev) => {
     if (ev.type === 'binding') broadcastSse('acp:binding', ev.payload)
     else if (ev.type === 'presets') broadcastSse('acp:snapshot', { presets: ev.payload, bindings: acp.listBindings() })
   })
+  const unsubSessionEvents = typeof ctx.on === 'function' ? ctx.on('session/event', (session, event) => {
+    sessions.ingestSessionEvent(session, event)
+  }) : null
+  const unsubSessionGateway = sessions.subscribe((payload) => broadcastSse('acp:session-event', payload))
 
   const heartbeat = setInterval(() => sendToClients(': ping\n\n'), 20_000)
   heartbeat.unref?.()
@@ -188,6 +199,8 @@ export function apply(ctx) {
   ctx.effect?.(() => () => {
     clearInterval(heartbeat)
     try { unsubAcp() } catch {}
+    try { unsubSessionEvents?.() } catch {}
+    try { unsubSessionGateway() } catch {}
     try { unsubRuns() } catch {}
     if (unsubHerdr) { try { unsubHerdr() } catch {}; unsubHerdr = null }
     for (const c of [...sseClients.values()]) { c.closed = true; try { c.res.end() } catch {} }
@@ -197,8 +210,8 @@ export function apply(ctx) {
     herdr.dispose()
   }, 'dsh-fleet: cleanup')
 
-  async function handleRequest(req, res) {
-    if (typeof ctx.connection?.requestRejection !== 'function' || ctx.connection.requestRejection(req) !== undefined) {
+  async function handleRequest(req, res, peer = null) {
+    if (!peer && (typeof ctx.connection?.requestRejection !== 'function' || ctx.connection.requestRejection(req) !== undefined)) {
       return sendJson(res, 403, { ok: false, reason: 'forbidden' })
     }
 
@@ -296,6 +309,21 @@ export function apply(ctx) {
       return sendJson(res, 200, { ok: true, result, presets: acp.listPresets() })
     }
     if (method === 'GET' && p === '/plugin/fleet/acp/bindings') return sendJson(res, 200, { ok: true, bindings: acp.listBindings() })
+    if (method === 'POST' && (m = p.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/messages$/))) {
+      return sendJson(res, 200, await sessions.send(decodeURIComponent(m[1]), await readJsonBody(req)))
+    }
+    if (method === 'GET' && (m = p.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/context$/))) {
+      return sendJson(res, 200, sessions.observe(decodeURIComponent(m[1]), { limit: url.searchParams.get('limit') }))
+    }
+    if (method === 'GET' && (m = p.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/lock$/))) {
+      return sendJson(res, 200, sessions.getLock(decodeURIComponent(m[1])))
+    }
+    if (method === 'POST' && (m = p.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/lock$/))) {
+      return sendJson(res, 200, sessions.release(decodeURIComponent(m[1]), await readJsonBody(req)))
+    }
+    if (method === 'POST' && (m = p.match(/^\/plugin\/fleet\/acp\/sessions\/([^/]+)\/reconcile$/))) {
+      return sendJson(res, 200, sessions.reconcile(decodeURIComponent(m[1]), await readJsonBody(req)))
+    }
     if (method === 'POST' && p === '/plugin/fleet/acp/sessions') {
       return sendJson(res, 200, { ok: true, binding: await acp.spawnSession(await readJsonBody(req)) })
     }
@@ -436,17 +464,21 @@ export function apply(ctx) {
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
+    auth: 'required',
     path: '/plugin/fleet',
-    async handler(req, res) {
+    async handler(req, res, peer) {
       try {
-        await handleRequest(req, res)
+        if (peer && peer.principal?.kind !== 'owner') {
+          return sendJson(res, 403, { ok: false, reason: 'forbidden' })
+        }
+        await handleRequest(req, res, peer)
       } catch (error) {
         const status = Number(error?.statusCode) || 500
         ctx.logger?.warn?.('[dsh-fleet] %s %s failed: %s', req.method, req.url, String(error?.message ?? error))
         if (!res.headersSent) {
           sendJson(res, status, {
             ok: false, code: error?.code || undefined, currentRevision: error?.currentRevision,
-            error: String(error?.message ?? error),
+            error: sanitizePublicError(error?.message ?? error),
           })
         }
       }

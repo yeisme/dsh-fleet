@@ -11,7 +11,7 @@ flowchart LR
     HTTP --> ACP["AcpRuntime"]
     ACP --> Host["DSH model adapter and agent registry"]
     ACP --> Pool["AcpProcessPool (rw and ::ro::)"]
-    Pool -->|"stdio JSON-RPC"| Engines["AGY / Claude / Codex / OpenCode"]
+    Pool -->|"stdio JSON-RPC"| Engines["AGY / Claude / Codex / OpenCode / Pi"]
     HTTP --> Runs["FleetRunManager (Arena + Radar)"]
     HTTP --> CP["CheckpointService (git write-tree)"]
     HTTP --> Judge["JudgeService (DI read-only)"]
@@ -38,6 +38,19 @@ flowchart LR
 ```
 
 **严格 0 导入边界**：`server/index.js` 是唯一的跨轨道依赖注入与生命周期编排中心。`server/herdr/*` 全目录对 `server/acp/*` 保持 **0 导入**——纯只读 transcript 解码已迁移至 `shared/transcript-decoder.js`，跨模型 Judge 所需的只读 ACP 客户端通过 `server/index.js` 经由 `acquireReadOnlyClient` 闭包注入 `JudgeService`，运行在隔离的 `${presetId}::ro::${canonicalCwd}` 进程池中。Herdr 轨道对 DSH 会话库与工作区库保持 **0 写入**；只有用户显式调用 `POST /acp/import-herdr` 时，入口才将观察到的 frame 交给 ACP 在 DSH 中创建会话。
+
+## 原地切换机制与架构边界
+
+在 DSH 宿主中，LLM 提供方是一张由 `ctx.llm.registerAdapter(providers, adapter)` 维护的运行时字符串路由表，`dsh-fleet` 将每个已发现的 ACP 引擎注册为 `fleet-acp:<presetId>`（与原生 HTTP 提供方 `magpie` 共享相同的 `providerInfo / resolveModel / prepareCall / stream` 接口）。
+
+- **为什么切换是毫秒级**：`switchEngine()` 仅在会话 `idle`、非 `subagent` 且 inbox 为空时同步调用 `agent.model.select()`（写内存 + 追加不进模型历史的 `model/selection` 事件，恢复优先级 `recorded > lastUsed > AgentOptions`）并落盘 binding；**不阻塞进程 spawn 或 JSON-RPC handshake**（推迟到下次请求并复用 4 进程 / 10 分钟 TTL 热池与 `catalog-cache.json`）。
+- **状态交接与边界**：
+  1. **12 KiB 增量交接有损**：跨引擎切出时经 `extractMessagesForDelta` + `buildSummaryContext(≤12 KiB)` 通过三态状态机（`idle / unknown / confirmed` + `pendingContext`）前置注入，不等于 KV/状态迁移；建议搭配跨工具共享项目记忆（`~/.pi/agent/project-memory/`）补齐结构化仓库事实。
+  2. **跨引擎 `replayState` 不透传**：DSH 仅在同 adapter 实例同路由下透传 `replayState`，同引擎升降档请优先走 `setModel`。
+  3. **并发与子代理边界**：`experimentalInPlaceSwitch` 对忙轮次或 `subagent` 会话返回 `409`；多路并行写与只读审查应走 Worktree Fleet Run 与 `::ro::` Judge 池。
+  4. **辅助调用分流**：带 `options.purpose` 的标题/压缩请求始终回退原生模型，绝不污染 ACP 线程历史。
+
+完整生态全景、Pi 能力映射与四 Profile 治理规范见 [生态方案合集](ECOSYSTEM-PLAYBOOK.md)。
 
 ## 从选中窗格到实时推送与审阅闭环
 
@@ -119,9 +132,9 @@ sequenceDiagram
 
 | 项目 | 已记录实测基线 | v0.7.x 工程预算与门禁 |
 | --- | --- | --- |
-| `client.js` | v0.7.0 `7e49249` 为 **165,409 B**（SHA-256 前缀 `5aaa29a0`） | 软预算 **≤ 180,000 B**，构建硬上限 `256,000 B` |
-| `client/styles.css` | v0.7.0 `7e49249` 为 **22,552 B** | **≤ 24,576 B**，零 `backdrop-filter` |
-| 核心源码 LOC | v0.7.0 `7e49249` 共 **8,562 行**（`bin` 130、`server` 5,343、`client` 2,702、`shared` 387） | `bin + server + client + shared` **≤ 9,800 行** |
+| `client.js` | v0.7.0 `7e49249` 为 **165,409 B**（SHA-256 前缀 `5aaa29a0`）；当前 ACP session-sync build 为 **192,000 B**（SHA-256 前缀 `2283c557`） | 软预算 **≤ 192,000 B**，构建硬上限 `256,000 B` |
+| `client/styles.css` | 当前构建 **24,542 B**；v0.7.0 `7e49249` 为 **22,552 B** | **≤ 24,576 B**，零 `backdrop-filter` |
+| 核心源码 LOC | 当前工作树共 **9,102 行**（`bin` 130、`server` 5,852、`client` 2,733、`shared` 387） | `bin + server + client + shared` **≤ 9,800 行** |
 | Herdr 模块隔离 | `server/herdr/*` 对 `server/acp/*` **0 导入**，对 DSH 会话库 **0 写入** | 每次 `bun run test` 由 `test/server-hygiene.test.mjs` 强制门禁 |
 | 乐观引擎切换 | `a4e08be` 记录 DSH ↔ AGY **4.9 ms** | 切换选择路径本身；首字响应独立计时 |
 | 历史查询 | `a4e08be` 记录 100 条 AGY 会话 **冷查 3.79 ms，热查 1.51 ms** | 保留 mtime 索引快路径；实时列举按需触发（`live=1`） |

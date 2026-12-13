@@ -216,7 +216,7 @@ export class AcpClient {
     return this._initPromise
   }
 
-  sessionNew({ cwd = this.cwd, mcpServers = [] } = {}) { return this.request('session/new', { cwd, mcpServers }) }
+  sessionNew({ cwd = this.cwd, mcpServers = [], _meta = null } = {}) { return this.request('session/new', _meta ? { cwd, mcpServers, _meta } : { cwd, mcpServers }) }
   sessionList({ cwd, cursor } = {}) { return this.request('session/list', { ...(cwd ? { cwd } : {}), ...(cursor ? { cursor } : {}) }, { timeoutMs: 15_000 }) }
   sessionResume({ sessionId, cwd = this.cwd, mcpServers = [] }) { return this.request('session/resume', { sessionId, cwd, mcpServers }) }
   sessionPrompt({ sessionId, prompt }) { return this.request('session/prompt', { sessionId, prompt: Array.isArray(prompt) ? prompt : [{ type: 'text', text: String(prompt ?? '') }] }, { timeoutMs: 0 }) }

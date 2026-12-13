@@ -59,6 +59,14 @@ export function ActionMenu({ trigger, items = [], align = 'left', ariaLabel, onC
   const [open, setOpen] = useState(false), [pos, setPos] = useState(null)
   const trigRef = useRef(null), menuRef = useRef(null)
   const close = (restore) => { setOpen(false); setPos(null); onClose?.(); if (restore) trigRef.current?.focus?.() }
+  const moveMenu = (e) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+    const rows = [...(menuRef.current?.querySelectorAll?.('button[role="menuitem"]:not(:disabled)') || [])]
+    if (!rows.length) return
+    e.preventDefault?.()
+    const index = rows.indexOf(e.target), next = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 : (index + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length
+    rows[next]?.focus?.()
+  }
   useLayoutEffect(() => {
     if (!open || !menuRef.current || !trigRef.current) return
     const r = trigRef.current.getBoundingClientRect(), m = menuRef.current.getBoundingClientRect(), p = 8
@@ -85,7 +93,7 @@ export function ActionMenu({ trigger, items = [], align = 'left', ariaLabel, onC
       : <button key={it.id ?? i} type="button" role="menuitem" className={cls} disabled={it.disabled} onClick={() => { close(true); it.onSelect?.(it.id) }}>{it.icon}<span className="f-tr f-g">{it.label}</span>{it.hint && <span className="f-m">{it.hint}</span>}</button>)
   }
   return <>{trig}{open && body() && createPortal(
-    <div ref={menuRef} className="f-portal f-menu f-amenu" style={pos ?? { top: -9999, left: -9999 }} role="menu" aria-label={ariaLabel} onMouseDown={(e) => e.stopPropagation()}>{nodes}</div>, body())}</>
+    <div ref={menuRef} className="f-portal f-menu f-amenu" style={pos ?? { top: -9999, left: -9999 }} role="menu" aria-label={ariaLabel} onMouseDown={(e) => e.stopPropagation()} onKeyDown={moveMenu}>{nodes}</div>, body())}</>
 }
 
 export const CONFIRM_ARM_MS = 4000
@@ -157,17 +165,20 @@ export function DEFAULT_SHORTCUTS(locale = 'en') {
 /** `?` keyboard cheat sheet (portal modal). `shortcuts` is an array of `{ keys, label }` or `(locale) => rows`. */
 export function ShortcutSheet({ open, locale = 'en', onClose, shortcuts, title }) {
   const T = isZh(locale) ? SHEET_TEXT.zh : SHEET_TEXT.en
+  const panel = useRef(null), lastFocus = useRef(null)
   useEffect(() => {
     if (!open) return
+    lastFocus.current = globalThis.document?.activeElement
     const win = globalThis.window, onKey = (e) => { if (e.key === 'Escape' || e.key === '?') { e.preventDefault?.(); onClose?.() } }
     win?.addEventListener?.('keydown', onKey)
-    return () => win?.removeEventListener?.('keydown', onKey)
+    panel.current?.focus?.()
+    return () => { win?.removeEventListener?.('keydown', onKey); lastFocus.current?.focus?.() }
   }, [open])
   if (!open || !body()) return null
   const rows = typeof shortcuts === 'function' ? shortcuts(locale) : shortcuts || DEFAULT_SHORTCUTS(locale)
   return createPortal(
     <div className="f-portal f-bg f-ksh-wrap" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.() }}>
-      <div className="f-pal f-ksh" role="dialog" aria-modal="true" aria-label={title || T.title}>
+      <div ref={panel} className="f-pal f-ksh" role="dialog" aria-modal="true" aria-label={title || T.title} tabIndex={-1}>
         <header className="f-bar f-ksh-hd"><strong>{title || T.title}</strong><button type="button" className="f-ib" aria-label={T.close} onClick={onClose}><XIcon /></button></header>
         <ul className="f-ksh-list">{rows.map((r, i) => <li key={i} className="f-ksh-row"><span>{r.label}</span><span className="f-ksh-keys">{(r.keys || []).map((k, j) => <kbd key={j}>{k}</kbd>)}</span></li>)}</ul>
       </div>

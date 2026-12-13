@@ -44,7 +44,7 @@ const REMOTE_DIFF_PY =
   'import json,subprocess,sys\n' +
   'a=json.loads(sys.stdin.read());cwd,fp=str(a["cwd"]),str(a.get("file",""))\n' +
   'r=lambda c,t=4: subprocess.run(["git","-C",cwd,*c],capture_output=True,text=True,timeout=t).stdout\n' +
-  'br,st,num=r(["rev-parse","--abbrev-ref","HEAD"],3).strip(),r(["status","--porcelain=v1"]),r(["diff","--numstat"])+"\\n"+r(["diff","--cached","--numstat"])\n' +
+  'br,st,num=r(["rev-parse","--abbrev-ref","HEAD"],3).strip(),r(["status","--porcelain=v1","-uall"]),r(["diff","--numstat"])+"\\n"+r(["diff","--cached","--numstat"])\n' +
   'p,sc="",False\n' +
   'if fp:\n p=r(["diff","--",fp])[:120001]\n if not p: p=r(["diff","--cached","--",fp])[:120001];sc=bool(p)\n' +
   'print(json.dumps({"branch":br,"status":st,"numstat":num,"patch":p,"stagedOnly":sc}))'
@@ -466,7 +466,7 @@ export function getCachedGitFiles(machine, cwd) {
 
 async function readLocalGitStatus(cwd, t = 2500) {
   const safeGit = (args, ms = t) => runGitLocal(cwd, args, ms).catch(() => ({ stdout: '' }))
-  const [br, st, ns, nsc] = await Promise.all([safeGit(['rev-parse', '--abbrev-ref', 'HEAD']), safeGit(['status', '--porcelain=v1']), safeGit(['diff', '--numstat']), safeGit(['diff', '--cached', '--numstat'])])
+  const [br, st, ns, nsc] = await Promise.all([safeGit(['rev-parse', '--abbrev-ref', 'HEAD']), safeGit(['status', '--porcelain=v1', '-uall']), safeGit(['diff', '--numstat']), safeGit(['diff', '--cached', '--numstat'])])
   return { branch: br.stdout.trim(), status: st.stdout, numstat: `${ns.stdout}\n${nsc.stdout}` }
 }
 
@@ -794,16 +794,74 @@ export async function managePane(machine, payload = {}) {
     const settleMs = Number.isFinite(payload.settleMs) ? Math.max(0, payload.settleMs) : (m.remote ? 500 : 450)
     if (settleMs > 0) await new Promise((r) => setTimeout(r, settleMs))
     const agentName = (label || `${cleanKind}-${Date.now().toString(36).slice(-4)}`).replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 32)
+    const trustRe = /trust this folder|trust and continue|do you trust|yes,\s*i trust|press enter to continue|enter continue/i
+    const trustClaude = /no,\s*exit[\s\S]*yes,\s*i trust|❯\s*no,\s*exit/i
+    const exitedUntrusted = /didn't start because this folder isn't trusted/i
+    const recoverTrust = async ({ restart = false } = {}) => {
+      if (m.remote) return false
+      for (let round = 0; round < 2; round += 1) {
+        let screen = '', readFailed = false
+        try {
+          const r = await callRpc(m, 'agent.read', { target: targetPaneId, source: 'visible', lines: 40 })
+          screen = JSON.stringify(r || '')
+          if (!trustRe.test(screen) && !trustClaude.test(screen) && !exitedUntrusted.test(screen)) {
+            const recent = await callRpc(m, 'agent.read', { target: targetPaneId, source: 'recent', lines: 40 }).catch(() => null)
+            if (recent) screen = `${screen}\n${JSON.stringify(recent)}`
+          }
+        } catch { readFailed = true }
+        if (readFailed) {
+          const pane = await callRpc(m, 'pane.read', { target: targetPaneId, lines: 40 }).catch(() => null)
+          screen = JSON.stringify(pane || '')
+        }
+        if (exitedUntrusted.test(screen)) restart = true
+        if (!trustRe.test(screen) && !trustClaude.test(screen) && !restart) return false
+        if (trustClaude.test(screen)) await callRpc(m, 'pane.send_keys', { target: targetPaneId, keys: ['down', 'enter'] }).catch(() => callRpc(m, 'agent.send_keys', { target: targetPaneId, keys: ['down', 'enter'] }))
+        else if (trustRe.test(screen)) await callRpc(m, 'agent.send_keys', { target: targetPaneId, keys: ['enter'] })
+        if (trustRe.test(screen) || trustClaude.test(screen)) await callRpc(m, 'agent.wait', { target: targetPaneId, until: ['idle', 'done'], timeout_ms: 15_000 }, { timeoutMs: 20_000 })
+        if (restart) {
+          await callRpc(m, 'agent.start', { name: agentName, kind: cleanKind, pane_id: targetPaneId, timeout_ms: 25_000 }, { timeoutMs: 30_000 })
+          restart = false
+        }
+        await new Promise((r) => setTimeout(r, 400))
+        return true
+      }
+      return false
+    }
     try {
       await callRpc(m, 'agent.start', { name: agentName, kind: cleanKind, pane_id: targetPaneId, timeout_ms: 25_000 }, { timeoutMs: 30_000 })
       steps.push({ step: 'agent.start', ok: true, agentName, kind: cleanKind })
     } catch (err) {
       steps.push({ step: 'agent.start', ok: false, error: String(err?.message ?? err) })
-      return { ok: false, state: 'partial', workspaceId, paneId: targetPaneId, checkoutPath, worktreeSetup, steps, error: `窗格已创建（${targetPaneId}），但启动 ${cleanKind} 失败：${String(err?.message ?? err)}` }
+      try { if (await recoverTrust({ restart: true })) steps.push({ step: 'agent.start.recovered', ok: true }); else throw err } catch (retryErr) { return { ok: false, state: 'partial', workspaceId, paneId: targetPaneId, checkoutPath, worktreeSetup, steps, error: `窗格已创建（${targetPaneId}），但启动 ${cleanKind} 失败：${String(retryErr?.message ?? retryErr)}` } }
     }
     if (payload.initialPrompt && String(payload.initialPrompt).trim()) {
-      try { await callRpc(m, 'agent.prompt', { target: targetPaneId, text: String(payload.initialPrompt).trim() }, { timeoutMs: 10_000 }); steps.push({ step: 'agent.prompt', ok: true }) }
-      catch (err) { steps.push({ step: 'agent.prompt', ok: false, error: String(err?.message ?? err) }) }
+      const promptText = String(payload.initialPrompt).trim()
+      const promptTarget = { target: targetPaneId, text: promptText }
+      const notReady = (e) => /not an active named agent|launch_pending/i.test(String(e?.message ?? e))
+      const sendPrompt = async () => {
+        let last
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try { return await callRpc(m, 'agent.prompt', promptTarget, { timeoutMs: 10_000 }) } catch (e) {
+            last = e
+            if (!notReady(e) || attempt === 2) throw e
+            await recoverTrust().catch(() => false)
+            await new Promise((r) => setTimeout(r, 350 * (attempt + 1)))
+          }
+        }
+        throw last
+      }
+      try { await sendPrompt(); steps.push({ step: 'agent.prompt', ok: true }) }
+      catch (err) {
+        try {
+          if (await recoverTrust()) await sendPrompt()
+          else await sendPrompt()
+          steps.push({ step: 'agent.prompt.retry', ok: true })
+        } catch (retryErr) {
+          const msg = String(retryErr?.message ?? retryErr)
+          steps.push({ step: 'agent.prompt', ok: false, error: msg })
+          return { ok: false, state: 'partial', workspaceId, paneId: targetPaneId, checkoutPath, worktreeSetup, agentName, steps, error: `窗格已创建（${targetPaneId}），但下发初始指令失败：${msg}` }
+        }
+      }
     }
     return { ok: true, state: 'completed', workspaceId, paneId: targetPaneId, checkoutPath, worktreeSetup, agentName, steps }
   }

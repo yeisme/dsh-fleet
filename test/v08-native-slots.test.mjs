@@ -239,6 +239,13 @@ test('main -> HerdrMonitorConsole, sidebar.right.pane.tab -> HerdrRightTab, comp
   assert.ok(classes.includes('f-con'), 'main fleet slot must render HerdrMonitorConsole (.f-con)')
   assert.equal(classes.includes('f-wb'), false, 'retired .f-wb 3-pane workbench must not appear')
   assert.equal(classes.includes('f-sb'), false, 'second left sidebar .f-sb must not appear')
+  assert.ok(classes.includes('f-section-filter'), 'console must expose the existing attention filter state')
+  const consoleSrc = fs.readFileSync(path.join(ROOT, 'client/herdr-console.jsx'), 'utf8')
+  for (const state of ['all', 'approval', 'running', 'error', 'unread-done', 'idle', 'offline']) assert.match(consoleSrc, new RegExp(`\\['${state}'`), `console filter misses ${state}`)
+  assert.match(consoleSrc, /agents\.find\(\(a\) => a\.uid === snap\.selectedUid\)/, 'selected pane must follow the active filter when matches exist')
+  assert.match(consoleSrc, /narrowed \? tr\('nm'\)/, 'filtered empty state must explain that there are no matches')
+  assert.match(consoleSrc, /setFilter\('all'\); setQuery\(''\)/, 'filtered empty state must offer recovery')
+  assert.doesNotMatch(consoleSrc, /f-pane-card\$\{[^}]+\}[^\n]*role: 'button'/, 'pane cards must not expose a button around nested controls')
 
   // Render Right Sidebar Tab & Title
   const RightTab = env.registeredSlots.get('sidebar.right.pane.tab:dsh-fleet.herdr').comp
@@ -278,4 +285,181 @@ test('main -> HerdrMonitorConsole, sidebar.right.pane.tab -> HerdrRightTab, comp
   assert.ok(inspectorSrc.includes("'live'") && inspectorSrc.includes('SlideDrawer'), 'inspector supports Live tab in SlideDrawer')
   assert.equal(runsSrc.includes('f-rstat'), false, 'runs-view retired 7-pill f-rstat bar')
   assert.ok(runsSrc.includes('QuietMeta'), 'runs-view uses QuietMeta')
+})
+
+test('engine model picker: keyboard opening focuses the menu and supports Escape plus directional traversal', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/engine-bar.jsx'), 'utf8')
+  assert.match(src, /focusMenuRef = useRef\(false\)/)
+  assert.match(src, /openSub\(e\.detail === 0\)/)
+  assert.match(src, /querySelector\?\.\('button\[role="menuitem"\]\:not\(:disabled\)'\)\?\.focus\?\.\(\)/)
+  assert.match(src, /if \(e\.key === 'Escape'\).*rowRef\.current\?\.focus\?\.\(\)/s)
+  assert.match(src, /\['ArrowDown', 'ArrowUp', 'Home', 'End'\]/)
+  assert.match(src, /onKeyDown: moveMenu/)
+})
+
+test('native workspace tabs expose tab semantics, roving focus, and directional navigation', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/herdr-console.jsx'), 'utf8')
+  assert.match(src, /role: 'tablist'/)
+  assert.match(src, /'aria-label': tr\('hnav'\)/)
+  assert.match(src, /role="tab" aria-selected=\{page === id\} aria-controls="f-native-tabpanel" tabIndex=\{page === id \? 0 : -1\}/)
+  assert.match(src, /role: 'tabpanel', 'aria-labelledby': `f-native-tab-\$\{page\}`/)
+  assert.match(src, /\['ArrowRight', 'ArrowLeft', 'Home', 'End'\]/)
+  assert.match(src, /tabRefs\.current\[next\]\?\.focus\?\.\(\)/)
+  assert.match(src, /className: `f-pane-card/)
+  assert.match(src, /tabIndex: 0, 'aria-label': cleanAgentTitle\(agent\)/)
+  assert.match(src, /\['Enter', ' '\]\.includes\(e\.key\)/)
+  assert.match(src, /e\.target\?\.closest\?\.\('button,a,input,textarea,select,\[role="button"\]'\)/)
+  const rightSrc = fs.readFileSync(path.join(ROOT, 'client/herdr-right-tab.jsx'), 'utf8')
+  assert.match(rightSrc, /role: 'listitem', className: 'f-rtab-it', tabIndex: 0/)
+  assert.match(rightSrc, /e\.target\?\.closest\?\.\('button,a,input,textarea,select,\[role="button"\]'\)/)
+})
+
+test('shared Pills expose pressed state for every selector usage', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/icons.jsx'), 'utf8')
+  assert.match(src, /'aria-pressed': role === 'tablist' \? undefined : value === id/)
+  assert.match(src, /tabIndex: role === 'tablist' \? \(value === id \? 0 : -1\) : undefined/)
+  assert.match(src, /\['ArrowRight', 'ArrowLeft', 'Home', 'End'\]\.includes\(event\.key\)/)
+})
+
+test('right-tab spawn dialog close control has a localized accessible name', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/herdr-right-tab.jsx'), 'utf8')
+  assert.match(src, /<Btn icon xs ic="close" title=\{tr\('cl'\)\}/)
+})
+
+test('inline recovery actions surface failed retries instead of failing silently', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/engine-bar.jsx'), 'utf8')
+  assert.match(src, /const run = async \(k, fn\) => \{ setBusy\(k\); try \{ await fn\(\) \} catch \(e\) \{ store\.toast\(errText\(e\), 'err'\) \} finally \{ setBusy\(''\) \} \}/)
+})
+
+test('settings integration discovery keeps unavailable data explicit', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/palette.jsx'), 'utf8')
+  assert.match(src, /sdk\.getHerdrIntegrations\(\)\.then\(\(r\) => up\(\{ ints: r\?\.integrations \|\| \[\] \}\)\)\.catch\(\(e\) => up\(\{ err: errText\(e\) \}\)\)/)
+})
+
+test('settings telemetry failures remain visible instead of becoming em dashes', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/palette.jsx'), 'utf8')
+  assert.match(src, /tErr: ''/)
+  assert.match(src, /catch\(\(e\) => up\(\{ tLoad: false, tErr: errText\(e\) \}\)\)/)
+  assert.match(src, /<Ban err=\{err \|\| tErr \|\| \(doc \? dErr : ''\) \|\| snap\.acpError\} \/>/)
+})
+
+test('settings license state stays unknown until the license request resolves', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/palette.jsx'), 'utf8')
+  assert.match(src, /licLoad: true/)
+  assert.match(src, /store\.refreshLicense\(\)\.then\(\(\) => up\(\{ licLoad: false \}\)\)\.catch\(\(e\) => up\(\{ licLoad: false, err: errText\(e\) \}\)\)/)
+  assert.match(src, /!lic \? sp\('f-tag f-wn', tr\('plu'\)\)/)
+})
+
+test('settings Doctor refresh failures remain visible beside the last known report', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/palette.jsx'), 'utf8')
+  assert.match(src, /<Ban err=\{err \|\| tErr \|\| \(doc \? dErr : ''\) \|\| snap\.acpError\} \/>/)
+})
+
+test('runs loading failures remain distinct from an empty run list', () => {
+  const store = fs.readFileSync(path.join(ROOT, 'client/store.js'), 'utf8')
+  const runs = fs.readFileSync(path.join(ROOT, 'client/runs-view.jsx'), 'utf8')
+  assert.match(store, /runsLoaded: false, runsError: null/)
+  assert.match(store, /pub\(\{ runsLoaded: true, runsError: redactText\(String\(e\?\.message \?\? e\)\) \}\)/)
+  assert.match(runs, /snap\.runsError && <Ban err=\{snap\.runsError\} \/>/)
+})
+
+test('ACP discovery failures remain visible instead of implying an empty catalog', () => {
+  const store = fs.readFileSync(path.join(ROOT, 'client/store.js'), 'utf8')
+  const palette = fs.readFileSync(path.join(ROOT, 'client/palette.jsx'), 'utf8')
+  assert.match(store, /acpLoaded: false, acpError: null/)
+  assert.match(store, /pub\(\{ acpError: redactText\(String\(e\?\.message \?\? e\)\) \}\)/)
+  assert.match(palette, /snap\.acpError/)
+})
+
+test('history preview failures remain distinct from an empty preview', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/palette.jsx'), 'utf8')
+  assert.match(src, /prevErr: ''/)
+  assert.match(src, /catch\(\(e\) => !dead && up\(\{ prev: null, prevErr: errText\(e\) \}\)\)/)
+  assert.match(src, /<Ban err=\{st\.err \|\| st\.prevErr\} \/>/)
+})
+
+test('agent frame watch failures stop syncing and expose a retry path', () => {
+  const store = fs.readFileSync(path.join(ROOT, 'client/store.js'), 'utf8')
+  const consoleSrc = fs.readFileSync(path.join(ROOT, 'client/herdr-console.jsx'), 'utf8')
+  assert.match(store, /frameLoading: false, frameError: null/)
+  assert.match(store, /pub\(\{ frameLoading: false, frameError: message \}\)/)
+  assert.match(consoleSrc, /snap\.frameError && dv\('f-ban e'/)
+  assert.match(consoleSrc, /store\.refreshFrame\(agent\.uid\)/)
+})
+
+test('right-tab refresh failures remain visible and refresh is guarded', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/herdr-right-tab.jsx'), 'utf8')
+  assert.match(src, /<Ban err=\{err \|\| snap\.herdrError\} \/>/)
+  assert.match(src, /disabled=\{busy === 'ref'\} onClick=\{\(\) => void run\('ref', \(\) => store\.refreshHerdr\(\{ discover: '1' \}\)\)\}/)
+})
+
+test('Inspector Live tab receives frame errors and keeps refresh disabled while loading', () => {
+  const inspector = fs.readFileSync(path.join(ROOT, 'client/inspector.jsx'), 'utf8')
+  const consoleSrc = fs.readFileSync(path.join(ROOT, 'client/herdr-console.jsx'), 'utf8')
+  const rightSrc = fs.readFileSync(path.join(ROOT, 'client/herdr-right-tab.jsx'), 'utf8')
+  assert.match(inspector, /frameLoading = false, frameError = null/)
+  assert.match(inspector, /const refreshing = frameLoading \|\|/)
+  assert.match(inspector, /<Ban err=\{liveErr \|\| frameError\} \/>/)
+  assert.match(consoleSrc, /frameError=\{snap\.frameError\}/)
+  assert.match(rightSrc, /frameError=\{snap\.frameError\}/)
+})
+
+test('inspector IDE picker: menu receives focus and supports Escape plus directional traversal', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/inspector.jsx'), 'utf8')
+  assert.match(src, /const timers = useRef\(\{\}\), ideRef = useRef\(null\), ideMenuRef = useRef\(null\)/)
+  assert.match(src, /if \(st\.ideOpen\) ideMenuRef\.current\?\.querySelector\?\./)
+  assert.match(src, /const moveIdeMenu = \(e\) => \{/)
+  assert.match(src, /if \(e\.key === 'Escape'\)/)
+  assert.match(src, /up\(\{ ideOpen: false \}\)/)
+  assert.match(src, /ideRef\.current\?\.querySelector/)
+  assert.match(src, /focus\?\.\(\)/)
+  assert.match(src, /aria-haspopup="menu" aria-expanded=\{ideOpen\} aria-controls="dsh-ide-menu"/)
+  assert.match(src, /id: 'dsh-ide-menu'/)
+  assert.match(src, /onKeyDown: moveIdeMenu/)
+})
+
+test('HerdrMonitorConsole: collision jump forwards file, ChatPanel preserves drafts/errors, and running panes expose Stop', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/herdr-console.jsx'), 'utf8')
+  assert.match(src, /const openDiff = \(a = selected, tab = 'diff', file = ''\) => \{ if \(!a\) return; store\.watchAgent\(a\.uid\); if \(file\) store\.focusDiffFile\(a\.uid, file\); setDrawer\(tab\) \}/)
+  assert.match(src, /onDiffLane=\{\(l, file, tab = 'diff'\) => l\?\.uid && openDiff\(byUid\(l\.uid\) \|\| l, tab, file\)\}/)
+  assert.match(src, /store\.setSessionDraft\(agent\.uid, v\)/)
+  assert.match(src, /snap\.sessionDrafts\?\.get\(agent\.uid\)/)
+  assert.match(src, /catch\(\(e\) => setError\(errText\(e\)\)\)/)
+  assert.match(src, /error && dv\('f-ban e', sp\('f-tr f-g', error\), <Btn icon xs ic="close"/)
+  assert.match(src, /state === 'running' && <Btn disabled=\{isRO \|\| busy\} onClick=\{\(\) => void act\(\{ kind: 'interrupt' \}\)\}>Stop<\/Btn>/)
+  assert.match(src, /<Btn onClick=\{onLive\}>Live<\/Btn>/)
+  assert.match(src, /<Btn onClick=\{\(\) => void store\.focusAgent\(agent\)\}>Focus<\/Btn>/)
+  assert.match(src, /state === 'running' && <Btn disabled=\{isRO\} onClick=\{\(e\) => \{ e\.stopPropagation\(\); onAction\('interrupt'\) \}\}>Stop<\/Btn>/)
+  assert.match(src, /runContext=\{findRunContext\(snap\.runs, selected\?\.uid, snap\.activeRunId\)\}/)
+})
+
+test('HerdrRightTab exposes Stop/Live/Focus controls and HerdrMonitorConsole supports keyboard pane scanning', () => {
+  const rightSrc = fs.readFileSync(path.join(ROOT, 'client/herdr-right-tab.jsx'), 'utf8')
+  const consoleSrc = fs.readFileSync(path.join(ROOT, 'client/herdr-console.jsx'), 'utf8')
+  assert.match(rightSrc, /att === 'running' && <Btn disabled=\{isRO \|\| !!busy\}.*kind: 'interrupt'/)
+  assert.match(rightSrc, /inspect\(a, 'live'\)/)
+  assert.match(rightSrc, /store\.focusAgent\(a\)/)
+  assert.match(consoleSrc, /k==='\''?j'\''|k==='j'\|\|k==='ArrowDown'/)
+  assert.match(consoleSrc, /store\.focusAgent\(selected\)/)
+})
+
+test('AcpInlineAlert exposes reconcile + cancelSessionOperation and CreateView validates single worktree fields', () => {
+  const barSrc = fs.readFileSync(path.join(ROOT, 'client/engine-bar.jsx'), 'utf8')
+  const palSrc = fs.readFileSync(path.join(ROOT, 'client/palette.jsx'), 'utf8')
+  assert.match(barSrc, /\(syncUnknown \|\| foreignLock\) && <Btn disabled=\{!!busy\} onClick=\{reconcileSession\}/)
+  assert.match(barSrc, /store\.cancelSessionOperation\(op\.operationId\)/)
+  assert.match(palSrc, /disabled=\{!!s\.busy \|\| \(isPar \?/)
+  assert.match(palSrc, /s\.wt && \(!s\.cwd\.trim\(\) \|\| !s\.br\.trim\(\)\)/)
+})
+
+test('ChatPanel renders inline f-approval options and dispatches answer actions', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/herdr-console.jsx'), 'utf8')
+  assert.match(src, /options\.length > 0 && dv\('f-approval'/)
+  assert.match(src, /act\(\{ kind: 'answer', keys: o\.sendKeys \|\| \[o\.key, 'enter'\] \}\)/)
+})
+
+test('store.actAgent uses authoritative agent.revision (not screenRevision) and refreshes on 409', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'client/store.js'), 'utf8')
+  assert.match(src, /rev = fr\?\.agent\?\.revision \?\? ag\?\.revision/)
+  assert.match(src, /if \(e\?\.status === 409\) \{ void refreshHerdr\(\); if \(st\.watchedUid === uid\) void refreshFrame\(uid\) \}/)
 })

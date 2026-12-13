@@ -25,7 +25,7 @@ jg|审查|Judge;rw|回溯|Rewind;tm|终端|Term;fc|聚焦 Herdr|Focus Herdr;at|�
 ni|未安装|Not installed;ar|归档|Archived;rn|运行中|Running;dn|已完成|Done;er|异常|Error;ps|通过|Pass;fa|失败|Fail;wn|警告|Warn
 al|全部|All;lc|本机|Local;nr|新建编排|New Run;pl|命令面板|Palette;rm|改名|Rename;im|导入|Import;hn|交接|Handoff
 swX|已切至 {x}|Switched to {x};nt|DSH 原生|DSH Native;of|离线|Offline;nd|待确认|Needs you;nm|无匹配项|No matches
-sr|搜索…|Search…;nm2|名称|Name;ti|标题|Title;pr|任务指令（可选）|Prompt (optional);act|操作|Actions;usr|用户|User
+sr|搜索…|Search…;nm2|名称|Name;ti|标题|Title;pr|任务指令（可选）|Prompt (optional);act|操作|Actions;usr|用户|User;clflt|清除筛选|Clear filters
 emd|模式：{x}|Mode: {x};erb|只读 · 按 {k} 分叉|Read-only · {k} to Fork;een|运行引擎|Engine
 emh|执行模式|Mode;esw|切换引擎|Switch Engine;ers|重置线程|Reset thread;euk|交接状态未知，暂停重发|Handoff unknown, paused
 ece|{x} 异常|{x} error;edv|确认送达|Delivered;ern|下次重发|Retry next;ert|重试|Retry
@@ -90,10 +90,24 @@ rcvn|未运行|Not run;rceg|引擎与泳道|ENGINES & LANES;rcrd|已脱敏 · �
 rcpn|下载 PNG|Download PNG;rccs|复制 SVG|Copy SVG;rcds|下载 SVG|Download SVG;rcpe|PNG 失败|PNG failed
 rtr|运行时|Runtime;rtbg|转为 Herdr 后台执行|Hand off to Herdr Background;rtbgd|已派发至后台：{x}|Dispatched to Herdr: {x};rthn|交接与导出…|Handoff & export…;rtfk|分叉到引擎…|Fork to engine…;htg|切换 Herdr|Toggle Herdr;hnp|{n} 待确认|{n} pending
 hcur|当前|Current;hcon|控制台|Console;hspw|新建任务|New Task;htsk|任务指令…|Task prompt…;hrun|启动|Launch;halw|允许|Allow;hdny|拒绝|Deny
+hnav|工作区视图|Workspace views
+hflt|状态筛选|Status filter
 hdig|发送摘要至对话|Send Digest to Chat;hdigc|已复制摘要|Digest copied;htko|在 DSH 中接管|Take Over in DSH Chat;hint|中断|Interrupt;hndg|微调 (Enter)…|Nudge (Enter)…
 hlive|实时|Live;htrn|对话|Turns;hlst|复制末条|Copy last;caid|{n} 空闲|{n} idle;ctot|{n} Agent|{n} agents;cpk|查看|Peek;csho|快捷键|Shortcuts
 cscj|上下导航|Navigate;cscd|打开 Diff|Open Diff;csca|下个待确认|Next approval;csct|切换标签|Switch tab
-paud|提示音|Audio Cues;paudh|待确认或完成时播报轻量音效（默认静音）|WebAudio cue on approval/done (muted by default)`
+paud|提示音|Audio Cues;paudh|待确认或完成时播报轻量音效（默认静音）|WebAudio cue on approval/done (muted by default)
+syIn|输入就绪|Input ready;syLock|输入已锁定|Input locked;syBusy|发送中…|Sending…
+sySync|同步中…|Syncing…;syLive|已同步|Synced;syWait|等待同步|Awaiting sync;syErr|同步失败|Sync failed
+syLockT|只读策略：Herdr 窗格动作已锁定|Read-only policy: Herdr pane actions locked
+syHint|Enter 发送 · Shift+Enter 换行|Enter to send · Shift+Enter for newline
+syRev|版本 {n}|rev {n};syInTip|输入状态|Input status;syLockTip|锁定状态|Lock state;sySyncTip|同步状态|Sync state;plu|授权状态未知|License status unavailable
+syPanes|窗格动作|Pane actions;syAcp|ACP 会话|ACP session
+sunknown|会话状态未知，先同步|Session state is unknown, sync before retrying
+sfailed|消息未送达|Message was not delivered
+squeued|会话忙，消息等待重试|Session is busy, message is waiting to retry
+slocked|会话暂时被占用|Session is temporarily locked
+sreconcile|同步|Sync
+sretry|重试|Retry`
 
 const zh = {}, en = {}
 for (const row of RAW.split(/\n|;/)) {

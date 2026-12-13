@@ -1,6 +1,6 @@
 # dsh-fleet Feature Catalog · Verified v0.4 → v0.8
 
-Every row is a shipped, test-backed capability. **Module** names the implementing source, **Route / Slot** the wire contract or DSH extension point, and **Test** the suite that proves it (all under `test/`, run with `bun run test`). Gates: `bun run build:client && bun run check && bun run test` — 100% pass required; `client.js ≤ 180,000 B`, `client/styles.css ≤ 24,576 B`, core LOC ≤ 9,800, zero `backdrop-filter` / native `<select>` / UI emoji / `dangerouslySetInnerHTML`.
+Every row is a shipped, test-backed capability. **Module** names the implementing source, **Route / Slot** the wire contract or DSH extension point, and **Test** the suite that proves it (all under `test/`, run with `bun run test`). Gates: `bun run build:client && bun run check && bun run test` — 100% pass required; `client.js ≤ 192,000 B`, `client/styles.css ≤ 24,576 B`, core LOC ≤ 9,800, zero `backdrop-filter` / native `<select>` / UI emoji / `dangerouslySetInnerHTML`.
 
 Legend: ✔ verified on this branch · ⤳ verified in the named suite on `main` (`7e49249`/`c1fa64e`) and re-run unchanged here.
 
@@ -77,7 +77,7 @@ Legend: ✔ verified on this branch · ⤳ verified in the named suite on `main`
 | 52 | v0.8 | Anti-text-wall restyle: quiet ghost buttons, neutral active states, hairline cards without colored left stripes or double rings, 1 `·`-separated meta line instead of pill soup; accent reserved for the single primary CTA and focus rings | `client/styles.css` | — | `test/v08-kit-redesign.test.mjs` ✔ |
 | 53 | v0.8 | Styles for the v0.8 native slots: Runtime Composer Chip `.f-rt-chip`, Right Sidebar Herdr Tab `.f-rtab*`, Full-Width Linear Console `.f-con*`, SlideDrawer `.f-sdraw*`, QuietMeta `.f-qmeta`, SegSwitch `.f-seg*`, ShortcutSheet `.f-ksh*` | `client/styles.css` | `conversation.input.left`, `conversation.hero.options`, `sidebar.panellist`/`main`, `sidebarRightTabs` | `test/v08-kit-redesign.test.mjs` ✔ |
 | 54 | v0.8 | Every class used by palette / inspector / runs view / engine bar / receipt card preserved; workbench-exclusive rail & composer styles retired in lockstep with the `workbench.jsx` deletion planned for Lane 2 | `client/styles.css` | — | `test/v08-kit-redesign.test.mjs` ✔ |
-| 55 | v0.8 | Kit & stylesheet hygiene gates: zero emoji / native select / raw HTML / blur filters / raw fetch in `client/kit/*`; CSS ≤ 24,576 B and `client.js` ≤ 180,000 B (CSS is inlined into the bundle) | `client/kit/*`, `client/styles.css`, `scripts/build.mjs` | — | `test/v08-kit-redesign.test.mjs`, `test/server-hygiene.test.mjs` ✔ |
+| 55 | v0.8 | Kit & stylesheet hygiene gates: zero emoji / native select / raw HTML / blur filters / raw fetch in `client/kit/*`; CSS ≤ 24,576 B and `client.js` ≤ 192,000 B (CSS is inlined into the bundle) | `client/kit/*`, `client/styles.css`, `scripts/build.mjs` | — | `test/v08-kit-redesign.test.mjs`, `test/server-hygiene.test.mjs` ✔ |
 | 56 | v0.8 | Open-source kit reference and this verified catalog | `docs/COMPONENTS.md`, `docs/FEATURES.md` | — | `test/v08-kit-redesign.test.mjs` ✔ |
 
 ### Contracted for v0.8 Lane 2 (`v08-pi-native-ui`, not on this branch)

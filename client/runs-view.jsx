@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { createT, t } from './i18n.js'
 import { Ban, bt, Btn, cleanAgentTitle, d as dv, Dot, errText, Field, fm, gl, h, IconEngine, PrBadge, s as sp, useObj } from './icons.jsx'
-import { ActionMenu, fmtDiffStat, QuietMeta, shortBranch, shortCwd } from './kit/index.js'
+import { ActionMenu, fmtDiffStat, QuietMeta, redactText, shortBranch, shortCwd } from './kit/index.js'
 import { ReceiptModal } from './receipt-card.jsx'
 
 export const RUN_TEMPLATES = Object.freeze([
@@ -80,6 +80,7 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
   const tpls = useMemo(() => getRunTemplates(loc), [loc])
   if (!run) {
     return dv('f-onb f-onb--wide',
+      snap.runsError && <Ban err={snap.runsError} />,
       dv('f-r', sp('f-onb-ic', gl('layers', 18)), dv('f-c', h('strong', 'f-onb-t', tr('rot')), sp('f-m', tr('ros')))),
       h('p', 'f-onb-p', tr('rop')),
       dv('f-tpls', tpls.map((tpl) => bt('f-tpl', { key: tpl.id, disabled: isRO, onClick: () => openTpl(tpl.id) }, h('strong', null, tpl.label), sp('f-m', tpl.desc)))),
@@ -146,7 +147,7 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
       st.verOpen && !run.archived && fm(['f-verbar', 'vb'], () => doVerify(null), gl('play', 12), <Field cls="sm f-g" ph={tr('rvp')} v={st.verCmd} set={(verCmd) => up({ verCmd })} disabled={!!st.busy} />, <Btn disabled={!!st.busy} onClick={() => up({ verOpen: false })}>{tr('no')}</Btn>, <Btn warn type="submit" disabled={!!st.busy || !st.verCmd.trim()}>{st.busy === 'verify' ? tr('bs') : tr('rvb')}</Btn>),
       st.cleanOpen && dv({ key: 'cb', className: 'f-cleanbar', role: 'region', 'aria-label': tr('rct') },
         dv('f-r f-w', sp('f-er', h('strong', null, tr('rct'))), hasWt && h('label', 'f-chk', h('input', { type: 'checkbox', checked: st.rmWt, onChange: (e) => up({ rmWt: e.target.checked }) }), tr('rwt'))),
-        dv('f-r', <Btn disabled={!!st.busy} onClick={() => up({ cleanOpen: false, rmWt: false })}>{tr('no')}</Btn>, <Btn err disabled={!!st.busy} onClick={() => !isRO && !st.busy && void exec('cleanup', async () => { const r = await sdk.actRun(run.id, { action: 'cleanup', confirmed: true, closePanes: true, removeWorktrees: st.rmWt }), fail = (r?.results || []).find((x) => x && x.ok === false && x.error); if (r?.run) store.upsertRun(r.run); up({ cleanOpen: false, rmWt: false }); void store.refreshHerdr(); void store.refreshRuns(); if (fail) { up({ err: fail.error }); store.toast(tr('rcf', { x: fail.error }), 'err') } else store.toast(tr('okD', { x: tr('rcb') }), 'ok') })}>{st.busy === 'cleanup' ? tr('bs') : tr('ok')}</Btn>),
+      dv('f-r', <Btn disabled={!!st.busy} onClick={() => up({ cleanOpen: false, rmWt: false })}>{tr('no')}</Btn>, <Btn err disabled={!!st.busy} onClick={() => !isRO && !st.busy && void exec('cleanup', async () => { const r = await sdk.actRun(run.id, { action: 'cleanup', confirmed: true, closePanes: true, removeWorktrees: st.rmWt }), fail = (r?.results || []).find((x) => x && x.ok === false && x.error), failText = fail ? redactText(fail.error) : ''; if (r?.run) store.upsertRun(r.run); up({ cleanOpen: false, rmWt: false }); void store.refreshHerdr(); void store.refreshRuns(); if (fail) { up({ err: failText }); store.toast(tr('rcf', { x: failText }), 'err') } else store.toast(tr('okD', { x: tr('rcb') }), 'ok') })}>{st.busy === 'cleanup' ? tr('bs') : tr('ok')}</Btn>),
       ),
 
       dv(['f-rsub', 'rs'],
@@ -155,7 +156,7 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
           !isRO && <Btn ic="plus" onClick={() => openTpl(null, isArena ? 'arena' : 'parallel')}>{tr('nr')}</Btn>,
         ),
         isArena && run.taskPrompt && dv({ className: 'f-atask', title: run.taskPrompt }, h('strong', null, tr('rst')), h('span', null, run.taskPrompt)),
-        !run.archived && fm('f-bcast', () => { const text = st.bcast.trim(); if (text && !isRO && !st.busy) void exec('broadcast', async () => { const r = await sdk.actRun(run.id, { action: 'broadcast', text }), res = Array.isArray(r?.results) ? r.results : [], sent = res.filter((x) => x.ok).length, fail = res.find((x) => x && x.ok === false && x.error); if (r?.run) store.upsertRun(r.run); up({ bcast: '' }); if (!sent && fail) { up({ err: fail.error }); store.toast(fail.error, 'err') } else store.toast(sent ? tr('rbo', { n: sent }) : tr('rbn'), sent ? (fail ? 'info' : 'ok') : 'info') }) }, <Field cls="sm f-g" ph={isRO ? tr('ro') : tr('rbp')} v={st.bcast} set={(bcast) => up({ bcast })} disabled={isRO || !!st.busy} />, <Btn ic="send" type="submit" disabled={isRO || !!st.busy || !st.bcast.trim()}>{st.busy === 'broadcast' ? tr('bs') : tr('rbb')}</Btn>),
+        !run.archived && fm('f-bcast', () => { const text = st.bcast.trim(); if (text && !isRO && !st.busy) void exec('broadcast', async () => { const r = await sdk.actRun(run.id, { action: 'broadcast', text }), res = Array.isArray(r?.results) ? r.results : [], fail = res.find((x) => x && x.ok === false && x.error), failText = fail ? redactText(fail.error) : ''; if (r?.run) store.upsertRun(r.run); up({ bcast: '' }); if (!res.filter((x) => x.ok).length && fail) { up({ err: failText }); store.toast(failText, 'err') } else store.toast(res.filter((x) => x.ok).length ? tr('rbo', { n: res.filter((x) => x.ok).length }) : tr('rbn'), res.filter((x) => x.ok).length ? (fail ? 'info' : 'ok') : 'info') }) }, <Field cls="sm f-g" ph={isRO ? tr('ro') : tr('rbp')} v={st.bcast} set={(bcast) => up({ bcast })} disabled={isRO || !!st.busy} />, <Btn ic="send" type="submit" disabled={isRO || !!st.busy || !st.bcast.trim()}>{st.busy === 'broadcast' ? tr('bs') : tr('rbb')}</Btn>),
       ),
 
       run.hookNotice?.status === 'untrusted' && dv(['f-ban', 'hk'], tr('rhk', { h: String(run.hookNotice.hash || '').slice(0, 8) })),
@@ -212,8 +213,8 @@ export function RunsView({ store, snap, isRO, drawer, inspectedUid, onOpenLane, 
                 jm && bt(`f-pill${jm[0] ? ` f-pill--${jm[0]}` : ''}`, { title: x.judgeSummary || tr('jg'), onClick: () => lane.uid && onDiffLane(lane, '', 'judge') }, gl('shield', 10), jm[1]),
               ),
             ),
-            showOut && h('pre', 'f-vout', lane.verify.outputTail),
-            lane.error ? dv('f-er f-m', lane.error) : lane.prompt ? dv({ className: 'f-lpr', title: lane.prompt }, lane.prompt) : null,
+            showOut && h('pre', 'f-vout', redactText(lane.verify.outputTail)),
+            lane.error ? dv('f-er f-m', redactText(lane.error)) : lane.prompt ? dv({ className: 'f-lpr', title: lane.prompt }, lane.prompt) : null,
             opts.length > 0 && dv({ className: 'f-lap', role: 'region', 'aria-label': lane.name },
               sp('f-wn', lane.approval?.question || tr('wap')),
               dv('f-r f-w', opts.map((o) => <Btn key={o.key} err={o.danger} disabled={isRO || !lane.uid || !!st.busy} onClick={() => !isRO && lane.uid && !st.busy && void exec(`ans:${lane.id}:${o.key}`, async () => { await sdk.actHerdr({ uid: lane.uid, kind: 'answer', keys: o.sendKeys || [o.key, 'enter'] }); void store.refreshRuns(); store.toast(tr('snX', { x: `${lane.name}: ${o.label}` }), 'ok') })}>{o.key}. {o.label}</Btn>)),

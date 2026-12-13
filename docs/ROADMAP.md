@@ -10,7 +10,7 @@
 | v0.5.0 · 并行交付 | 已交付 | 1–6 路 Fleet Run、独立 linked Git worktree、广播与集中审批；Diff 抽屉一键提交、推送与创建/复用 PR；Worktree 优先安全清理。 | `ca66315`、`52f234f`、`d89b171`、`5e61ddd`。 |
 | v0.6.0 · 发行合约 | 已交付 | `dsh-fleet` CLI 安装/卸载与 `.bak-*` 备份、8 项只读 `doctor`、离线 Ed25519 授权层、`site/` 静态展示站与 GitHub Pages 自动部署。 | `5fcd4f1`、`d0711c7`、`96ab976`、`df0ff54`、`6cd0960`。 |
 | v0.7.0 · 零冲突闭环与裁判 | 已交付 | Worktree 隔离（`.worktreeinclude`、确定性端口、APFS `@cow:`、SHA-256 信任钩子）、15 s 文件碰撞雷达、Best-of-N Arena + 批量验证 + `adopt-winner`、只读跨模型 Judge（`::ro::` 池）、零污染每轮 Git Checkpoints & Rewind、语法高亮 Split Diff 与行内批注、`Open in IDE`、`shared/transcript-decoder.js` 严格 0-ACP 导入边界、官网 30 秒交互演练沙盒。 | `10c1a34`、`79aeffe`、`564b52a`、`cb56be2`、`cf1f511`，合流于 `7e49249`：`client.js` 165,409 B、CSS 22,552 B、核心 8,562 LOC、38/38 单测 PASS、3082 真机与双端视觉 QA 全部通过。 |
-| v0.7.1 · 全球开源首发包 | 已交付 | 英文主 `README.md` + 完整中文 `README.zh-CN.md`、内置 EN/ZH 即时双语切换（`client/i18n.js`）、严格脱敏的 Obsidian Dark SVG/PNG Run 战报卡片（`client/receipt-card.jsx`）、升级版 v0.7.1 权威文档与 Tag 驱动 GitHub Release / SHA256 自动化发布流水线（`.github/workflows/release.yml`）。 | 沿用 v0.7 门禁（`client.js <= 180,000 B`、`styles.css <= 24,576 B`、核心 `<= 9,800 LOC`、`release:check` 5/5 PASS、0 路径/密钥泄露）。 |
+| v0.7.1 · 全球开源首发包 | 已交付 | 英文主 `README.md` + 完整中文 `README.zh-CN.md`、内置 EN/ZH 即时双语切换（`client/i18n.js`）、严格脱敏的 Obsidian Dark SVG/PNG Run 战报卡片（`client/receipt-card.jsx`）、升级版 v0.7.1 权威文档与 Tag 驱动 GitHub Release / SHA256 自动化发布流水线（`.github/workflows/release.yml`）。 | 沿用当前门禁（`client.js <= 192,000 B`，当前构建 `192,000 B`、`styles.css` 当前 `24,542 B`、核心当前 `9,102 LOC`、`release:check` 5/5 PASS、0 路径/密钥泄露）。 |
 
 版本历史与提交清单见 [变更日志](../CHANGELOG.md)。
 
@@ -28,12 +28,12 @@
 
 ### v0.8.0 · ACP v2.0 全球标准旗舰 + 配额与权限规则
 
-聚焦协议标准领先与多引擎治理：
-- **ACP Registry 一键商店（`D025`）**：发现、校验并一键配置社区与官方 ACP 适配器，自动展示协议能力矩阵。
-- **ACP Schema v2 & 原生 `session/fork`（`D026` / `D027`）**：优先使用原生协议分叉与结构化能力协商，保留旧版兼容降级路径。
-- **MCP-over-ACP 桥接（`D028`）**：在切换引擎或派发子会话时安全透传白名单 MCP Server 配置。
+聚焦协议标准领先与多引擎治理（详见 [生态方案合集](ECOSYSTEM-PLAYBOOK.md)）：
+- **ACP Registry 一键商店与 Pi 一等接入（`D025`）**：发现、校验并一键配置社区与官方 ACP 适配器，内置 `pi-acp`（`fleet-acp:pi-acp`，驱动 `pi --mode rpc --model pi/auto`）发现与能力矩阵展示。
+- **ACP Schema v2、原生 `session/fork` 与结构化 Handoff 锚点（`D026` / `D027`）**：优先使用原生协议分叉与结构化能力协商，保留旧版兼容降级路径；在 ≤12 KiB 交接摘要中引入改动文件/决策/验证命令锚点，并与跨工具 `project-memory` 联动以缓解有损交接。
+- **MCP-over-ACP 桥接（`D028`）**：对接 DSH 官方 `dsh-mcp-manager` 与 `${credential:REF}` 零明文凭据体系，在切换引擎或派发子会话时安全透传白名单 MCP Server 配置。
 - **交互式 Plan 视图（`D030`）**：在工作台直接展示并逐项确认/驳回 Agent 产出的多步骤执行计划。
-- **多引擎配额雷达（`D061`）**：汇总各 ACP 引擎的会话速率、错误/限流信号与健康度，辅助 Arena 与切换决策。
+- **多引擎配额雷达（`D061`）**：汇总各 ACP 引擎的会话速率、错误/限流信号、主/辅（`purpose`）路由占比与健康度，辅助 Arena 与切换决策。
 - **声明式权限白名单（`D073`）**：按仓库/命令/路径模式声明细粒度自动放行或拦截策略，减少高频审批疲劳同时保持 fail-closed。
 
 ### v0.9.0 · 离座自由：免费移动 PWA + 飞书 / IM 远程审批

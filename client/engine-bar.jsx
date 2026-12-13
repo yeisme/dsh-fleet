@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createT, t } from './i18n.js'
 import { bt, Btn, d as dv, ensureStyles, errText, gl, h, IconEngine, inj, MRow, Pills, s as sp } from './icons.jsx'
-import { ActionMenu, StatusDot } from './kit/index.js'
+import { ActionMenu, redactText, StatusDot } from './kit/index.js'
 import { herdrBadge, useFleetStore } from './store.js'
 
 const isAcp = (sid, store) => { const b = store.getBinding(sid); return b ? b.activeEngine !== 'dsh-native' : (typeof sid === 'string' && sid.startsWith('fleet-acp-')) }
@@ -134,10 +134,15 @@ function makeRuntimePicker(mode, { store, getUiWorkspace, onToggleHerdr }) {
     useEffect(() => { ensureStyles(); if (sessionId) store.setActiveSession(sessionId, ws); else if (ws.cwd || ws.workspaceId) store.setActiveWorkspace(ws.cwd, ws.workspaceId) }, [sessionId, ws.cwd, ws.workspaceId])
     const isNative = !binding || binding.activeEngine === 'dsh-native', err = binding?.status === 'error' || binding?.status === 'disconnected'
     const label = isNative ? tr('nt') : (binding.engineLabel || binding.activeEngine), isHero = mode === 'hero'
+    if (isHero && typeof document !== 'undefined' && document.querySelector?.('[data-rt]')) return null
+    const lockedUi = Boolean(locked || binding?.readonly), stale = !isNative && (binding?.deltaStatus === 'unknown' || binding?.handoff?.state === 'unknown')
+    const stateText = lockedUi ? tr('syLock') : err ? tr('er') : binding?.status === 'busy' ? tr('syBusy') : tr('rd')
     return (
       <ActionMenu ariaLabel={tr(isHero ? 'rtr' : 'esw')} items={buildRuntimeItems({ store, snap, tr, binding, isNative, sessionId, ws, getUiWorkspace, onToggleHerdr, mode })}
-        trigger={bt(`f-rt-chip${!isHero && !isNative ? ' on' : ''}`, { disabled: locked, title: `${tr('rtr')}: ${label}` },
+        trigger={bt(`f-rt-chip${!isHero && !isNative ? ' on' : ''}`, { 'data-rt': isHero ? undefined : 1, disabled: locked, title: `${tr('rtr')}: ${label} · ${stateText}${stale ? ` · ${tr('euk')}` : ''}`, 'aria-label': `${tr('syAcp')}: ${label} · ${stateText}` },
           <IconEngine family={isNative ? 'dsh' : binding.family} size={13} />,
+          lockedUi && gl('shield', 11),
+          stale && gl('alert', 11),
           !isHero && <StatusDot state={err ? 'error' : isNative ? 'running' : (binding?.status === 'busy' ? 'running' : 'idle')} size={5} />,
           sp('f-tr', isHero ? `${tr('rtr')}: ${label}` : label),
           sp('f-chev', gl('chevron', 10)),
@@ -165,9 +170,9 @@ export function createEngineModelOption({ store, getUiWorkspace }) {
   return function EngineModelOption({ sessionId, locked, dismiss, reportFailure, useWorkspaces }) {
     const snap = useFleetStore(store), tr = createT(snap.locale), binding = sessionId ? snap.bindings.get(sessionId) : null
     const [open, setOpen] = useState(false), [pos, setPos] = useState({ top: -9999, left: -9999 })
-    const rowRef = useRef(null), subRef = useRef(null), tRef = useRef(null), ws = resolveWsCtx(binding, sessionId, useWorkspaces)
+    const rowRef = useRef(null), subRef = useRef(null), tRef = useRef(null), focusMenuRef = useRef(false), ws = resolveWsCtx(binding, sessionId, useWorkspaces)
     useEffect(() => { ensureStyles(); if (sessionId) store.setActiveSession(sessionId, ws) }, [sessionId, ws.cwd, ws.workspaceId])
-    useEffect(() => { if (!open || !subRef.current) return; const el = subRef.current, g = (e) => { e.preventDefault?.(); e.stopPropagation?.() }; el.addEventListener('mousedown', g); return () => el.removeEventListener('mousedown', g) }, [open])
+    useEffect(() => { if (!open || !focusMenuRef.current) return; focusMenuRef.current = false; subRef.current?.querySelector?.('button[role="menuitem"]:not(:disabled)')?.focus?.() }, [open])
     useEffect(() => () => clearTimeout(tRef.current), [])
     useLayoutEffect(() => {
       if (!open || !subRef.current || !rowRef.current) return
@@ -176,17 +181,27 @@ export function createEngineModelOption({ store, getUiWorkspace }) {
       const left = r.left - s.width - 8 >= p ? r.left - s.width - 8 : Math.min(window.innerWidth - s.width - p, r.right + 8)
       if (Math.abs(top - pos.top) > 2 || Math.abs(left - pos.left) > 2) setPos({ top, left })
     }, [open, pos.top, pos.left, binding?.modes?.length, snap.presets.length])
-    const openSub = () => { clearTimeout(tRef.current); setOpen(true) }, closeLater = () => { clearTimeout(tRef.current); tRef.current = setTimeout(() => setOpen(false), 180) }
+    const openSub = (focusMenu = false) => { clearTimeout(tRef.current); focusMenuRef.current = focusMenu; setOpen(true) }, closeLater = () => { clearTimeout(tRef.current); tRef.current = setTimeout(() => setOpen(false), 180) }
+    const moveMenu = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); rowRef.current?.focus?.(); return }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return
+      const rows = [...(subRef.current?.querySelectorAll?.('button[role="menuitem"]:not(:disabled)') || [])]
+      if (!rows.length) return
+      e.preventDefault()
+      const index = rows.indexOf(e.target), next = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 : (index + (e.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length
+      rows[next]?.focus?.()
+    }
     const done = () => { setOpen(false); dismiss?.() }, stop = (e) => { e.preventDefault(); e.stopPropagation() }, isNative = !binding || binding.activeEngine === 'dsh-native'
+    const lockedUi = Boolean(locked || binding?.readonly)
     const items = buildRuntimeItems({ store, snap, tr, binding, isNative, sessionId, ws, getUiWorkspace, onFail: reportFailure, mode: 'model', onAfter: done })
     return [
       dv(['f-ms', 's']),
-      bt('f-etrg', { key: 'b', ref: rowRef, role: 'menuitem', 'aria-haspopup': 'menu', 'aria-expanded': open, disabled: locked, onMouseDown: stop, onMouseEnter: openSub, onMouseLeave: closeLater, onClick: (e) => { stop(e); openSub() } },
+      bt('f-etrg', { key: 'b', ref: rowRef, role: 'menuitem', 'aria-haspopup': 'menu', 'aria-expanded': open, disabled: locked, title: lockedUi ? tr('syLockT') : tr('een'), onMouseDown: stop, onPointerDown: stop, onMouseEnter: () => openSub(false), onMouseLeave: closeLater, onClick: (e) => { stop(e); openSub(e.detail === 0) } },
         h('span', null, tr('een')),
-        sp('f-eval', <IconEngine family={isNative ? 'dsh' : binding.family} size={12} />, isNative ? tr('nt') : binding.engineLabel, gl('chevron', 12)),
+        sp('f-eval', <IconEngine family={isNative ? 'dsh' : binding.family} size={12} />, isNative ? tr('nt') : binding.engineLabel, lockedUi && gl('shield', 11), gl('chevron', 12)),
       ),
       open && document?.body && createPortal(
-        dv({ ref: subRef, className: 'f-portal f-menu', style: pos, role: 'menu', 'aria-label': tr('esw'), onMouseEnter: () => clearTimeout(tRef.current), onMouseLeave: closeLater },
+        dv({ ref: subRef, className: 'f-portal f-menu', style: pos, role: 'menu', 'aria-label': tr('esw'), onMouseDown: stop, onPointerDown: stop, onKeyDown: moveMenu, onMouseEnter: () => clearTimeout(tRef.current), onMouseLeave: closeLater },
           items.map((it, i) => h('span', { key: it.id || i },
             it.separatorBefore && dv('f-ms'),
             it.custom ? dv('f-mp', it.custom) : it.disabled ? dv({ className: 'f-mr dis', 'aria-disabled': 'true' }, it.icon, sp('f-tr f-g', it.label), sp('f-m', it.hint)) : <MRow sel={it.selected} onClick={it.onSelect}>{it.icon}{sp('f-tr f-g', it.label)}{it.hint}</MRow>,
@@ -206,7 +221,7 @@ export const createHeaderBadge = ({ store, getUiWorkspace }) => function AcpHead
   const ws = { sessionId, workspaceId: b.workspaceId || null, cwd: b.cwd || '' }
   return (
     <ActionMenu align="right" ariaLabel={tr('esw')} items={buildRuntimeItems({ store, snap, tr, binding: b, isNative: false, sessionId, ws, getUiWorkspace, mode: 'badge' })}
-      trigger={bt('f-chip', { title: `ACP: ${b.engineLabel}` }, <IconEngine family={b.family} size={12} />, activeP?.warmReady && h('i', 'f-wdot'), h('span', null, `${b.engineLabel}${b.readonly ? ` · ${tr('ro')}` : (b.status === 'error' || b.status === 'disconnected' ? ` · ${tr('er')}` : '')}`), sp('f-chev', gl('chevron', 10)))} />
+      trigger={bt('f-chip', { title: `ACP: ${b.engineLabel}${b.readonly ? ` · ${tr('syLock')}` : ''}`, 'aria-label': `${tr('syAcp')}: ${b.engineLabel}${b.readonly ? ` · ${tr('syLock')}` : ''}` }, <IconEngine family={b.family} size={12} />, b.readonly && gl('shield', 11), activeP?.warmReady && h('i', 'f-wdot'), h('span', null, `${b.engineLabel}${b.readonly ? ` · ${tr('ro')}` : (b.status === 'error' || b.status === 'disconnected' ? ` · ${tr('er')}` : '')}`), sp('f-chev', gl('chevron', 10)))} />
   )
 }
 
@@ -221,14 +236,32 @@ export const createInlineAlert = ({ store }) => function AcpInlineAlert({ sessio
   const snap = useFleetStore(store), tr = createT(snap.locale), [busy, setBusy] = useState('')
   useEffect(() => { ensureStyles() }, [])
   const b = sessionId ? snap.bindings.get(sessionId) : null
-  if (!b || b.activeEngine === 'dsh-native') return null
-  const unk = b.deltaStatus === 'unknown' || b.handoff?.state === 'unknown', err = b.status === 'error' || b.status === 'disconnected'
-  if (!unk && !err) return null
-  const run = async (k, fn) => { setBusy(k); try { await fn() } catch {} finally { setBusy('') } }
-  const rec = (a) => void run(a, () => store.sdk.reconcileHandoff(sessionId, a).then((r) => r?.binding && store.upsertBinding(r.binding)))
+  const operations = sessionId ? (store.getSessionOperations?.(sessionId) || []) : []
+  const op = operations.sort((a, z) => Number(z.updatedAt || 0) - Number(a.updatedAt || 0))[0] || null
+  const lock = sessionId ? store.getSessionLock?.(sessionId) : null
+  const sync = sessionId ? store.getSessionSync?.(sessionId) : null
+  const isNat = !b || b.activeEngine === 'dsh-native'
+  const syncUnknown = sync?.state === 'unknown' && op?.conflict === 'session_revision_conflict'
+  const opError = op?.state === 'error', opQueued = op?.state === 'queued'
+  const foreignLock = Boolean(lock && (!lock.operationId || lock.operationId !== op?.operationId))
+  const hasSessionRecovery = syncUnknown || opError || opQueued || foreignLock
+  if (isNat && !hasSessionRecovery) return null
+  const unk = b?.deltaStatus === 'unknown' || b?.handoff?.state === 'unknown', err = b?.status === 'error' || b?.status === 'disconnected'
+  if (!unk && !err && !hasSessionRecovery) return null
+  const run = async (k, fn) => { setBusy(k); try { await fn() } catch (e) { store.toast(errText(e), 'err') } finally { setBusy('') } }
+  const reconcileSession = () => void run('rs', () => store.reconcileSession(sessionId))
+  const retry = () => void run('rt', () => store.retrySessionOperation(op.operationId))
+  if (hasSessionRecovery) {
+    const message = syncUnknown ? tr('sunknown') : opError ? tr('sfailed') : opQueued ? tr('squeued') : tr('slocked')
+    return dv({ className: 'f-dock', role: 'alert' }, gl(syncUnknown || opError ? 'alert' : 'refresh', 13), sp('f-tr f-g', message), dv('f-r',
+      (syncUnknown || foreignLock) && <Btn disabled={!!busy} onClick={reconcileSession}>{busy === 'rs' ? tr('bs') : tr('sreconcile')}</Btn>,
+      ((opError && op?.retryable !== false) || opQueued) && <Btn pri disabled={!!busy} onClick={retry}>{busy === 'rt' ? tr('bs') : tr('sretry')}</Btn>,
+      (opError || opQueued) && op?.operationId && <Btn disabled={!!busy} onClick={() => store.cancelSessionOperation(op.operationId)}>{tr('no')}</Btn>,
+    ))
+  }
   return dv({ className: 'f-dock', role: 'alert' },
     gl('alert', 13),
-    sp('f-tr f-g', unk ? tr('euk') : (b.error || tr('ece', { x: b.engineLabel }))),
+    sp('f-tr f-g', unk ? tr('euk') : (b.error ? redactText(b.error) : tr('ece', { x: b.engineLabel }))),
     unk ? dv('f-r', <Btn disabled={!!busy} onClick={() => rec('confirm')}>{tr('edv')}</Btn>, <Btn pri disabled={!!busy} onClick={() => rec('retry')}>{tr('ern')}</Btn>)
       : <Btn disabled={!!busy} onClick={() => void run('x', () => store.switchEngine(sessionId, b.presetId || b.activeEngine))}>{busy ? tr('bs') : tr('ert')}</Btn>,
   )

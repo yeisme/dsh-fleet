@@ -57,7 +57,7 @@ function JumpView({ store, snap, getLayout }) {
 
   useEffect(() => setIdx(0), [q])
   return dv('f-c f-g f-ovh',
-    dv('f-bar', gl('search', 14), h('input', { className: 'f-srch', autoFocus: true, placeholder: tr('sr'), value: q, onChange: (e) => setQ(e.target.value), onKeyDown: (e) => e.key === 'ArrowDown' ? (e.preventDefault(), setIdx((i) => Math.min(items.length - 1, i + 1))) : e.key === 'ArrowUp' ? (e.preventDefault(), setIdx((i) => Math.max(0, i - 1))) : e.key === 'Enter' && items[idx] && (e.preventDefault(), items[idx].run()) })),
+    dv('f-bar', gl('search', 14), h('input', { className: 'f-srch', autoFocus: true, placeholder: tr('sr'), 'aria-label': tr('sr'), value: q, onChange: (e) => setQ(e.target.value), onKeyDown: (e) => e.key === 'ArrowDown' ? (e.preventDefault(), setIdx((i) => Math.min(items.length - 1, i + 1))) : e.key === 'ArrowUp' ? (e.preventDefault(), setIdx((i) => Math.max(0, i - 1))) : e.key === 'Enter' && items[idx] && (e.preventDefault(), items[idx].run()) })),
     dv({ className: 'f-sc f-p1', role: 'listbox' }, !items.length ? <Empty s={tr('nm')} /> : items.map((it, i) => dv(['f-c', it.id], (i === 0 || items[i - 1].g !== it.g) && dv('f-jg', it.g), <MRow role="option" aria-selected={i === idx} on={i === idx} onMouseEnter={() => setIdx(i)} onClick={it.run}>{it.dot && <Dot s={it.dot} />}<IconEngine family={it.f} size={13} />{sp('f-tr f-g', it.t)}{it.warm ? sp('f-warm', h('i', 'f-wdot'), tr('wm')) : sp('f-m', it.m)}</MRow>))),
     dv('f-pkf', sp('f-m', tr('pjf')), sp('f-m', tr('pjc', { n: items.length }))),
   )
@@ -65,10 +65,10 @@ function JumpView({ store, snap, getLayout }) {
 
 function ImportView({ store, snap, getUiWorkspace }) {
   const { workspaceId, cwd, query: initQ } = snap.palette, { sdk } = store, loc = snap.locale, tr = createT(loc)
-  const [st, up] = useObj({ eng: 'all', q: initQ || '', ws: false, items: [], loading: false, sel: null, prev: null, busy: '', err: '' }), fRef = useRef(null)
+  const [st, up] = useObj({ eng: 'all', q: initQ || '', ws: false, items: [], loading: false, sel: null, prev: null, prevErr: '', busy: '', err: '' }), fRef = useRef(null)
   const load = async (live = '') => { up({ loading: true, err: '' }); try { const r = await sdk.listHistory({ engine: st.eng, q: st.q, cwd: st.ws ? cwd : '', ...(live ? { live } : {}) }), next = r?.items || []; up({ items: next, loading: false, sel: st.sel && next.some((x) => x.key === st.sel) ? st.sel : next[0]?.key || null }) } catch (e) { up({ err: errText(e), loading: false }) } }
   useEffect(() => { const tm = setTimeout(() => void load(), st.q ? 120 : 0); return () => clearTimeout(tm) }, [st.eng, st.q, st.ws, cwd])
-  useEffect(() => { if (!st.sel) return up({ prev: null }); let dead = false; sdk.previewHistory(st.sel).then((prev) => !dead && up({ prev })).catch(() => !dead && up({ prev: null })); return () => { dead = true } }, [st.sel])
+  useEffect(() => { if (!st.sel) return up({ prev: null, prevErr: '' }); let dead = false; up({ prev: null, prevErr: '' }); sdk.previewHistory(st.sel).then((prev) => !dead && up({ prev })).catch((e) => !dead && up({ prev: null, prevErr: errText(e) })); return () => { dead = true } }, [st.sel])
   const sel = st.items.find((x) => x.key === st.sel), run = runBusy(up, store)
   const imp = (mode) => sel && void run(mode, async () => openB(await sdk.importHistory({ key: sel.key, mode, workspaceId, cwd: cwd || sel.cwd || '' }), store, getUiWorkspace, tr('okD', { x: tr('im') })))
   const upload = (f) => f && !st.busy && (f.size > 2 * 1024 * 1024 ? (up({ err: tr('pfb') }), store.toast(tr('pfb'), 'err')) : void run('up', async () => openB(await sdk.uploadHistory({ filename: f.name, content: await f.text(), mode: 'continue', workspaceId, cwd }), store, getUiWorkspace, tr('okD', { x: f.name }))))
@@ -82,7 +82,7 @@ function ImportView({ store, snap, getUiWorkspace }) {
       <Btn disabled={!!st.busy} onClick={() => fRef.current?.click?.()}>{st.busy === 'up' ? tr('bs') : tr('piu')}</Btn>,
       <Btn icon ic="refresh" title={tr('rf')} disabled={st.loading} onClick={() => void load('1')} />,
     ),
-    <Ban err={st.err} />,
+    <Ban err={st.err || st.prevErr} />,
     dv('f-ig',
       dv({ className: 'f-sc f-p1', role: 'listbox' }, st.loading && !st.items.length ? <Empty s={tr('ld')} /> : !st.items.length ? <Empty s={tr('nm')} /> : st.items.map((it) => bt(`f-it${it.key === st.sel ? ' on' : ''}`, { key: it.key, role: 'option', 'aria-selected': it.key === st.sel, onClick: () => up({ sel: it.key }) },
         dv('f-r', <IconEngine family={it.family} size={13} />, sp('f-itt f-tr', it.title), sp('f-m', fmtRelative(it.updatedAt, loc))),
@@ -174,7 +174,7 @@ function CreateView({ store, snap, getLayout }) {
           {dv('f-r f-btw f-w', <Pills items={[['parallel', tr('prm')], ['arena', 'Best-of-N Arena']]} value={s.runMode} onChange={(rm) => rm === 'arena' ? setS({ runMode: 'arena', pWt: true, tpl: '', ...(s.tpl ? { title: 'Best-of-N Arena' } : {}), lanes: s.tpl ? makeArenaLanes() : (s.lanes.length >= 2 ? s.lanes : [...s.lanes, { name: 'codex-entry', kind: s.lanes[0]?.kind === 'codex' ? 'claude' : 'codex', prompt: '', _k: `ar-${Date.now()}` }]), err: '' }) : setS({ runMode: 'parallel', err: '' })} />, <Pill on={isArena || s.pWt} disabled={isArena} onClick={() => !isArena && setS({ pWt: !s.pWt })}>{gl(isArena || s.pWt ? 'check' : 'layers', 11)}{isArena ? tr('pwa') : tr('pwi')}</Pill>)}
           {dv('f-g2', <Field ph={tr('ti')} v={s.title} set={up('title')} required />, <Field ph={tr('pbs')} v={s.pBase} set={up('pBase')} />)}
           <Field ph={tr('prp')} v={s.cwd} set={up('cwd')} required />
-          {isArena && h('textarea', { className: 'f-in f-tarea', rows: 2, placeholder: tr('pak'), value: s.taskPrompt, onChange: (e) => up('taskPrompt')(e.target.value) })}
+          {isArena && h('textarea', { className: 'f-in f-tarea', rows: 2, placeholder: tr('pak'), 'aria-label': tr('pak'), value: s.taskPrompt, onChange: (e) => up('taskPrompt')(e.target.value) })}
           {dv('f-r f-btw f-w', dv('f-ps sm', [['syncInc', '.worktreeinclude'], ['portIso', tr('ppi')], ['apfsCow', 'APFS CoW']].map(([k, lbl]) => <Pill key={k} on={s[k]} disabled={!isArena && !s.pWt} onClick={() => setS({ [k]: !s[k] })}>{lbl}</Pill>)), <Field cls="sm f-g" ph={tr('pvo')} v={s.verifyCmd} set={up('verifyCmd')} />)}
         </Card>,
         <Card key="l" title={tr(isArena ? 'pla' : 'plp', { n: s.lanes.length })} right={<Btn ic="plus" disabled={s.lanes.length >= 6} onClick={addLane}>{tr('pal')}</Btn>}>
@@ -182,19 +182,19 @@ function CreateView({ store, snap, getLayout }) {
         </Card>,
       ],
     ),
-    dv('f-pkf', sp('f-m', !isPar ? tr('psf') : isArena ? tr('paf') : tr('ppf')), <Btn pri type="submit" disabled={!!s.busy || (isPar && (!s.cwd.trim() || s.lanes.length < (isArena ? 2 : 1)))}>{s.busy ? tr('bs') : isPar ? tr('plg', { n: s.lanes.length }) : tr('psg')}</Btn>),
+    dv('f-pkf', sp('f-m', !isPar ? tr('psf') : isArena ? tr('paf') : tr('ppf')), <Btn pri type="submit" disabled={!!s.busy || (isPar ? (!s.cwd.trim() || s.lanes.length < (isArena ? 2 : 1)) : (s.wt && (!s.cwd.trim() || !s.br.trim())))}>{s.busy ? tr('bs') : isPar ? tr('plg', { n: s.lanes.length }) : tr('psg')}</Btn>),
   )
 }
 
 function SettingsView({ store, snap }) {
   const { sdk } = store, loc = snap.locale, tr = createT(loc)
-  const [st, up] = useObj({ cfg: null, disc: [], ints: [], tel: null, tLoad: false, dLoad: false, dErr: '', licKey: '', probed: {}, busy: '', err: '', audioOn: isAudioEnabled() })
-  const loadTel = () => { up({ tLoad: true }); return sdk.getTelemetry().then((tel) => up({ tel, tLoad: false })).catch(() => up({ tLoad: false })) }
+  const [st, up] = useObj({ cfg: null, disc: [], ints: [], tel: null, tLoad: false, tErr: '', dLoad: false, dErr: '', licLoad: true, licKey: '', probed: {}, busy: '', err: '', audioOn: isAudioEnabled() })
+  const loadTel = () => { up({ tLoad: true, tErr: '' }); return sdk.getTelemetry().then((tel) => up({ tel, tLoad: false })).catch((e) => up({ tLoad: false, tErr: errText(e) })) }
   const loadDoctor = (notify = false) => { up({ dLoad: true, dErr: '' }); return store.refreshDoctor().then((r) => { up({ dLoad: false }); if (notify && r) store.toast(tr('okD', { x: tr('pdc') }), r.overall === 'fail' ? 'err' : 'ok') }).catch((e) => { const m = errText(e); up({ dLoad: false, dErr: m }); if (notify) store.toast(m, 'err') }) }
-  useEffect(() => { sdk.getConfig().then((r) => up({ cfg: r?.config || { writePolicy: 'dsh-only', sshHosts: [], customAcp: [] }, disc: r?.discoveredMachines || [] })).catch((e) => up({ err: errText(e) })); sdk.getHerdrIntegrations().then((r) => up({ ints: r?.integrations || [] })).catch(() => {}); void loadTel(); void loadDoctor(); void store.refreshLicense().catch(() => {}) }, [store])
+  useEffect(() => { sdk.getConfig().then((r) => up({ cfg: r?.config || { writePolicy: 'dsh-only', sshHosts: [], customAcp: [] }, disc: r?.discoveredMachines || [] })).catch((e) => up({ err: errText(e) })); sdk.getHerdrIntegrations().then((r) => up({ ints: r?.integrations || [] })).catch((e) => up({ err: errText(e) })); void loadTel(); void loadDoctor(); void store.refreshLicense().then(() => up({ licLoad: false })).catch((e) => up({ licLoad: false, err: errText(e) })) }, [store])
 
   const run = runBusy(up, store), patch = (p) => void run('s', async () => { const r = await sdk.updateConfig(p); if (r?.config) up({ cfg: r.config }); void store.refreshHerdr({ discover: '1' }); void store.refreshAcp(); store.toast(tr('okD', { x: tr('st') }), 'ok') })
-  const { cfg, disc, ints, tel, tLoad, dLoad, dErr, licKey, probed, busy, err } = st, setArr = (k, fn) => cfg && patch({ [k]: fn(cfg[k] || []) })
+  const { cfg, disc, ints, tel, tLoad, tErr, dLoad, dErr, licLoad, licKey, probed, busy, err } = st, setArr = (k, fn) => cfg && patch({ [k]: fn(cfg[k] || []) })
   const unadded = disc.filter((m) => !(cfg?.sshHosts || []).some((x) => x.id === m.id)), pool = tel?.acp?.pool || {}, hist = tel?.acp?.history || {}, hTel = tel?.herdr || {}
   const doc = snap.doctor, ovr = doc ? (DOC_ST[doc.overall] || DOC_ST.warn) : null, lic = snap.license, [tLabel, tCls] = TIER_L[String(lic?.tier || 'community').toLowerCase()] || ['Community', '']
   const lSt = String(lic?.status || 'community').toLowerCase(), lAct = !!lic?.valid || lSt === 'active', canClr = lAct || lSt === 'expired' || lSt === 'invalid' || lic?.source === 'file'
@@ -206,15 +206,15 @@ function SettingsView({ store, snap }) {
   ]
 
   return dv('f-sc f-c f-p2',
-    <Ban err={err} />,
+    <Ban err={err || tErr || (doc ? dErr : '') || snap.acpError} />,
     <Card title={tr('plgC')} right={<Tabs value={loc} onChange={store.setLocale} items={[['zh', '中文'], ['en', 'English']]} />}>{sp('f-m', tr('plgH'))}</Card>,
     <Card title={tr('paud')} right={<Pills items={[[false, tr('pob')], [true, tr('pon')]]} value={st.audioOn} onChange={(v) => { const n = setAudioEnabled(v); up({ audioOn: n }); if (n) playCue('done') }} />}>{sp('f-m', tr('paudh'))}</Card>,
     <Card title={tr('ptc')} right={<Btn icon xs ic="refresh" title={tr('rf')} disabled={tLoad} onClick={() => void loadTel()} />}>{dv('f-diag', telCards.map(([hd, r, v, sub], i) => dv(['f-stat', i], dv('f-r f-btw', sp('f-r', hd), r), dv('f-stat-v', v), sp('f-m f-tr', sub))))}</Card>,
     <Card title={tr('pdc')} right={dv('f-r', ovr && sp(`f-pill f-pill--${ovr[0]}`, <Dot s={ovr[1]} />, tr(ovr[2]), doc.checks?.length ? ` ${doc.summary?.pass ?? 0}/${doc.checks.length}` : ''), <Btn ic="refresh" disabled={dLoad} onClick={() => void loadDoctor(true)}>{dLoad ? tr('bs') : tr('pdr2')}</Btn>)}>
       {dErr && !doc ? sp('f-m f-er', dErr) : !doc ? sp('f-m', tr('ld')) : dv('f-g2 f-doc-g', (doc.checks || []).map((c) => { const [, dt, lb, cl] = DOC_ST[c.status] || DOC_ST.warn; return dv([`f-dck${c.status === 'warn' ? ' f-dck--warn' : c.status === 'fail' ? ' f-dck--fail' : ''}`, c.id], dv('f-r f-btw', sp('f-r f-g', <Dot s={dt} />, h('strong', { className: 'f-tr', title: c.label }, c.label)), sp(`f-m ${cl}`, tr(lb))), sp({ className: 'f-m f-tr', title: c.detail }, c.detail || '—'), c.status !== 'pass' && c.fix && bt('f-fix', { title: c.fix, onClick: () => void copyToast(c.fix, store, tr('cpd'), tr('cpE')) }, sp('f-tr', c.fix), gl('copy', 11))) }))}
     </Card>,
-    <Card title={tr('plic')} right={dv('f-r', sp(`f-pill${tCls ? ` f-pill--${tCls}` : ''}`, tLabel), lSt === 'expired' && sp('f-pill f-pill--warn', tr('ple')), lSt === 'invalid' && sp('f-pill f-pill--fail', tr('pli')), lic?.source === 'env' && sp('f-tag', tr('plv')))}>
-      {lAct || lic?.org || lic?.maskedKey ? dv('f-lic-m', [['po', lic.org], ['pls', lic.seats > 0 ? lic.seats : ''], ['pt', expD, 1], ['pm', lic.email], ['pk', lic.maskedKey, 1]].map(([k, v, m]) => v ? dv([null, k], sp(null, tr(k)), h('strong', m ? 'f-cwd' : null, v)) : null)) : sp('f-m', tr('pfr'))}
+    <Card title={tr('plic')} right={dv('f-r', licLoad ? sp('f-tag f-wn', tr('ld')) : !lic ? sp('f-tag f-wn', tr('plu')) : sp(`f-pill${tCls ? ` f-pill--${tCls}` : ''}`, tLabel), !licLoad && lic && lSt === 'expired' && sp('f-pill f-pill--warn', tr('ple')), !licLoad && lic && lSt === 'invalid' && sp('f-pill f-pill--fail', tr('pli')), !licLoad && lic?.source === 'env' && sp('f-tag', tr('plv')))}>
+      {licLoad ? sp('f-m f-wn', tr('ld')) : !lic ? sp('f-m f-wn', tr('plu')) : lAct || lic.org || lic.maskedKey ? dv('f-lic-m', [['po', lic.org], ['pls', lic.seats > 0 ? lic.seats : ''], ['pt', expD, 1], ['pm', lic.email], ['pk', lic.maskedKey, 1]].map(([k, v, m]) => v ? dv([null, k], sp(null, tr(k)), h('strong', m ? 'f-cwd' : null, v)) : null)) : sp('f-m', tr('pfr'))}
       {fm('f-r f-w', () => { const key = licKey.trim(); if (key && !busy) void run('lic', async () => { const r = await sdk.activateLicense(key); if (r?.license) store.setLicense(r.license); up({ licKey: '' }); void loadDoctor(); store.toast(tr('okD', { x: TIER_L[r?.license?.tier]?.[0] || 'Pro' }), 'ok') }) }, <Field cls="f-g sm" ph={tr('plh2')} v={licKey} set={(v) => up({ licKey: v })} aria-label={tr('plic')} />, <Btn pri type="submit" disabled={!!busy || !licKey.trim()}>{busy === 'lic' ? tr('bs') : tr('pac')}</Btn>, canClr && <Btn err disabled={!!busy} onClick={() => void run('lic-c', async () => { const r = await sdk.clearLicense(); store.setLicense(r?.license || { tier: 'community', status: 'community', valid: false, seats: 1, source: 'none' }); void loadDoctor(); store.toast(tr('okD', { x: tr('cr') }), 'ok') })}>{busy === 'lic-c' ? tr('bs') : tr('cr')}</Btn>)}
     </Card>,
     snap.presets.length > 0 && <Card title={tr('ppb')}>{dv('f-g2', snap.presets.map((p) => dv(['f-int', p.id], dv('f-r f-g', <IconEngine family={p.family} size={13} />, h('strong', 'f-tr', p.label), p.warmReady ? sp('f-warm', h('i', 'f-wdot'), tr('wm')) : p.hasCachedCatalog ? sp('f-tag', tr('pch2')) : null, probed[p.id] && sp('f-tag f-ok', probed[p.id])), p.installed ? <Btn disabled={!!busy} onClick={() => void run(`p:${p.id}`, async () => { const r = await sdk.probeAcpPreset(p.id); if (r?.presets) store.setPresets(r.presets); else void store.refreshAcp(); const v = r?.result?.agentInfo?.version ? `v${r.result.agentInfo.version}` : tr('rd'); up({ probed: { ...probed, [p.id]: v } }); void loadTel(); store.toast(tr('okD', { x: `${p.label} ${v}` }), 'ok') })}>{busy === `p:${p.id}` ? tr('bs') : tr('pp')}</Btn> : sp('f-tag', tr('ni')))))}</Card>,
@@ -236,12 +236,21 @@ const VIEW_MAP = { jump: JumpView, import: ImportView, handoff: HandoffView, cre
 
 export const createCommandPalette = ({ store, getUiWorkspace, getLayout }) => function CommandPalette() {
   const snap = useFleetStore(store), { open, view } = snap.palette, loc = snap.locale, tr = createT(loc)
+  const panel = useRef(null), lastFocus = useRef(null)
   useEffect(() => { ensureStyles() }, [])
   useEffect(() => { if (!open) return; const k = (e) => e.key === 'Escape' && store.closePalette(); window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k) }, [open])
+  useEffect(() => {
+    if (!open) return
+    lastFocus.current = document.activeElement
+    const first = panel.current?.querySelector?.('input:not(:disabled), textarea:not(:disabled), button:not(:disabled)')
+    const target = first || panel.current
+    target?.focus?.()
+    return () => lastFocus.current?.focus?.()
+  }, [open])
   if (!open) return null
   const Active = VIEW_MAP[view] || JumpView
   return dv({ className: 'f-portal f-bg', role: 'presentation', onMouseDown: (e) => e.target === e.currentTarget && store.closePalette() },
-    dv({ className: 'f-pal', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('pl') },
+    dv({ ref: panel, className: 'f-pal', role: 'dialog', 'aria-modal': 'true', 'aria-label': tr('pl'), tabIndex: -1 },
       dv('f-bar p', <Tabs items={TAB_KEYS.map(([id, k]) => [id, tr(k)])} value={view} onChange={store.setPaletteView} />, <Btn icon ic="close" ics={15} aria-label={tr('cl')} onClick={store.closePalette} />),
       h(Active, { store, snap, getUiWorkspace, getLayout }),
     ),

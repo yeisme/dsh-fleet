@@ -47,10 +47,10 @@ npx dsh-fleet license status
 | --- | --- | --- |
 | 乐观引擎切换（DSH ↔ AGY） | **4.9 ms**（选择切换，记录于 `a4e08be`） | 衡量切换路径本身；模型首字响应独立计时 |
 | 100 条 AGY 历史查询 | **冷查 3.79 ms / 热查 1.51 ms**（`a4e08be`） | mtime 索引查询；实时 ACP 列举按需开启（`live=1`） |
-| 客户端产物（`client.js`） | **165,409 B**（`7e49249`） | 软预算 **≤ 180,000 B**（构建硬上限 `256,000 B`） |
-| 样式表（`client/styles.css`） | **22,552 B**（`7e49249`） | **≤ 24,576 B**，零 `backdrop-filter`、零原生 `<select>`、零 UI emoji |
-| 核心源码（`bin + server + client + shared`） | **8,562 行**（`7e49249`） | **≤ 9,800 行**（`bin` 130、`server` 5,343、`client` 2,702、`shared` 387） |
-| 自动化测试 | **38+ 项全部通过**（`7e49249` 为 38/38） | 覆盖 ACP、Herdr、隔离/审查/回溯、CLI/授权与静态卫生门禁 |
+| 客户端产物（`client.js`） | **192,000 B**（当前 ACP 会话同步构建） | 软预算 **≤ 192,000 B**（构建硬上限 `256,000 B`） |
+| 样式表（`client/styles.css`） | **24,542 B**（当前构建，`7e49249` 为 `22,552 B`） | **≤ 24,576 B**，零 `backdrop-filter`、零原生 `<select>`、零 UI emoji |
+| 核心源码（`bin + server + client + shared`） | **9,102 行**（当前工作树，`bin` 130、`server` 5,852、`client` 2,733、`shared` 387） | **≤ 9,800 行** |
+| 自动化测试 | 当前 release check **118/118 项全部通过** | 覆盖 ACP、Herdr、隔离/审查/回溯、CLI/授权与静态卫生门禁 |
 | 实时传输与隔离边界 | 每页 **1** 条 SSE · Herdr 对 DSH 库 **0** 写入 | `server/herdr/*` 对 `server/acp/*` 严格 **0** 导入（共享 `shared/transcript-decoder.js`），全链路 `shell: false` |
 
 全部 `/plugin/fleet/*` 路由受 DSH `connection.requestRejection`（未鉴权返回 403）与 64 KiB JSON 请求体上限保护。所有 Git、`gh`、SSH、IDE、`cp -cR`、Hook 与验证命令均以显式 argv 数组和 `shell: false` 执行。

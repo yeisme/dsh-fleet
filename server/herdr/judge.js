@@ -137,23 +137,25 @@ export class JudgeService {
       if (!diffData.diffText.trim() && !verifyTail.trim()) throw httpErr('当前工作区没有可审查的 Git 变更或验证输出', 400, { code: 'empty_diff' })
 
       this.rateMap.set(cleanUid, Date.now())
-      const acq = await this.acquireReadOnlyClient(preset, agent.cwd)
-      const client = acq.client
-      poolKey = acq.key || null
-      if (poolKey) this.markPoolActive?.(poolKey, 1)
-      const sessionId = String((await client.sessionNew({ cwd: agent.cwd }))?.sessionId || '')
-      if (!sessionId) throw httpErr('Judge engine did not return a sessionId', 500, { code: 'judge_session_failed' })
-
-      let rawReply = '', timer = null
-      unsub = client.onSessionUpdate(sessionId, (params) => {
-        const upd = params?.update || params
-        if (upd?.sessionUpdate === 'agent_message_chunk' && upd.content?.text) rawReply += String(upd.content.text)
-      })
+      let rawReply = '', timer = null, activeClient = null, sessionId = ''
+      const promptText = buildJudgePrompt({ branch: diffData.branch, authorFamily: agent.family, diffText: diffData.diffText, diffTruncated: diffData.diffTruncated, verifyTail })
       try {
         await Promise.race([
-          client.sessionPrompt({ sessionId, prompt: [{ type: 'text', text: buildJudgePrompt({ branch: diffData.branch, authorFamily: agent.family, diffText: diffData.diffText, diffTruncated: diffData.diffTruncated, verifyTail }) }] }),
+          (async () => {
+            const acq = await this.acquireReadOnlyClient(preset, agent.cwd)
+            activeClient = acq.client
+            poolKey = acq.key || null
+            if (poolKey) this.markPoolActive?.(poolKey, 1)
+            sessionId = String((await activeClient.sessionNew({ cwd: agent.cwd }))?.sessionId || '')
+            if (!sessionId) throw httpErr('Judge engine did not return a sessionId', 500, { code: 'judge_session_failed' })
+            unsub = activeClient.onSessionUpdate(sessionId, (params) => {
+              const upd = params?.update || params
+              if (upd?.sessionUpdate === 'agent_message_chunk' && upd.content?.text) rawReply += String(upd.content.text)
+            })
+            await activeClient.sessionPrompt({ sessionId, prompt: [{ type: 'text', text: promptText }] })
+          })(),
           new Promise((_, reject) => {
-            timer = setTimeout(() => { try { client.sessionCancel({ sessionId }) } catch {}; reject(httpErr('审查模型响应超时', 408, { code: 'judge_timeout' })) }, this.promptTimeoutMs)
+            timer = setTimeout(() => { try { if (activeClient && sessionId) activeClient.sessionCancel({ sessionId }) } catch {}; reject(httpErr('审查模型响应超时', 408, { code: 'judge_timeout' })) }, this.promptTimeoutMs)
             timer.unref?.()
           }),
         ])
